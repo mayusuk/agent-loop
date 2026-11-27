@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,22 +54,42 @@ func TestFR9AC2_RepositoryProfileNamesTheSpecs(t *testing.T) {
 	}
 }
 
-// TestFR17AC6_RepositoryPlansAreValid: every plan under this repository's
-// plans/ passes plan validate with the repository's profile, as the CI
-// step checks (work plan #166 D8, D9).
-func TestFR17AC6_RepositoryPlansAreValid(t *testing.T) {
-	dirs, err := filepath.Glob(filepath.Join(repoRoot, "plans", "*", "tasks.yaml"))
+// invalidPlans runs plan validate on every directory under root/plans/, as
+// scripts/validate-plans.sh does: a folder without tasks.yaml is checked too
+// and fails. It returns how many folders it checked and a message per
+// invalid one.
+func invalidPlans(t *testing.T, root, profilePath string) (int, []string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, "plans"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dirs) == 0 {
+	n := 0
+	var bad []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		n++
+		dir := filepath.Join(root, "plans", e.Name())
+		code, out, errOut := runCLI("plan", "validate", "--profile", profilePath, dir)
+		if code != 0 {
+			bad = append(bad, fmt.Sprintf("%s: code %d\nstdout %s\nstderr %s", dir, code, out, errOut))
+		}
+	}
+	return n, bad
+}
+
+// TestFR17AC6_RepositoryPlansAreValid: every folder under this repository's
+// plans/ passes plan validate with the repository's profile, as the CI
+// step checks (work plan #166 D8, D9).
+func TestFR17AC6_RepositoryPlansAreValid(t *testing.T) {
+	n, bad := invalidPlans(t, repoRoot, filepath.Join(repoRoot, ".agent-loop.toml"))
+	if n == 0 {
 		t.Fatal("no sample plan under plans/")
 	}
-	for _, f := range dirs {
-		code, out, errOut := runCLI("plan", "validate", "--profile", filepath.Join(repoRoot, ".agent-loop.toml"), filepath.Dir(f))
-		if code != 0 {
-			t.Errorf("%s: code %d\nstdout %s\nstderr %s", filepath.Dir(f), code, out, errOut)
-		}
+	for _, b := range bad {
+		t.Error(b)
 	}
 	for _, f := range []string{"plans/README.md", "CLAUDE.md"} {
 		b, err := os.ReadFile(filepath.Join(repoRoot, f))
@@ -80,5 +101,25 @@ func TestFR17AC6_RepositoryPlansAreValid(t *testing.T) {
 				t.Errorf("%s doesn't mention %q", f, want)
 			}
 		}
+	}
+}
+
+// TestFR17AC6_PlanFolderWithoutTasksFails: a plans/ folder with no
+// tasks.yaml fails the check, as it fails scripts/validate-plans.sh, while
+// the repository's valid sample next to it passes (work plan #166 D9).
+func TestFR17AC6_PlanFolderWithoutTasksFails(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "plans", "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(root, "plans", "example"), os.DirFS(filepath.Join(repoRoot, "plans", "example"))); err != nil {
+		t.Fatal(err)
+	}
+	n, bad := invalidPlans(t, root, filepath.Join(repoRoot, ".agent-loop.toml"))
+	if n != 2 {
+		t.Fatalf("checked %d folders, want 2", n)
+	}
+	if len(bad) != 1 || !strings.Contains(bad[0], filepath.Join("plans", "empty")) {
+		t.Errorf("invalid plans %q, want only plans/empty", bad)
 	}
 }
