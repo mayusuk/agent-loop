@@ -72,3 +72,4 @@ Adds `agent-loop plan validate <dir>`, which checks a plan directory's `tasks.ya
 - Added `.agent-loop.toml`, `plans/README.md`, the sample `plans/example/`, `scripts/validate-plans.sh`, the `plans` step in CI and `.wf.toml`, and the CLAUDE.md text.
 - Deviation: the script builds the binary once and checks every plan before failing, instead of stopping at the first invalid one, so the output lists every problem (D9).
 - No follow-up issues filed beyond the spec follow-up from Decisions.
+- Review round 1: R2 (tests) fixed; the Go test now checks every `plans/*/` folder and fails one without `tasks.yaml`, as the script does (D9). No pushbacks.
