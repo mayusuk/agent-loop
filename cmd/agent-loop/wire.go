@@ -148,6 +148,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 		// §5.3, work plan D12).
 		CoderSignature: workspace.Signature{Name: coder.Login, Email: coder.ID + "+" + coder.Login + "@users.noreply.github.com"},
 		FollowUpType:   ports.Marker(profile.TypeMarkerPrefix + p.FollowUp.Type), FollowUpReady: p.FollowUp.Ready,
+		PlansDir: p.PlansDir, SourceOfTruth: p.SourceOfTruth, Types: p.Types,
 		RunsDir: runsDir,
 	}
 }

@@ -30,6 +30,8 @@ type GitOps interface {
 	IsAncestor(ctx context.Context, d ports.Dir, a, b ports.Commit) (bool, error)
 	FileLines(ctx context.Context, d ports.Dir, c ports.Commit, path string) (int, error)
 	ResolvedPaths(ctx context.Context, d ports.Dir, c ports.Commit) ([]string, error)
+	ChangedPaths(ctx context.Context, d ports.Dir, base, head ports.Commit) ([]string, error)
+	TreeFiles(ctx context.Context, d ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error)
 }
 
 var _ GitOps = (*workspace.Git)(nil)
@@ -80,6 +82,12 @@ type Config struct {
 	// FollowUpReady whether it gets the ready marker (FR-8 AC2).
 	FollowUpType  ports.Marker
 	FollowUpReady bool
+	// PlansDir is the profile's plans_dir ("plans/"), SourceOfTruth its
+	// source_of_truth and Types its item types: the mint input and its
+	// task list check (INTEGRATION-SPEC §4.2, §5.2).
+	PlansDir      string
+	SourceOfTruth []string
+	Types         []string
 	// RunsDir holds one directory per run: input.json, result.json, the out
 	// directory and the redacted log. Keep it outside the workspace.
 	RunsDir string

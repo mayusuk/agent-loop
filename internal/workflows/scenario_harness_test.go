@@ -95,6 +95,15 @@ func (g scenGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]stri
 	return nil, nil
 }
 
+// ChangedPaths and TreeFiles read the fake's trees, as fakeGit does.
+func (g scenGit) ChangedPaths(ctx context.Context, d ports.Dir, base, head ports.Commit) ([]string, error) {
+	return (&fakeGit{f: g.f}).ChangedPaths(ctx, d, base, head)
+}
+
+func (g scenGit) TreeFiles(ctx context.Context, d ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error) {
+	return (&fakeGit{f: g.f}).TreeFiles(ctx, d, c, dir)
+}
+
 // scenWS prepares directories at the fake's branch heads.
 type scenWS struct {
 	t *testing.T

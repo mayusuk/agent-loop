@@ -2,6 +2,7 @@ package fake
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
@@ -458,6 +459,18 @@ func (f *Fake) StartCoderRun(item ports.ItemRef) (end func(), err error) {
 			r.iv.to = f.tick()
 		}
 	}, nil
+}
+
+// Files returns every file in commit c's tree, by path, as a clone the
+// caller may change.
+func (f *Fake) Files(c ports.Commit) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cm, ok := f.commits[c]
+	if !ok {
+		return nil, fmt.Errorf("fake: commit %s: %w", c, ports.ErrNotFound)
+	}
+	return maps.Clone(cm.files), nil
 }
 
 // LabelledBy returns the account that last set or cleared marker m on the

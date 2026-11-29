@@ -26,7 +26,11 @@ type StageRequest struct {
 	ItemURL    string
 	ItemType   string // "feature" or "bug"
 	Claim      int
-	Run        core.RunStage
+	// MintID is a mint run's provisional mint-<n> (NextMintID): it names
+	// the plan branch and takes the claim's place in the run's keys
+	// (#155 D14, #157 D2). Item, ItemURL, ItemType and Claim are unused.
+	MintID string
+	Run    core.RunStage
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
@@ -86,6 +90,9 @@ type run struct {
 // run ID (INTEGRATION-SPEC §4.1), finds what the interrupted run posted
 // (NFR-2 AC1, work plan D3).
 func (r *run) key(parts ...string) ports.IdemKey {
+	if r.stage == contract.StageMint {
+		return ports.IdemKey(fmt.Sprintf("%s#%s:%s", r.req.WorkflowID, r.req.MintID, strings.Join(parts, ":")))
+	}
 	return ports.IdemKey(fmt.Sprintf("%s#%d:%s", r.req.WorkflowID, r.req.Claim, strings.Join(parts, ":")))
 }
 
@@ -117,12 +124,13 @@ func oneLine(s string) string {
 	return s
 }
 
-// RunStage runs one implement, review or address handler (INTEGRATION-SPEC
-// §3–§5): it prepares a fresh workspace, issues the stage identity's
+// RunStage runs one implement, review, address or mint handler
+// (INTEGRATION-SPEC §3–§5): it prepares a fresh workspace, issues the stage identity's
 // tokens, writes input.json with references only (NFR-8 AC1), runs the
 // handler, revokes the tokens, validates the result and posts its records
 // as the stage's identity (I1, §5.2). An implement on an item with an open
-// change adopts it and runs no handler (FR-3 AC3). An error means the run
+// change adopts it and runs no handler (FR-3 AC3), and so does a mint whose
+// plan branch has a proposal (#157 D7). An error means the run
 // could not be made or finished (the workflow treats it as a crash); every
 // handler outcome, including an invalid result, is a StageReport.
 func (a *Activities) RunStage(ctx context.Context, req StageRequest) (StageReport, error) {
@@ -154,19 +162,25 @@ func (a *Activities) RunStage(ctx context.Context, req StageRequest) (StageRepor
 
 func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageReport, error) {
 	r := &run{a: a, req: req, stage: req.Run.Stage, branch: itemBranch(a.BranchPrefix, req.Item, req.Run.Branch)}
+	mint := r.stage == contract.StageMint
+	if mint {
+		r.branch = a.BranchPrefix + "plan/" + req.MintID
+	}
 	sc, ok := a.Stages[r.stage]
 	switch {
-	case req.WorkflowID == "" || req.Claim < 1:
+	case mint && (req.WorkflowID == "" || !mintIDRe.MatchString(req.MintID)):
+		return StageReport{}, errors.New("workflows: a mint run needs the workflow ID and a mint-<n> ID for its record keys")
+	case !mint && (req.WorkflowID == "" || req.Claim < 1):
 		return StageReport{}, errors.New("workflows: a stage run needs the workflow ID and the claim for its record keys")
-	case r.stage != contract.StageImplement && r.stage != contract.StageReview && r.stage != contract.StageAddress:
-		return StageReport{}, fmt.Errorf("workflows: stage %q has no v0.1 handler", r.stage)
+	case r.stage != contract.StageImplement && r.stage != contract.StageReview && r.stage != contract.StageAddress && !mint:
+		return StageReport{}, fmt.Errorf("workflows: stage %q has no handler", r.stage)
 	case !ok || len(sc.Command) == 0:
 		return StageReport{}, fmt.Errorf("workflows: no command for stage %s", r.stage)
 	case r.stage == contract.StageReview && req.Run.Review == nil:
 		return StageReport{}, errors.New("workflows: review run without a review spec")
 	case r.stage == contract.StageAddress && req.Run.Address == nil:
 		return StageReport{}, errors.New("workflows: address run without an address spec")
-	case r.stage != contract.StageImplement && req.Run.Change == "":
+	case r.stage != contract.StageImplement && !mint && req.Run.Change == "":
 		return StageReport{}, fmt.Errorf("workflows: %s run without a change", r.stage)
 	}
 
@@ -177,6 +191,12 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	// FR-3 AC3: an open change is adopted; implement doesn't run.
 	if r.stage == contract.StageImplement {
 		if rep, ok, err := r.adopt(ctx); err != nil || ok {
+			return rep, err
+		}
+	}
+	// A mint whose proposal is open already runs no handler (#157 D7).
+	if mint {
+		if rep, ok, err := r.adoptProposal(ctx); err != nil || ok {
 			return rep, err
 		}
 	}
@@ -211,8 +231,13 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		id = ports.IdentityReviewer
 	}
 	coder := id == ports.IdentityCoder
+	// A mint run is recorded with its mint ID in the item's place (#157 D8).
+	runItem := ports.ItemRef(req.Item)
+	if mint {
+		runItem = ports.ItemRef(req.MintID)
+	}
 	if coder && a.CoderRuns != nil {
-		if err := a.CoderRuns.Started(ctx, ports.ItemRef(req.Item), req.Run.RunID, a.now()); err != nil {
+		if err := a.CoderRuns.Started(ctx, runItem, req.Run.RunID, a.now()); err != nil {
 			return StageReport{}, fmt.Errorf("workflows: coder run: %w", err)
 		}
 	}
@@ -235,7 +260,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		ended = true
 		bg := context.WithoutCancel(ctx)
 		head, _ := a.Git.RemoteHead(bg, a.Repo, r.branch)
-		return a.CoderRuns.Ended(bg, ports.ItemRef(req.Item), req.Run.RunID, a.now(), head)
+		return a.CoderRuns.Ended(bg, runItem, req.Run.RunID, a.now(), head)
 	}
 	defer func() {
 		revoke()
@@ -433,6 +458,11 @@ func (r *run) writeInput(ctx context.Context) error {
 		Workspace:       contract.Workspace{Path: r.dir.Path, Branch: r.dir.Branch, Head: string(r.dir.Head)},
 		Item:            contract.ItemRef{Ref: r.req.Item, URL: r.req.ItemURL, Type: r.req.ItemType},
 	}
+	if r.stage == contract.StageMint {
+		// A mint has no item: the input names the mint (#157 D4).
+		in.Item = contract.ItemRef{Ref: r.req.MintID, URL: a.Repo.URL, Type: "plan"}
+		in.Mint = &contract.MintInput{PlanKey: r.req.MintID, SourceOfTruth: nonNil(a.SourceOfTruth), PlansDir: a.plansDir()}
+	}
 	if in.Attempt < 1 {
 		in.Attempt = 1
 	}
@@ -512,6 +542,9 @@ func (r *run) post(ctx context.Context, res contract.Result) (StageReport, error
 		return StageReport{Result: r.result(contract.OutcomeNeedsOwner), DetailFile: file}, nil
 	case contract.OutcomeBlocked:
 		return r.blocked(ctx, res.Blocked)
+	case contract.OutcomeComplete:
+		// FR-9 AC5: nothing left to plan, so nothing is opened.
+		return StageReport{Result: r.result(contract.OutcomeComplete)}, nil
 	case contract.OutcomeDone:
 		switch r.stage {
 		case contract.StageImplement:
@@ -520,6 +553,8 @@ func (r *run) post(ctx context.Context, res contract.Result) (StageReport, error
 			return r.postReview(ctx, res.Done.Review)
 		case contract.StageAddress:
 			return r.postAddress(ctx, res.Done.Address)
+		case contract.StageMint:
+			return r.postMint(ctx, res.Done.Mint)
 		}
 	}
 	return r.failed(fmt.Sprintf("result %q is not handled for %s", res.Result, r.stage)), nil

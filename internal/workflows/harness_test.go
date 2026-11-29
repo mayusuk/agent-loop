@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -328,6 +329,49 @@ func (g *fakeGit) FileLines(_ context.Context, _ ports.Dir, _ ports.Commit, path
 
 func (g *fakeGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]string, error) {
 	return nil, nil
+}
+
+// ChangedPaths: the paths whose content differs between the two commits'
+// trees in the fake (its base doesn't move while a test's branch runs).
+func (g *fakeGit) ChangedPaths(_ context.Context, _ ports.Dir, base, head ports.Commit) ([]string, error) {
+	h := (*harness)(g)
+	from, err := h.f.Files(base)
+	if err != nil {
+		return nil, err
+	}
+	to, err := h.f.Files(head)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for p, c := range to {
+		if old, ok := from[p]; !ok || old != c {
+			out = append(out, p)
+		}
+	}
+	for p := range from {
+		if _, ok := to[p]; !ok {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// TreeFiles: the files under dir in the fake's commit, all regular.
+func (g *fakeGit) TreeFiles(_ context.Context, _ ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error) {
+	files, err := (*harness)(g).f.Files(c)
+	if err != nil {
+		return nil, err
+	}
+	var out []workspace.TreeFile
+	for p, content := range files {
+		if rel, ok := strings.CutPrefix(p, strings.Trim(dir, "/")+"/"); ok {
+			out = append(out, workspace.TreeFile{Path: rel, Size: int64(len(content)), Data: []byte(content)})
+		}
+	}
+	slices.SortFunc(out, func(a, b workspace.TreeFile) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil
 }
 
 type fakeRuns harness
