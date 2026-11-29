@@ -87,6 +87,23 @@ func (f *Fake) changesDir(c *commit, dir string) bool {
 	return true
 }
 
+// Proposals returns every plan proposal, open, closed or merged, oldest
+// first (§8.3, #157 D1).
+func (h *Host) Proposals(ctx context.Context) ([]ports.Change, error) {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer f.mu.Unlock()
+	var out []ports.Change
+	for _, ref := range f.changeOrder {
+		if c := f.changes[ref]; f.proposalPlan(c) != "" {
+			out = append(out, f.view(c))
+		}
+	}
+	return out, nil
+}
+
 // PlanAt reads the plan directory dir as of the latest base commit that
 // changed it (§8.3, #156 D1–D4).
 func (h *Host) PlanAt(ctx context.Context, dir string) (ports.PlanVersion, error) {

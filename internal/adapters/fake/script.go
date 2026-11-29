@@ -460,6 +460,19 @@ func (f *Fake) StartCoderRun(item ports.ItemRef) (end func(), err error) {
 	}, nil
 }
 
+// LabelledBy returns the account that last set or cleared marker m on the
+// change, and false when no one has (FR-13 AC4).
+func (f *Fake) LabelledBy(ref ports.ChangeRef, m ports.Marker) (ports.Actor, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.changes[ref]
+	if !ok {
+		return ports.Actor{}, false
+	}
+	a, ok := c.labelledBy[m]
+	return a, ok
+}
+
 // BranchHead returns the branch's tip, or ErrNotFound. Like the methods
 // below, it inspects the sandbox the way `git ls-remote` would.
 func (f *Fake) BranchHead(branch string) (ports.Commit, error) {

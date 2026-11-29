@@ -34,7 +34,7 @@
 
 ## Steps
 
-- [ ] `CodeHost.Proposals` in the spec, the port, the fake and GitHub, with conformance case C22 and the fake's `LabelledBy`.
+- [x] `CodeHost.Proposals` in the spec, the port, the fake and GitHub, with conformance case C22 and the fake's `LabelledBy`.
 - [ ] `GitOps.ChangedPaths` and `TreeFiles` in `workspace.Git`, with tests against a real local repository.
 - [ ] The mint stage in `RunStage`, `NextMintID`, the config fields and their wiring, with tests using fake handlers.
 

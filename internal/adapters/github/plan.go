@@ -88,6 +88,29 @@ func (h *Host) openProposal(ctx context.Context, n ports.NewChange, key ports.Id
 	return ports.ChangeRef(strconv.Itoa(p.Number)), nil
 }
 
+// Proposals returns every plan proposal, open, closed or merged, oldest
+// first: every pull request, kept to plan branches with the coder's
+// proposal record (§8.3, #157 D1).
+func (h *Host) Proposals(ctx context.Context) ([]ports.Change, error) {
+	q := url.Values{"state": {"all"}, "sort": {"created"}, "direction": {"asc"}}
+	ps, err := List[pullRequest](ctx, h.c, asLoop, h.c.RepoPath("/pulls"), q)
+	if err != nil {
+		return nil, err
+	}
+	var out []ports.Change
+	for _, p := range ps {
+		if h.proposalPlan(p) == "" {
+			continue
+		}
+		v, err := h.view(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 // escapePath escapes each segment of a repository path.
 func escapePath(p string) string {
 	segs := strings.Split(p, "/")

@@ -128,7 +128,7 @@ type Env struct {
 // Factory returns a fresh Env for each case.
 type Factory func(t *testing.T) Env
 
-// Run runs every conformance case, C1 to C21 of INTEGRATION-SPEC §11 (C17
+// Run runs every conformance case, C1 to C22 of INTEGRATION-SPEC §11 (C17
 // is recorded in work plan #101 D5), each
 // as a subtest on a fresh Env. The Env needs both ports.
 func Run(t *testing.T, f Factory) {
@@ -221,6 +221,7 @@ var cases = []struct {
 	{"TestC19_PlanAtLatestMergedChange", c19},
 	{"TestC20_ProposalRecordsOnPlanBranches", c20},
 	{"TestC21_CreateItemFindsTaskAndPlanRecords", c21},
+	{"TestC22_ProposalsListsEveryProposal", c22},
 }
 
 // suite is one case's state.
