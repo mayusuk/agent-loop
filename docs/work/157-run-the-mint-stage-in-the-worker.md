@@ -72,3 +72,4 @@ Standard checks only. The workspace git methods are tested against local reposit
 - The fake gains `Files` and `LabelledBy`, so tests read a commit's tree and who set a label.
 - Deviation: the approach is as planned. `MintWorkflow` (T5) must call `NextMintID` once and pass the ID in `MintRequested` and `StageRequest.MintID` (D2).
 - No follow-up issues filed.
+- Review round 1 (#193): R2 fixed (the base tip comes from the code host before the handler runs; replace refs are ignored), R4 fixed (tests for a deleted or moved base file and a plan branch missing on the remote). R5 answered: the port has no branch-scoped proposal lookup, and a mint lists proposals once in `NextMintID` anyway. R3 waits for an owner ruling: deleting a stale `mint-<n>` branch breaks PRODUCT-SPEC §8 item 3 (the loop never deletes unmerged branches), and skipping used numbers changes plan D6.
