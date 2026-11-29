@@ -299,3 +299,105 @@ func TestPlanD6_NextMintIDCountsEveryProposal(t *testing.T) {
 		t.Fatalf("NextMintID = %q, %v; want mint-2", id, err)
 	}
 }
+
+// TestFR9AC7_MintChecksIgnoreABaseRefTheHandlerMoved: a handler that
+// changes README.md, then adds a valid plan and moves origin/main in its
+// run's tree to the README.md commit is still failed for the path outside
+// the plan, because the base tip comes from the code host before the
+// handler runs (INTEGRATION-SPEC §5.2, #157 D5).
+func TestFR9AC7_MintChecksIgnoreABaseRefTheHandlerMoved(t *testing.T) {
+	h := mintHarness(t)
+	hd := func(h *harness, in contract.Input, out string) string {
+		readme := h.pushFiles(fake.Coder, in.Workspace.Branch, map[string]string{"README.md": "x\n"})
+		head := h.pushFiles(fake.Coder, in.Workspace.Branch, validPlan("plans/p1", "p1"))
+		h.mu.Lock()
+		h.fetched = map[string]ports.Commit{"main": readme}
+		h.mu.Unlock()
+		write(h.t, out, "proposal.md", "The proposal.")
+		return resultJSON(in, "done", map[string]any{"plan_key": "p1", "head": head,
+			"proposal": map[string]any{"title": "Plan: p1", "body_file": "proposal.md"}})
+	}
+	rep := h.run(h.mintReq("mint-1"), hd)
+	if rep.Result.Outcome != contract.OutcomeFailed || !strings.Contains(rep.Result.Reason, "outside plans/p1/: README.md") {
+		t.Fatalf("result = %+v, want failed for README.md", rep.Result)
+	}
+	if ps := h.proposals(); len(ps) != 0 {
+		t.Fatalf("proposals = %+v, want none", ps)
+	}
+}
+
+// TestFR9AC7_MintDeletingABaseFileIsOutsideThePlan: a plan branch that
+// deletes a base file outside plans/<plan_key>/, or moves it into the plan,
+// is failed with the file named, and nothing is opened.
+func TestFR9AC7_MintDeletingABaseFileIsOutsideThePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]string
+	}{
+		{name: "delete"},
+		{name: "move into the plan", extra: map[string]string{"plans/p1/a.go": "package a\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := mintHarness(t)
+			h.pushFiles(fake.Owner, "main", map[string]string{"src/a.go": "package a\n"})
+			hd := func(h *harness, in contract.Input, out string) string {
+				files := validPlan("plans/p1", "p1")
+				for p, c := range tc.extra {
+					files[p] = c
+				}
+				h.pushFiles(fake.Coder, in.Workspace.Branch, files)
+				head, err := h.f.RemoveFiles(fake.Coder, in.Workspace.Branch, "src/a.go")
+				if err != nil {
+					h.t.Fatal(err)
+				}
+				h.mu.Lock()
+				h.heads[in.Workspace.Branch] = head
+				h.mu.Unlock()
+				write(h.t, out, "proposal.md", "The proposal.")
+				return resultJSON(in, "done", map[string]any{"plan_key": "p1", "head": head,
+					"proposal": map[string]any{"title": "Plan: p1", "body_file": "proposal.md"}})
+			}
+			rep := h.run(h.mintReq("mint-1"), hd)
+			if rep.Result.Outcome != contract.OutcomeFailed || !strings.Contains(rep.Result.Reason, "outside plans/p1/: src/a.go") {
+				t.Fatalf("result = %+v, want failed naming src/a.go", rep.Result)
+			}
+			if ps := h.proposals(); len(ps) != 0 {
+				t.Fatalf("proposals = %+v, want none", ps)
+			}
+		})
+	}
+}
+
+// TestFR9AC7_MintBranchNotOnTheRemote: done without a push is failed,
+// naming the plan branch, and nothing is opened.
+func TestFR9AC7_MintBranchNotOnTheRemote(t *testing.T) {
+	h := mintHarness(t)
+	hd := func(h *harness, in contract.Input, out string) string {
+		write(h.t, out, "proposal.md", "The proposal.")
+		return resultJSON(in, "done", map[string]any{"plan_key": "p1", "head": strings.Repeat("c", 40),
+			"proposal": map[string]any{"title": "Plan: p1", "body_file": "proposal.md"}})
+	}
+	rep := h.run(h.mintReq("mint-1"), hd)
+	if rep.Result.Outcome != contract.OutcomeFailed || !strings.Contains(rep.Result.Reason, "the branch agent/plan/mint-1 is not on the remote") {
+		t.Fatalf("result = %+v, want failed for the missing branch", rep.Result)
+	}
+	if ps := h.proposals(); len(ps) != 0 {
+		t.Fatalf("proposals = %+v, want none", ps)
+	}
+}
+
+// TestFR9AC7_MintWithoutABaseTipRunsNoHandler: a base tip the code host
+// can't give makes the run an error before any handler runs.
+func TestFR9AC7_MintWithoutABaseTipRunsNoHandler(t *testing.T) {
+	h := mintHarness(t)
+	h.mu.Lock()
+	delete(h.heads, "main")
+	h.mu.Unlock()
+	h.next = nil
+	if _, err := h.a.RunStage(context.Background(), h.mintReq("mint-1")); err == nil || !strings.Contains(err.Error(), "base tip") {
+		t.Fatalf("RunStage = %v, want a base tip error", err)
+	}
+	if len(h.runs) != 0 {
+		t.Fatalf("handler runs = %d, want none", len(h.runs))
+	}
+}

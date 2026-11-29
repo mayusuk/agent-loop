@@ -127,6 +127,18 @@ func (f *Fake) PushFiles(as ports.Actor, branch string, files map[string]string)
 	})
 }
 
+// RemoveFiles pushes one new commit to branch as the actor that deletes
+// each of paths, creating the branch from the base tip if it doesn't exist.
+func (f *Fake) RemoveFiles(as ports.Actor, branch string, paths ...string) (ports.Commit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.push(as, branch, nil, func(fs map[string]string) {
+		for _, p := range paths {
+			delete(fs, p)
+		}
+	})
+}
+
 // MergeBaseInto pushes a merge of the base tip into branch as the actor.
 func (f *Fake) MergeBaseInto(as ports.Actor, branch string) (ports.Commit, error) {
 	f.mu.Lock()
