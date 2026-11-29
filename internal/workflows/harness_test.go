@@ -89,7 +89,9 @@ type harness struct {
 	sec   *store
 	mu    sync.Mutex
 	heads map[string]ports.Commit // remote branch heads
-	files map[string]int          // path -> lines, at every commit
+	// fetched overrides FetchedHead: a ref a handler moved in its run's tree.
+	fetched map[string]ports.Commit
+	files   map[string]int // path -> lines, at every commit
 	// parents are the parents of commits a handler merged (fakeGit.Parents).
 	parents map[ports.Commit][]ports.Commit
 	runs    []ports.RunSpec
@@ -286,6 +288,13 @@ func (g *fakeGit) RemoteHead(_ context.Context, _ ports.RepoRef, branch string) 
 }
 
 func (g *fakeGit) FetchedHead(ctx context.Context, _ ports.Dir, branch string) (ports.Commit, error) {
+	h := (*harness)(g)
+	h.mu.Lock()
+	c, ok := h.fetched[branch]
+	h.mu.Unlock()
+	if ok {
+		return c, nil
+	}
 	return g.RemoteHead(ctx, ports.RepoRef{}, branch)
 }
 

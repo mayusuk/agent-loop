@@ -96,3 +96,19 @@ func TestINT5_2_ChangedPathsFromTheMergeBase(t *testing.T) {
 		t.Errorf("ChangedPaths to a missing commit: %v, want ErrNotFound", err)
 	}
 }
+
+// TestINT5_2_ChangedPathsIgnoresReplaceRefs: a replace ref a handler wrote
+// in the run's tree doesn't hide a change from the worker's checks.
+func TestINT5_2_ChangedPathsIgnoresReplaceRefs(t *testing.T) {
+	r, base, head := planRepo(t)
+	g, d, ctx := newGit(t), ports.Dir{Path: r.work}, context.Background()
+	// Replace the head with its first parent, which has no outside.txt.
+	run(t, r.work, "replace", string(head), run(t, r.work, "rev-parse", "HEAD~1"))
+	got, err := g.ChangedPaths(ctx, d, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got, "outside.txt") {
+		t.Fatalf("ChangedPaths = %q, want outside.txt despite the replace ref", got)
+	}
+}

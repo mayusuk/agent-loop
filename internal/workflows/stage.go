@@ -77,6 +77,10 @@ type run struct {
 	runDir string
 	outDir string
 	change *ports.Change
+	// baseTip is a mint's base tip, read from the code host before the
+	// workspace is prepared and the handler runs, so the plan branch checks
+	// don't trust refs the handler can move (#157 D5).
+	baseTip ports.Commit
 	// deadline is when the run ends: the activity's start plus the stage
 	// limit, cut to the run's deadline. input.json carries it (INTEGRATION-SPEC
 	// §4), and limit is what is left of it when the handler starts, which the
@@ -280,6 +284,15 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		push = a.redacting(l)
 	}
 
+	if mint {
+		// Before Prepare fetches, so the tip is in the run's tree (#157 D5).
+		if err := a.retry(ctx, func() (err error) {
+			r.baseTip, err = a.Git.RemoteHead(ctx, a.Repo, a.Repo.BaseBranch)
+			return err
+		}); err != nil {
+			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
+		}
+	}
 	b := ports.Branch{Name: r.branch}
 	if r.stage == contract.StageReview {
 		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}

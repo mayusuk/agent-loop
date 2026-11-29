@@ -128,10 +128,9 @@ func (r *run) postMint(ctx context.Context, d *contract.MintDone) (StageReport, 
 func (r *run) checkPlan(ctx context.Context, plan string, head ports.Commit) (string, error) {
 	a := r.a
 	dir := a.plansDir() + plan
-	base, err := a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch)
-	if err != nil {
-		return "", fmt.Errorf("workflows: base tip: %w", err)
-	}
+	// The base tip recorded before the handler ran: the run's tree is the
+	// handler's to change, its refs included (#157 D5).
+	base := r.baseTip
 	onBase, err := a.Git.TreeFiles(ctx, r.dir, base, dir)
 	if err != nil {
 		return "", err
@@ -141,7 +140,7 @@ func (r *run) checkPlan(ctx context.Context, plan string, head ports.Commit) (st
 	}
 	changed, err := a.Git.ChangedPaths(ctx, r.dir, base, head)
 	if errors.Is(err, ports.ErrNotFound) {
-		return fmt.Sprintf("done.head %s is not in the run's workspace", head), nil
+		return fmt.Sprintf("done.head %s or the base tip %s is not in the run's workspace", head, base), nil
 	}
 	if err != nil {
 		return "", err
