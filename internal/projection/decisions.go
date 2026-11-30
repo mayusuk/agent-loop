@@ -198,6 +198,9 @@ func (p *DB) Decisions(ctx context.Context, project, item string) ([]DecisionRow
 			return nil, fmt.Errorf("projection: decisions: tracker state: %w", err)
 		}
 		r.Record.Basis = b.basis()
+		if b.Proposal != "" || b.PlanKey != "" || b.Attempt != 0 {
+			r.Record.Plan = &core.PlanBasis{Proposal: b.Proposal, PlanKey: b.PlanKey, Attempt: b.Attempt}
+		}
 		if err := json.Unmarshal([]byte(act), &r.Record.Actions); err != nil {
 			return nil, fmt.Errorf("projection: decisions: actions: %w", err)
 		}
@@ -226,6 +229,10 @@ type basisJSON struct {
 	BaseUpdates      int      `json:"base_updates"`
 	BlockingFindings []string `json:"blocking_findings"`
 	UnclearedManual  []string `json:"uncleared_manual"`
+	// The plan state a planning decision saw (#155 D2, work plan #158 D6).
+	Proposal string `json:"proposal,omitempty"`
+	PlanKey  string `json:"plan_key,omitempty"`
+	Attempt  int    `json:"attempt,omitempty"`
 }
 
 func toBasisJSON(b core.Basis) basisJSON {
