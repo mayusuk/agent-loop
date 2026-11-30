@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -625,5 +626,68 @@ func TestFR9AC1_MintEndedWithoutSignalFreesTheMinter(t *testing.T) {
 	}
 	if st.Minting != nil {
 		t.Fatalf("minting = %+v after the mint ended", st.Minting)
+	}
+}
+
+// FR-12 AC4, #155 D5, #158 D11: a proposal closed without merging by a
+// human (an owner or another account) rejects its plan: plan_rejected is
+// recorded, the plan leaves the planning state and mint is allowed again.
+// A close by the coder, reviewer or loop identity is ignored, so mint stays
+// refused with open_proposal.
+func TestFR12AC4_ProposalClosedRejectsThePlan(t *testing.T) {
+	cases := []struct {
+		name     string
+		by       ports.Actor
+		rejected bool
+	}{
+		{"owner", fake.Owner, true},
+		{"another human", ports.Actor{ID: "777", Login: "someone", Kind: ports.ActorHuman}, true},
+		{"coder", fake.Coder, false},
+		{"reviewer", fake.Reviewer, false},
+		{"loop", fake.Loop, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := newMintWF(t)
+			w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+			first := w.mintAt(time.Minute)
+			w.env.RegisterDelayedCallback(func() {
+				ps := w.proposals()
+				if len(ps) != 1 {
+					t.Errorf("proposals = %+v, want one", ps)
+					return
+				}
+				if err := w.f.CloseChange(c.by, ps[0].Ref); err != nil {
+					t.Errorf("close: %v", err)
+				}
+				w.handle(contract.StageMint, minter("004-billing", validPlan("plans/004-billing", "004-billing")))
+			}, 10*time.Minute)
+			second := w.mintAt(30 * time.Minute)
+			st := w.runProject()
+			first.want(t, "")
+			w.rec.mu.Lock()
+			var states []core.State
+			for _, d := range w.rec.plans {
+				states = append(states, d.Plan.State)
+			}
+			w.rec.mu.Unlock()
+			if !c.rejected {
+				second.want(t, core.ReasonOpenProposal)
+				if len(st.Plans) != 1 || st.Plans[0].State != core.StatePlanProposed || slices.Contains(states, core.StatePlanRejected) {
+					t.Fatalf("plans %+v, recorded states %v; want the plan still proposed", st.Plans, states)
+				}
+				return
+			}
+			second.want(t, "")
+			if !slices.Contains(states, core.StatePlanRejected) {
+				t.Fatalf("recorded plan states %v, want plan_rejected", states)
+			}
+			if len(st.Plans) != 1 || st.Plans[0].PlanKey != "004-billing" || st.Plans[0].State != core.StatePlanProposed {
+				t.Fatalf("plans = %+v, want only the second mint's proposal", st.Plans)
+			}
+			if w.runs(contract.StageMint) != 2 {
+				t.Fatalf("mint handler runs = %d, want 2", w.runs(contract.StageMint))
+			}
+		})
 	}
 }

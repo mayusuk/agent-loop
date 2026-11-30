@@ -412,12 +412,16 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 func (p *projectWF) pass(full bool) {
 	ctx := p.coreCtx()
 	var rep PollReport
-	if err := workflow.ExecuteActivity(ctx, acts.Poll, PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs()}).Get(ctx, &rep); err != nil {
+	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals()}
+	if err := workflow.ExecuteActivity(ctx, acts.Poll, req).Get(ctx, &rep); err != nil {
 		workflow.GetLogger(p.ctx).Error("poll failed", "error", err)
 	} else {
 		p.st.Cursors = rep.Cursors
 		for _, r := range rep.Events {
 			p.signal(r.Item, r.Signal)
+		}
+		for _, e := range rep.ProposalsClosed {
+			p.proposalClosed(e)
 		}
 	}
 	if full {

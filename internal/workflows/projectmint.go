@@ -103,3 +103,41 @@ func (p *projectWF) mintEnded(e MintEnded) {
 	p.st.Plans = slices.DeleteFunc(p.st.Plans, func(x core.PlanState) bool { return x.PlanKey == pl.PlanKey })
 	p.st.Plans = append(p.st.Plans, pl)
 }
+
+// openProposals are the proposals of the plans in plan_proposed, whose
+// closes the poll reports (work plan #158 D11).
+func (p *projectWF) openProposals() []string {
+	var out []string
+	for _, pl := range p.st.Plans {
+		if pl.State == core.StatePlanProposed && pl.Proposal != "" {
+			out = append(out, pl.Proposal)
+		}
+	}
+	return out
+}
+
+// proposalClosed decides a close without merging of a proposed plan's
+// proposal with DecidePlan (FR-12 AC4, #155 D5). A close by a human
+// rejects the plan: the decision and the plans row record plan_rejected,
+// and the plan leaves the planning state, so mint is allowed again. A close
+// by one of the three identities changes nothing but the decision log.
+// The RecordPlan record on the proposal is T6/T7's (#155 D12, work plan
+// #158 D11).
+func (p *projectWF) proposalClosed(e core.ChangeClosed) {
+	i := slices.IndexFunc(p.st.Plans, func(x core.PlanState) bool { return x.Proposal == e.Change })
+	if i < 0 {
+		return
+	}
+	s, actions := core.DecidePlan(p.st.Plans[i], e, p.cfg.Item.Policy)
+	ctx := p.coreCtx()
+	for _, a := range actions {
+		if rd, ok := a.(core.RecordDecision); ok {
+			p.logErr(workflow.ExecuteActivity(ctx, acts.RecordPlanDecision, PlanDecisionRequest{Plan: s, Record: rd.Record}).Get(ctx, nil))
+		}
+	}
+	if s.State == core.StatePlanRejected {
+		p.st.Plans = slices.Delete(p.st.Plans, i, i+1)
+		return
+	}
+	p.st.Plans[i] = s
+}
