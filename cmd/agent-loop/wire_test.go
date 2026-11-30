@@ -243,6 +243,33 @@ func TestWorkerAndServerStartArguments(t *testing.T) {
 	}
 }
 
+// TestFR9AC2_MinterEnabledBySourceOfTruthAndMintStage: the project
+// workflow's minter is enabled only with a source_of_truth and a mint stage
+// command (work plan #158 D3).
+func TestFR9AC2_MinterEnabledBySourceOfTruthAndMintStage(t *testing.T) {
+	mint := "\n[stages.mint]\ncommand = [\"my-minter\"]\ncontract = \"1.0\"\n"
+	for _, tc := range []struct {
+		top, tail string
+		want      bool
+	}{
+		{top: `source_of_truth = ["specs/a.md"]` + "\n", tail: mint, want: true},
+		{top: `source_of_truth = ["specs/a.md"]` + "\n"},
+		{tail: mint},
+	} {
+		dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"widgets": tc.top + testProfile + tc.tail}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, prof, err := onlyProject(dep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := projectConfig(name, prof).MintEnabled; got != tc.want {
+			t.Errorf("%q + %q: MintEnabled = %v, want %v", tc.top, tc.tail, got, tc.want)
+		}
+	}
+}
+
 // The supervisor gets the profile's settings (TECHNICAL-SPEC §6.2, §13).
 func TestProjectConfigFromProfile(t *testing.T) {
 	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"widgets": "wip = 3\n" + testProfile}))
@@ -301,6 +328,9 @@ func TestFR9AC2_ActivityConfigCarriesTheMintSettings(t *testing.T) {
 	name, prof, err := onlyProject(dep)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if projectConfig(name, prof).MintEnabled {
+		t.Errorf("the minter is enabled without a mint stage")
 	}
 	cfg := activityConfig(name, prof, github.Identities{}, false, t.TempDir())
 	if !slices.Equal(cfg.SourceOfTruth, []string{"specs/a.md", "specs/b.md"}) || cfg.PlansDir != "docs/plans/" || len(cfg.Types) == 0 || !slices.Equal(cfg.Types, prof.Types) {

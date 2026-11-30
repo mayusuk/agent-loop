@@ -210,6 +210,11 @@ func (p teeProjection) RecordDecision(ctx context.Context, d projection.Decision
 	return p.db.RecordDecision(ctx, d)
 }
 
+func (p teeProjection) RecordPlanDecision(ctx context.Context, d projection.PlanDecision) error {
+	p.rec.RecordPlanDecision(ctx, d)
+	return p.db.RecordPlanDecision(ctx, d)
+}
+
 func (p teeProjection) StartRun(ctx context.Context, s projection.StageRun) error {
 	p.rec.StartRun(ctx, s)
 	return p.db.StartRun(ctx, s)

@@ -28,6 +28,16 @@ type ProjectConfig struct {
 	// PollInterval and SupervisorInterval: zero is 60 s and 10 minutes.
 	PollInterval       time.Duration
 	SupervisorInterval time.Duration
+	// MintEnabled: the profile names a source_of_truth and a mint stage
+	// command (TECHNICAL-SPEC §13, work plan #158 D3).
+	MintEnabled bool `json:",omitempty"`
+}
+
+// RunningMint is the project's running MintWorkflow. RunID is empty while
+// its start is in flight.
+type RunningMint struct {
+	WorkflowID string
+	RunID      string
 }
 
 // RunningItem is an item with a running ItemWorkflow.
@@ -58,6 +68,12 @@ type ProjectState struct {
 	DeploymentPaused bool
 	// LastPick is the last pick's verdicts, for the board and dry runs.
 	LastPick []core.Verdict
+	// The planning state (FR-9 AC1, work plan #158 D2, D4): the running
+	// mint, the plan of the last mint that opened no proposal, which the
+	// next mint continues, and the plans with a proposal.
+	Minting  *RunningMint     `json:",omitempty"`
+	LastMint *core.PlanState  `json:",omitempty"`
+	Plans    []core.PlanState `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -77,6 +93,8 @@ type projectWF struct {
 	cfg ProjectConfig
 	st  ProjectState
 	loc *time.Location
+	// ready: the state is built, so the mint Update may read it.
+	ready bool
 }
 
 func (p *projectWF) coreCtx() workflow.Context {
@@ -99,6 +117,17 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
 	}
 	p.loc = loc
+	// The mint Update handler is set before anything blocks, so a mint
+	// sent as the workflow starts is not rejected as unknown; it waits
+	// until the state is built (review R7).
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context) (MintReply, error) {
+		if err := workflow.Await(ctx, func() bool { return p.ready }); err != nil {
+			return MintReply{}, err
+		}
+		return p.mint(ctx)
+	}); err != nil {
+		return err
+	}
 	if in.State != nil {
 		p.st = *in.State
 	} else {
@@ -129,6 +158,8 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	ended := workflow.GetSignalChannel(ctx, SignalItemEnded)
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
+	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
+	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
 		case admit:
@@ -166,10 +197,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			if was && !p.paused() {
 				p.resumed()
 			}
+		case mintEnded:
+			var e MintEnded
+			if !recv(ctx, c, &e, async) {
+				return false
+			}
+			p.mintEnded(e)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -201,6 +238,11 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			if reconcile {
 				p.pass(true)
+			}
+			// A mint Update in flight finishes in this run, so its
+			// start is in the state carried over.
+			if err := workflow.Await(ctx, func() bool { return workflow.AllHandlersFinished(ctx) }); err != nil {
+				return err
 			}
 			// Everything signalled so far is handled before the state
 			// moves to the new run.
@@ -285,7 +327,7 @@ func (p *projectWF) admit(r AdmitRequest) {
 	} else {
 		p.st.Daily, adm, notify = core.Admit(p.st.Daily, core.AdmitRequest{Now: now, Agent: r.Agent, Limit: p.cfg.DailyRuns, Loc: p.loc})
 	}
-	if adm == core.AdmitWaitingLimit {
+	if adm == core.AdmitWaitingLimit && !r.Mint {
 		p.st.Waiting[r.Item] = r.WorkflowID
 	}
 	if notify {
@@ -381,12 +423,16 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 func (p *projectWF) pass(full bool) {
 	ctx := p.coreCtx()
 	var rep PollReport
-	if err := workflow.ExecuteActivity(ctx, acts.Poll, PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs()}).Get(ctx, &rep); err != nil {
+	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals()}
+	if err := workflow.ExecuteActivity(ctx, acts.Poll, req).Get(ctx, &rep); err != nil {
 		workflow.GetLogger(p.ctx).Error("poll failed", "error", err)
 	} else {
 		p.st.Cursors = rep.Cursors
 		for _, r := range rep.Events {
 			p.signal(r.Item, r.Signal)
+		}
+		for _, e := range rep.ProposalsClosed {
+			p.proposalClosed(e)
 		}
 	}
 	if full {

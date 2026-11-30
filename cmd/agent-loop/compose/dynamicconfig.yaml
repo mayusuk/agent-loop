@@ -5,3 +5,6 @@ frontend.workerVersioningWorkflowAPIs:
   - value: true
 frontend.workerVersioningDataAPIs:
   - value: true
+# Workflow Update, which `agent-loop mint` uses (work plan #158 D1).
+frontend.enableUpdateWorkflowExecution:
+  - value: true

@@ -172,7 +172,14 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 		Pick:      core.PickPolicy{Types: p.Types, Priority: p.Priority, WIP: p.WIP},
 		DailyRuns: p.Limits.DailyAgentRuns, DailySpend: p.Limits.DailySpend, Timezone: p.TimezoneName,
 		PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
+		MintEnabled: mintEnabled(p),
 	}
+}
+
+// mintEnabled: the profile names a source_of_truth and a mint stage
+// command (TECHNICAL-SPEC §13, work plan #158 D3).
+func mintEnabled(p *profile.Profile) bool {
+	return len(p.SourceOfTruth) > 0 && len(p.Stages[profile.StageMint].Command) > 0
 }
 
 // boardStageCaps are the stage capabilities the board judges capable-host

@@ -32,6 +32,9 @@ type Workflows interface {
 	Signal(ctx context.Context, workflowID, name string, arg any) error
 	QueryProject(ctx context.Context, project string) (workflows.ProjectView, error)
 	QueryDeployment(ctx context.Context) (workflows.DeploymentState, error)
+	// Mint sends the owner's mint Update to the project's workflow
+	// (FR-9 AC1, work plan #158 D1).
+	Mint(ctx context.Context, project string) (workflows.MintReply, error)
 }
 
 // Projection is the read model the API reads; *projection.DB implements
@@ -115,6 +118,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				pb.RunningItems = append(pb.RunningItems, item)
 			}
 			slices.Sort(pb.RunningItems)
+			pb.Plans = boardPlans(v.State)
 			pb.DailyRuns, pb.Day = int64(v.State.Daily.Runs), v.State.Daily.Day
 			if v.State.Spend.Day == v.State.Daily.Day {
 				pb.DailySpend = v.State.Spend.Amount
@@ -139,6 +143,64 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 		out.Projects = append(out.Projects, pb)
 	}
 	return out, nil
+}
+
+// boardPlans are the project's planning waits (FR-11 AC1, FR-10 AC1, work
+// plan #158 D8): the running mint, a mint in mint_escalated, and every open
+// plan proposal.
+func boardPlans(st workflows.ProjectState) []*apiv1.BoardPlan {
+	var out []*apiv1.BoardPlan
+	if st.Minting != nil {
+		out = append(out, &apiv1.BoardPlan{State: string(core.StateMinting)})
+	}
+	if m := st.LastMint; m != nil && m.State == core.StateMintEscalated {
+		bp := &apiv1.BoardPlan{State: string(m.State), MintId: m.MintID}
+		if m.Escalation != nil {
+			bp.Reason = m.Escalation.Reason
+		}
+		out = append(out, bp)
+	}
+	for _, pl := range st.Plans {
+		bp := &apiv1.BoardPlan{State: string(pl.State), MintId: pl.MintID, PlanKey: pl.PlanKey, Proposal: pl.Proposal}
+		if pl.Escalation != nil {
+			bp.Reason = pl.Escalation.Reason
+		}
+		out = append(out, bp)
+	}
+	return out
+}
+
+// MintRefusal is the plain-language cause of each mint refusal (FR-9 AC1,
+// work plan #158 D7).
+var MintRefusal = map[core.Reason]string{
+	workflows.ReasonMinterDisabled:   "the profile has no source_of_truth or no mint stage command",
+	core.ReasonProjectPaused:         "the project or the deployment is paused",
+	core.ReasonMinterRunning:         "a mint is already running for the project",
+	core.ReasonOpenProposal:          "the project has an open plan proposal: merge or close it first",
+	core.ReasonMaterialiseUnfinished: "a materialise run hasn't finished: fix the plan, or abandon it with agent-loop plan abandon",
+	core.ReasonDailyLimit:            "the project's daily limit (agent runs or spend) is reached: try again after 00:00",
+}
+
+// Mint starts the project's MintWorkflow (TECHNICAL-SPEC §11, FR-9 AC1).
+// A refusal is FAILED_PRECONDITION naming the reason (work plan #158 D7).
+func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.MintReply, error) {
+	if err := s.known(req.GetProject()); err != nil {
+		return nil, err
+	}
+	r, err := s.Workflows.Mint(ctx, req.GetProject())
+	switch {
+	case errors.Is(err, ErrNotRunning), errors.Is(err, ErrStarting):
+		return nil, status.Error(codes.FailedPrecondition, notRunning(err, "project "+req.GetProject()))
+	case err != nil:
+		return nil, status.Errorf(codes.Unavailable, "mint: %v", err)
+	case r.Refused != "":
+		why := MintRefusal[r.Refused]
+		if why == "" {
+			why = string(r.Refused)
+		}
+		return nil, status.Errorf(codes.FailedPrecondition, "mint refused (%s): %s", r.Refused, why)
+	}
+	return &apiv1.MintReply{WorkflowId: r.WorkflowID}, nil
 }
 
 // capableHost reports whether a healthy host has every capability in caps,

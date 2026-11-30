@@ -95,6 +95,20 @@ var schema = []string{
 		last_seen    BIGINT NOT NULL,
 		last_check   TEXT   NOT NULL
 	)`,
+	// plans has one row per mint (work plan #158 D6); added without a
+	// version change, like rulesets.
+	`CREATE TABLE IF NOT EXISTS plans (
+		project    TEXT   NOT NULL,
+		mint_id    TEXT   NOT NULL,
+		plan_key   TEXT   NOT NULL,
+		state      TEXT   NOT NULL,
+		proposal   TEXT   NOT NULL,
+		items      TEXT   NOT NULL,
+		reason     TEXT   NOT NULL,
+		seq        BIGINT NOT NULL,
+		updated_at BIGINT NOT NULL,
+		PRIMARY KEY (project, mint_id)
+	)`,
 }
 
 // DB is the projection database: the read model and the decision log

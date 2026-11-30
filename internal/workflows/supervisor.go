@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 // *projection.DB implements it.
 type Projection interface {
 	RecordDecision(ctx context.Context, d projection.Decision) error
+	RecordPlanDecision(ctx context.Context, d projection.PlanDecision) error
 	StartRun(ctx context.Context, r projection.StageRun) error
 	SetRunHost(ctx context.Context, runID, host string) error
 	FinishRun(ctx context.Context, runID string, ended time.Time, result, logPath string) error
@@ -164,6 +166,9 @@ type Cursors struct {
 type PollRequest struct {
 	Cursors Cursors
 	Items   []string
+	// Proposals are the open plan proposals the project holds, whose
+	// closes the poll reports (FR-12 AC4, work plan #158 D11).
+	Proposals []string `json:",omitempty"`
 }
 
 // Routed is one normalised event for an item's workflow.
@@ -176,6 +181,9 @@ type Routed struct {
 type PollReport struct {
 	Cursors Cursors
 	Events  []Routed
+	// ProposalsClosed are closes without merging of the requested
+	// proposals, for the project's DecidePlan (work plan #158 D11).
+	ProposalsClosed []core.ChangeClosed `json:",omitempty"`
 }
 
 // Poll reads both change feeds from the cursors and turns each change into
@@ -240,6 +248,13 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 				return rep, err
 			}
 			changes[ev.Change] = ch
+		}
+		if slices.Contains(req.Proposals, string(ch.Ref)) {
+			if d, ok := ev.Detail.(ports.ChangeClosed); ok {
+				rep.ProposalsClosed = append(rep.ProposalsClosed,
+					core.ChangeClosed{At: core.At{Time: ev.At}, By: a.role(d.Actor), Change: string(ch.Ref)})
+			}
+			continue
 		}
 		item := string(ch.Item)
 		if !running[item] {
