@@ -115,8 +115,10 @@ func runHook(ctx context.Context, prog string, args []string, dir string, env []
 	if tty >= 0 {
 		// init's group gets the terminal back after the run; it is in the
 		// background then, so SIGTTOU is ignored while it takes it back.
-		signal.Ignore(syscall.SIGTTOU)
+		// Only then: an ignored signal is inherited, and the hook must
+		// start with the default.
 		defer func() {
+			signal.Ignore(syscall.SIGTTOU)
 			_ = unix.IoctlSetPointerInt(tty, unix.TIOCSPGRP, syscall.Getpgrp())
 			signal.Reset(syscall.SIGTTOU)
 		}()
