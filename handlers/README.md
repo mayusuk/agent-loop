@@ -91,6 +91,11 @@ Leave `mint` out for now. `agent-loop-claude mint` exists so a profile that name
 in this release it always returns `failed` with the reason `mint is not supported in this release
 (agent-loop v0.2)`.
 
+`agent-loop init` runs each handler program's optional setup hook, `<program> init --check` and,
+after asking, `<program> init` (INTEGRATION-SPEC §3.5). This release has no repository setup yet:
+`agent-loop-claude init` and `init --check` print `agent-loop-claude: no repository setup in this
+release` and exit 64, which `agent-loop init` reports as "no setup".
+
 ### Sandbox
 
 With `runner = "local"`, agent-loop writes Claude Code sandbox settings for each run and passes
