@@ -77,9 +77,9 @@ type run struct {
 	runDir string
 	outDir string
 	change *ports.Change
-	// baseTip is a mint's base tip, read from the code host before the
-	// workspace is prepared and the handler runs, so the plan branch checks
-	// don't trust refs the handler can move (#157 D5).
+	// baseTip is a mint's base tip, read from the run's tree right after
+	// Prepare fetched it and before the handler runs, so the plan branch
+	// checks don't trust refs the handler can move (#157 D5).
 	baseTip ports.Commit
 	// deadline is when the run ends: the activity's start plus the stage
 	// limit, cut to the run's deadline. input.json carries it (INTEGRATION-SPEC
@@ -284,15 +284,6 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		push = a.redacting(l)
 	}
 
-	if mint {
-		// Before Prepare fetches, so the tip is in the run's tree (#157 D5).
-		if err := a.retry(ctx, func() (err error) {
-			r.baseTip, err = a.Git.RemoteHead(ctx, a.Repo, a.Repo.BaseBranch)
-			return err
-		}); err != nil {
-			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
-		}
-	}
 	b := ports.Branch{Name: r.branch}
 	if r.stage == contract.StageReview {
 		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}
@@ -301,6 +292,13 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
 	}
 	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
+	if mint {
+		// The tip Prepare fetched, which a new plan branch starts from, read
+		// before the handler runs, so it can't move it (#157 D5, review R6).
+		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
+			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
+		}
+	}
 
 	// The handler gets what is left of the run's limit once the workspace is
 	// ready, so it stops by the deadline in input.json, which Temporal's

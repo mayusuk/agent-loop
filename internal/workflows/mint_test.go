@@ -359,8 +359,8 @@ func TestPlanD6_NextMintIDIgnoresOtherPlanBranches(t *testing.T) {
 // TestFR9AC7_MintChecksIgnoreABaseRefTheHandlerMoved: a handler that
 // changes README.md, then adds a valid plan and moves origin/main in its
 // run's tree to the README.md commit is still failed for the path outside
-// the plan, because the base tip comes from the code host before the
-// handler runs (INTEGRATION-SPEC §5.2, #157 D5).
+// the plan, because the base tip is read from the tree before the handler
+// runs (INTEGRATION-SPEC §5.2, #157 D5).
 func TestFR9AC7_MintChecksIgnoreABaseRefTheHandlerMoved(t *testing.T) {
 	h := mintHarness(t)
 	hd := func(h *harness, in contract.Input, out string) string {
@@ -379,6 +379,26 @@ func TestFR9AC7_MintChecksIgnoreABaseRefTheHandlerMoved(t *testing.T) {
 	}
 	if ps := h.proposals(); len(ps) != 0 {
 		t.Fatalf("proposals = %+v, want none", ps)
+	}
+}
+
+// TestFR9AC7_MintBaseMovesWhileTheWorkspaceIsPrepared: the owner merges
+// docs/x.md into main after the mint starts but before its tree is fetched,
+// so the plan branch starts at the newer tip. A branch that only adds its
+// plan is still done, because the base tip is the one the tree was prepared
+// from, not one read earlier (#157 D5, review R6).
+func TestFR9AC7_MintBaseMovesWhileTheWorkspaceIsPrepared(t *testing.T) {
+	h := mintHarness(t)
+	h.preparing = func() {
+		h.preparing = nil
+		h.pushFiles(fake.Owner, "main", map[string]string{"docs/x.md": "x\n"})
+	}
+	rep := h.run(h.mintReq("mint-1"), minter("p1", validPlan("plans/p1", "p1")))
+	if rep.Result == nil || rep.Result.Outcome != contract.OutcomeDone {
+		t.Fatalf("result = %+v, want done", rep.Result)
+	}
+	if ps := h.proposals(); len(ps) != 1 {
+		t.Fatalf("proposals = %+v, want one", ps)
 	}
 }
 
@@ -442,8 +462,8 @@ func TestFR9AC7_MintBranchNotOnTheRemote(t *testing.T) {
 	}
 }
 
-// TestFR9AC7_MintWithoutABaseTipRunsNoHandler: a base tip the code host
-// can't give makes the run an error before any handler runs.
+// TestFR9AC7_MintWithoutABaseTipRunsNoHandler: a base tip missing from the
+// prepared tree makes the run an error before any handler runs.
 func TestFR9AC7_MintWithoutABaseTipRunsNoHandler(t *testing.T) {
 	h := mintHarness(t)
 	h.mu.Lock()

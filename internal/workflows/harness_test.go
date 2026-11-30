@@ -91,7 +91,10 @@ type harness struct {
 	heads map[string]ports.Commit // remote branch heads
 	// fetched overrides FetchedHead: a ref a handler moved in its run's tree.
 	fetched map[string]ports.Commit
-	files   map[string]int // path -> lines, at every commit
+	// preparing, when set, runs inside Workspace.Prepare: the remote moving
+	// while the run's tree is fetched.
+	preparing func()
+	files     map[string]int // path -> lines, at every commit
 	// parents are the parents of commits a handler merged (fakeGit.Parents).
 	parents map[ports.Commit][]ports.Commit
 	runs    []ports.RunSpec
@@ -232,6 +235,9 @@ type fakeWS harness
 
 func (w *fakeWS) Prepare(_ context.Context, repo ports.RepoRef, b ports.Branch) (ports.Dir, error) {
 	h := (*harness)(w)
+	if h.preparing != nil {
+		h.preparing()
+	}
 	d := ports.Dir{Path: h.t.TempDir()}
 	switch {
 	case b.Detach != "":
