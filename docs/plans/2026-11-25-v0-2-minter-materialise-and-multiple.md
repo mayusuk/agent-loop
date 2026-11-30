@@ -140,7 +140,7 @@ Complete the v1 contract for the mint stage in `contract/`:
 - the mint `done` result (`plan_key`, `head`, `proposal`) and `complete` (§5.2, FR-18 AC1, AC2);
 - a full `tasks.yaml` validator, `ValidateTasks(plan string, file []byte, bodies fs.FS, types []string, itemExists func(string) bool)`, that applies every rule in INTEGRATION-SPEC §7 and returns every problem it finds;
 - updates to `contract/v1/*.schema.json` where needed;
-- `ValidateResult` accepts `complete` only from mint, and accepts mint and materialise `done` shapes (FR-18 AC3).
+- `ValidateResult` accepts `complete` only from mint, and accepts the mint `done` shape (FR-18 AC3). It covers handler stages only: materialise has no handler, so its `done` comes from the T6 activity, not a `result.json` (#154 D2).
 
 **Depends on:** T0
 
@@ -218,7 +218,7 @@ Add the mint stage activity to `internal/workflows` (stage execution and activit
 ### T5: Add MintWorkflow and the mint command (#158)
 Add `MintWorkflow` (`mint/<project>`, TECHNICAL-SPEC §6.1) driven by `DecidePlan`. It:
 
-- asks `ProjectWorkflow` for admission (daily-limit unit, and agent-run slot once T8 lands; until then `granted` or `waiting_limit`);
+- asks `ProjectWorkflow` for admission (daily-limit unit, and agent-run slot once T8 lands; until then `granted`, or refused by the daily limit, which ends the mint with its reason and notifies the owner. A refused mint never waits or starts by itself, FR-9 AC1, T2 D10);
 - runs the mint stage with retries and time limits as in FR-16 AC1 and the crash rerun rule (D42);
 - escalates to `mint_escalated` with notification;
 - records the plan in the projection's `plans` table.
