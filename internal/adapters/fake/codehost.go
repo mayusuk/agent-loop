@@ -39,6 +39,7 @@ type change struct {
 	mergeCommit ports.Commit // the commit the merge made on the base
 	openedAt    time.Time
 	labels      map[ports.Marker]bool
+	labelledBy  map[ports.Marker]ports.Actor // who last set or cleared each label
 	threads     []ports.ThreadRef
 	reviews     []*review
 	comments    []*comment // conversation comments, not review comments
@@ -259,7 +260,7 @@ func (f *Fake) openChange(author ports.Actor, item ports.ItemRef, branch string,
 	c := &change{
 		ref: ports.ChangeRef(f.nextID()), item: item, byRecord: rec != nil, branch: branch, author: author,
 		title: title, body: body, rec: rec, state: ports.ChangeStateOpen, openedAt: f.now,
-		labels: map[ports.Marker]bool{},
+		labels: map[ports.Marker]bool{}, labelledBy: map[ports.Marker]ports.Actor{},
 	}
 	f.changes[c.ref] = c
 	f.changeOrder = append(f.changeOrder, c.ref)
@@ -283,6 +284,7 @@ func (h *Host) SetLabel(ctx context.Context, ref ports.ChangeRef, m ports.Marker
 	}
 	if c.labels[m] != on {
 		f.tick()
+		c.labelledBy[m] = f.cfg.Loop // the loop identity labels, as on GitHub
 		if on {
 			c.labels[m] = true
 		} else {

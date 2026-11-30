@@ -228,7 +228,7 @@ The worker gives each new finding the next ID on the change (`F1`, `F2`, … in 
 }
 ```
 
-The loop doesn't know the next plan's key before the minter decides what to plan. So the input's `plan_key` is a provisional mint ID (`mint-<n>`), and the branch is `<branch_prefix>plan/mint-<n>`. `done.plan_key` is the key the minter chose. It must match `[a-z0-9-]{1,64}`, and no `plans/<plan_key>/` may exist on the base branch. The worker checks that the plan branch holds `plans/<plan_key>/plan.md` and a valid `plans/<plan_key>/tasks.yaml` (§7), and that the branch changes nothing outside `plans/<plan_key>/`. It then opens the proposal as the coder identity, and the loop identity labels it `plan-proposal`. An invalid task list makes the result `failed`, so a bad plan is caught before the owner sees it (materialise still validates again, FR-17 AC6).
+The loop doesn't know the next plan's key before the minter decides what to plan. So the input's `plan_key` is a provisional mint ID (`mint-<n>`), and the branch is `<branch_prefix>plan/mint-<n>`. *n* is one more than the highest number among the plan proposals on the code host, open, closed or merged (`Proposals`, §8.3, each numbered by its `mint-<n>` branch), and the remote's existing `<branch_prefix>plan/mint-*` branches. It is worked out once per mint so that a rerun keeps its branch. A mint that ended without a proposal leaves its branch, so its number is skipped: after a failed `mint-3`, the next mint is `mint-4` from the base tip. Gaps in the numbers are fine. The loop never deletes the stale branch (PRODUCT-SPEC §8 item 3); the owner may. `done.plan_key` is the key the minter chose. It must match `[a-z0-9-]{1,64}`, and no `plans/<plan_key>/` may exist on the base branch. The worker checks that the plan branch holds `plans/<plan_key>/plan.md` and a valid `plans/<plan_key>/tasks.yaml` (§7), and that the branch changes nothing outside `plans/<plan_key>/`. It then opens the proposal as the coder identity, and the loop identity labels it `plan-proposal`. An invalid task list makes the result `failed`, so a bad plan is caught before the owner sees it (materialise still validates again, FR-17 AC6).
 
 ### 5.3 Base update without an agent (D41)
 
@@ -421,11 +421,13 @@ type CodeHost interface {
     Merge(ctx context.Context, ref ChangeRef, pinned Commit, m MergeMethod, key IdemKey) (MergeOutcome, error)
 
     PlanAt(ctx context.Context, dir string) (PlanVersion, error) // latest base commit that changed dir, its change, merger and files
+    Proposals(ctx context.Context) ([]Change, error)              // every plan proposal: open, closed or merged
 }
 ```
 
 - `Change` also carries `Plan`. On a plan proposal (a change whose branch is under `<branch_prefix>plan/` and that has the coder's `proposal` record, §6.1) it is the record's plan key. A proposal has no `Item`.
 - `OpenChange` opens a plan proposal when `NewChange.Record` is a `proposal` record. The proposal has no `Item`, its branch must be under `<branch_prefix>plan/`, and the record must carry `plan`. Otherwise the call returns `ErrConflict`. A repeat with the same key finds the proposal as §6.1 says.
+- `Proposals` returns every plan proposal on the code host, open, closed or merged, oldest first, each with `Plan` set. A change without the coder's `proposal` record, or off a plan branch, is not one. The mint ID `mint-<n>` is numbered past them and past the remote's `mint-*` plan branches (§5.2). On GitHub: `GET /pulls?state=all`, kept to plan branches whose body has the coder's `proposal` record.
 
 - `ChangeEvent` is one of `HeadMoved{Commit, Pusher}`, `Merged{Actor}`, `Closed{Actor}`, `Reopened`, `Opened{Actor, Item}`, `ReviewSubmitted{Actor}`, `ThreadResolved{Actor}`, `ThreadUnresolved{Actor}`, `ReviewDismissed{Actor}` or `GateChanged{Commit}`.
 - `HeadMoved.Pusher` is `Coder`, `Owner` or `Unknown`, worked out as §9.8 step 6 says (I11). The review kind after a head move (FR-6 AC6) and trust both use it.
@@ -600,6 +602,7 @@ Every `WorkTracker` and `CodeHost` adapter must pass `conformance/` (TECHNICAL-S
 | C19 | `PlanAt` on a plan changed by two merged changes returns the later change's commit, that change, and its merger by ID, with the plan's files at that commit. A later merged change outside the plan and an open change to the plan don't move it. A plan that no commit changed is `ErrNotFound`. A `dir` that names a file, is empty or has a `..` segment is `ErrConflict` (FR-17 AC8, FR-13 AC7) |
 | C20 | `OpenChange` with a `proposal` record on a plan branch, called twice with the same key, opens one proposal. `Change` reports its plan key, and no plan key on other changes. A proposal off a plan branch, or one with an item, is `ErrConflict` |
 | C21 | `CreateItem` with a `task` or a `plan` record, repeated with the same key and `Since` right after the write, returns the first item. Another key creates a new item (FR-17 AC3) |
+| C22 | `Proposals` lists a proposal the coder opened on a plan branch, still after it is closed without merging, with its plan key. A change linked to an item, and a change a human opened on a plan branch with no `proposal` record, are not listed |
 
 The `fake` adapter passes the same suite, so scenario tests against it mean the same as they would against GitHub.
 

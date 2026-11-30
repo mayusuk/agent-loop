@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -24,6 +25,25 @@ func TestRemoteHead(t *testing.T) {
 	}
 	if _, err := g.RemoteHead(ctx, repo(r), "-x"); err == nil {
 		t.Fatal("a branch starting with - was accepted")
+	}
+}
+
+// TestPlanD6_RemoteBranchesListsThePrefix: RemoteBranches lists the
+// remote's branches under the prefix, sorted, and nothing for a prefix no
+// branch has.
+func TestPlanD6_RemoteBranchesListsThePrefix(t *testing.T) {
+	r := newRemote(t)
+	for _, b := range []string{"agent/plan/mint-3", "agent/plan/mint-1", "agent/plan/x"} {
+		run(t, r.work, "push", "--quiet", "origin", "main:refs/heads/"+b)
+	}
+	run(t, r.work, "push", "--quiet", "origin", "main:refs/tags/agent/plan/mint-9")
+	g, ctx := newGit(t), context.Background()
+	got, err := g.RemoteBranches(ctx, repo(r), "agent/plan/mint-")
+	if err != nil || !slices.Equal(got, []string{"agent/plan/mint-1", "agent/plan/mint-3"}) {
+		t.Fatalf("RemoteBranches = %q, %v; want mint-1 and mint-3", got, err)
+	}
+	if got, err := g.RemoteBranches(ctx, repo(r), "none/"); err != nil || len(got) != 0 {
+		t.Fatalf("RemoteBranches(none/) = %q, %v; want none", got, err)
 	}
 }
 
