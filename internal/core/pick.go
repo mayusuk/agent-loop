@@ -145,20 +145,7 @@ type PickResult struct {
 // the same input gives the same result.
 func Pick(project string, cands []Candidate, v ProjectView, p PickPolicy) PickResult {
 	sorted := slices.Clone(cands)
-	prio := p.priority()
-	newest := slices.Contains(prio, "newest")
-	slices.SortStableFunc(sorted, func(a, b Candidate) int {
-		if ra, rb := rank(a, prio), rank(b, prio); ra != rb {
-			return ra - rb
-		}
-		if !a.Created.Equal(b.Created) {
-			if a.Created.Before(b.Created) != newest {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Key, b.Key)
-	})
+	slices.SortStableFunc(sorted, p.Compare)
 	wip := p.WIP
 	if wip <= 0 {
 		wip = DefaultWIP
@@ -190,6 +177,24 @@ func Pick(project string, cands []Candidate, v ProjectView, p PickPolicy) PickRe
 		res.Verdicts = append(res.Verdicts, vd)
 	}
 	return res
+}
+
+// Compare orders two candidates by pick priority (FR-2 AC2): the first
+// priority entry naming one of their types, then oldest (or newest) first,
+// then key. The project also grants agent-run slots in this order (FR-16
+// AC2, work plan #161 D2).
+func (p PickPolicy) Compare(a, b Candidate) int {
+	prio := p.priority()
+	if ra, rb := rank(a, prio), rank(b, prio); ra != rb {
+		return ra - rb
+	}
+	if !a.Created.Equal(b.Created) {
+		if a.Created.Before(b.Created) != slices.Contains(prio, "newest") {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.Key, b.Key)
 }
 
 // rank is the index of the first priority entry naming one of the item's
