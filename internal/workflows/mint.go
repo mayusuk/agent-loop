@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,7 +53,9 @@ func (a *Activities) NextMintID(ctx context.Context) (string, error) {
 		if !ok || !mintIDRe.MatchString(id) {
 			continue
 		}
-		if k, err := strconv.Atoi(strings.TrimPrefix(id, "mint-")); err == nil && k > n {
+		// A number that doesn't parse, or whose next one would overflow,
+		// is ignored like any other unusable name (#157 D10).
+		if k, err := strconv.Atoi(strings.TrimPrefix(id, "mint-")); err == nil && k < math.MaxInt && k > n {
 			n = k
 		}
 	}

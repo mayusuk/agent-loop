@@ -57,6 +57,7 @@
 - **D7** [gap] INTEGRATION-SPEC §5.2 mint, §8.3: a mint whose plan branch already has a proposal (a rerun after the proposal opened) runs no handler: the proposal's label is set again and the result is `done` with that proposal and its plan key, as implement adopts an open change (FR-3 AC3). Why: "a retried activity finds the existing proposal" (FR-9 AC3) without a second handler run.
 - **D8** [gap] INTEGRATION-SPEC §9.8 step 6 (I11): a mint run is recorded as a coder run with the mint ID in the item's place, so its coder push token is never live outside a recorded run. A push to an item's branch during a mint run is therefore `Unknown`. Why: §9.8 records runs by item, and a mint has none.
 - **D9** [gap] TECHNICAL-SPEC §9: the mint's keys are `<workflow id>#<mint id>:open_proposal:<branch>` and `<workflow id>#<mint id>:label_proposal:<proposal>`. The proposal's title and body come from `done.proposal`, as text the worker doesn't read. Why: #155 D14 gives the key format, not the verbs.
+- **D10** [gap] INTEGRATION-SPEC §5.2, plan D6 (review R7): a `<branch_prefix>plan/mint-<n>` branch or proposal whose *n* doesn't parse as an int, or is the int maximum so *n*+1 would overflow, is ignored by `NextMintID` like any other name that isn't `mint-<n>`. Why: anyone who can push a branch can create one, and counting it would give an ID that the mint stage rejects, blocking every later mint.
 
 ## Verification
 

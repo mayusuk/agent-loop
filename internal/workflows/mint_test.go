@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -343,11 +345,13 @@ func TestPlanD6_NextMintIDSkipsAFailedMintsBranch(t *testing.T) {
 }
 
 // TestPlanD6_NextMintIDIgnoresOtherPlanBranches: plan branches that aren't
-// mint-<n> (another name, a leading zero, a number with a suffix) and
+// mint-<n> (another name, a leading zero, a number with a suffix), numbers
+// too big to parse or whose next number would overflow (#157 D10), and
 // mint-* branches outside the prefix don't move n.
 func TestPlanD6_NextMintIDIgnoresOtherPlanBranches(t *testing.T) {
 	h := mintHarness(t)
-	for _, b := range []string{"agent/plan/003-auth", "agent/plan/mint-07", "agent/plan/mint-9x", "agent/plan/mint-", "other/plan/mint-8", "agent/mint-6"} {
+	for _, b := range []string{"agent/plan/003-auth", "agent/plan/mint-07", "agent/plan/mint-9x", "agent/plan/mint-", "other/plan/mint-8", "agent/mint-6",
+		"agent/plan/mint-" + strconv.Itoa(math.MaxInt), "agent/plan/mint-99999999999999999999999"} {
 		h.pushFiles(fake.Owner, b, map[string]string{"x.txt": "x\n"})
 	}
 	h.pushFiles(fake.Owner, "agent/plan/mint-2", map[string]string{"x.txt": "x\n"})
