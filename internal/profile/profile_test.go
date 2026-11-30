@@ -419,9 +419,12 @@ func TestD6_FollowUpTypeMustBeConfigured(t *testing.T) {
 
 func TestD9_Stages(t *testing.T) {
 	t.Run("docker runner adds the docker capability", func(t *testing.T) {
-		p := mustLoad(t, "", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"\n")
+		p := mustLoad(t, "", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"\n")
 		if got := p.Stages[StageMint].Capabilities; !slices.Equal(got, []string{"agent", "docker"}) {
 			t.Errorf("capabilities = %v", got)
+		}
+		if got := p.Stages[StageMint].Image; got != "ghcr.io/acme/widgets:1" {
+			t.Errorf("image = %q", got)
 		}
 	})
 	cases := []struct{ name, extra, key, msg string }{
@@ -434,6 +437,15 @@ func TestD9_Stages(t *testing.T) {
 		{"bad capability", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\ncapabilities = [\"Agent\"]", "stages.mint.capabilities[0]", "lower-case"},
 		{"duplicate capability", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\ncapabilities = [\"agent\", \"agent\"]", "stages.mint.capabilities", "equal"},
 		{"bad time limit", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\ntime_limit = \"2 hours\"", "stages.mint.time_limit", "duration"},
+		// TECHNICAL-SPEC T10, §13 (work plan #163 D5).
+		{"docker without image", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"", "stages.mint.image", "is required when runner = \"docker\""},
+		{"image on default runner", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local\""},
+		{"image on local runner", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"local\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local\""},
+		{"image on local-unsandboxed", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"local-unsandboxed\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local-unsandboxed\""},
+		{"empty image", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"\nimage = \"\"", "stages.mint.image", "does not match pattern"},
+		{"image with a space", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"\nimage = \"a b\"", "stages.mint.image", "does not match pattern"},
+		{"image not a string", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"\nimage = 1", "stages.mint.image", "want string"},
+		{"image on merge", "[stages.merge]\nimage = \"x:1\"", "stages.merge.image", "unknown key"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

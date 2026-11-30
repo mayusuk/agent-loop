@@ -30,6 +30,7 @@ type CodeHost interface {
 	Merge(ctx context.Context, ref ChangeRef, pinned Commit, m MergeMethod, key IdemKey) (MergeOutcome, error)
 
 	PlanAt(ctx context.Context, dir string) (PlanVersion, error) // latest base commit that changed dir, its change, merger and files
+	Proposals(ctx context.Context) ([]Change, error)             // every plan proposal: open, closed or merged
 }
 
 // HostCaps are the features a code host supports.

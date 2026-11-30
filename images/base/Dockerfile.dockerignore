@@ -1,0 +1,8 @@
+# The build context is the repository root (images/base/Dockerfile, D1).
+# Send only what the agent-loop-claude build needs.
+*
+!go.mod
+!go.sum
+!contract/
+!handlers/
+handlers/**/testdata/

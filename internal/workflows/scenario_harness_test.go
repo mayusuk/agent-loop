@@ -57,6 +57,10 @@ func (g scenGit) RemoteHead(_ context.Context, _ ports.RepoRef, branch string) (
 	return g.f.BranchHead(branch)
 }
 
+func (g scenGit) RemoteBranches(_ context.Context, _ ports.RepoRef, prefix string) ([]string, error) {
+	return g.f.Branches(prefix), nil
+}
+
 func (g scenGit) FetchedHead(_ context.Context, _ ports.Dir, branch string) (ports.Commit, error) {
 	return g.f.BranchHead(branch)
 }
@@ -93,6 +97,15 @@ func (g scenGit) FileLines(context.Context, ports.Dir, ports.Commit, string) (in
 
 func (g scenGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]string, error) {
 	return nil, nil
+}
+
+// ChangedPaths and TreeFiles read the fake's trees, as fakeGit does.
+func (g scenGit) ChangedPaths(ctx context.Context, d ports.Dir, base, head ports.Commit) ([]string, error) {
+	return (&fakeGit{f: g.f}).ChangedPaths(ctx, d, base, head)
+}
+
+func (g scenGit) TreeFiles(ctx context.Context, d ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error) {
+	return (&fakeGit{f: g.f}).TreeFiles(ctx, d, c, dir)
 }
 
 // scenWS prepares directories at the fake's branch heads.

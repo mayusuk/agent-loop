@@ -380,6 +380,9 @@ func gitEnv() []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
+		// A handler can write refs/replace/ in its run's tree; the worker's
+		// reads of it must see the real objects (#157 D5).
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_ASKPASS=",
 		"SSH_ASKPASS=",
 	)

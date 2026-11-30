@@ -288,3 +288,22 @@ func TestActivityConfigCarriesTheProfilesCaches(t *testing.T) {
 		}
 	}
 }
+
+// TestFR9AC2_ActivityConfigCarriesTheMintSettings: source_of_truth,
+// plans_dir and the item types reach the activities for the mint input and
+// its task list check (INTEGRATION-SPEC §4.2, §5.2).
+func TestFR9AC2_ActivityConfigCarriesTheMintSettings(t *testing.T) {
+	top := `source_of_truth = ["specs/a.md", "specs/b.md"]` + "\n" + `plans_dir = "docs/plans/"` + "\n"
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"widgets": top + testProfile}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, prof, err := onlyProject(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := activityConfig(name, prof, github.Identities{}, false, t.TempDir())
+	if !slices.Equal(cfg.SourceOfTruth, []string{"specs/a.md", "specs/b.md"}) || cfg.PlansDir != "docs/plans/" || len(cfg.Types) == 0 || !slices.Equal(cfg.Types, prof.Types) {
+		t.Errorf("SourceOfTruth %q, PlansDir %q, Types %q", cfg.SourceOfTruth, cfg.PlansDir, cfg.Types)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -88,7 +89,12 @@ type harness struct {
 	sec   *store
 	mu    sync.Mutex
 	heads map[string]ports.Commit // remote branch heads
-	files map[string]int          // path -> lines, at every commit
+	// fetched overrides FetchedHead: a ref a handler moved in its run's tree.
+	fetched map[string]ports.Commit
+	// preparing, when set, runs inside Workspace.Prepare: the remote moving
+	// while the run's tree is fetched.
+	preparing func()
+	files     map[string]int // path -> lines, at every commit
 	// parents are the parents of commits a handler merged (fakeGit.Parents).
 	parents map[ports.Commit][]ports.Commit
 	runs    []ports.RunSpec
@@ -229,6 +235,9 @@ type fakeWS harness
 
 func (w *fakeWS) Prepare(_ context.Context, repo ports.RepoRef, b ports.Branch) (ports.Dir, error) {
 	h := (*harness)(w)
+	if h.preparing != nil {
+		h.preparing()
+	}
 	d := ports.Dir{Path: h.t.TempDir()}
 	switch {
 	case b.Detach != "":
@@ -284,7 +293,18 @@ func (g *fakeGit) RemoteHead(_ context.Context, _ ports.RepoRef, branch string) 
 	return "", fmt.Errorf("branch %s: %w", branch, ports.ErrNotFound)
 }
 
+func (g *fakeGit) RemoteBranches(_ context.Context, _ ports.RepoRef, prefix string) ([]string, error) {
+	return g.f.Branches(prefix), nil
+}
+
 func (g *fakeGit) FetchedHead(ctx context.Context, _ ports.Dir, branch string) (ports.Commit, error) {
+	h := (*harness)(g)
+	h.mu.Lock()
+	c, ok := h.fetched[branch]
+	h.mu.Unlock()
+	if ok {
+		return c, nil
+	}
 	return g.RemoteHead(ctx, ports.RepoRef{}, branch)
 }
 
@@ -328,6 +348,49 @@ func (g *fakeGit) FileLines(_ context.Context, _ ports.Dir, _ ports.Commit, path
 
 func (g *fakeGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]string, error) {
 	return nil, nil
+}
+
+// ChangedPaths: the paths whose content differs between the two commits'
+// trees in the fake (its base doesn't move while a test's branch runs).
+func (g *fakeGit) ChangedPaths(_ context.Context, _ ports.Dir, base, head ports.Commit) ([]string, error) {
+	h := (*harness)(g)
+	from, err := h.f.Files(base)
+	if err != nil {
+		return nil, err
+	}
+	to, err := h.f.Files(head)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for p, c := range to {
+		if old, ok := from[p]; !ok || old != c {
+			out = append(out, p)
+		}
+	}
+	for p := range from {
+		if _, ok := to[p]; !ok {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// TreeFiles: the files under dir in the fake's commit, all regular.
+func (g *fakeGit) TreeFiles(_ context.Context, _ ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error) {
+	files, err := (*harness)(g).f.Files(c)
+	if err != nil {
+		return nil, err
+	}
+	var out []workspace.TreeFile
+	for p, content := range files {
+		if rel, ok := strings.CutPrefix(p, strings.Trim(dir, "/")+"/"); ok {
+			out = append(out, workspace.TreeFile{Path: rel, Size: int64(len(content)), Data: []byte(content)})
+		}
+	}
+	slices.SortFunc(out, func(a, b workspace.TreeFile) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil
 }
 
 type fakeRuns harness

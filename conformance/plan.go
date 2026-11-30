@@ -195,3 +195,33 @@ func c21(s *suite) {
 		}
 	}
 }
+
+// c22: Proposals lists the coder's proposals on plan branches, open or
+// closed, and nothing else (§8.3, #157 D1).
+func c22(s *suite) {
+	e := s.env()
+	ctx := s.ctx()
+	before, err := e.Host.Proposals(ctx)
+	s.must(err)
+	plan := planKey("c22")
+	prop, _ := s.proposal(plan, map[string]string{"plans/" + plan + "/plan.md": "p\n"})
+	s.must(e.Driver.CloseChange(e.Owner, prop))
+
+	it := s.item(ports.MarkerReady, ports.MarkerTypeFeature)
+	s.loopChange(it)
+	human := e.BranchPrefix + "plan/" + planKey("c22-human")
+	_, err = e.Driver.PushFiles(e.Owner, human, map[string]string{"plans/x/plan.md": "h\n"})
+	s.must(err)
+	_, err = e.Driver.OpenChange(e.Owner, "", human)
+	s.must(err)
+
+	after, err := e.Host.Proposals(ctx)
+	s.must(err)
+	if len(after) != len(before)+1 {
+		s.t.Fatalf("Proposals: %d before, %d after, want one more", len(before), len(after))
+	}
+	got := after[len(after)-1]
+	if got.Ref != prop || got.Plan != plan || got.State != ports.ChangeStateClosed || got.Item != "" {
+		s.t.Errorf("Proposals' last = %+v, want the closed proposal %s with plan %q", got, prop, plan)
+	}
+}

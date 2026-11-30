@@ -2,6 +2,9 @@ package fake
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
@@ -122,6 +125,18 @@ func (f *Fake) PushFiles(as ports.Actor, branch string, files map[string]string)
 	return f.push(as, branch, nil, func(fs map[string]string) {
 		for p, c := range files {
 			fs[p] = c
+		}
+	})
+}
+
+// RemoveFiles pushes one new commit to branch as the actor that deletes
+// each of paths, creating the branch from the base tip if it doesn't exist.
+func (f *Fake) RemoveFiles(as ports.Actor, branch string, paths ...string) (ports.Commit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.push(as, branch, nil, func(fs map[string]string) {
+		for _, p := range paths {
+			delete(fs, p)
 		}
 	})
 }
@@ -460,6 +475,31 @@ func (f *Fake) StartCoderRun(item ports.ItemRef) (end func(), err error) {
 	}, nil
 }
 
+// Files returns every file in commit c's tree, by path, as a clone the
+// caller may change.
+func (f *Fake) Files(c ports.Commit) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cm, ok := f.commits[c]
+	if !ok {
+		return nil, fmt.Errorf("fake: commit %s: %w", c, ports.ErrNotFound)
+	}
+	return maps.Clone(cm.files), nil
+}
+
+// LabelledBy returns the account that last set or cleared marker m on the
+// change, and false when no one has (FR-13 AC4).
+func (f *Fake) LabelledBy(ref ports.ChangeRef, m ports.Marker) (ports.Actor, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.changes[ref]
+	if !ok {
+		return ports.Actor{}, false
+	}
+	a, ok := c.labelledBy[m]
+	return a, ok
+}
+
 // BranchHead returns the branch's tip, or ErrNotFound. Like the methods
 // below, it inspects the sandbox the way `git ls-remote` would.
 func (f *Fake) BranchHead(branch string) (ports.Commit, error) {
@@ -470,6 +510,21 @@ func (f *Fake) BranchHead(branch string) (ports.Commit, error) {
 		return "", fmt.Errorf("fake: branch %s: %w", branch, ports.ErrNotFound)
 	}
 	return c, nil
+}
+
+// Branches returns the branches whose names start with prefix, sorted
+// (`git ls-remote --heads`).
+func (f *Fake) Branches(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var bs []string
+	for b := range f.branches {
+		if strings.HasPrefix(b, prefix) {
+			bs = append(bs, b)
+		}
+	}
+	slices.Sort(bs)
+	return bs
 }
 
 // IsAncestor reports whether a is reachable from b (`git merge-base
