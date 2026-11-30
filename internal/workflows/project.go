@@ -71,8 +71,8 @@ type ProjectState struct {
 	// The planning state (FR-9 AC1, work plan #158 D2, D4): the running
 	// mint, the plan of the last mint that opened no proposal, which the
 	// next mint continues, and the plans with a proposal.
-	Minting  *RunningMint    `json:",omitempty"`
-	LastMint *core.PlanState `json:",omitempty"`
+	Minting  *RunningMint     `json:",omitempty"`
+	LastMint *core.PlanState  `json:",omitempty"`
 	Plans    []core.PlanState `json:",omitempty"`
 }
 
