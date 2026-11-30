@@ -33,8 +33,8 @@ Adds `runners.Docker`, the `runner = "docker"` runner (TECHNICAL-SPEC T8–T10, 
 
 ## Steps
 
-- [ ] Docker runner, in-container scripts, shared credential answers, unit tests with a fake `docker`.
-- [ ] Runner selection, `RunSpec.Image`, worker wiring and the `docker` capability.
+- [x] Docker runner, in-container scripts, shared credential answers, unit tests with a fake `docker`.
+- [x] Runner selection, `RunSpec.Image`, worker wiring and the `docker` capability.
 - [ ] Live tests (`AGENT_LOOP_LIVE=1`): mounts, egress, credentials, timeout.
 
 ## Acceptance criteria

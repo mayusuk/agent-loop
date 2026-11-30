@@ -33,12 +33,28 @@ const helperTimeout = 30 * time.Second
 // so a review run, which has no push token, gets nothing (INTEGRATION-SPEC
 // §3.4).
 type credServer struct {
-	ln     net.Listener
+	ln net.Listener
+	credAnswers
+	wg sync.WaitGroup
+}
+
+// credAnswers answers git credential requests for one run: the socket
+// server and the docker runner's relay share it.
+type credAnswers struct {
 	host   string // the repository's host, lower case; "" serves nothing
 	push   ports.TokenSource
 	redact *secrets.Redactor
 	ctx    context.Context
-	wg     sync.WaitGroup
+}
+
+// newCredAnswers answers with push's token for an https URL on repoURL's
+// host.
+func newCredAnswers(ctx context.Context, repoURL string, push ports.TokenSource, r *secrets.Redactor) credAnswers {
+	a := credAnswers{push: push, redact: r, ctx: ctx}
+	if u, err := url.Parse(repoURL); err == nil && u.Scheme == "https" {
+		a.host = strings.ToLower(u.Host)
+	}
+	return a
 }
 
 // serveCredentials listens on socket (mode 0600) and serves until close.
@@ -51,10 +67,7 @@ func serveCredentials(ctx context.Context, socket, repoURL string, push ports.To
 		ln.Close()
 		return nil, fmt.Errorf("credential helper: %w", err)
 	}
-	s := &credServer{ln: ln, push: push, redact: r, ctx: ctx}
-	if u, err := url.Parse(repoURL); err == nil && u.Scheme == "https" {
-		s.host = strings.ToLower(u.Host)
-	}
+	s := &credServer{ln: ln, credAnswers: newCredAnswers(ctx, repoURL, push, r)}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -86,9 +99,16 @@ func (s *credServer) close() {
 // handle reads one request, an operation line followed by git's
 // credential attributes, and writes the answer.
 func (s *credServer) handle(c net.Conn) {
-	sc := bufio.NewScanner(io.LimitReader(c, maxRequest))
+	io.WriteString(c, s.answer(c))
+}
+
+// answer reads one request, an operation line followed by git's
+// credential attributes, and returns the answer: "" for anything but a
+// get for an https URL on the repository's host.
+func (s *credAnswers) answer(r io.Reader) string {
+	sc := bufio.NewScanner(io.LimitReader(r, maxRequest))
 	if !sc.Scan() {
-		return
+		return ""
 	}
 	op := strings.TrimSpace(sc.Text())
 	attrs := map[string]string{}
@@ -102,19 +122,19 @@ func (s *credServer) handle(c net.Conn) {
 		}
 	}
 	if op != "get" || s.push == nil || s.host == "" {
-		return
+		return ""
 	}
 	if attrs["protocol"] != "https" || strings.ToLower(attrs["host"]) != s.host {
-		return
+		return ""
 	}
 	tok, err := s.push.Token(s.ctx)
 	if err != nil || tok.Secret() == "" || strings.ContainsAny(tok.Secret(), "\n\x00") {
-		return
+		return ""
 	}
 	if s.redact != nil {
 		s.redact.Add(tok.Secret(), tok.ExpiresAt)
 	}
-	fmt.Fprintf(c, "username=x-access-token\npassword=%s\n", tok.Secret())
+	return fmt.Sprintf("username=x-access-token\npassword=%s\n", tok.Secret())
 }
 
 // CredentialHelperMain is the client git runs as the credential helper:

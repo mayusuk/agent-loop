@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 			os.Exit(SuperviseMain(os.Args[2:], os.Stderr))
 		case "fake-handler":
 			os.Exit(fakeHandler(os.Args[2:]))
+		case "fake-docker":
+			os.Exit(fakeDocker(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())

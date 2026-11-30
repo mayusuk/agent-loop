@@ -391,24 +391,35 @@ func (l *Local) configureHelper(ctx context.Context, dir, socket string) error {
 	for _, a := range append(slices.Clone(cmd), socket) {
 		quoted = append(quoted, shellQuote(a))
 	}
-	helper := "!" + strings.Join(quoted, " ")
-	git := func(args ...string) error {
-		c := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "config", "--local"}, args...)...)
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(kv, "GIT_") {
-				c.Env = append(c.Env, kv)
-			}
-		}
-		c.Env = append(c.Env, "GIT_CONFIG_NOSYSTEM=1")
-		if out, err := c.CombinedOutput(); err != nil {
-			return fmt.Errorf("runner: git config: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	if err := git("--replace-all", "credential.helper", ""); err != nil {
+	return setCredentialHelper(ctx, dir, "!"+strings.Join(quoted, " "))
+}
+
+// setCredentialHelper makes helper the only credential helper of the git
+// repository in dir: an empty entry first clears every helper from the
+// owner's global or system config.
+func setCredentialHelper(ctx context.Context, dir, helper string) error {
+	if _, err := gitIn(ctx, dir, "config", "--local", "--replace-all", "credential.helper", ""); err != nil {
 		return err
 	}
-	return git("--add", "credential.helper", helper)
+	_, err := gitIn(ctx, dir, "config", "--local", "--add", "credential.helper", helper)
+	return err
+}
+
+// gitIn runs git in dir without the worker's GIT_* variables or the
+// system config.
+func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
+	c := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			c.Env = append(c.Env, kv)
+		}
+	}
+	c.Env = append(c.Env, "GIT_CONFIG_NOSYSTEM=1")
+	out, err := c.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("runner: git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
