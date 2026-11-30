@@ -71,3 +71,5 @@ Done as planned:
 - `Mint` RPC, `agent-loop mint`, the board's planning waits, and `MintEnabled` from the profile.
 
 Deviation: a mint that ends before its start returns to the Update handler (its `mint_ended` signal comes first) frees the minter at once; found by the FR-9 AC6 test (D4). No follow-up issues filed; D11 is T6/T7's scope.
+
+Review round 1 (PR #201): every comment led to a change, none pushed back. R1-R3: tests for the mint time limit, the fourth crash, `complete` then `mint`, and the spend limit. R4: a stale minter flag no longer refuses (D4). R5: a proposal closed by a human rejects the plan in T5 (D11, sequencing ruled by the main agent). R6: the `daily_limit` text names runs or spend. R7: the live check sends the mint Update, which found and fixed an Update rejected as the project starts (D1). R8: plans ordered by mint number.
