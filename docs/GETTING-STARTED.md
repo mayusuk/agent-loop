@@ -158,6 +158,42 @@ You don't have to do any of this. Each step is optional:
 | 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
 
+### Run stages in a container (v0.2)
+
+With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker
+that runs it needs Docker. agent-loop publishes a base image for each release,
+`ghcr.io/mayusuk/agent-loop-base:<version>` (for example `0.2.0`), for linux/amd64 and
+linux/arm64. It has git, Node 22, Claude Code and `agent-loop-claude`, and runs as the non-root
+user `agent` in `/workspace`. It holds no credentials: agent-loop hands a run its credentials
+when it starts the container.
+
+Your project extends it with its own toolchain. Add a Dockerfile, for example
+`.agent-loop/Dockerfile`:
+
+```dockerfile
+FROM ghcr.io/mayusuk/agent-loop-base:0.2.0
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends golang-go \
+ && rm -rf /var/lib/apt/lists/*
+USER agent
+```
+
+End it with `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
+(`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`) or push it to a registry the
+worker can pull from, then name it on each docker stage:
+
+```toml
+[stages.implement]
+command  = ["agent-loop-claude", "implement"]
+contract = "1.0"
+runner   = "docker"
+image    = "widgets-agent:1"
+```
+
+`agent-loop project validate` rejects a docker stage with no `image`, and an `image` on a stage
+that doesn't use `runner = "docker"`.
+
 ## 8. Troubleshooting
 
 | Symptom | Check |

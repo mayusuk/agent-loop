@@ -3,7 +3,7 @@
 **Issue:** [#163](https://github.com/mayusuk/agent-loop/issues/163) (feature)
 **Branch:** `issue/163-build-and-publish-the-base-image`
 **Base:** `origin/main @ 18bb135` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -29,7 +29,7 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 - [x] Profile key `image`: schema, `Stage.Image`, validation, tests, spec rows.
 - [x] Base image Dockerfile and its tests (static and live).
 - [x] Publish workflow and its test.
-- [ ] GETTING-STARTED: extending the base image.
+- [x] GETTING-STARTED: extending the base image.
 
 ## Acceptance criteria
 
@@ -57,4 +57,8 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 
 ## Outcome
 
-_Filled in before shipping._
+- `stages.<stage>.image` in the profile schema, `profile.Stage.Image`, and the docker/non-docker checks; rows in TECHNICAL-SPEC §13 and INTEGRATION-SPEC §13. `TestFR1AC2_ValidateRejectsDockerRunner` now gives its docker stage an image, so it still proves `runner_unsupported` until T11 (#164) adds the runner.
+- `images/base/Dockerfile`, `.github/workflows/base-image.yml`, and `images/images_test.go` (Dockerfile and workflow checks, and the live build). The live build passed locally with Docker 29.5.2.
+- GETTING-STARTED §7 says how a project extends the image and names it.
+- Deviation: `actionlint` was not run (not installed, and fetching it was not allowed here); the AC's alternative, a test that checks the pinned SHAs and the tag trigger, covers it.
+- No follow-up issues.
