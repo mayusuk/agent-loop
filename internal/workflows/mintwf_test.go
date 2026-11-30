@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -374,5 +376,162 @@ func TestFR11AC3_MintNotificationNamesTheMint(t *testing.T) {
 		if n.got[0].Reason != string(ev) || n.got[0].Item != ports.ItemRef("") {
 			t.Fatalf("%s notification = %+v", ev, n.got[0])
 		}
+	}
+}
+
+// FR-16 AC1: a mint run that reaches its time limit (Temporal's
+// start-to-close timeout, or the runner's own limit) escalates the mint to
+// mint_escalated with time_limit and notifies; it is not run again.
+func TestFR16AC1_MintTimeLimitEscalates(t *testing.T) {
+	cases := map[string]func(StageRequest) (StageReport, error){
+		"start-to-close timeout": func(StageRequest) (StageReport, error) {
+			return StageReport{}, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil)
+		},
+		"runner time limit": func(req StageRequest) (StageReport, error) {
+			return StageReport{TimedOut: &core.StageTimedOut{At: core.At{Time: time.Now()}, RunID: req.Run.RunID}}, nil
+		},
+	}
+	for name, run := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newMintWF(t)
+			w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+			w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(_ context.Context, req StageRequest) (StageReport, error) {
+				return run(req)
+			})
+			r := w.mintAt(time.Minute)
+			st := w.runProject()
+			r.want(t, "")
+			if runs := w.mintRuns(); len(runs) != 1 {
+				t.Fatalf("mint runs = %+v, want one", runs)
+			}
+			if st.LastMint == nil || st.LastMint.State != core.StateMintEscalated || st.LastMint.Escalation == nil ||
+				st.LastMint.Escalation.Reason != core.ReasonTimeLimit {
+				t.Fatalf("last mint = %+v, want mint_escalated with time_limit", st.LastMint)
+			}
+			if !slices.Contains(w.notes.reasons(), core.ReasonTimeLimit) {
+				t.Fatalf("notifications %v, want time_limit", w.notes.reasons())
+			}
+			if st.Minting != nil || len(st.Plans) != 0 {
+				t.Fatalf("minting %+v, plans %+v after the escalation", st.Minting, st.Plans)
+			}
+		})
+	}
+}
+
+// NFR-1 AC2, FR-16 AC1, D42: a mint run whose worker is lost a fourth time
+// on one attempt escalates with worker_lost after three reruns of that
+// attempt, and runs no fifth time.
+func TestNFR1AC2_MintFourthCrashEscalates(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(context.Context, StageRequest) (StageReport, error) {
+		return StageReport{}, errKilled
+	})
+	r := w.mintAt(time.Minute)
+	st := w.runProject()
+	r.want(t, "")
+	runs := w.mintRuns()
+	if len(runs) != core.MaxCrashReruns+1 {
+		t.Fatalf("mint runs = %+v, want %d", runs, core.MaxCrashReruns+1)
+	}
+	ids := map[string]bool{}
+	for _, run := range runs {
+		if run.Attempt != 1 || run.Item != "mint-1" || ids[run.ID] {
+			t.Fatalf("mint runs = %+v, want attempt 1 of mint-1, each with a new run ID", runs)
+		}
+		ids[run.ID] = true
+	}
+	if st.LastMint == nil || st.LastMint.State != core.StateMintEscalated || st.LastMint.Escalation == nil ||
+		st.LastMint.Escalation.Reason != core.ReasonWorkerLost {
+		t.Fatalf("last mint = %+v, want mint_escalated with worker_lost", st.LastMint)
+	}
+	if !slices.Contains(w.notes.reasons(), core.ReasonWorkerLost) {
+		t.Fatalf("notifications %v, want worker_lost", w.notes.reasons())
+	}
+	if st.Minting != nil {
+		t.Fatalf("minting = %+v after the escalation", st.Minting)
+	}
+}
+
+// FR-9 AC5, #158 D2: a mint that reports complete notifies and refuses no
+// later mint; the next mint continues the plan state (decision numbers
+// carry on). A complete mint pushes no plan branch, so the next mint ID is
+// mint-1 again (INTEGRATION-SPEC §5.2 numbers past proposals and branches).
+func TestFR9AC5_CompleteAllowsALaterMint(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, func(_ *harness, in contract.Input, _ string) string {
+		return resultJSON(in, "complete", map[string]any{})
+	})
+	first := w.mintAt(time.Minute)
+	w.env.RegisterDelayedCallback(func() {
+		w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	}, 20*time.Minute)
+	second := w.mintAt(30 * time.Minute)
+	st := w.runProject()
+	first.want(t, "")
+	second.want(t, "")
+	var msgs []string
+	for _, n := range w.notes.got {
+		msgs = append(msgs, n.Message)
+	}
+	if !slices.Contains(msgs, "Mint mint-1: nothing is left to plan, so the project is complete.") {
+		t.Fatalf("notifications %q, want the complete one for mint-1", msgs)
+	}
+	if runs := w.mintRuns(); len(runs) != 2 || runs[0].Item != "mint-1" || runs[1].Item != "mint-1" || runs[0].ID == runs[1].ID {
+		t.Fatalf("mint runs = %+v, want two runs, each numbered past the proposals and branches", runs)
+	}
+	w.rec.mu.Lock()
+	var states []core.State
+	var seqs []int
+	for _, d := range w.rec.plans {
+		states = append(states, d.Plan.State)
+		seqs = append(seqs, d.Record.Seq)
+	}
+	w.rec.mu.Unlock()
+	if !slices.Contains(states, core.StateComplete) || states[len(states)-1] != core.StatePlanProposed {
+		t.Fatalf("plan states %v", states)
+	}
+	if !slices.IsSorted(seqs) || len(slices.Compact(slices.Clone(seqs))) != len(seqs) {
+		t.Fatalf("decision numbers %v, want one plan's numbers carried on", seqs)
+	}
+	if st.LastMint != nil || len(st.Plans) != 1 || st.Plans[0].State != core.StatePlanProposed || st.Plans[0].PlanKey != "003-auth" {
+		t.Fatalf("planning = last %+v, plans %+v", st.LastMint, st.Plans)
+	}
+}
+
+// FR-16 AC3, #158 D10: a reached daily spend limit refuses mint with
+// daily_limit, though runs are left under the run limit.
+func TestFR16AC3_DailySpendLimitRefusesMint(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	w.cfg.DailyRuns = 10
+	w.cfg.DailySpend = 5
+	day := w.f.Now().UTC().Format(time.DateOnly)
+	r := w.mintAt(time.Minute)
+	w.runProjectFrom(&ProjectState{Daily: core.DailyCount{Day: day, Runs: 1}, Spend: Spend{Day: day, Amount: 5}})
+	r.want(t, core.ReasonDailyLimit)
+	if w.runs(contract.StageMint) != 0 {
+		t.Fatalf("mint handler runs = %d, want 0", w.runs(contract.StageMint))
+	}
+}
+
+// FR-16 AC3, #158 D10, #155 D10: a mint run whose cost reaches the daily
+// spend limit has its retry refused at admission: the mint ends refused
+// with daily_limit.
+func TestFR16AC3_DailySpendLimitAtAdmissionEndsTheMint(t *testing.T) {
+	w := newMintWF(t)
+	w.cfg.DailySpend = 5
+	w.handle(contract.StageMint, withUsage(failing(), `{"cost":6,"currency":"USD"}`))
+	r := w.mintAt(time.Minute)
+	st := w.runProject()
+	r.want(t, "")
+	if w.runs(contract.StageMint) != 1 {
+		t.Fatalf("mint handler runs = %d, want 1", w.runs(contract.StageMint))
+	}
+	if st.LastMint == nil || st.LastMint.Refused == nil || st.LastMint.Refused.Reason != string(core.ReasonDailyLimit) {
+		t.Fatalf("last mint = %+v, want refused with daily_limit", st.LastMint)
+	}
+	if st.Spend.Amount != 6 || st.Daily.Runs != 1 {
+		t.Fatalf("spend %+v, daily %+v", st.Spend, st.Daily)
 	}
 }
