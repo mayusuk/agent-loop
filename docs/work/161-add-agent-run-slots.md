@@ -22,13 +22,13 @@ Agent stages and mint runs now take an agent-run slot before they start. `Projec
 **Core.** `PickPolicy.Compare` exposes the pick order (`Pick` uses it), so the project orders slot waiters the same way.
 
 **Project (`project.go`, new `slots.go`).**
-- An agent admission request from new item or mint code carries `Slots: true`. After the pause and the daily-limit checks, the request joins `SlotWaits`. If it can't be granted at once the project answers `wait_slot`.
+- An agent admission request from new item or mint code carries `Slots: true`. After the pause and the daily-limit checks, the request joins the slot waiters (`ProjectState.Slots`). The project answers `wait_slot` once to each waiter that won't get the slot being asked for: all of them when no deployment request is in flight (project limit reached) or the deployment said it queued the request (`slot_queued`), otherwise all but the first.
 - The project has at most one deployment slot request in flight (`Asking`, a token `<project-workflow>#<n>`). It asks only while it has fewer than `AgentRuns` slots held, isn't paused and has a waiter. When the deployment grants the token, the project gives it to the first waiter in pick-priority order: items by `PickPolicy.Compare` (types and creation time recorded when the item was picked), then mints; ties by arrival. The daily-limit unit is taken then (`core.Admit`), so a waiter that finds the limit reached gets `waiting_limit` and the token goes back.
 - `slot_released` (run ID) from the item or mint frees the slot and the deployment token, or drops a waiter whose task was stopped. `item_ended`, `mint_ended` and a mint seen to end free every slot and waiter of that workflow.
 - A grant for a token the project isn't asking for, or one that arrives while paused or with no waiter, goes straight back.
 - If the deployment can't be signalled, the slot is granted by the project alone.
 
-**Deployment (`deployment.go`).** `DeploymentState` gains `Limit`, `Slots` and `Waiting` (tokens with their project). `slot_request` grants at once below the limit, otherwise queues (first come, first served across projects); `slot_release` frees and grants the next. `limits` (sent by `server start` through signal-with-start) sets the limit. A project that registers on a fresh start (no carried state) loses its old tokens. It continues as new after `DeploymentEventLimit` signals or when Temporal suggests it.
+**Deployment (`deployment.go`).** `DeploymentState` gains `Limit`, `Slots` and `Waiting` (tokens with their project). `slot_request` grants at once below the limit, otherwise queues (first come, first served across projects) and tells the project `slot_queued`; `slot_release` frees and grants the next. `limits` (sent by `server start` through signal-with-start) sets the limit. A project that registers on a fresh start (no carried state) loses its old tokens. It continues as new after `DeploymentEventLimit` signals or when Temporal suggests it.
 
 **Item and mint.** `runStage` asks with `Slots` set (guarded by `GetVersion("agent-run-slots")`), skips `wait_slot` replies, and after the stage activity ends (any outcome, including cancellation, time-out and lost worker) signals `slot_released` from a disconnected context.
 
@@ -36,9 +36,9 @@ Agent stages and mint runs now take an agent-run slot before they start. `Projec
 
 ## Steps
 
-- [ ] Core: `PickPolicy.Compare`.
-- [ ] Deployment-wide slots in `DeploymentWorkflow`, with tests.
-- [ ] Project slots, `wait_slot` and releases in `ProjectWorkflow`, items and mints, with tests.
+- [x] Core: `PickPolicy.Compare`.
+- [x] Deployment-wide slots in `DeploymentWorkflow`, with tests.
+- [x] Project slots, `wait_slot` and releases in `ProjectWorkflow`, items and mints, with tests.
 - [ ] Config wiring, deployment schema range, board wait, TECHNICAL-SPEC §13.
 
 ## Acceptance criteria
@@ -51,7 +51,8 @@ Agent stages and mint runs now take an agent-run slot before they start. `Projec
 
 ## Decisions
 
-- **D1** [ambiguity] TECHNICAL-SPEC §6.3 ("with an Update"): admission stays the existing signal pair (`admit` / `admission`), with `wait_slot` as an extra, non-final reply, and the release is a `slot_released` signal. Why: the v0.1 admission is signals; a workflow can't send an Update to another workflow, and the reasons stay an extensible string for T15's provider-limit hold.
+- **D1** [ambiguity] TECHNICAL-SPEC §6.3 ("with an Update"): admission stays the existing signal pair (`admit` / `admission`), with `wait_slot` as an extra, non-final reply, and the release is a `slot_released` signal. The deployment slot protocol is signals too: `slot_request`, `slot_grant`, `slot_queued`, `slot_release`, `limits`. Why: the v0.1 admission is signals; a workflow can't send an Update to another workflow, and the reasons stay an extensible string for T15's provider-limit hold.
+- **D11** [gap] TECHNICAL-SPEC §6.3: `wait_slot` is sent once per waiting stage run, and only when it really waits: the project is at its limit, another waiter is ahead, or the deployment queued the project's request. A stage granted straight away (the deployment answers at once below its limit) gets only `granted`. Why: the deployment grant is asynchronous, and the spec doesn't say when `wait_slot` is due.
 - **D2** [gap] FR-16 AC2: waiters are granted in pick-priority order (`priority`, then oldest or newest, then key) using the type markers and creation time the item had when it was picked; a mint waits behind every item; equal ranks go in arrival order. Across projects the deployment grants first come, first served, and each project has at most one deployment request in flight, for its best waiter at grant time. Why: T8 says "pick-priority order" for a project only, and mints have no pick priority.
 - **D3** [gap] FR-16 AC2, AC3: a slot waiter takes its daily-limit unit when it is granted, not when it starts waiting. A request when the limit is already reached answers `waiting_limit` at once without waiting for a slot. Why: a stage that never starts shouldn't use a unit, and the limit can be reached while it waits.
 - **D4** [gap] TECHNICAL-SPEC §6.1, §6.3: the deployment limit reaches `DeploymentWorkflow` as a `limits` signal sent with signal-with-start by `server start`, so a changed `[limits] agent_runs` applies to a running deployment. Lowering it never stops running stages: new grants wait until the count is below the new limit. A project limit change applies from the project's next start (as the rest of its config). Why: the deployment workflow outlives the server and the specs don't say how its config arrives.
@@ -60,7 +61,7 @@ Agent stages and mint runs now take an agent-run slot before they start. `Projec
 - **D7** [gap] NFR-6 AC1, §6 paragraph 2: the board's wait text is `waiting for an agent-run slot`, in the item's wait reason, and in the reason of the running mint's planning row. Why: the issue gives the text; the specs don't say where a mint's wait shows.
 - **D8** [gap] TECHNICAL-SPEC §13, v0.2 plan D7: the deployment config's `[limits] agent_runs` range is 1 to 32 (default 4); the schema allowed up to 100. Why: plan D7 sets 1 to 32.
 - **D9** [gap] TECHNICAL-SPEC §6.2: `DeploymentWorkflow` continues as new after 1000 signals, as well as when Temporal suggests it. Why: the tests need a way to make it continue as new, and the limit keeps its history short either way.
-- **D10** [gap] TECHNICAL-SPEC §6.3 "workflow code changes": the slot path is behind `workflow.GetVersion("agent-run-slots")` in item and mint runs, and only requests that say they will release (`Slots`) take a slot. An item run started on older code keeps admitting without slots until it continues as new. Why: the recorded histories must replay, and an old run never releases a slot it would be given.
+- **D10** [gap] TECHNICAL-SPEC §6.3 "workflow code changes": the slot path is behind `workflow.GetVersion("agent-run-slots")` in item and mint runs (and the deployment's event limit in `DeploymentWorkflow`), and only requests that say they will release (`Slots`) take a slot. An item run started on older code keeps admitting without slots until it continues as new. Why: the recorded histories must replay, and an old run never releases a slot it would be given.
 
 ## Verification
 

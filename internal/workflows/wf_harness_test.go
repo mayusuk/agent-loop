@@ -142,6 +142,8 @@ type wfHarness struct {
 	mu       sync.Mutex
 	handlers map[contract.Stage]handler
 	ran      map[contract.Stage]int
+	// dep is the stand-in DeploymentWorkflow (slots_test.go).
+	dep *fakeDeployment
 }
 
 func newWF(t *testing.T) *wfHarness { return newWFLogging(t, io.Discard) }
@@ -217,6 +219,7 @@ func approving() handler { return reviewer(nil, nil) }
 func (w *wfHarness) runProject() ProjectState {
 	w.t.Helper()
 	w.env.OnSignalExternalWorkflow(mock.Anything, DeploymentID, "", SignalRegister, mock.Anything).Return(nil).Maybe()
+	w.deployment()
 	w.env.ExecuteWorkflow(ProjectWorkflow, ProjectInput{Config: w.cfg})
 	if !w.env.IsWorkflowCompleted() {
 		w.t.Fatal("project workflow did not finish")

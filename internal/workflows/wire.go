@@ -31,13 +31,25 @@ const (
 	SignalDeploymentPause = "deployment_pause"
 	// SignalMintEnded is a mint run's end (work plan #158 D4).
 	SignalMintEnded = "mint_ended"
+	// SignalSlotReleased frees a stage run's agent-run slot, or drops its
+	// wait (FR-16 AC2, work plan #161 D1). SignalSlotGrant is the
+	// deployment granting a slot request, and SignalSlotQueued the
+	// deployment queueing it at its limit.
+	SignalSlotReleased = "slot_released"
+	SignalSlotGrant    = "slot_grant"
+	SignalSlotQueued   = "slot_queued"
 
 	// UpdateMint is the owner's mint, an Update on the project: it starts
 	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
 	UpdateMint = "mint"
 
-	// Deployment signals (SignalPause too).
-	SignalRegister = "register"
+	// Deployment signals (SignalPause too). SignalSlotRequest and
+	// SignalSlotRelease ask for and give back a deployment-wide agent-run
+	// slot; SignalLimits sets the deployment limit (work plan #161 D4).
+	SignalRegister    = "register"
+	SignalSlotRequest = "slot_request"
+	SignalSlotRelease = "slot_release"
+	SignalLimits      = "limits"
 
 	// QueryState is every workflow's state query, for the board.
 	QueryState = "state"
@@ -195,21 +207,49 @@ func MustSignal(e core.Event) ItemSignal {
 // daily-limit unit. Mint is set for a mint run, whose Item is its mint ID:
 // it takes no WIP slot and isn't woken at the day boundary (work plan #158
 // D5).
+//
+// Slots is set by item and mint code that releases its agent-run slot when
+// the stage ends (SignalSlotReleased): only such an agent request takes a
+// slot (FR-16 AC2, work plan #161 D10).
 type AdmitRequest struct {
 	WorkflowID string
 	Item       string
 	RunID      string
 	Agent      bool
 	Mint       bool `json:",omitempty"`
+	Slots      bool `json:",omitempty"`
 }
 
-// AdmissionReply is the project's answer: granted or waiting_limit. A
-// paused project holds the request and answers when the pause ends (work
-// plan D5).
+// AdmitWaitSlot is the project's answer to a stage that waits for an
+// agent-run slot (TECHNICAL-SPEC §6.3, FR-16 AC2). It isn't final: the
+// stage stays in its state and gets granted or waiting_limit later.
+const AdmitWaitSlot core.Admission = "wait_slot"
+
+// AdmissionReply is the project's answer: granted, wait_slot or
+// waiting_limit. A paused project holds the request and answers when the
+// pause ends (work plan D5).
 type AdmissionReply struct {
 	RunID     string
 	Admission core.Admission
 }
+
+// SlotReleased frees the agent-run slot of a stage run that ended, or drops
+// its wait when the run was stopped while waiting (work plan #161 D1).
+type SlotReleased struct {
+	WorkflowID string
+	RunID      string
+}
+
+// SlotToken is one deployment-wide agent-run slot: the project workflow
+// that asked and its token, <project workflow>#<n> (work plan #161 D2).
+type SlotToken struct {
+	Project string
+	Token   string
+}
+
+// LimitsSignal sets the deployment-wide agent-run limit, [limits]
+// agent_runs (v0.2 plan D7, work plan #161 D4).
+type LimitsSignal struct{ AgentRuns int }
 
 // SpendReport is a run's cost, added to the project's daily spend (FR-16
 // AC3, work plan D2).
@@ -233,4 +273,11 @@ type PauseSignal struct{ Paused bool }
 
 // RegisterSignal registers a project with the deployment, which answers
 // with its pause and signals every later change (work plan D6).
-type RegisterSignal struct{ WorkflowID string }
+//
+// Fresh is set by a project run that started with no carried state: the
+// deployment drops the slots and requests of the project's lost run (work
+// plan #161 D6).
+type RegisterSignal struct {
+	WorkflowID string
+	Fresh      bool `json:",omitempty"`
+}

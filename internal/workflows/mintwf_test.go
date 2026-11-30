@@ -61,6 +61,7 @@ func (w *wfHarness) mintAt(d time.Duration) *mintReply {
 func (w *wfHarness) runProjectFrom(st *ProjectState) ProjectState {
 	w.t.Helper()
 	w.env.OnSignalExternalWorkflow(mock.Anything, DeploymentID, "", SignalRegister, mock.Anything).Return(nil).Maybe()
+	w.deployment()
 	w.env.ExecuteWorkflow(ProjectWorkflow, ProjectInput{Config: w.cfg, State: st})
 	var can *workflow.ContinueAsNewError
 	if err := w.env.GetWorkflowError(); !errors.As(err, &can) {
