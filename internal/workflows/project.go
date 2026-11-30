@@ -74,6 +74,10 @@ type ProjectState struct {
 	Minting  *RunningMint     `json:",omitempty"`
 	LastMint *core.PlanState  `json:",omitempty"`
 	Plans    []core.PlanState `json:",omitempty"`
+	// PlanSeen is the plan commit each plan last saw, by plan key, so the
+	// poll can tell a fix to a plan in materialise_escalated (work plan
+	// #159 D2).
+	PlanSeen map[string]string `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -159,6 +163,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
 	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
+	planEnded := workflow.GetSignalChannel(ctx, SignalPlanEnded)
 	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
@@ -203,10 +208,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.mintEnded(e)
+		case planEnded:
+			var e PlanEnded
+			if !recv(ctx, c, &e, async) {
+				return false
+			}
+			p.planEnded(e)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -423,7 +434,7 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 func (p *projectWF) pass(full bool) {
 	ctx := p.coreCtx()
 	var rep PollReport
-	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals()}
+	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals(), Watch: p.watchedPlans()}
 	if err := workflow.ExecuteActivity(ctx, acts.Poll, req).Get(ctx, &rep); err != nil {
 		workflow.GetLogger(p.ctx).Error("poll failed", "error", err)
 	} else {
@@ -433,6 +444,9 @@ func (p *projectWF) pass(full bool) {
 		}
 		for _, e := range rep.ProposalsClosed {
 			p.proposalClosed(e)
+		}
+		for _, e := range rep.PlanEvents {
+			p.planEvent(e)
 		}
 	}
 	if full {

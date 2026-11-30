@@ -35,8 +35,8 @@ Adds `MaterialiseWorkflow` (`plan/<project>/<plan-key>`), which turns an owner-m
 ## Steps
 
 - [x] Materialise activity: read, approve, validate, create in order, track (with tests).
-- [ ] `MaterialiseWorkflow` and plan notifications (with tests).
-- [ ] Project supervisor: proposal merges, plan-fix detection, start and end of materialise (with tests).
+- [x] `MaterialiseWorkflow` and plan notifications (with tests).
+- [x] Project supervisor: proposal merges, plan-fix detection, start and end of materialise (with tests).
 - [ ] Outcome, verify, ship.
 
 ## Acceptance criteria
@@ -61,6 +61,8 @@ Adds `MaterialiseWorkflow` (`plan/<project>/<plan-key>`), which turns an owner-m
 - **D9** [gap] FR-17 AC7, TECHNICAL-SPEC §6.5: a materialise run whose plan directory is not on the base branch (`PlanAt` not found) is `failed`, so it is retried. A port error the activity's own retries don't absorb, or a lost worker, is a crash, rerun with the same attempt (D42); the time limit is `stages.materialise`'s (#155 D9). Why: the specs define `failed` for materialise but not what causes it.
 - **D10** [gap] TECHNICAL-SPEC §6.3, #155 D15: a materialise run asks the project for admission like a non-agent stage: a pause holds it, and it takes no daily-limit unit or WIP slot. Why: FR-10 AC3 pauses hold every stage start; FR-16 AC3 counts agent runs only.
 - **D11** [gap] INTEGRATION-SPEC §8.3 (#156 D4): a plan file `PlanAt` returns without content (over 1 MiB) counts as larger than 64 KiB when it is a task body, and makes the list invalid when it is `tasks.yaml`. Why: the validator otherwise sees an empty file.
+- **D12** [open] FR-12 AC4, FR-17 AC9, #155 D12, #158 D11: the `RecordPlan` record a reject or abandon writes on the proposal or tracking item, and its format, are still not written here; T7 (#160) owns abandon and the tracking-item close.
+- **D13** [gap] FR-17 AC3, AC8: a fix that changes a task's title, body, type or dependencies doesn't change an item an earlier run already created for it: the item is found by its task key and left as it is. Why: AC5 says materialise doesn't change task content, and AC8 says created items keep their task keys.
 
 ## Verification
 

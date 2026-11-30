@@ -169,6 +169,27 @@ type PollRequest struct {
 	// Proposals are the open plan proposals the project holds, whose
 	// closes the poll reports (FR-12 AC4, work plan #158 D11).
 	Proposals []string `json:",omitempty"`
+	// Watch are the plans in materialise_escalated, whose fixes the poll
+	// reports (FR-17 AC8, work plan #159 D2).
+	Watch []PlanWatch `json:",omitempty"`
+}
+
+// PlanWatch is a plan waiting for the owner's fix and the plan commit it
+// last saw ("" when unknown).
+type PlanWatch struct {
+	PlanKey string
+	Seen    string `json:",omitempty"`
+}
+
+// PlanEvent is a merge of a proposal (Merged) or of a change to a watched
+// plan (Fix), for the project's DecidePlan, with the plan's latest commit
+// on the base branch. With neither set it only records Commit as seen
+// (work plan #159 D2, D3).
+type PlanEvent struct {
+	PlanKey string
+	Merged  *core.ChangeMerged  `json:",omitempty"`
+	Fix     *core.PlanFixMerged `json:",omitempty"`
+	Commit  string              `json:",omitempty"`
 }
 
 // Routed is one normalised event for an item's workflow.
@@ -184,6 +205,9 @@ type PollReport struct {
 	// ProposalsClosed are closes without merging of the requested
 	// proposals, for the project's DecidePlan (work plan #158 D11).
 	ProposalsClosed []core.ChangeClosed `json:",omitempty"`
+	// PlanEvents are the proposal merges and plan fixes, in order (work
+	// plan #159 D2, D3).
+	PlanEvents []PlanEvent `json:",omitempty"`
 }
 
 // Poll reads both change feeds from the cursors and turns each change into
@@ -250,9 +274,16 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 			changes[ev.Change] = ch
 		}
 		if slices.Contains(req.Proposals, string(ch.Ref)) {
-			if d, ok := ev.Detail.(ports.ChangeClosed); ok {
+			switch d := ev.Detail.(type) {
+			case ports.ChangeClosed:
 				rep.ProposalsClosed = append(rep.ProposalsClosed,
 					core.ChangeClosed{At: core.At{Time: ev.At}, By: a.role(d.Actor), Change: string(ch.Ref)})
+			case ports.Merged:
+				evs, err := a.proposalMerged(ctx, ch, core.ChangeMerged{At: core.At{Time: ev.At}, By: a.role(d.Actor), Change: string(ch.Ref)})
+				if err != nil {
+					return rep, err
+				}
+				rep.PlanEvents = append(rep.PlanEvents, evs...)
 			}
 			continue
 		}
@@ -269,7 +300,63 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 		}
 	}
 	rep.Cursors.Host = hcur
+	for _, w := range req.Watch {
+		pv, ok, err := a.planAt(ctx, w.PlanKey)
+		if err != nil {
+			return rep, err
+		}
+		switch {
+		case !ok || string(pv.Commit) == w.Seen:
+		case w.Seen == "":
+			rep.PlanEvents = append(rep.PlanEvents, PlanEvent{PlanKey: w.PlanKey, Commit: string(pv.Commit)})
+		default:
+			rep.PlanEvents = append(rep.PlanEvents, PlanEvent{PlanKey: w.PlanKey, Fix: a.planFix(pv), Commit: string(pv.Commit)})
+		}
+	}
 	return rep, nil
+}
+
+// proposalMerged reports a proposal merge with the plan's latest commit.
+// When a later change to the plan is already on the base, it is reported
+// next as a fix (work plan #159 D3).
+func (a *Activities) proposalMerged(ctx context.Context, ch ports.Change, m core.ChangeMerged) ([]PlanEvent, error) {
+	ev := PlanEvent{PlanKey: ch.Plan, Merged: &m}
+	if ch.Plan == "" {
+		return []PlanEvent{ev}, nil
+	}
+	pv, ok, err := a.planAt(ctx, ch.Plan)
+	if err != nil || !ok {
+		return []PlanEvent{ev}, err
+	}
+	if pv.Change == ch.Ref {
+		ev.Commit = string(pv.Commit)
+		return []PlanEvent{ev}, nil
+	}
+	return []PlanEvent{ev, {PlanKey: ch.Plan, Fix: a.planFix(pv), Commit: string(pv.Commit)}}, nil
+}
+
+// planAt reads a plan's latest version; ok is false when no base commit
+// has the plan.
+func (a *Activities) planAt(ctx context.Context, plan string) (ports.PlanVersion, bool, error) {
+	pv, err := a.Host.PlanAt(ctx, a.plansDir()+plan)
+	if errors.Is(err, ports.ErrNotFound) {
+		return pv, false, nil
+	}
+	return pv, err == nil, err
+}
+
+// planFix is the merge that brought a plan version in. A direct push has
+// no merger, so it is not an owner's and names its commit (work plan #159
+// D4).
+func (a *Activities) planFix(pv ports.PlanVersion) *core.PlanFixMerged {
+	f := &core.PlanFixMerged{At: core.At{Time: a.now()}, By: core.RoleOther, Change: planMerge(pv.Change, pv.Commit)}
+	if pv.MergedBy != nil {
+		f.By = a.role(*pv.MergedBy)
+	}
+	if !pv.MergedAt.IsZero() {
+		f.At = core.At{Time: pv.MergedAt}
+	}
+	return f
 }
 
 // changeEvents turns one code-host event into core events.
