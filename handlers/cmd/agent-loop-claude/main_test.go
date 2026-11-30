@@ -188,6 +188,20 @@ func TestD7_VersionText(t *testing.T) {
 	}
 }
 
+// TestI3_5_InitHasNoSetup: init and init --check exit 64, which agent-loop
+// init reads as "no setup" (INTEGRATION-SPEC §3.5, work plan #167 D7).
+func TestI3_5_InitHasNoSetup(t *testing.T) {
+	for _, args := range [][]string{{"init", "--check"}, {"init"}} {
+		var stdout, stderr bytes.Buffer
+		if code := realMain(args, os.Getenv, &stdout, &stderr); code != 64 {
+			t.Errorf("%q: exit = %d, want 64", args, code)
+		}
+		if !strings.Contains(stderr.String(), "no repository setup") || stdout.Len() != 0 {
+			t.Errorf("%q: stdout %q, stderr %q", args, stdout.String(), stderr.String())
+		}
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	cases := map[string][]string{
 		"no command":       nil,

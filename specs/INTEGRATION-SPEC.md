@@ -98,6 +98,21 @@ Every run is a new process and a new agent session (NFR-8). The input never hold
 
 The loop identity's credentials never reach a handler (product spec §8.8).
 
+### 3.5 Setup hook (optional)
+
+A handler program may also provide repository setup, outside the stage contract. The worker never runs it; only `agent-loop init` does (§12.2 step 6), once for each distinct program (`command[0]`) the profile's stages name:
+
+| Aspect | Contract |
+|---|---|
+| `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: ready. Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: it needs setup, and its output says what is missing |
+| `<program> init` | Sets the repository up. It may write files in the repository, after asking the owner. Exit 0: done. Any other exit: it failed |
+| Working directory | The repository's root |
+| Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
+| stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask |
+| Time limit | 10 minutes for each run. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
+
+The hook runs on the owner's machine, outside the sandbox, like `init` itself. It never writes to the tracker or the code host and never commits: like the profile, the owner reviews and commits what it writes. The starter handler's Claude-specific checks (§12.4) are planned for `agent-loop-claude init` in a later release (plan D12). Today `agent-loop-claude init` and `agent-loop-claude init --check` exit 64 (no setup), and `init` step 6 still checks `claude` itself.
+
 ## 4. Input (`input.json`)
 
 ### 4.1 Common fields
@@ -632,7 +647,7 @@ Every level uses the same contracts. Moving up a level never needs a change to t
 | 3. Profile | Writes `.agent-loop.toml` with the defaults: tracker and code host `github`, the base branch, `owners = [{ login, id }]` for the owner's account (I13), the default markers and limits, and the stages (step 6). It asks only about values that have no safe default. It registers the project in the deployment config (TECHNICAL-SPEC §13), so the server loads it when it starts. When it writes a new profile and the repository has a label `status:ready` (matched case-insensitively) but none named `ready`, it offers to map the ready marker to `status:ready`. `--yes` takes the offer, `--check` doesn't ask, and declining keeps `ready`. No other label is detected or mapped. An existing profile is kept as it is |
 | 4. Labels | Creates the labels in the profile's marker mapping (product spec §5.1) that don't exist yet. Existing labels are left unchanged |
 | 5. Push rules | Creates or repairs the three rulesets in §9.8 step 1: loop branches, base branch and tags. Offers the optional ruleset for other branches. On the base branch it also offers "require branches to be up to date" when there are required checks (§9.7). Reports base-branch rules the loop can't meet (§9.7). Warns about any admin who isn't an owner account (§9.8 step 2), and offers to add them to `owners` |
-| 6. Handlers | Asks for each stage: the starter handler (§12.4), or a command. For the starter it checks that the `claude` CLI is installed and logged in |
+| 6. Handlers | Asks for each stage: the starter handler (§12.4), or a command. For the starter it checks that the `claude` CLI is installed and logged in. Then, for each distinct handler program, it runs the setup hook (§3.5): `<program> init --check` reports "ready" (exit 0) or "no setup" (exit 64); any other exit shows the check's output, and `init` asks before running `<program> init` (`--yes` accepts). `--check` runs only the check form and counts a needed setup as drift. A hook that can't start, fails or runs past its time limit is reported as a failed step (drift with `--check`), and `init` goes on |
 | 7. Gates | Shows the required checks it found on the base branch (§9.7). If there are none, it warns that merges would wait only on review, and offers to name checks in `gates` |
 | 8. Validate | Runs `agent-loop project validate --owner-login` with the owner's login, which also records the rulesets' bypass lists (§9.8 step 8), and shows every problem with a fix |
 | 9. Next steps | Prints how to start the server, label a first item `ready`, and watch `agent-loop board` |

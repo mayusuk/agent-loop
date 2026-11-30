@@ -31,6 +31,11 @@ var version = Release
 // version flag).
 const ExitUsage = 2
 
+// ExitNoSetup is the exit code of `init` and `init --check`: this release
+// has no repository setup, and agent-loop init reads 64 as "no setup"
+// (INTEGRATION-SPEC §3.5, agent-loop work plan #167 D7).
+const ExitNoSetup = 64
+
 // MintReason is mint's result in this release (plan D11).
 const MintReason = "mint is not supported in this release (agent-loop v0.2)"
 
@@ -44,6 +49,7 @@ Stage commands (run by the agent-loop worker, INTEGRATION-SPEC §3):
 
 Other commands:
   version [--json]   print the release and the supported contract versions
+  init [--check]     repository setup for agent-loop init (none in this release)
 `
 
 func main() {
@@ -76,6 +82,9 @@ func realMain(args []string, getenv func(string) string, stdout, stderr io.Write
 		return run.Main(contract.StageMint, rest, getenv, stderr, withFlags(mint))
 	case "version":
 		return printVersion(rest, stdout, stderr)
+	case "init":
+		fmt.Fprintln(stderr, "agent-loop-claude: no repository setup in this release")
+		return ExitNoSetup
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
