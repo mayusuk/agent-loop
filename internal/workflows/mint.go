@@ -199,13 +199,24 @@ func (r *run) checkPlan(ctx context.Context, plan string, head ports.Commit) (st
 	case len(tf.Data) > ports.MaxPlanFile:
 		return fmt.Sprintf("%s/tasks.yaml is larger than 1 MiB", dir), nil
 	}
-	// An external depends_on ref must name an item that exists. "#17" is
-	// looked up as "17". A lookup that fails for another reason makes the
-	// run a crash (#157 D6).
+	_, probs, err := a.validateTasks(ctx, plan, tf.Data, tree)
+	if err != nil {
+		return "", err
+	}
+	if len(probs) > 0 {
+		return problemText(dir, probs), nil
+	}
+	return "", nil
+}
+
+// validateTasks runs ValidateTasks with the profile's types. An external
+// depends_on ref must name an item that exists: "#17" is looked up as "17"
+// (#166 D3). A lookup that fails for another reason is an error, which
+// makes the run a crash (#157 D6).
+func (a *Activities) validateTasks(ctx context.Context, plan string, file []byte, tree fs.FS) (contract.TaskList, []tasklist.Problem, error) {
 	var lookupErr error
 	exists := func(ref string) bool {
-		item := ports.ItemRef(strings.TrimPrefix(ref, "#"))
-		err := a.retry(ctx, func() error { _, err := a.Tracker.Item(ctx, item); return err })
+		err := a.retry(ctx, func() error { _, err := a.Tracker.Item(ctx, externalRef(ref)); return err })
 		if err == nil {
 			return true
 		}
@@ -214,18 +225,24 @@ func (r *run) checkPlan(ctx context.Context, plan string, head ports.Commit) (st
 		}
 		return false
 	}
-	_, probs := tasklist.ValidateTasks(plan, tf.Data, tree, a.Types, exists)
+	tl, probs := tasklist.ValidateTasks(plan, file, tree, a.Types, exists)
 	if lookupErr != nil {
-		return "", fmt.Errorf("workflows: task list item lookup: %w", lookupErr)
+		return contract.TaskList{}, nil, fmt.Errorf("workflows: task list item lookup: %w", lookupErr)
 	}
-	if len(probs) > 0 {
-		msgs := make([]string, len(probs))
-		for i, p := range probs {
-			msgs[i] = p.Error()
-		}
-		return fmt.Sprintf("%s/tasks.yaml is invalid (%d problem(s)): %s", dir, len(probs), firstFew(msgs)), nil
+	return tl, probs, nil
+}
+
+// externalRef is the item an external depends_on ref names: one leading
+// "#" removed (#166 D3).
+func externalRef(ref string) ports.ItemRef { return ports.ItemRef(strings.TrimPrefix(ref, "#")) }
+
+// problemText names a task list's problems: their count and the first few.
+func problemText(dir string, probs []tasklist.Problem) string {
+	msgs := make([]string, len(probs))
+	for i, p := range probs {
+		msgs[i] = p.Error()
 	}
-	return "", nil
+	return fmt.Sprintf("%s/tasks.yaml is invalid (%d problem(s)): %s", dir, len(probs), firstFew(msgs))
 }
 
 // firstFew joins the first three entries of list, noting how many more

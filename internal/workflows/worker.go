@@ -32,6 +32,7 @@ func WorkerOptions(buildID string) worker.Options {
 func RegisterWorkflows(r worker.WorkflowRegistry) {
 	r.RegisterWorkflowWithOptions(ItemWorkflow, workflow.RegisterOptions{Name: "ItemWorkflow", VersioningBehavior: workflow.VersioningBehaviorPinned})
 	r.RegisterWorkflowWithOptions(MintWorkflow, workflow.RegisterOptions{Name: "MintWorkflow", VersioningBehavior: workflow.VersioningBehaviorPinned})
+	r.RegisterWorkflowWithOptions(MaterialiseWorkflow, workflow.RegisterOptions{Name: "MaterialiseWorkflow", VersioningBehavior: workflow.VersioningBehaviorPinned})
 	r.RegisterWorkflowWithOptions(ProjectWorkflow, workflow.RegisterOptions{Name: "ProjectWorkflow", VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 	r.RegisterWorkflowWithOptions(DeploymentWorkflow, workflow.RegisterOptions{Name: "DeploymentWorkflow", VersioningBehavior: workflow.VersioningBehaviorAutoUpgrade})
 }

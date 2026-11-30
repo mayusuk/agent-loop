@@ -34,7 +34,7 @@ Adds `MaterialiseWorkflow` (`plan/<project>/<plan-key>`), which turns an owner-m
 
 ## Steps
 
-- [ ] Materialise activity: read, approve, validate, create in order, track (with tests).
+- [x] Materialise activity: read, approve, validate, create in order, track (with tests).
 - [ ] `MaterialiseWorkflow` and plan notifications (with tests).
 - [ ] Project supervisor: proposal merges, plan-fix detection, start and end of materialise (with tests).
 - [ ] Outcome, verify, ship.
