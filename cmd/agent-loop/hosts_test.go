@@ -347,8 +347,8 @@ func TestFR14AC1_RefusedHeartbeatClaimStopsTheWorker(t *testing.T) {
 	if code := heartbeatLoop(ctx, tick, make(chan error), beat, &errOut); code != 1 {
 		t.Fatalf("exit %d after a refused heartbeat claim, want 1", code)
 	}
-	if beats != 1 || !strings.Contains(errOut.String(), "another worker took") || !strings.Contains(errOut.String(), "agent,x") {
-		t.Fatalf("beats %d, stderr %q; want one beat, then a stop naming agent,x", beats, errOut.String())
+	if beats != 1 || !strings.Contains(errOut.String(), "another worker took") || !strings.Contains(errOut.String(), "host h1 ") || !strings.Contains(errOut.String(), "agent,x") {
+		t.Fatalf("beats %d, stderr %q; want one beat, then a stop naming h1 and agent,x", beats, errOut.String())
 	}
 	got, err := db.Hosts(ctx)
 	if err != nil || len(got) != 1 || !slices.Equal(got[0].Capabilities, []string{"agent", "x"}) || !got[0].LastSeen.Equal(testNow) {
