@@ -239,6 +239,47 @@ func (p *DB) UpsertHost(ctx context.Context, h Host) error {
 	return nil
 }
 
+// ClaimHost records h.Name as seen at now with h's capabilities, keeping
+// its last check, unless a healthy host already holds the name with other
+// capabilities. It is one conditional write, so of two workers that claim
+// one name at the same moment with different capabilities, only the first
+// wins (work plan #162 D7). When the claim fails, it returns false and the
+// host that holds the name.
+func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, error) {
+	if h.Name == "" {
+		return false, Host{}, errors.New("projection: host: no name")
+	}
+	caps, err := json.Marshal(orEmpty(h.Capabilities))
+	if err != nil {
+		return false, Host{}, fmt.Errorf("projection: host: %w", err)
+	}
+	res, err := p.db.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check)
+		VALUES (?, ?, ?, '') ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
+		last_seen = excluded.last_seen
+		WHERE hosts.capabilities = excluded.capabilities OR hosts.last_seen = 0 OR hosts.last_seen < ?`,
+		h.Name, string(caps), nanos(h.LastSeen), now.Add(-HostHealthWindow).UnixNano())
+	if err != nil {
+		return false, Host{}, fmt.Errorf("projection: host: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, Host{}, fmt.Errorf("projection: host: %w", err)
+	}
+	if n > 0 {
+		return true, Host{}, nil
+	}
+	all, err := p.Hosts(ctx)
+	if err != nil {
+		return false, Host{}, err
+	}
+	for _, old := range all {
+		if old.Name == h.Name {
+			return false, old, nil
+		}
+	}
+	return false, Host{}, fmt.Errorf("projection: host %s: claim refused but no row", h.Name)
+}
+
 // Hosts returns every host, by name.
 func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT name, capabilities, last_seen, last_check FROM hosts ORDER BY name`)

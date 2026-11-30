@@ -295,3 +295,24 @@ func TestFR14AC2_BoardJudgesWaitsByTheItemsCapabilities(t *testing.T) {
 		t.Fatalf("review on %s, want cap:agent+x", q)
 	}
 }
+
+// TestFR14AC1_HeartbeatDoesntTakeAHealthyName: a heartbeat for a name
+// that another healthy worker holds with other capabilities writes
+// nothing and says why, so two same-name workers can't flip the hosts row
+// between their capability sets (work plan #162 D7, review R8).
+func TestFR14AC1_HeartbeatDoesntTakeAHealthyName(t *testing.T) {
+	_, _, db := testServer(t, "p")
+	ctx := context.Background()
+	if err := claimName(ctx, db, "mac", []string{"agent", "x"}, testNow); err != nil {
+		t.Fatal(err)
+	}
+	var errOut strings.Builder
+	heartbeat(ctx, func(context.Context) error { return nil }, db, "mac", []string{"agent"}, testNow.Add(15*time.Second), &errOut)
+	got, err := db.Hosts(ctx)
+	if err != nil || len(got) != 1 || !slices.Equal(got[0].Capabilities, []string{"agent", "x"}) || !got[0].LastSeen.Equal(testNow) {
+		t.Fatalf("hosts after a conflicting heartbeat: %+v, %v; want mac [agent x] seen at %v", got, err, testNow)
+	}
+	if !strings.Contains(errOut.String(), "already running with capabilities agent,x") {
+		t.Fatalf("stderr %q doesn't say why", errOut.String())
+	}
+}

@@ -56,24 +56,27 @@ const heartbeatInterval = 15 * time.Second
 
 // hostStore is the projection's hosts table.
 type hostStore interface {
-	Hosts(ctx context.Context) ([]projection.Host, error)
-	UpsertHost(ctx context.Context, h projection.Host) error
+	ClaimHost(ctx context.Context, h projection.Host, now time.Time) (bool, projection.Host, error)
 }
 
 // recordHost records the worker's name, capabilities and heartbeat at
-// now, keeping the host's last check (FR-11 AC4, FR-14 AC1).
+// now, keeping the host's last check (FR-11 AC4, FR-14 AC1). It refuses,
+// writing nothing, when a healthy host already uses the name with other
+// capabilities: one name is one host (plan D3), so two workers with it
+// must poll the same queues, or the board would switch between their
+// capability sets (work plan #162 D7). The check and the write are one
+// conditional write, so two workers that start at the same moment can't
+// both pass it.
 func recordHost(ctx context.Context, db hostStore, name string, caps []string, now time.Time) error {
-	h := projection.Host{Name: name, Capabilities: caps, LastSeen: now}
-	all, err := db.Hosts(ctx)
+	ok, holder, err := db.ClaimHost(ctx, projection.Host{Name: name, Capabilities: caps, LastSeen: now}, now)
 	if err != nil {
 		return err
 	}
-	for _, old := range all {
-		if old.Name == name {
-			h.LastCheck = old.LastCheck // kept for agent-loop host check (v0.3)
-		}
+	if !ok {
+		return fmt.Errorf("host %s is already running with capabilities %s: give this worker another --name, or stop that worker and wait until the board shows it unhealthy",
+			name, strings.Join(holder.Capabilities, ","))
 	}
-	return db.UpsertHost(ctx, h)
+	return nil
 }
 
 // runWorker runs the project's activities on the core queue and on every
@@ -148,6 +151,16 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer c.Close()
+	// The heartbeat stands for polling: it is recorded only while the
+	// Temporal server answers and every queue's worker runs (work plan #162
+	// D2).
+	check := func(ctx context.Context) error {
+		_, err := c.CheckHealth(ctx, &client.CheckHealthRequest{})
+		return err
+	}
+	if err := check(ctx); err != nil {
+		return fail(fmt.Errorf("temporal: %w", err))
+	}
 	if err := claimName(ctx, db, host, caps, time.Now()); err != nil {
 		return fail(err)
 	}
@@ -165,37 +178,18 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		}
 		defer w.Stop()
 	}
-	// The heartbeat stands for polling: it is recorded only while the
-	// Temporal server answers and every queue's worker runs (work plan #162
-	// D2).
-	check := func(ctx context.Context) error {
-		_, err := c.CheckHealth(ctx, &client.CheckHealthRequest{})
-		return err
-	}
 	beat := func() { heartbeat(ctx, check, db, host, caps, time.Now(), stderr) }
-	beat()
 	fmt.Fprintf(stdout, "agent-loop worker %s: project %s, capabilities %s, queues %s\n", host, name, strings.Join(caps, ","), strings.Join(queues, ", "))
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
 	return heartbeatLoop(ctx, tick.C, fatal, beat, stderr)
 }
 
-// claimName refuses a worker name that a healthy host already uses with
-// other capabilities: one name is one host (plan D3), so two workers with
-// it must poll the same queues, or the board would switch between their
-// capability sets (work plan #162 D7).
+// claimName claims the worker's name before its queues start: it is the
+// first heartbeat, and it fails when the name is in use with other
+// capabilities (work plan #162 D7).
 func claimName(ctx context.Context, db hostStore, name string, caps []string, now time.Time) error {
-	all, err := db.Hosts(ctx)
-	if err != nil {
-		return err
-	}
-	for _, h := range all {
-		if h.Name == name && h.Healthy(now) && !slices.Equal(h.Capabilities, caps) {
-			return fmt.Errorf("host %s is already running with capabilities %s: give this worker another --name, or stop that worker and wait until the board shows it unhealthy",
-				name, strings.Join(h.Capabilities, ","))
-		}
-	}
-	return nil
+	return recordHost(ctx, db, name, caps, now)
 }
 
 // fatalSink is a Temporal worker's OnFatalError and the channel that

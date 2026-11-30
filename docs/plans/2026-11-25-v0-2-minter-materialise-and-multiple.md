@@ -100,6 +100,7 @@ The release is done when scenarios §11.1 and §11.2 pass against the fake adapt
 
 - The `agent-loop-claude` mint handler (D2) and the skill modes (D10). After T0 they are planned in this repository (`handlers/`), in a later plan.
 - Everything in v0.3: several projects (FR-15), host bootstrap and `agent-loop host check` (FR-14 AC4), remote notifications (FR-11 AC5), the remote server (NFR-3 AC2), Postgres and API authentication.
+- Workers on other machines than the server (owner ruling 2026-11-29, work plan #162 D9). In v0.2 every worker runs on the server's machine and writes its SQLite projection; other machines come with the remote server and Postgres in v0.3 (NFR-3 AC2).
 - Milestone gates (FR-9 AC4, reserved).
 - macOS Developer ID signing (#138).
 - The Jira and GitLab adapters.
