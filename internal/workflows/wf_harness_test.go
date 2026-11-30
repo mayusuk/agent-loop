@@ -27,6 +27,7 @@ import (
 type recorder struct {
 	mu        sync.Mutex
 	decisions []projection.Decision
+	plans     []projection.PlanDecision
 	starts    []projection.StageRun
 	ends      []RunEnd
 	hosts     [][2]string
@@ -38,6 +39,13 @@ func (r *recorder) RecordDecision(_ context.Context, d projection.Decision) erro
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.decisions = append(r.decisions, d)
+	return nil
+}
+
+func (r *recorder) RecordPlanDecision(_ context.Context, d projection.PlanDecision) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.plans = append(r.plans, d)
 	return nil
 }
 

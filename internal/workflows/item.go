@@ -94,7 +94,10 @@ type itemWF struct {
 	ended     bool
 }
 
-func (w *itemWF) coreCtx(ctx workflow.Context) workflow.Context {
+func (w *itemWF) coreCtx(ctx workflow.Context) workflow.Context { return coreOpts(ctx) }
+
+// coreOpts are the options of an adapter activity on the core queue.
+func coreOpts(ctx workflow.Context) workflow.Context {
 	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		TaskQueue:           CoreQueue,
 		StartToCloseTimeout: 5 * time.Minute,
@@ -436,19 +439,43 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 	case a.Address != nil:
 		run.Kind = string(a.Address.Mode)
 	}
-	w.log(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
-
 	// The limit counts from the admitted start, so the deadline the core
 	// set when it decided isn't passed on (#12 D17).
 	rs := a
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs}
-	sctx := workflow.WithActivityOptions(ctx, stageOptions(w.in.Settings, a.Stage))
+	e, rep, ok := stageRun(ctx, w.in.Settings, run, req)
+	// The resolves come after the run's end is recorded, so their retries
+	// don't count as run time. They still come before the core's next
+	// decision, so the next stage sees the threads as the review record
+	// rules them (work plan #100 D2, D4).
+	if ok && rep.Resolve != nil {
+		w.resolveFindings(ctx, *rep.Resolve)
+	}
+	return e, rep.DetailFile
+}
+
+// stageRun runs one admitted agent stage (TECHNICAL-SPEC §6.5): it records
+// the run's start, runs RunStage on the stage's capability queue, maps a
+// time limit to StageTimedOut and a lost heartbeat or a run that couldn't
+// be made to StageCrashed (same attempt, D42), reports the run's cost to the
+// project and records the run's end. ok is false when the run errored or was
+// stopped.
+func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest) (core.Event, StageReport, bool) {
+	cctx := coreOpts(ctx)
+	logErr := func(err error) {
+		if err != nil {
+			workflow.GetLogger(ctx).Error("activity failed", "error", err)
+		}
+	}
+	logErr(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
+	a := req.Run
+	sctx := workflow.WithActivityOptions(ctx, stageOptions(s, a.Stage))
 	var rep StageReport
 	err := workflow.ExecuteActivity(sctx, acts.RunStage, req).Get(ctx, &rep)
 	end := RunEnd{RunID: a.RunID, LogPath: rep.LogPath}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
-	dctx = w.coreCtx(dctx)
+	dctx = coreOpts(dctx)
 	var e core.Event
 	switch {
 	case ctx.Err() != nil:
@@ -472,23 +499,16 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 			end.Result = string(rep.Result.Outcome)
 		}
 		if rep.Cost != nil && *rep.Cost > 0 {
-			sp := SpendReport{Item: w.in.Item, RunID: a.RunID, Cost: *rep.Cost, At: workflow.Now(ctx)}
-			w.log(workflow.SignalExternalWorkflow(dctx, ProjectID(w.in.Settings.Project), "", SignalSpent, sp).Get(dctx, nil))
+			sp := SpendReport{Item: run.Item, RunID: a.RunID, Cost: *rep.Cost, At: workflow.Now(ctx)}
+			logErr(workflow.SignalExternalWorkflow(dctx, ProjectID(s.Project), "", SignalSpent, sp).Get(dctx, nil))
 		}
 	}
 	end.Ended = workflow.Now(ctx)
 	if end.Result == "" {
 		end.Result = contract.ReasonWorkerLost
 	}
-	w.log(workflow.ExecuteActivity(dctx, acts.RunFinished, end).Get(dctx, nil))
-	// The resolves come after the run's end is recorded, so their retries
-	// don't count as run time. They still come before the core's next
-	// decision, so the next stage sees the threads as the review record
-	// rules them (work plan #100 D2, D4).
-	if err == nil && ctx.Err() == nil && rep.Resolve != nil {
-		w.resolveFindings(ctx, *rep.Resolve)
-	}
-	return e, rep.DetailFile
+	logErr(workflow.ExecuteActivity(dctx, acts.RunFinished, end).Get(dctx, nil))
+	return e, rep, err == nil && ctx.Err() == nil
 }
 
 // resolveAttempts bounds the ResolveFindings retries after a review, and

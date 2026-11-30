@@ -93,10 +93,21 @@ func recordHost(ctx context.Context, db hostStore, name string, caps []string, n
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("host %s is already running with capabilities %s: give this worker another --name, or stop that worker and wait until the board shows it unhealthy",
-			name, strings.Join(holder.Capabilities, ","))
+		return nameTakenError{name: name, holder: holder.Capabilities}
 	}
 	return nil
+}
+
+// nameTakenError is recordHost's refusal: a healthy host already uses the
+// name with other capabilities.
+type nameTakenError struct {
+	name   string
+	holder []string
+}
+
+func (e nameTakenError) Error() string {
+	return fmt.Sprintf("host %s is already running with capabilities %s: give this worker another --name, or stop that worker and wait until the board shows it unhealthy",
+		e.name, strings.Join(e.holder, ","))
 }
 
 // runWorker runs the project's activities on the core queue and on every
@@ -201,7 +212,7 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		}
 		defer w.Stop()
 	}
-	beat := func() { heartbeat(ctx, check, db, host, caps, time.Now(), stderr) }
+	beat := func() error { return heartbeat(ctx, check, db, host, caps, time.Now(), stderr) }
 	fmt.Fprintf(stdout, "agent-loop worker %s: project %s, capabilities %s, queues %s\n", host, name, strings.Join(caps, ","), strings.Join(queues, ", "))
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
@@ -228,24 +239,35 @@ func fatalSink() (func(error), <-chan error) {
 }
 
 // heartbeat records the host as seen at now, only if check (the Temporal
-// client's health check) passes (work plan #162 D2).
-func heartbeat(ctx context.Context, check func(context.Context) error, db hostStore, host string, caps []string, now time.Time, stderr io.Writer) {
+// client's health check) passes (work plan #162 D2). It returns an error
+// only when another healthy worker has taken the name with other
+// capabilities, which ends the worker (work plan #197 D1); other failures
+// can pass, so they are logged and the worker goes on.
+func heartbeat(ctx context.Context, check func(context.Context) error, db hostStore, host string, caps []string, now time.Time, stderr io.Writer) error {
 	hctx, cancel := context.WithTimeout(ctx, heartbeatInterval)
 	defer cancel()
 	if err := check(hctx); err != nil {
 		fmt.Fprintf(stderr, "agent-loop worker: Temporal isn't answering, so the host isn't marked seen: %v\n", err)
-		return
+		return nil
 	}
-	if err := recordHost(ctx, db, host, caps, now); err != nil {
+	err := recordHost(ctx, db, host, caps, now)
+	var taken nameTakenError
+	if errors.As(err, &taken) {
+		return err
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "agent-loop worker: recording the host: %v\n", err)
 	}
+	return nil
 }
 
-// heartbeatLoop beats on every tick until ctx ends (exit 0) or a Temporal
-// worker stops with a fatal error (exit 1). Then no more heartbeats are
-// recorded, so the host turns unhealthy within a minute and the board
-// shows the stages that wait for it (FR-14 AC2, FR-11 AC4).
-func heartbeatLoop(ctx context.Context, tick <-chan time.Time, fatal <-chan error, beat func(), stderr io.Writer) int {
+// heartbeatLoop beats on every tick until ctx ends (exit 0), a Temporal
+// worker stops with a fatal error (exit 1), or a beat fails because
+// another worker took the name (exit 1, work plan #197 D1). Then no more
+// heartbeats are recorded and the caller stops every queue's worker, so
+// the host turns unhealthy within a minute and the board shows the stages
+// that wait for it (FR-14 AC2, FR-11 AC4).
+func heartbeatLoop(ctx context.Context, tick <-chan time.Time, fatal <-chan error, beat func() error, stderr io.Writer) int {
 	for {
 		select {
 		case <-ctx.Done():
@@ -254,7 +276,10 @@ func heartbeatLoop(ctx context.Context, tick <-chan time.Time, fatal <-chan erro
 			fmt.Fprintf(stderr, "agent-loop worker: a Temporal worker stopped polling: %v\n", err)
 			return 1
 		case <-tick:
-			beat()
+			if err := beat(); err != nil {
+				fmt.Fprintf(stderr, "agent-loop worker: another worker took this host's name, so this one stops polling: %v\n", err)
+				return 1
+			}
 		}
 	}
 }

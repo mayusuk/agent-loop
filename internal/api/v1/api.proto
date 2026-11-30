@@ -19,6 +19,9 @@ service AgentLoop {
   rpc DeploymentCommand(DeploymentCommandRequest) returns (CommandReply);
   // ItemLog is an item's stage runs and decisions in time order (FR-11 AC2).
   rpc ItemLog(ItemLogRequest) returns (ItemLogReply);
+  // Mint starts the project's MintWorkflow, or fails with
+  // FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
+  rpc Mint(MintRequest) returns (MintReply);
 }
 
 message BoardRequest {
@@ -66,6 +69,21 @@ message ProjectBoard {
   int64 daily_runs = 8;
   string day = 9;
   double daily_spend = 10;
+  // plans are the project's planning waits (FR-11 AC1, FR-10 AC1, work
+  // plan #158 D8): a running mint, a mint in mint_escalated, and the open
+  // plan proposals.
+  repeated BoardPlan plans = 11;
+}
+
+// BoardPlan is one planning wait on the board (work plan #158 D8).
+message BoardPlan {
+  // state is a planning state: minting, mint_escalated or plan_proposed.
+  string state = 1;
+  string mint_id = 2;
+  string plan_key = 3;
+  string proposal = 4;
+  // reason is the escalation reason, if any.
+  string reason = 5;
 }
 
 message BoardItem {
@@ -112,6 +130,15 @@ message DeploymentCommandRequest {
 
 message CommandReply {
   // workflow_id is the workflow the command was signalled to.
+  string workflow_id = 1;
+}
+
+message MintRequest {
+  string project = 1;
+}
+
+message MintReply {
+  // workflow_id is the MintWorkflow started.
   string workflow_id = 1;
 }
 

@@ -28,12 +28,14 @@ import (
 // fake adapter and scripted handlers. Skipped unless AGENT_LOOP_LIVE=1
 // (plan D5); see docs/LIVE-SCENARIO.md.
 
-// versioningArgs turn on worker versioning on a dev server, as the
-// Compose stack's dynamicconfig.yaml does.
+// versioningArgs turn on worker versioning and workflow Update (the mint
+// Update, work plan #158 D1) on a dev server, as the Compose stack's
+// dynamicconfig.yaml does.
 var versioningArgs = []string{
 	"--dynamic-config-value", "system.enableDeploymentVersions=true",
 	"--dynamic-config-value", "frontend.workerVersioningWorkflowAPIs=true",
 	"--dynamic-config-value", "frontend.workerVersioningDataAPIs=true",
+	"--dynamic-config-value", "frontend.enableUpdateWorkflowExecution=true",
 }
 
 // TestLiveTemporal_DevServer runs the live check on a Temporal dev server
@@ -205,6 +207,20 @@ func liveItemThroughMerge(t *testing.T, c client.Client) {
 		t.Fatal(err)
 	}
 	defer c.TerminateWorkflow(context.Background(), pid, "", "live test done")
+
+	// The mint Update round trip (work plan #158 D1, review R7): the
+	// server accepts the Update, and the project answers it (no minter
+	// configured here, so minter_disabled).
+	uh, err := c.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
+		WorkflowID: pid, UpdateName: UpdateMint, WaitForStage: client.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		t.Fatalf("mint Update: %v", err)
+	}
+	var mr MintReply
+	if err := uh.Get(ctx, &mr); err != nil || mr.Refused != ReasonMinterDisabled {
+		t.Fatalf("mint Update reply = %+v, %v; want minter_disabled", mr, err)
+	}
 
 	select {
 	case <-implemented:
