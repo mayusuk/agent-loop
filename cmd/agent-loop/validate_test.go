@@ -149,12 +149,34 @@ func TestFR1AC2_ValidateUsageAndUnknownProject(t *testing.T) {
 // #23 D5).
 func TestFR1AC2_ValidateRejectsDockerRunner(t *testing.T) {
 	prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
-		`command  = ["agent-loop-claude", "review"]`+"\nrunner = \"docker\"", 1)
+		`command  = ["agent-loop-claude", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
 	tp := newTestProject(t, prof)
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
 	if code != 1 || !strings.Contains(out, `error   runner_unsupported: stages.review.runner = "docker"`) ||
 		!strings.Contains(out, "widgets: 1 error(s), 0 warning(s)") {
 		t.Errorf("code %d\n%s", code, out)
+	}
+}
+
+// TestFR1AC2_ValidateChecksStageImage: project validate rejects a docker
+// stage with no image, and an image on a local stage (TECHNICAL-SPEC T10,
+// §13; work plan #163 D5).
+func TestFR1AC2_ValidateChecksStageImage(t *testing.T) {
+	cases := map[string]struct{ settings, want string }{
+		"docker stage without image":  {"runner = \"docker\"", `stages.review.image: is required when runner = "docker"`},
+		"image on the default runner": {"image = \"ghcr.io/acme/widgets:1\"", `stages.review.image: is only used by runner = "docker", not runner = "local"`},
+		"image on local-unsandboxed":  {"runner = \"local-unsandboxed\"\nimage = \"ghcr.io/acme/widgets:1\"", `not runner = "local-unsandboxed"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
+				`command  = ["agent-loop-claude", "review"]`+"\n"+c.settings, 1)
+			tp := newTestProject(t, prof)
+			code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+			if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "widgets: 1 error(s)") {
+				t.Errorf("code %d\n%s", code, out)
+			}
+		})
 	}
 }
 

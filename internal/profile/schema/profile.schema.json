@@ -369,6 +369,10 @@
             "docker"
           ]
         },
+        "image": {
+          "type": "string",
+          "pattern": "^\\S+$"
+        },
         "time_limit": {
           "$ref": "#/$defs/duration"
         },

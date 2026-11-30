@@ -160,6 +160,53 @@ You don't have to do any of this. Each step is optional:
 | 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
 
+### Run stages in a container (v0.2)
+
+With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker
+that runs it needs Docker. Docker stages run from the release that adds the Docker runner (T11,
+#164); until then `agent-loop project validate` reports `runner_unsupported` for them, so you can
+prepare the image and profile but not run them yet.
+
+agent-loop publishes a base image for each release, `ghcr.io/mayusuk/agent-loop-base:<version>`
+(for example `0.2.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
+It has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`, and runs as the
+non-root user `agent` in `/workspace`. It holds no credentials: agent-loop hands a run its
+credentials when it starts the container. `agent-loop-claude` is there so the default stage
+commands work; your stages can run your own command instead.
+
+Your project extends it with its own toolchain. Add a Dockerfile, for example
+`.agent-loop/Dockerfile`. This one copies a current Go toolchain from the official Go image
+rather than installing Debian's older `golang-go`:
+
+```dockerfile
+FROM ghcr.io/mayusuk/agent-loop-base:0.2.0
+COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH
+USER agent
+```
+
+For other tools, switch to `USER root` for `apt-get install`, then back. End it with
+`USER agent`, and don't put tokens or keys in it. Build it where the worker runs
+(`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`) or push it to a registry the
+worker can pull from, then name it on each docker stage:
+
+```toml
+[stages.implement]
+command  = ["agent-loop-claude", "implement"]
+contract = "1.0"
+runner   = "docker"
+image    = "widgets-agent:1"
+```
+
+`agent-loop project validate` rejects a docker stage with no `image`, and an `image` on a stage
+that doesn't use `runner = "docker"`.
+
+For maintainers: GHCR creates a package private on its first publish. After the first release
+that publishes the base image, the repository owner makes `agent-loop-base` public once (the
+package's settings on GitHub, "Change visibility"); until then the `FROM` line above fails to pull
+without registry credentials. The workflow doesn't change visibility. A fork that publishes its
+own image does the same.
+
 ## 8. Troubleshooting
 
 | Symptom | Check |
