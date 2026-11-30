@@ -317,7 +317,7 @@ Add an `image` key for stages with `runner = "docker"` to `internal/profile` and
 **Depends on:** T0
 
 **Acceptance criteria:**
-- T10: `docker build images/base` succeeds in a live check (`AGENT_LOOP_LIVE=1`). The workflow file passes `actionlint`, or a test that checks pinned SHAs and the tag trigger.
+- T10: `docker build -f images/base/Dockerfile .` (repository root as the context, #163 D7) succeeds in a live check (`AGENT_LOOP_LIVE=1`). The workflow file passes `actionlint`, or a test that checks pinned SHAs and the tag trigger.
 - FR-1 AC2: `project validate` rejects a docker stage with no `image`, and an `image` on a local stage.
 - The image runs as a non-root user and holds no credentials (a test reads the Dockerfile).
 
