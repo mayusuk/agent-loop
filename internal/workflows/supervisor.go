@@ -18,6 +18,7 @@ import (
 // *projection.DB implements it.
 type Projection interface {
 	RecordDecision(ctx context.Context, d projection.Decision) error
+	RecordPlanDecision(ctx context.Context, d projection.PlanDecision) error
 	StartRun(ctx context.Context, r projection.StageRun) error
 	SetRunHost(ctx context.Context, runID, host string) error
 	FinishRun(ctx context.Context, runID string, ended time.Time, result, logPath string) error

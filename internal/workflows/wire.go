@@ -29,6 +29,12 @@ const (
 	SignalItemEnded       = "item_ended"
 	SignalPause           = "pause"
 	SignalDeploymentPause = "deployment_pause"
+	// SignalMintEnded is a mint run's end (work plan #158 D4).
+	SignalMintEnded = "mint_ended"
+
+	// UpdateMint is the owner's mint, an Update on the project: it starts
+	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
+	UpdateMint = "mint"
 
 	// Deployment signals (SignalPause too).
 	SignalRegister = "register"
@@ -186,12 +192,15 @@ func MustSignal(e core.Event) ItemSignal {
 
 // AdmitRequest is an item asking the project to start a stage
 // (TECHNICAL-SPEC §6.3). Agent is set for a handler stage, which needs a
-// daily-limit unit.
+// daily-limit unit. Mint is set for a mint run, whose Item is its mint ID:
+// it takes no WIP slot and isn't woken at the day boundary (work plan #158
+// D5).
 type AdmitRequest struct {
 	WorkflowID string
 	Item       string
 	RunID      string
 	Agent      bool
+	Mint       bool `json:",omitempty"`
 }
 
 // AdmissionReply is the project's answer: granted or waiting_limit. A

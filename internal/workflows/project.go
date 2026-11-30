@@ -28,6 +28,16 @@ type ProjectConfig struct {
 	// PollInterval and SupervisorInterval: zero is 60 s and 10 minutes.
 	PollInterval       time.Duration
 	SupervisorInterval time.Duration
+	// MintEnabled: the profile names a source_of_truth and a mint stage
+	// command (TECHNICAL-SPEC §13, work plan #158 D3).
+	MintEnabled bool `json:",omitempty"`
+}
+
+// RunningMint is the project's running MintWorkflow. RunID is empty while
+// its start is in flight.
+type RunningMint struct {
+	WorkflowID string
+	RunID      string
 }
 
 // RunningItem is an item with a running ItemWorkflow.
@@ -58,6 +68,12 @@ type ProjectState struct {
 	DeploymentPaused bool
 	// LastPick is the last pick's verdicts, for the board and dry runs.
 	LastPick []core.Verdict
+	// The planning state (FR-9 AC1, work plan #158 D2, D4): the running
+	// mint, the plan of the last mint that opened no proposal, which the
+	// next mint continues, and the plans with a proposal.
+	Minting  *RunningMint    `json:",omitempty"`
+	LastMint *core.PlanState `json:",omitempty"`
+	Plans    []core.PlanState `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -123,12 +139,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	}); err != nil {
 		return err
 	}
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, p.mint); err != nil {
+		return err
+	}
 
 	admit := workflow.GetSignalChannel(ctx, SignalAdmit)
 	spent := workflow.GetSignalChannel(ctx, SignalSpent)
 	ended := workflow.GetSignalChannel(ctx, SignalItemEnded)
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
+	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
 		case admit:
@@ -166,10 +186,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			if was && !p.paused() {
 				p.resumed()
 			}
+		case mintEnded:
+			var e MintEnded
+			if !recv(ctx, c, &e, async) {
+				return false
+			}
+			p.mintEnded(e)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -201,6 +227,11 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			if reconcile {
 				p.pass(true)
+			}
+			// A mint Update in flight finishes in this run, so its
+			// start is in the state carried over.
+			if err := workflow.Await(ctx, func() bool { return workflow.AllHandlersFinished(ctx) }); err != nil {
+				return err
 			}
 			// Everything signalled so far is handled before the state
 			// moves to the new run.
@@ -285,7 +316,7 @@ func (p *projectWF) admit(r AdmitRequest) {
 	} else {
 		p.st.Daily, adm, notify = core.Admit(p.st.Daily, core.AdmitRequest{Now: now, Agent: r.Agent, Limit: p.cfg.DailyRuns, Loc: p.loc})
 	}
-	if adm == core.AdmitWaitingLimit {
+	if adm == core.AdmitWaitingLimit && !r.Mint {
 		p.st.Waiting[r.Item] = r.WorkflowID
 	}
 	if notify {

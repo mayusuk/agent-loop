@@ -167,11 +167,27 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	return b.String()
 }
 
-// NotifyRequest is a Notify action on an item.
+// NotifyRequest is a Notify action on an item, or on a mint when Mint is
+// set: Item is then the mint ID (work plan #158 D9).
 type NotifyRequest struct {
 	Item   string
 	URL    string
+	Mint   bool `json:",omitempty"`
 	Action core.Notify
+}
+
+// mintText is a mint notification's message (work plan #158 D9).
+func mintText(mint string, act core.Notify) string {
+	switch act.Event {
+	case core.EventMintRefused:
+		return fmt.Sprintf("Mint %s was refused: the daily limit is reached. Run agent-loop mint again after 00:00.", mint)
+	case core.EventComplete:
+		return fmt.Sprintf("Mint %s: nothing is left to plan, so the project is complete.", mint)
+	}
+	if why := reasonText[act.Reason]; why != "" {
+		return fmt.Sprintf("Mint %s needs you: %s. Run agent-loop mint again when it is settled.", mint, why)
+	}
+	return fmt.Sprintf("Mint %s: %s %s", mint, act.Event, act.Reason)
 }
 
 // Notify notifies the owner on every channel (FR-11 AC3, TECHNICAL-SPEC
@@ -185,9 +201,14 @@ func (a *Activities) Notify(ctx context.Context, req NotifyRequest) error {
 	if why := reasonText[act.Reason]; why != "" {
 		msg = fmt.Sprintf("Item %s needs you: %s", req.Item, why)
 	}
-	return a.Notifier.Notify(ctx, ports.Notification{
-		Project: a.Project, Item: ports.ItemRef(req.Item), Reason: act.Reason, Message: msg, URL: req.URL, Key: ports.IdemKey(act.Key),
-	})
+	n := ports.Notification{Project: a.Project, Item: ports.ItemRef(req.Item), Reason: act.Reason, Message: msg, URL: req.URL, Key: ports.IdemKey(act.Key)}
+	if req.Mint {
+		n.Item, n.Message = "", mintText(req.Item, act)
+		if act.Event != contract.EventEscalate || n.Reason == "" {
+			n.Reason = string(act.Event)
+		}
+	}
+	return a.Notifier.Notify(ctx, n)
 }
 
 // TrustCheck runs the pre-stage trust check of a change (TECHNICAL-SPEC
