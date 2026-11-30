@@ -101,6 +101,9 @@ func (s *stubWorkflows) Signal(_ context.Context, id, name string, _ any) error 
 func (s *stubWorkflows) QueryProject(context.Context, string) (workflows.ProjectView, error) {
 	return workflows.ProjectView{}, ErrNotRunning
 }
+func (s *stubWorkflows) Mint(context.Context, string) (workflows.MintReply, error) {
+	return workflows.MintReply{}, ErrNotRunning
+}
 func (s *stubWorkflows) QueryDeployment(context.Context) (workflows.DeploymentState, error) {
 	return workflows.DeploymentState{Paused: true}, nil
 }

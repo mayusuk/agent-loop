@@ -52,6 +52,21 @@ func (t TemporalWorkflows) QueryProject(ctx context.Context, project string) (wo
 	return v, enc.Get(&v)
 }
 
+// Mint sends the mint Update to the project's workflow and waits for its
+// answer (work plan #158 D1).
+func (t TemporalWorkflows) Mint(ctx context.Context, project string) (workflows.MintReply, error) {
+	var r workflows.MintReply
+	h, err := t.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
+		WorkflowID:   workflows.ProjectID(project),
+		UpdateName:   workflows.UpdateMint,
+		WaitForStage: client.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return r, notFound(err)
+	}
+	return r, h.Get(ctx, &r)
+}
+
 // QueryDeployment queries the deployment workflow's state.
 func (t TemporalWorkflows) QueryDeployment(ctx context.Context) (workflows.DeploymentState, error) {
 	var v workflows.DeploymentState

@@ -118,6 +118,9 @@ func printBoard(w io.Writer, b *apiv1.BoardReply) {
 		if p.GetDailyLimitReached() {
 			waits = append(waits, "daily limit reached")
 		}
+		for _, pl := range p.GetPlans() {
+			waits = append(waits, planWait(pl))
+		}
 		head := "Project " + p.GetName()
 		if len(waits) > 0 {
 			head += ": " + strings.Join(waits, "; ")
@@ -164,6 +167,41 @@ func printHosts(w io.Writer, hosts []*apiv1.BoardHost, gap bool) {
 		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", h.GetName(), dash(strings.Join(h.GetCapabilities(), ",")), health, seen)
 	}
 	tw.Flush()
+}
+
+// planWait is a planning wait in the project's header (FR-11 AC1, work
+// plan #158 D8).
+func planWait(pl *apiv1.BoardPlan) string {
+	var detail []string
+	for _, s := range []string{pl.GetReason(), pl.GetPlanKey(), pl.GetMintId()} {
+		if s != "" {
+			detail = append(detail, s)
+		}
+	}
+	if pl.GetProposal() != "" {
+		detail = append(detail, "proposal "+pl.GetProposal())
+	}
+	if len(detail) == 0 {
+		return pl.GetState()
+	}
+	return pl.GetState() + " (" + strings.Join(detail, ", ") + ")"
+}
+
+// runMint is `agent-loop mint <project>`: it starts the project's mint, or
+// prints why it can't and exits 1 (FR-9 AC1, work plan #158 D7).
+func runMint(args []string, stdout, stderr io.Writer) int {
+	fs, cfg := newFlags("mint", stderr)
+	if fs.Parse(args) != nil || fs.NArg() != 1 {
+		return usageErr(stderr, "mint [--config <path>] <project>")
+	}
+	return withClient(*cfg, stderr, "mint", func(ctx context.Context, c apiv1.AgentLoopClient) error {
+		r, err := c.Mint(ctx, &apiv1.MintRequest{Project: fs.Arg(0)})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Started %s\n", r.GetWorkflowId())
+		return nil
+	})
 }
 
 func dash(s string) string {

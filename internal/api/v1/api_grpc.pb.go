@@ -28,6 +28,7 @@ const (
 	AgentLoop_ProjectCommand_FullMethodName    = "/agentloop.api.v1.AgentLoop/ProjectCommand"
 	AgentLoop_DeploymentCommand_FullMethodName = "/agentloop.api.v1.AgentLoop/DeploymentCommand"
 	AgentLoop_ItemLog_FullMethodName           = "/agentloop.api.v1.AgentLoop/ItemLog"
+	AgentLoop_Mint_FullMethodName              = "/agentloop.api.v1.AgentLoop/Mint"
 )
 
 // AgentLoopClient is the client API for AgentLoop service.
@@ -45,6 +46,9 @@ type AgentLoopClient interface {
 	DeploymentCommand(ctx context.Context, in *DeploymentCommandRequest, opts ...grpc.CallOption) (*CommandReply, error)
 	// ItemLog is an item's stage runs and decisions in time order (FR-11 AC2).
 	ItemLog(ctx context.Context, in *ItemLogRequest, opts ...grpc.CallOption) (*ItemLogReply, error)
+	// Mint starts the project's MintWorkflow, or fails with
+	// FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
+	Mint(ctx context.Context, in *MintRequest, opts ...grpc.CallOption) (*MintReply, error)
 }
 
 type agentLoopClient struct {
@@ -105,6 +109,16 @@ func (c *agentLoopClient) ItemLog(ctx context.Context, in *ItemLogRequest, opts 
 	return out, nil
 }
 
+func (c *agentLoopClient) Mint(ctx context.Context, in *MintRequest, opts ...grpc.CallOption) (*MintReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MintReply)
+	err := c.cc.Invoke(ctx, AgentLoop_Mint_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentLoopServer is the server API for AgentLoop service.
 // All implementations must embed UnimplementedAgentLoopServer
 // for forward compatibility.
@@ -120,6 +134,9 @@ type AgentLoopServer interface {
 	DeploymentCommand(context.Context, *DeploymentCommandRequest) (*CommandReply, error)
 	// ItemLog is an item's stage runs and decisions in time order (FR-11 AC2).
 	ItemLog(context.Context, *ItemLogRequest) (*ItemLogReply, error)
+	// Mint starts the project's MintWorkflow, or fails with
+	// FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
+	Mint(context.Context, *MintRequest) (*MintReply, error)
 	mustEmbedUnimplementedAgentLoopServer()
 }
 
@@ -144,6 +161,9 @@ func (UnimplementedAgentLoopServer) DeploymentCommand(context.Context, *Deployme
 }
 func (UnimplementedAgentLoopServer) ItemLog(context.Context, *ItemLogRequest) (*ItemLogReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method ItemLog not implemented")
+}
+func (UnimplementedAgentLoopServer) Mint(context.Context, *MintRequest) (*MintReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Mint not implemented")
 }
 func (UnimplementedAgentLoopServer) mustEmbedUnimplementedAgentLoopServer() {}
 func (UnimplementedAgentLoopServer) testEmbeddedByValue()                   {}
@@ -256,6 +276,24 @@ func _AgentLoop_ItemLog_Handler(srv interface{}, ctx context.Context, dec func(i
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentLoop_Mint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MintRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentLoopServer).Mint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentLoop_Mint_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentLoopServer).Mint(ctx, req.(*MintRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentLoop_ServiceDesc is the grpc.ServiceDesc for AgentLoop service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -282,6 +320,10 @@ var AgentLoop_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ItemLog",
 			Handler:    _AgentLoop_ItemLog_Handler,
+		},
+		{
+			MethodName: "Mint",
+			Handler:    _AgentLoop_Mint_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

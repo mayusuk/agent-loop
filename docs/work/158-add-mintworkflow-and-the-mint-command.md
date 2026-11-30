@@ -27,7 +27,7 @@ Adds `MintWorkflow` (`mint/<project>`), driven by `core.DecidePlan`, and the own
 
 - [x] Projection `plans` table and `RecordPlanDecision`, with tests.
 - [x] `MintWorkflow`, the project's planning state, the `mint` Update and the `mint_ended` signal, with Temporal testsuite tests.
-- [ ] `Mint` API call, `agent-loop mint`, the board's mint line, help text, with tests.
+- [x] `Mint` API call, `agent-loop mint`, the board's mint line, help text, with tests.
 - [ ] Outcome, verify, ship.
 
 ## Acceptance criteria

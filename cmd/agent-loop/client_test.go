@@ -33,6 +33,19 @@ type fakeWorkflows struct {
 	deployment *workflows.DeploymentState
 	// starting names projects whose workflow runs but can't answer yet.
 	starting map[string]bool
+	// mints answers each project's mint; a project not listed isn't
+	// running.
+	mints map[string]workflows.MintReply
+}
+
+func (f *fakeWorkflows) Mint(_ context.Context, p string) (workflows.MintReply, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.mints[p]
+	if !ok {
+		return r, api.ErrNotRunning
+	}
+	return r, nil
 }
 
 func (f *fakeWorkflows) Signal(_ context.Context, id, name string, arg any) error {
