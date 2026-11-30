@@ -19,9 +19,9 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 
 ## Approach
 
-- `images/base/Dockerfile`: a Go builder stage that runs `go install github.com/mayusuk/agent-loop/handlers/cmd/agent-loop-claude@${AGENT_LOOP_VERSION}`, then a `node:22-bookworm-slim` stage with git, ca-certificates, ripgrep, Claude Code from npm at a pinned version, the handler binary, and a non-root user `agent` (uid 10001). `USER agent`, `WORKDIR /workspace`. No secrets in ENV, ARG or files.
+- `images/base/Dockerfile`: a Go builder stage that builds `./handlers/cmd/agent-loop-claude` from the checked-out tree, then a `node:22-bookworm-slim` stage with git, ca-certificates, ripgrep, Claude Code from npm at a pinned version, the handler binary, and a non-root user `agent` (uid 10001). `USER agent`, `WORKDIR /workspace`. No secrets in ENV, ARG or files.
 - `.github/workflows/base-image.yml`: on `v*` tags, checkout, QEMU, Buildx, ghcr login with `GITHUB_TOKEN`, build-push for both platforms. Actions pinned to SHAs.
-- `images/images_test.go` (package `images`): reads the Dockerfile (non-root final `USER`, no credential-like ENV/ARG/COPY), reads the workflow (tag trigger, platforms, image name, pinned SHAs), and, under `AGENT_LOOP_LIVE=1`, runs `docker build images/base` and checks the image's uid and tools.
+- `images/images_test.go` (package `images`): reads the Dockerfile (non-root final `USER`, no credential-like ENV/ARG/COPY), reads the workflow (tag trigger, platforms, image name, pinned SHAs), and, under `AGENT_LOOP_LIVE=1`, runs `docker build -f images/base/Dockerfile .` and checks the image's uid and tools.
 - `internal/profile`: `Stage.Image`, schema key `image`, and checks in `stages()`. TECHNICAL-SPEC §13 and INTEGRATION-SPEC §13 tables gain the key. GETTING-STARTED §7 says how a project extends the image.
 
 ## Steps
@@ -39,21 +39,22 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC T10: the base image includes the starter handler `agent-loop-claude`, built with `go install ...@<tag>` so its release matches the image's version. Why: a docker stage runs its command inside the container, so the default stage commands (`agent-loop-claude implement`, ...) must be on the image's `PATH`; the handlers release at the same tag (#179 D1). A local `docker build images/base` without a build argument uses `main`.
+- **D1** [gap] TECHNICAL-SPEC T10, PRODUCT-SPEC D34, D38, v0.2 plan D14: the base image includes the starter handler `agent-loop-claude`, built from the checked-out tree (the build context is the repository root; `images/base/Dockerfile.dockerignore` sends only `go.mod`, `go.sum`, `contract/` and `handlers/`). CI builds the tagged commit, so the image carries that release's handler; a local build uses the working tree, never `@main` from the module proxy. Why: a docker stage runs its command inside the container, so the default stage commands (`agent-loop-claude implement`, ...) must be on the image's `PATH`. This is consistent with D34 ("the core ships no stage handlers") and plan D14: the base image is a distribution channel like the Homebrew tap, not the core. The `agent-loop` binary still ships no handlers, and `agent-loop-claude` stays a separate program that a project can use, replace with its own command, or ignore (D38); a project image may drop it.
 - **D2** [gap] TECHNICAL-SPEC T10, v0.2 plan D9: the image tag is the release version without the leading `v` (`v0.2.0` → `ghcr.io/mayusuk/agent-loop-base:0.2.0`), as GoReleaser names releases, and no `latest` tag is pushed. Why: projects extend a pinned version; a moving `latest` would change a project's image under it.
-- **D3** [gap] TECHNICAL-SPEC T10: the image's contents are Debian bookworm with Node 22 (`node:22-bookworm-slim`), git, ca-certificates, ripgrep, and Claude Code pinned to a version in the Dockerfile (`CLAUDE_CODE_VERSION`), with its auto-updater off (`DISABLE_AUTOUPDATER=1`). Why: T10 names git, Node and the agent CLIs only; a pinned CLI keeps builds reproducible, and an updater must not change the image at run time.
+- **D3** [gap] TECHNICAL-SPEC T10: the image's contents are Debian bookworm with Node 22 (`node:22-bookworm-slim`), git, ca-certificates, ripgrep, the GitHub CLI `gh` from GitHub's signed apt repository pinned to an exact version (`GH_VERSION`), and Claude Code pinned to its npm `stable` channel's release (`CLAUDE_CODE_VERSION`), with its auto-updater off (`DISABLE_AUTOUPDATER=1`). Both `FROM` images (`golang:1.25-bookworm` builder and `node:22-bookworm-slim`) are pinned by digest, with the tag in a comment. The Go builder runs on the build platform and cross-compiles, so only the Node stage (apt and `npm install`) runs under QEMU for linux/arm64; that emulation makes the arm64 build slow, a known cost. Why: T10 names git, Node and the agent CLIs only; the starter handlers' prompts read the item and the change with `gh` (credentials arrive per TECHNICAL-SPEC §7.3, none are baked in); pinned tools and digests keep builds reproducible, as the SHA-pinned actions do; an updater must not change the image at run time.
 - **D4** [gap] TECHNICAL-SPEC §7.2: the image runs as user `agent` (uid and gid 10001, home `/home/agent`) with working directory `/workspace`. Why: the specs require non-root only; a high uid avoids clashing with the `node` user (1000) and with host users.
 - **D5** [gap] TECHNICAL-SPEC §13, INTEGRATION-SPEC §13: `stages.<stage>.image` is a non-empty string with no whitespace, required when `runner = "docker"` and rejected for any other runner (including the default `local`) and on `stages.merge`. agent-loop doesn't check that the image exists or extends the base image. Why: D9 names the key but not its format; image references are checked by Docker at run time (T11).
-- **D6** [gap] v0.2 plan T10: the publish workflow is its own file, `.github/workflows/base-image.yml`, separate from `release.yml`, with only `contents: read` and `packages: write`. Why: the release job holds the Homebrew tap token; keeping the image job apart keeps that token away from it. The image can therefore publish for a tag whose release job failed.
+- **D6** [gap] v0.2 plan T10: the publish workflow is its own file, `.github/workflows/base-image.yml`, separate from `release.yml`, with only `contents: read` and `packages: write`. It runs on `workflow_run` when the `release` workflow completes, and its job runs only if that run succeeded and was a push of a `v*` tag; it checks out the released commit (`head_sha`) and tags the image from the released tag (`head_branch`). The image carries the `org.opencontainers.image.source` label (also version and revision), which links the GHCR package to the repository. GHCR creates the package private on the first publish; making it public is a one-time owner setting, not done by the workflow (GETTING-STARTED §7). Why: the release job holds the Homebrew tap token, and keeping the image job apart keeps that token away from it; `workflow_run` with a success check means a tag whose release fails never gets an image. Chosen over a job in `release.yml` that `needs` the release, which would put the image job in a workflow that holds the tap token.
 
 ## Verification
 
-- `AGENT_LOOP_LIVE=1 go test -run TestT10_ ./images/` builds the image with the local Docker and checks uid, `git`, `node`, `claude` and `agent-loop-claude`.
+- `AGENT_LOOP_LIVE=1 go test -run TestT10_ ./images/` builds the image with the local Docker (`docker build -f images/base/Dockerfile .`) and checks uid, `git`, `gh`, `node`, `claude` and `agent-loop-claude`.
 
 ## Risks and open questions
 
-- The live build fetches `agent-loop-claude` from the Go module proxy, so it needs network access and a pushed ref.
-- Base images are pinned by tag, not digest; a rebuilt upstream tag changes the image between releases.
+- The live build needs network access (base images, Go modules, apt, npm).
+- Digest pins don't pick up upstream security fixes on their own; bump them with the tool versions.
+- The linux/arm64 Node stage runs under QEMU in CI, which is slow (D3).
 
 ## Outcome
 
@@ -62,3 +63,4 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 - GETTING-STARTED §7 says how a project extends the image and names it.
 - Deviation: `actionlint` was not run (not installed, and fetching it was not allowed here); the AC's alternative, a test that checks the pinned SHAs and the tag trigger, covers it.
 - No follow-up issues.
+- Review round 1 (PR #196): R2 `gh` in the image (D3, live test); R3 `FROM` pinned by digest (D3); R4 publish only after a successful release via `workflow_run`, OCI source label, GHCR visibility note (D6); R5 D1 reasoning against D34/D14, handler built from the tree (D1); R6 Claude Code on the stable channel, Go cross-compiled, QEMU cost noted (D3); R7 GETTING-STARTED example and the T11 note. No pushbacks. Live build passed with Docker 29.5.2.

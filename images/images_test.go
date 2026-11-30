@@ -4,6 +4,7 @@
 package images
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,8 +181,9 @@ func TestT10_CredentialProblemsFindsCredentials(t *testing.T) {
 	}
 	ok := []string{
 		"ENV DISABLE_AUTOUPDATER=1",
-		"ARG CLAUDE_CODE_VERSION=2.1.332",
-		"COPY --from=handlers /go/bin/agent-loop-claude /usr/local/bin/agent-loop-claude",
+		"ARG CLAUDE_CODE_VERSION=2.1.326",
+		"ARG GH_VERSION=2.106.0",
+		"COPY --from=handlers /out/agent-loop-claude /usr/local/bin/agent-loop-claude",
 		"RUN apt-get install -y git",
 	}
 	for _, src := range ok {
@@ -191,16 +193,21 @@ func TestT10_CredentialProblemsFindsCredentials(t *testing.T) {
 	}
 }
 
-// TestT10_BaseImageContents: the image carries git, Node, Claude Code at a
-// pinned version and agent-loop-claude (TECHNICAL-SPEC T10; D1, D3).
+// TestT10_BaseImageContents: the image carries git, the GitHub CLI, Node,
+// Claude Code at a pinned version and agent-loop-claude built from the
+// checked-out tree (TECHNICAL-SPEC T10; D1, D3).
 func TestT10_BaseImageContents(t *testing.T) {
 	src := read(t, dockerfile)
 	for _, want := range []string{
-		"FROM node:22-bookworm-slim",
-		"ca-certificates git ripgrep",
+		"ca-certificates curl git ripgrep",
+		"https://cli.github.com/packages stable main",
+		`"gh=${GH_VERSION}"`,
 		`"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"`,
-		"github.com/mayusuk/agent-loop/handlers/cmd/agent-loop-claude@${AGENT_LOOP_VERSION}",
+		"COPY contract ./contract",
+		"COPY handlers ./handlers",
+		"./handlers/cmd/agent-loop-claude",
 		"/usr/local/bin/agent-loop-claude",
+		`LABEL org.opencontainers.image.source="https://github.com/mayusuk/agent-loop"`,
 		"ENV DISABLE_AUTOUPDATER=1",
 		"WORKDIR /workspace",
 	} {
@@ -208,8 +215,95 @@ func TestT10_BaseImageContents(t *testing.T) {
 			t.Errorf("Dockerfile has no %q", want)
 		}
 	}
-	if !regexp.MustCompile(`(?m)^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$`).MatchString(src) {
-		t.Error("Claude Code is not pinned to an exact version")
+	for _, re := range []string{
+		`(?m)^ARG CLAUDE_CODE_VERSION=\d+\.\d+\.\d+$`,
+		`(?m)^ARG GH_VERSION=\d+\.\d+\.\d+$`,
+	} {
+		if !regexp.MustCompile(re).MatchString(src) {
+			t.Errorf("Dockerfile has no exact pin %s", re)
+		}
+	}
+	// The handler is built from the tree, never fetched from the module
+	// proxy at a moving ref (D1).
+	if strings.Contains(src, "go install") || strings.Contains(src, "@main") {
+		t.Error("agent-loop-claude must be built from the build context, not fetched with go install")
+	}
+	// The Go build cross-compiles instead of running under emulation (D3).
+	if !strings.Contains(src, "FROM --platform=$BUILDPLATFORM golang@sha256:") {
+		t.Error("the handler builder does not run on the build platform")
+	}
+}
+
+// fromDigestProblems returns the FROM instructions whose image isn't pinned
+// by digest (D3).
+func fromDigestProblems(ins []instruction) []string {
+	var bad []string
+	digest := regexp.MustCompile(`^[\w./-]+(:[\w.-]+)?@sha256:[0-9a-f]{64}$`)
+	for _, in := range ins {
+		if in.op != "FROM" {
+			continue
+		}
+		var image string
+		for _, f := range strings.Fields(in.args) {
+			if !strings.HasPrefix(f, "--") {
+				image = f
+				break
+			}
+		}
+		if !digest.MatchString(image) {
+			bad = append(bad, in.op+" "+in.args)
+		}
+	}
+	return bad
+}
+
+// TestT10_BaseImagesPinnedByDigest: every FROM names its image by digest,
+// as the workflow's actions are pinned by commit SHA (D3).
+func TestT10_BaseImagesPinnedByDigest(t *testing.T) {
+	ins := parseDockerfile(read(t, dockerfile))
+	if n := slices.IndexFunc(ins, func(in instruction) bool { return in.op == "FROM" }); n < 0 {
+		t.Fatal("Dockerfile has no FROM")
+	}
+	if bad := fromDigestProblems(ins); len(bad) > 0 {
+		t.Fatalf("FROM not pinned by digest: %q", bad)
+	}
+}
+
+func TestT10_FromDigestProblemsFindsTags(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	cases := map[string]bool{ // Dockerfile → pinned
+		"FROM node:22-bookworm-slim":                                    false,
+		"FROM golang:1.25-bookworm AS handlers":                         false,
+		"FROM node@sha256:abc":                                          false,
+		"FROM node@sha256:" + sha:                                       true,
+		"FROM node:22@sha256:" + sha:                                    true,
+		"FROM --platform=$BUILDPLATFORM golang@sha256:" + sha + " AS b": true,
+		"FROM --platform=$BUILDPLATFORM golang:1.25 AS b":               false,
+		"FROM a@sha256:" + sha + " AS b\nFROM c:latest":                 false,
+	}
+	for src, want := range cases {
+		if got := len(fromDigestProblems(parseDockerfile(src))) == 0; got != want {
+			t.Errorf("%q: pinned = %v, want %v", src, got, want)
+		}
+	}
+}
+
+// TestT10_BuildContextIsLimited: the build context is the repository root,
+// so its ignore file sends only what the handler build needs (D1).
+func TestT10_BuildContextIsLimited(t *testing.T) {
+	var lines []string
+	for _, l := range strings.Split(read(t, dockerfile+".dockerignore"), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			lines = append(lines, l)
+		}
+	}
+	for _, want := range []string{"*", "!go.mod", "!go.sum", "!contract/", "!handlers/"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("Dockerfile.dockerignore has no %q", want)
+		}
+	}
+	if len(lines) == 0 || lines[0] != "*" {
+		t.Error("Dockerfile.dockerignore must exclude everything before it allows the handler sources")
 	}
 }
 
@@ -230,25 +324,24 @@ func unpinnedUses(wf string) []string {
 }
 
 type workflowFile struct {
-	On struct {
-		Push struct {
-			Tags     []string `yaml:"tags"`
-			Branches []string `yaml:"branches"`
-		} `yaml:"push"`
-	} `yaml:"on"`
+	On          map[string]any    `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
+		If    string `yaml:"if"`
 		Steps []struct {
 			Uses string            `yaml:"uses"`
+			Env  map[string]string `yaml:"env"`
 			With map[string]string `yaml:"with"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
-// TestT10_WorkflowPublishesOnTagsWithPinnedActions: the base-image
-// workflow runs only on v* tags, pins every action to a commit SHA, builds
-// both platforms and pushes the versioned base image (v0.2 plan D9; D2, D6).
-func TestT10_WorkflowPublishesOnTagsWithPinnedActions(t *testing.T) {
+// TestT10_WorkflowPublishesAfterReleaseWithPinnedActions: the base-image
+// workflow runs only when the release workflow completes, publishes only
+// for a successful release of a v* tag, pins every action to a commit SHA,
+// builds both platforms from the tagged tree and pushes the versioned,
+// labelled base image (v0.2 plan D9; D1, D2, D6).
+func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 	src := read(t, workflow)
 	if n := strings.Count(src, "uses:"); n < 5 {
 		t.Fatalf("base-image.yml has %d uses: steps, want at least 5", n)
@@ -260,15 +353,12 @@ func TestT10_WorkflowPublishesOnTagsWithPinnedActions(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(wf.On.Push.Tags, []string{"v*"}) || len(wf.On.Push.Branches) != 0 {
-		t.Errorf("push trigger: tags %q branches %q, want tags [v*] only", wf.On.Push.Tags, wf.On.Push.Branches)
+	if len(wf.On) != 1 {
+		t.Errorf("workflow triggers %v, want workflow_run only", wf.On)
 	}
-	var top map[string]any
-	if err := yaml.Unmarshal([]byte(src), &top); err != nil {
-		t.Fatal(err)
-	}
-	if on, _ := top["on"].(map[string]any); len(on) != 1 {
-		t.Errorf("workflow triggers %v, want push only", on)
+	run, _ := wf.On["workflow_run"].(map[string]any)
+	if fmt.Sprint(run["workflows"]) != "[release]" || fmt.Sprint(run["types"]) != "[completed]" {
+		t.Errorf("workflow_run trigger %v, want workflows [release] types [completed]", run)
 	}
 	if want := map[string]string{"contents": "read", "packages": "write"}; len(wf.Permissions) != 2 ||
 		wf.Permissions["contents"] != want["contents"] || wf.Permissions["packages"] != want["packages"] {
@@ -277,30 +367,61 @@ func TestT10_WorkflowPublishesOnTagsWithPinnedActions(t *testing.T) {
 	if strings.Contains(src, "HOMEBREW_TAP_GITHUB_TOKEN") {
 		t.Error("the base-image workflow must not see the Homebrew tap token (D6)")
 	}
-	var push map[string]string
+	if len(wf.Jobs) != 1 {
+		t.Fatalf("jobs %d, want 1", len(wf.Jobs))
+	}
+	var push, checkout, version map[string]string
 	for _, j := range wf.Jobs {
-		for _, s := range j.Steps {
-			if strings.HasPrefix(s.Uses, "docker/build-push-action@") {
-				push = s.With
+		for _, cond := range []string{
+			"github.event.workflow_run.conclusion == 'success'",
+			"github.event.workflow_run.event == 'push'",
+			"startsWith(github.event.workflow_run.head_branch, 'v')",
+		} {
+			if !strings.Contains(j.If, cond) {
+				t.Errorf("job if %q has no %q (D6)", j.If, cond)
 			}
 		}
+		for _, s := range j.Steps {
+			switch {
+			case strings.HasPrefix(s.Uses, "docker/build-push-action@"):
+				push = s.With
+			case strings.HasPrefix(s.Uses, "actions/checkout@"):
+				checkout = s.With
+			case s.Env["TAG"] != "":
+				version = s.Env
+			}
+		}
+	}
+	if checkout["ref"] != "${{ github.event.workflow_run.head_sha }}" {
+		t.Errorf("checkout ref %q, want the released commit", checkout["ref"])
+	}
+	if version["TAG"] != "${{ github.event.workflow_run.head_branch }}" {
+		t.Errorf("version step TAG %q, want the released tag", version["TAG"])
+	}
+	if !strings.Contains(src, `echo "version=${TAG#v}"`) {
+		t.Error("the image tag is not the tag without its leading v (D2)")
 	}
 	if push == nil {
 		t.Fatal("no docker/build-push-action step")
 	}
 	for k, want := range map[string]string{
-		"context":    "images/base",
-		"platforms":  "linux/amd64,linux/arm64",
-		"build-args": "AGENT_LOOP_VERSION=${{ github.ref_name }}",
-		"tags":       baseImage + ":${{ steps.version.outputs.version }}",
-		"push":       "true",
+		"context":   ".",
+		"file":      "images/base/Dockerfile",
+		"platforms": "linux/amd64,linux/arm64",
+		"tags":      baseImage + ":${{ steps.version.outputs.version }}",
+		"push":      "true",
 	} {
 		if push[k] != want {
 			t.Errorf("build-push %s = %q, want %q", k, push[k], want)
 		}
 	}
-	if !strings.Contains(src, `echo "version=${GITHUB_REF_NAME#v}"`) {
-		t.Error("the image tag is not the tag without its leading v (D2)")
+	for _, want := range []string{
+		"org.opencontainers.image.source=https://github.com/mayusuk/agent-loop",
+		"org.opencontainers.image.version=${{ steps.version.outputs.version }}",
+	} {
+		if !strings.Contains(push["labels"], want) {
+			t.Errorf("build-push labels %q have no %q", push["labels"], want)
+		}
 	}
 }
 
@@ -339,16 +460,16 @@ func TestT10_LiveBaseImageBuilds(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	ctx, err := filepath.Abs("base")
+	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("build", "-t", tag, ctx)
+	run("build", "-t", tag, "-f", filepath.Join(root, "images", dockerfile), root)
 	t.Cleanup(func() { _ = exec.Command(docker, "rmi", "-f", tag).Run() })
 	if uid := run("run", "--rm", tag, "id", "-u"); uid != "10001" {
 		t.Errorf("uid %s, want 10001", uid)
 	}
-	for _, c := range [][]string{{"git", "--version"}, {"node", "--version"}, {"claude", "--version"}, {"agent-loop-claude", "version"}} {
+	for _, c := range [][]string{{"git", "--version"}, {"gh", "--version"}, {"node", "--version"}, {"claude", "--version"}, {"agent-loop-claude", "version"}} {
 		run(append([]string{"run", "--rm", tag}, c...)...)
 	}
 	if env := run("run", "--rm", tag, "env"); credentialName.MatchString(env) {

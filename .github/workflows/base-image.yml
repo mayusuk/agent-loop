@@ -1,27 +1,39 @@
-# Publishes the base image (TECHNICAL-SPEC T10, v0.2 plan D9, #163) when a
-# v* tag is pushed: builds images/base for linux/amd64 and linux/arm64 and
-# pushes ghcr.io/mayusuk/agent-loop-base:<version>, where <version> is the
-# tag without its leading "v" (work plan #163 D2). No latest tag is pushed:
+# Publishes the base image (TECHNICAL-SPEC T10, v0.2 plan D9, #163) after the
+# release workflow succeeds for a v* tag: builds images/base/Dockerfile for
+# linux/amd64 and linux/arm64 and pushes
+# ghcr.io/mayusuk/agent-loop-base:<version>, where <version> is the tag
+# without its leading "v" (work plan #163 D2). No latest tag is pushed:
 # projects extend a pinned version. The image carries the tag's
-# agent-loop-claude (D1).
+# agent-loop-claude, built from the tagged tree (D1).
 #
-# It is its own workflow, apart from release.yml, so the Homebrew tap token
-# never reaches this job (D6). It needs only the job's GITHUB_TOKEN.
+# It runs on workflow_run, not on the tag push, so a tag whose release fails
+# never gets an image (D6). It is its own workflow, apart from release.yml, so
+# the Homebrew tap token never reaches this job. It needs only the job's
+# GITHUB_TOKEN.
+#
+# GHCR creates the package private on the first publish; the owner makes it
+# public once in the package settings (GETTING-STARTED §7).
 #
 # Actions are pinned to full commit SHAs (version in the comment), as in
 # release.yml: this job can write the image every docker stage runs in.
 name: base-image
 on:
-  push:
-    tags: ["v*"]
+  workflow_run:
+    workflows: [release]
+    types: [completed]
 permissions:
   contents: read
   packages: write
 jobs:
   publish:
+    # Only a successful release of a v* tag. For a tag push, head_branch is
+    # the tag's name.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -31,11 +43,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: version
         id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: images/base
+          context: .
+          file: images/base/Dockerfile
           platforms: linux/amd64,linux/arm64
-          build-args: AGENT_LOOP_VERSION=${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/mayusuk/agent-loop
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
           tags: ghcr.io/mayusuk/agent-loop-base:${{ steps.version.outputs.version }}
           push: true
