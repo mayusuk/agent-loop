@@ -691,3 +691,16 @@ func TestFR12AC4_ProposalClosedRejectsThePlan(t *testing.T) {
 		})
 	}
 }
+
+// FR-9 AC1, #158 D1: a mint sent as the project workflow starts, while it
+// rebuilds the day's count, is answered, not rejected as an unknown Update.
+func TestFR9AC1_MintAsTheProjectStarts(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	r := w.mintAt(0)
+	st := w.runProject()
+	r.want(t, "")
+	if w.runs(contract.StageMint) != 1 || len(st.Plans) != 1 {
+		t.Fatalf("mint runs %d, plans %+v", w.runs(contract.StageMint), st.Plans)
+	}
+}

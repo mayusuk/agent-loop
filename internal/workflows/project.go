@@ -93,6 +93,8 @@ type projectWF struct {
 	cfg ProjectConfig
 	st  ProjectState
 	loc *time.Location
+	// ready: the state is built, so the mint Update may read it.
+	ready bool
 }
 
 func (p *projectWF) coreCtx() workflow.Context {
@@ -115,6 +117,17 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
 	}
 	p.loc = loc
+	// The mint Update handler is set before anything blocks, so a mint
+	// sent as the workflow starts is not rejected as unknown; it waits
+	// until the state is built (review R7).
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context) (MintReply, error) {
+		if err := workflow.Await(ctx, func() bool { return p.ready }); err != nil {
+			return MintReply{}, err
+		}
+		return p.mint(ctx)
+	}); err != nil {
+		return err
+	}
 	if in.State != nil {
 		p.st = *in.State
 	} else {
@@ -139,9 +152,6 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	}); err != nil {
 		return err
 	}
-	if err := workflow.SetUpdateHandler(ctx, UpdateMint, p.mint); err != nil {
-		return err
-	}
 
 	admit := workflow.GetSignalChannel(ctx, SignalAdmit)
 	spent := workflow.GetSignalChannel(ctx, SignalSpent)
@@ -149,6 +159,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
 	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
+	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
 		case admit:
