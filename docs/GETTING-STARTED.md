@@ -124,6 +124,8 @@ agent-loop server start                  # terminal 1
 agent-loop worker --capabilities agent   # terminal 2
 ```
 
+You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`; the board's hosts section shows each one and whether it's healthy. In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3.
+
 Pick a small, well-described issue, and give it the labels `ready` and `feature` (or `bug`). Within a minute it gets `in-progress`. Then watch:
 
 ```bash
