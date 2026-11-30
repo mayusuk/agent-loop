@@ -83,7 +83,15 @@ type Docker struct {
 	User string
 	// Getenv reads the worker's environment. Nil means os.LookupEnv.
 	Getenv func(string) (string, bool)
+
+	// proxyWait is how long the egress proxy has to start. Zero means
+	// ProxyStartLimit. Tests shorten it.
+	proxyWait time.Duration
 }
+
+// ProxyStartLimit is how long a run's egress proxy has to listen before
+// the run fails (work plan #164 D12).
+const ProxyStartLimit = 15 * time.Second
 
 var _ ports.Runner = (*Docker)(nil)
 
@@ -185,6 +193,9 @@ func (d *Docker) check(s ports.RunSpec) error {
 	}
 	if s.TimeLimit <= 0 {
 		return errors.New("runner: no time limit")
+	}
+	if u, _, _ := strings.Cut(d.user(), ":"); u == "0" || u == "root" {
+		return errors.New("runner: the docker runner won't run a handler as root; run the worker as a non-root user")
 	}
 	if len(allowed(s.Egress)) == 0 {
 		return errors.New("runner: the egress allowlist is empty")
@@ -397,11 +408,14 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 // createProxy creates the run's network and its egress proxy and starts
 // the proxy (D5).
 func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) error {
-	if _, err := d.docker(ctx, nil, "network", "create", "--internal", "--label", RunLabel+"="+s.RunID, p.network); err != nil {
+	if _, err := d.docker(ctx, nil, "network", "create", "--internal",
+		"--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+		"--opt", "com.docker.network.bridge.gateway_mode_ipv6=isolated",
+		"--label", RunLabel+"="+s.RunID, p.network); err != nil {
 		return err
 	}
 	args := slices.Concat([]string{"create"}, d.commonFlags(s, p.proxy),
-		[]string{"--network", p.network, "--network-alias", EgressAlias, s.Image, "node", ContainerDir + "/egress.js", ContainerDir + "/egress.json"})
+		[]string{"--network", p.network, "--network-alias", EgressAlias, "--entrypoint", "node", s.Image, ContainerDir + "/egress.js", ContainerDir + "/egress.json"})
 	if _, err := d.docker(ctx, nil, args...); err != nil {
 		return err
 	}
@@ -421,7 +435,11 @@ func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) e
 		return err
 	}
 	// The handler's first request mustn't come before the proxy listens.
-	deadline := time.Now().Add(15 * time.Second)
+	wait := d.proxyWait
+	if wait <= 0 {
+		wait = ProxyStartLimit
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		_, err := d.docker(ctx, nil, "exec", p.proxy, "test", "-e", ContainerDir+"/ready")
 		if err == nil {
@@ -446,7 +464,8 @@ func (d *Docker) createHandler(ctx context.Context, s ports.RunSpec, p runPaths,
 	for _, kv := range cfgEnv {
 		args = append(args, "--env", kv)
 	}
-	args = append(args, s.Image, "sh", ContainerDir+"/entry.sh")
+	// The image's own ENTRYPOINT never wraps the run's command (D12).
+	args = append(args, "--entrypoint", "sh", s.Image, ContainerDir+"/entry.sh")
 	args = append(args, s.Command...)
 	if _, err := d.docker(ctx, nil, args...); err != nil {
 		return err

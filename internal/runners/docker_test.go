@@ -27,6 +27,8 @@ import (
 // fakeDocker is the fake docker CLI: it records every call (arguments and
 // environment) in $FAKE_DOCKER_DIR/calls.jsonl and acts as the file
 // $FAKE_DOCKER_DIR/start-mode says when a container is started attached.
+// A call whose arguments start with the text of $FAKE_DOCKER_DIR/fail
+// fails.
 func fakeDocker(args []string) int {
 	dir := os.Getenv("FAKE_DOCKER_DIR")
 	rec, _ := json.Marshal(map[string]any{"args": args, "env": os.Environ()})
@@ -37,6 +39,10 @@ func fakeDocker(args []string) int {
 	exists := func(n string) bool { _, err := os.Stat(filepath.Join(dir, n)); return err == nil }
 	if len(args) == 0 {
 		return 2
+	}
+	if fail, err := os.ReadFile(filepath.Join(dir, "fail")); err == nil && strings.HasPrefix(strings.Join(args, " "), string(fail)) {
+		fmt.Fprintln(os.Stderr, "fake docker: failed")
+		return 1
 	}
 	switch args[0] {
 	case "version":
@@ -352,7 +358,7 @@ func TestDockerRunContainerSettings(t *testing.T) {
 	if !slices.Contains(args, "--init") {
 		t.Errorf("create lacks --init")
 	}
-	tail := append([]string{f.spec.Image, "sh", "/tmp/agent-loop/entry.sh"}, f.spec.Command...)
+	tail := append([]string{"--entrypoint", "sh", f.spec.Image, "/tmp/agent-loop/entry.sh"}, f.spec.Command...)
 	if !slices.Equal(args[len(args)-len(tail):], tail) {
 		t.Errorf("create ends %q, want %q", args[len(args)-len(tail):], tail)
 	}
@@ -398,6 +404,16 @@ func TestT9_DockerRunNetworkAllowsOnlyTheAllowlist(t *testing.T) {
 	proxy := f.createArgs(fakeContainer + "-egress")
 	if !slices.Contains(flagValues(proxy, "--network-alias"), EgressAlias) || !slices.Contains(flagValues(proxy, "--network"), fakeContainer) {
 		t.Errorf("proxy create = %q", proxy)
+	}
+	// The image's ENTRYPOINT doesn't wrap the proxy (review R1).
+	if tail := []string{"--entrypoint", "node", f.spec.Image, "/tmp/agent-loop/egress.js", "/tmp/agent-loop/egress.json"}; !slices.Equal(proxy[len(proxy)-len(tail):], tail) {
+		t.Errorf("proxy create ends %q, want %q", proxy[len(proxy)-len(tail):], tail)
+	}
+	// The host has no address on the run's network (review R3).
+	for _, o := range []string{"com.docker.network.bridge.gateway_mode_ipv4=isolated", "com.docker.network.bridge.gateway_mode_ipv6=isolated"} {
+		if !slices.Contains(flagValues(f.calls()[f.index("network", "create")].Args, "--opt"), o) {
+			t.Errorf("network create lacks --opt %s", o)
+		}
 	}
 	if f.index("network", "connect", "bridge", fakeContainer+"-egress") < 0 {
 		t.Errorf("the proxy isn't on the bridge")
@@ -547,6 +563,47 @@ func TestDockerRunStoppedWhenCancelled(t *testing.T) {
 	}
 }
 
+// TestDockerRunRemovesEverythingAfterAFailedStart: whichever step of the
+// start fails, the run's containers and network are removed and its io
+// directory goes (work plan #164 D8, review R4).
+func TestDockerRunRemovesEverythingAfterAFailedStart(t *testing.T) {
+	proxy := fakeContainer + "-egress"
+	for name, fail := range map[string]string{
+		"network create": "network create",
+		"proxy create":   "create --name " + proxy,
+		"proxy cp":       "cp --archive - " + proxy + ":/tmp",
+		"proxy connect":  "network connect bridge " + proxy,
+		"proxy start":    "start " + proxy,
+		"proxy ready":    "exec " + proxy + " test -e /tmp/agent-loop/ready",
+		"handler create": "create --name " + fakeContainer,
+		"handler cp":     "cp --archive - " + fakeContainer + ":/tmp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.d.proxyWait = 300 * time.Millisecond
+			os.WriteFile(filepath.Join(f.fake, "fail"), []byte(fail), 0o600)
+			out, err := f.d.Run(context.Background(), f.spec)
+			if err == nil {
+				t.Fatal("the run didn't fail")
+			}
+			if out != (ports.RunOutcome{}) {
+				t.Errorf("outcome = %+v, want none", out)
+			}
+			if f.index("start", "--attach", fakeContainer) >= 0 {
+				t.Errorf("the handler started")
+			}
+			calls := f.calls()
+			n := len(calls)
+			if n < 2 || !slices.Equal(calls[n-2].Args, []string{"rm", "--force", fakeContainer, proxy}) || !slices.Equal(calls[n-1].Args, []string{"network", "rm", fakeContainer}) {
+				t.Errorf("calls end %q, want the containers and the network removed", calls[max(0, n-2):])
+			}
+			if left, _ := os.ReadDir(f.d.TempRoot); len(left) != 0 {
+				t.Errorf("left in the temp root: %v", left)
+			}
+		})
+	}
+}
+
 func TestDockerRunExitCode(t *testing.T) {
 	f := newDockerFixture(t)
 	f.mode("exit 3")
@@ -565,6 +622,7 @@ func TestDockerRunRefusals(t *testing.T) {
 		"secret pass-env":  func(f *dockerFixture) { f.d.PassEnv = []string{"AGENT_LOOP_SECRET_X"} },
 		"reserved cache":   func(f *dockerFixture) { f.spec.Caches = []string{"TMPDIR"} },
 		"unmountable tree": func(f *dockerFixture) { f.spec.Dir.Path = "/tmp/a,b" },
+		"root user":        func(f *dockerFixture) { f.d.User = "0:0" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newDockerFixture(t)

@@ -3,6 +3,8 @@ package runners
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +107,63 @@ node -e "require('net').connect(443,'140.82.112.3').on('connect',()=>{console.lo
 	}
 }
 
+// probeJS tries each way around the proxy from the handler's container:
+// the run network's gateway, the default bridge's, Docker Desktop's host
+// address and host.docker.internal on the port of a listener on every
+// interface of the worker's machine, a direct public address, and DNS.
+// It prints "<target> reached" or "<target> blocked" for each.
+const probeJS = `
+const net = require('net'), dns = require('dns'), fs = require('fs');
+const port = Number(process.argv[2]);
+const row = fs.readFileSync('/proc/net/route', 'utf8').split('\n')[1].trim().split(/\s+/);
+const o = [3, 2, 1, 0].map((i) => parseInt(row[1].substr(i * 2, 2), 16));
+o[3] = 1;
+const targets = [[o.join('.'), port], ['172.17.0.1', port], ['192.168.65.254', port],
+  ['host.docker.internal', port], ['140.82.112.3', 443]];
+let left = targets.length + 1;
+const done = () => { if (--left === 0) process.exit(0); };
+for (const [h, p] of targets) {
+  const s = net.connect({ host: h, port: p, timeout: 5000 });
+  s.on('connect', () => { console.log(h + ':' + p + ' reached'); s.destroy(); done(); });
+  s.on('timeout', () => { console.log(h + ':' + p + ' blocked'); s.destroy(); done(); });
+  s.on('error', () => { console.log(h + ':' + p + ' blocked'); done(); });
+}
+dns.lookup('github.com', (err) => { console.log('dns ' + (err ? 'blocked' : 'reached')); done(); });
+`
+
+// TestT9_LiveDockerHandlerCantGoAroundTheProxy: at the IP level the
+// handler reaches nothing but the proxy: not the worker's machine through
+// a gateway, not a public address, not DNS (TECHNICAL-SPEC §7.2, review
+// R3, work plan #164 D13).
+func TestT9_LiveDockerHandlerCantGoAroundTheProxy(t *testing.T) {
+	l, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+	d, s := liveDocker(t, fmt.Sprintf(`cat > "$TMPDIR/probe.js" <<'END'
+%s
+END
+node "$TMPDIR/probe.js" %d > "$AGENT_LOOP_OUT/probe.txt" 2>&1`, probeJS, port))
+	if _, err := d.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	got := liveOut(t, s, "probe.txt")
+	if strings.Count(got, " blocked") != 6 || strings.Contains(got, "reached") {
+		t.Errorf("probes:\n%s\nwant every one blocked", got)
+	}
+}
+
 func TestT8_LiveDockerMountsAndCredentials(t *testing.T) {
 	const read, push = "ghs_LIVEREADTOKEN", "ghs_LIVEPUSHTOKEN"
 	d, s := liveDocker(t, `
@@ -159,5 +218,26 @@ func TestNFR7AC1_LiveDockerHandlerThatNeverExitsIsKilledAndRemoved(t *testing.T)
 	}
 	if l := leftovers(t, s.RunID); l != "" {
 		t.Errorf("left behind: %s", l)
+	}
+}
+
+// TestT10_LiveDockerRunsItsOwnCommandWhateverTheImagesEntrypoint: a
+// project image that sets its own ENTRYPOINT still runs the runner's
+// entry script and the proxy (review R1, work plan #164 D12).
+func TestT10_LiveDockerRunsItsOwnCommandWhateverTheImagesEntrypoint(t *testing.T) {
+	d, s := liveDocker(t, `echo ran > "$AGENT_LOOP_OUT/ran.txt"`)
+	tag := "agent-loop-live-entrypoint:dev"
+	build := exec.Command("docker", "build", "--quiet", "-t", tag, "-")
+	build.Stdin = strings.NewReader("FROM " + s.Image + "\nENTRYPOINT [\"/bin/false\"]\n")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("docker build: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("docker", "image", "rm", "--force", tag).Run() })
+	s.Image = tag
+	if _, err := d.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := liveOut(t, s, "ran.txt"); got != "ran\n" {
+		t.Errorf("ran.txt = %q", got)
 	}
 }

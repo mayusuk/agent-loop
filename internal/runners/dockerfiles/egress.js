@@ -4,7 +4,12 @@
 // this proxy, on that network and on the default bridge, allows CONNECT and
 // plain HTTP only to a host the allowlist names. The config is JSON:
 // {"port":3128,"allow":["github.com","*.example.com"],"deny":["localhost"],
-// "ready":"/tmp/agent-loop/ready"}.
+// "ready":"/tmp/agent-loop/ready"}. A name is resolved here, and a run is
+// refused when any of its addresses is loopback, private, link-local,
+// unique-local or otherwise not public, so an allowed name can't lead to
+// the Docker host or the local network (D13); the proxy then connects to
+// the address it checked.
+const dns = require('dns');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
@@ -28,6 +33,41 @@ function refuse(host) {
   return 'agent-loop: egress to ' + host + ' is not in the allowlist\n';
 }
 
+// local holds the addresses a run may never reach, whatever name leads
+// there.
+const local = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['224.0.0.0', 3]]) local.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96],
+  ['2002::', 16]]) local.addSubnet(a, n, 'ipv6');
+
+function isLocal(addr) {
+  const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
+  if (m) addr = m[1];
+  return local.check(addr, net.isIPv6(addr) ? 'ipv6' : 'ipv4');
+}
+
+// resolve calls cb with the address to connect to, or with an error and a
+// status when the name can't be resolved (502) or leads somewhere local
+// (403).
+function resolve(host, cb) {
+  const done = (addrs) => {
+    if (addrs.length === 0) return cb(502);
+    if (addrs.some(isLocal)) return cb(403);
+    cb(0, addrs[0]);
+  };
+  if (net.isIP(host)) return done([host]);
+  dns.lookup(host, { all: true, verbatim: true }, (err, list) => {
+    if (err) return cb(502);
+    done(list.map((a) => a.address));
+  });
+}
+
+function localRefusal(host) {
+  return 'agent-loop: egress to ' + host + ' leads to a local address\n';
+}
+
 const srv = http.createServer((req, res) => {
   let u;
   try { u = new URL(req.url); } catch (e) {
@@ -40,18 +80,26 @@ const srv = http.createServer((req, res) => {
     res.end(refuse(u.hostname));
     return;
   }
-  const up = http.request({
-    host: u.hostname, port: u.port || 80, method: req.method,
-    path: u.pathname + u.search, headers: req.headers,
-  }, (r) => {
-    res.writeHead(r.statusCode, r.headers);
-    r.pipe(res);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  resolve(host, (status, addr) => {
+    if (status) {
+      res.writeHead(status, { 'content-type': 'text/plain' });
+      res.end(status === 403 ? localRefusal(host) : '');
+      return;
+    }
+    const up = http.request({
+      host: addr, port: u.port || 80, method: req.method,
+      path: u.pathname + u.search, headers: req.headers,
+    }, (r) => {
+      res.writeHead(r.statusCode, r.headers);
+      r.pipe(res);
+    });
+    up.on('error', () => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end();
+    });
+    req.pipe(up);
   });
-  up.on('error', () => {
-    if (!res.headersSent) res.writeHead(502);
-    res.end();
-  });
-  req.pipe(up);
 });
 
 srv.on('connect', (req, sock, head) => {
@@ -63,19 +111,34 @@ srv.on('connect', (req, sock, head) => {
     sock.end('HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\n' + refuse(host));
     return;
   }
-  let open = false;
-  const up = net.connect(port, host, () => {
-    open = true;
-    sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head && head.length) up.write(head);
-    up.pipe(sock);
-    sock.pipe(up);
+  sock.pause();
+  let up = null;
+  let closed = false;
+  sock.on('close', () => { closed = true; if (up) up.destroy(); });
+  resolve(host, (status, addr) => {
+    if (closed) return;
+    if (status === 403) {
+      sock.end('HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\n' + localRefusal(host));
+      return;
+    }
+    if (status) {
+      sock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      return;
+    }
+    let open = false;
+    up = net.connect(port, addr, () => {
+      open = true;
+      sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head && head.length) up.write(head);
+      up.pipe(sock);
+      sock.pipe(up);
+      sock.resume();
+    });
+    up.on('error', () => {
+      if (open) sock.destroy();
+      else sock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
   });
-  up.on('error', () => {
-    if (open) sock.destroy();
-    else sock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-  });
-  sock.on('close', () => up.destroy());
 });
 
 srv.listen(cfg.port, () => fs.writeFileSync(cfg.ready, ''));
