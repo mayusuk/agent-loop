@@ -44,7 +44,7 @@
 
 ## Decisions
 
-- **D1** [ambiguity] INTEGRATION-SPEC §3.5, NFR-4: "agent-loop secrets" removed from the hook's environment are every `AGENT_LOOP_*` variable (the env-file secrets `AGENT_LOOP_SECRET_*` and the stage-contract variables, so a hook never mistakes itself for a stage run) and every variable whose value is the owner login init holds (for example a `GH_TOKEN` the `gh` CLI token came from). Why: D12 says "the owner's environment and no agent-loop secrets"; the owner's login is held by init only while it runs (§12.2) and isn't the hook's to use.
+- **D1** [ambiguity] INTEGRATION-SPEC §3.5, NFR-4: following plan D12 (an owner ruling: the hook "runs … with the owner's environment and no agent-loop secrets"), the hook gets the owner's environment minus agent-loop's secrets and the stage-contract variables: every `AGENT_LOOP_SECRET_*` variable (the env-file secrets) and `AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT` and `AGENT_LOOP_CLAUDE_SETTINGS` (§3.1), so a hook never mistakes itself for a stage run. Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`: they are the owner's environment, not agent-loop's secrets. Why: D12 promises the owner's environment, and the starter handler's later `init` must find the same `claude` the stages use. (Review R2 replaced an earlier reading that dropped every `AGENT_LOOP_*` variable and any variable holding the owner's login.)
 - **D2** [gap] §12.2 step 6: the distinct programs are the stages' `command[0]` strings compared as written, in the order implement, review, address, then any other configured stage by name. The hook is `<command[0]> init [--check]`; the stage's other arguments aren't passed. Why: D12 names `<command[0]> init`.
 - **D3** [gap] §12.2 step 6: a check that exits 0 is reported "ready", 64 "no setup", any other code "needs setup", with the check's output shown (indented, redacted). With `--check` a needed setup counts as one drift. Why: the plan names the codes, not the messages.
 - **D4** [gap] §12.2 step 6: a hook program that can't be started, or that runs past the time limit, is a warning naming the program; it counts as a failed step (as drift with `--check`) and init goes on to step 7. `<program> init` exiting non-zero also counts as a failed step. Why: the plan says init reports a timeout and goes on, and the existing failed-step count drives init's exit code.
@@ -59,7 +59,7 @@
 
 ## Risks and open questions
 
-- The terminal hand-over (D6) is not covered by tests (they have no terminal). When stdin is a file but not a terminal it is passed as it is; when it isn't a file (the tests' reader) the hook gets no stdin.
+- The terminal hand-over (D6) is tested with a pty (`TestFR1AC5_HookTerminalHandOver`). When stdin is a file but not a terminal it is passed as it is; when it isn't a file (the tests' reader) the hook gets no stdin.
 
 ## Outcome
 

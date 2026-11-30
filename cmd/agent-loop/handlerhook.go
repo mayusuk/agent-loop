@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
+	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 )
 
@@ -65,17 +66,21 @@ func handlerPrograms(stages map[string][]string) []string {
 	return out
 }
 
-// hookEnv is the owner's environment without agent-loop's secrets: every
-// AGENT_LOOP_* variable, and every variable whose value is one of the
-// secrets init holds (work plan #167 D1).
-func hookEnv(environ []string, held []string) []string {
+// stageEnv are the stage-contract variables (§3.1) a stage run gets from
+// the worker. The hook isn't a stage run, so it never gets them, even when
+// the owner's shell has them set.
+var stageEnv = []string{"AGENT_LOOP_INPUT", "AGENT_LOOP_RESULT", "AGENT_LOOP_OUT", "AGENT_LOOP_CONTRACT", runners.ClaudeSettingsEnv}
+
+// hookEnv is the owner's environment without agent-loop's secrets (the
+// env-file secrets, AGENT_LOOP_SECRET_*) and without the stage-contract
+// variables. Everything else is kept, including agent-loop's non-secret
+// settings such as AGENT_LOOP_CLAUDE_BIN and the owner's own GH_TOKEN
+// (plan D12, work plan #167 D1).
+func hookEnv(environ []string) []string {
 	var out []string
 	for _, kv := range environ {
-		k, v, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "AGENT_LOOP_") || strings.HasPrefix(k, secrets.EnvPrefix) {
-			continue
-		}
-		if v != "" && slices.Contains(held, v) {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, secrets.EnvPrefix) || slices.Contains(stageEnv, k) {
 			continue
 		}
 		out = append(out, kv)
@@ -171,8 +176,8 @@ func stopHook(pgid int, done <-chan error) error {
 // setupHooks is step 6's hook part: for each program, the check, then, if
 // the repository needs setup and the owner agrees, the setup (§12.2 step 6,
 // work plan #167 D3, D4).
-func (o *initOptions) setupHooks(ctx context.Context, red *secrets.Redactor, progs []string, repoDir string, held []string) {
-	env := hookEnv(os.Environ(), held)
+func (o *initOptions) setupHooks(ctx context.Context, red *secrets.Redactor, progs []string, repoDir string) {
+	env := hookEnv(os.Environ())
 	failed := func() {
 		if o.check {
 			o.drift++

@@ -139,15 +139,19 @@ func TestFR1AC5_HookCheckDriftAndNoSetup(t *testing.T) {
 	}
 }
 
-// TestNFR4_HookEnvironmentHasNoAgentLoopSecrets: the hook gets the owner's
-// environment without AGENT_LOOP_* variables or the owner's login, and
-// runs in the repository's root.
+// TestNFR4_HookEnvironmentHasNoAgentLoopSecrets: the hook gets the
+// owner's environment without agent-loop's secrets (AGENT_LOOP_SECRET_*)
+// or the stage-contract variables, keeps agent-loop's non-secret settings
+// and the owner's own GH_TOKEN (plan D12, work plan D1), and runs in the
+// repository's root.
 func TestNFR4_HookEnvironmentHasNoAgentLoopSecrets(t *testing.T) {
 	e := newInitEnv(t)
 	setUp(t, e)
 	_, envFile := fakeHook(t, e, 0)
 	t.Setenv("AGENT_LOOP_SECRET_SLACK_WEBHOOK", "webhook-value")
 	t.Setenv("AGENT_LOOP_INPUT", "/tmp/input.json")
+	t.Setenv("AGENT_LOOP_CLAUDE_SETTINGS", "/tmp/settings.json")
+	t.Setenv("AGENT_LOOP_CLAUDE_BIN", "/opt/claude/bin/claude")
 	t.Setenv("GH_TOKEN", ownerSecret)
 	t.Setenv("OWNER_OWN_VAR", "kept")
 	if code, out, _ := e.run(t, "", "--yes"); code != 0 {
@@ -162,12 +166,12 @@ func TestNFR4_HookEnvironmentHasNoAgentLoopSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"AGENT_LOOP_", "webhook-value", ownerSecret} {
+	for _, bad := range []string{"AGENT_LOOP_SECRET_", "webhook-value", "AGENT_LOOP_INPUT", "AGENT_LOOP_CLAUDE_SETTINGS"} {
 		if strings.Contains(env, bad) {
 			t.Errorf("hook environment holds %q:\n%s", bad, env)
 		}
 	}
-	for _, s := range []string{"OWNER_OWN_VAR=kept", "\n" + repo + "\n"} {
+	for _, s := range []string{"\nOWNER_OWN_VAR=kept\n", "\nAGENT_LOOP_CLAUDE_BIN=/opt/claude/bin/claude\n", "\nGH_TOKEN=" + ownerSecret + "\n", "\n" + repo + "\n"} {
 		if !strings.Contains("\n"+env, s) {
 			t.Errorf("hook environment lacks %q:\n%s", s, env)
 		}
@@ -239,11 +243,16 @@ func TestFR1AC5_HandlerProgramsDistinctInStageOrder(t *testing.T) {
 	}
 }
 
-// TestNFR4_HookEnvDropsSecrets: hookEnv drops every AGENT_LOOP_* variable
-// and every variable holding a held secret, and keeps the rest.
+// TestNFR4_HookEnvDropsSecrets: hookEnv drops the env-file secrets and
+// the stage-contract variables, and keeps the rest, including non-secret
+// AGENT_LOOP_* settings and GH_TOKEN.
 func TestNFR4_HookEnvDropsSecrets(t *testing.T) {
-	got := hookEnv([]string{"PATH=/bin", "AGENT_LOOP_SECRET_X=1", "AGENT_LOOP_RESULT=/r", "GH_TOKEN=tok", "EMPTY="}, []string{"tok"})
-	if !slices.Equal(got, []string{"PATH=/bin", "EMPTY="}) {
-		t.Errorf("env %q", got)
+	got := hookEnv([]string{
+		"PATH=/bin", "AGENT_LOOP_SECRET_X=1", "AGENT_LOOP_RESULT=/r", "AGENT_LOOP_INPUT=/i",
+		"AGENT_LOOP_OUT=/o", "AGENT_LOOP_CONTRACT=1.0", "AGENT_LOOP_CLAUDE_SETTINGS=/s",
+		"AGENT_LOOP_CLAUDE_BIN=/c", "GH_TOKEN=tok", "EMPTY=",
+	})
+	if want := []string{"PATH=/bin", "AGENT_LOOP_CLAUDE_BIN=/c", "GH_TOKEN=tok", "EMPTY="}; !slices.Equal(got, want) {
+		t.Errorf("env %q, want %q", got, want)
 	}
 }

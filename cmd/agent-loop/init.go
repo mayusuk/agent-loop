@@ -430,7 +430,7 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 			hookStages[st] = s.Command
 		}
 	}
-	o.setupHooks(ctx, red, handlerPrograms(hookStages), repoDir, []string{token})
+	o.setupHooks(ctx, red, handlerPrograms(hookStages), repoDir)
 
 	// 7. Gates.
 	o.step(7, "Gates")
