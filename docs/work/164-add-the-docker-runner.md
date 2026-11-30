@@ -3,7 +3,7 @@
 **Issue:** [#164](https://github.com/mayusuk/agent-loop/issues/164) (feature)
 **Branch:** `issue/164-add-the-docker-runner`
 **Base:** `origin/main @ 0a2e5a3` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -35,7 +35,7 @@ Adds `runners.Docker`, the `runner = "docker"` runner (TECHNICAL-SPEC T8–T10, 
 
 - [x] Docker runner, in-container scripts, shared credential answers, unit tests with a fake `docker`.
 - [x] Runner selection, `RunSpec.Image`, worker wiring and the `docker` capability.
-- [ ] Live tests (`AGENT_LOOP_LIVE=1`): mounts, egress, credentials, timeout.
+- [x] Live tests (`AGENT_LOOP_LIVE=1`): mounts, egress, credentials, timeout.
 
 ## Acceptance criteria
 
@@ -71,4 +71,7 @@ Adds `runners.Docker`, the `runner = "docker"` runner (TECHNICAL-SPEC T8–T10, 
 
 ## Outcome
 
-_Filled in before shipping._
+- Added `runners.Docker` (`internal/runners/docker.go`) with its in-container scripts (`internal/runners/dockerfiles/`), `runners.ByRunner`, `RunSpec.Image` and `StageConfig.Image`. The worker wires the docker runner and advertises `docker` when the daemon answers (D9). The credential server's answer logic is shared with the relay.
+- Unit tests use the test binary as a fake `docker`: T8 mounts, T9 network and proxy config, NFR-4 secrets, NFR-7 AC1 kill and removal, cancellation, refusals, the self-contained clone, and FR-14 AC2 runner selection and worker capability. Live tests (`AGENT_LOOP_LIVE=1`, image `agent-loop-base:dev`) passed against Docker 29.5 on Docker Desktop: github.com reachable, gitlab.com and a direct IP blocked, only the two mounts, `git credential fill` served the push token, `GH_TOKEN` set with no secrets file left, and a handler that ignores SIGTERM killed at its limit with nothing left behind.
+- NFR-7 AC1's escalation: the docker runner returns the same `TimedOut` outcome as the local runner, which the existing stage and workflow tests escalate.
+- No deviation from the approach. D10 (the handler skipping permissions under docker) and D11 (sweeping leftovers) go to the spec follow-up.
