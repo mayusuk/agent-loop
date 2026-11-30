@@ -191,8 +191,11 @@ type Stage struct {
 	Contract     string
 	Capabilities []string
 	Runner       string
-	TimeLimit    time.Duration
-	Attempts     int
+	// Image is the container image a docker stage runs in (TECHNICAL-SPEC
+	// T10, §13). It is set only when Runner is RunnerDocker.
+	Image     string
+	TimeLimit time.Duration
+	Attempts  int
 }
 
 // MarkerMapping is a marker's tracker representation: exactly one of Label
@@ -280,6 +283,7 @@ type rawStage struct {
 	Contract     string   `toml:"contract"`
 	Capabilities []string `toml:"capabilities"`
 	Runner       *string  `toml:"runner"`
+	Image        *string  `toml:"image"`
 	TimeLimit    *string  `toml:"time_limit"`
 	Attempts     *int     `toml:"attempts"`
 }
@@ -522,6 +526,16 @@ func stages(r map[string]rawStage, ps *problems) map[string]Stage {
 			st.Capabilities = orDefault(rs.Capabilities, DefaultCapabilities)
 			if st.Runner == RunnerDocker && !slices.Contains(st.Capabilities, "docker") {
 				st.Capabilities = append(st.Capabilities, "docker") // TECHNICAL-SPEC §7.2
+			}
+			// A docker stage names its image; no other runner uses one
+			// (TECHNICAL-SPEC T10, §13; work plan #163 D5).
+			switch {
+			case st.Runner == RunnerDocker && rs.Image == nil:
+				ps.add(key+".image", `is required when runner = "docker": name the project's image, which extends ghcr.io/mayusuk/agent-loop-base`)
+			case st.Runner != RunnerDocker && rs.Image != nil:
+				ps.add(key+".image", fmt.Sprintf(`is only used by runner = "docker", not runner = %q: remove it or set runner = "docker"`, st.Runner))
+			case rs.Image != nil:
+				st.Image = *rs.Image
 			}
 		}
 		out[name] = st

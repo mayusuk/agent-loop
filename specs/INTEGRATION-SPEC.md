@@ -681,6 +681,7 @@ contract = "1.0"
 | `stages.<stage>.command` | list of strings | required for each stage used | §3.1 |
 | `stages.<stage>.contract` | `MAJOR.MINOR` | required | §2 |
 | `stages.<stage>.capabilities`, `.runner`, `.time_limit`, `.attempts` | | `["agent"]`, `local`, `2h`, `2` | TECHNICAL-SPEC §6–§7 |
+| `stages.<stage>.image` | container image reference (v0.2) | required when `runner = "docker"`, rejected otherwise | TECHNICAL-SPEC T10, §7.2, §13 |
 | `gates` | list of strings | the base branch's required checks | §9.7 |
 | `manual_comment_bots` | list of bot logins | `[]` | §9.6 (I7) |
 | `merge_method` | `squash` \| `merge` \| `rebase` | `squash` | §9.7 |

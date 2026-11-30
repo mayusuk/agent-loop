@@ -444,6 +444,7 @@ owners   = [{ login = "mayur-github-login", id = 1234567 }]   # matched by id (I
 | `timezone` | the server's local time zone | an IANA name | FR-16 AC4 |
 | `intervals.supervisor`, `intervals.poll` | `10m`, `60s` | `1m`–`60m`, `15s`–`10m`, poll not longer than supervisor | FR-12 AC1, §6.2 |
 | `stages.<stage>.*` | INTEGRATION-SPEC §13 | | FR-16 AC1 |
+| `stages.<stage>.image` | none | a container image reference with no whitespace. Required when `runner = "docker"`, rejected for any other runner and on `stages.merge`. The project's image extends the base image `ghcr.io/mayusuk/agent-loop-base:<version>` (T10, v0.2 plan D9, #163 D5) | FR-1 AC2 (v0.2) |
 | `source_of_truth` | none (minter disabled) | an ordered list of paths | FR-9 AC2 (v0.2) |
 | `caches` | `[]` | a list of unique environment variable names (`^[A-Za-z_][A-Za-z0-9_]*$`), not one the runner sets itself, a secret, an inherited variable (`PATH`, `HOME`, ...) or a default cache | §7.2 |
 | `markers`, `identities`, `gates`, `manual_comment_bots`, `egress` | INTEGRATION-SPEC §13 | | |

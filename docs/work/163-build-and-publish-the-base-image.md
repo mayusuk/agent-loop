@@ -26,7 +26,7 @@ Adds the base container image for `runner = "docker"` (TECHNICAL-SPEC T10, v0.2 
 
 ## Steps
 
-- [ ] Profile key `image`: schema, `Stage.Image`, validation, tests, spec rows.
+- [x] Profile key `image`: schema, `Stage.Image`, validation, tests, spec rows.
 - [ ] Base image Dockerfile and its tests (static and live).
 - [ ] Publish workflow and its test.
 - [ ] GETTING-STARTED: extending the base image.
