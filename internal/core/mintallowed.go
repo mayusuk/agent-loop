@@ -25,7 +25,7 @@ type ProjectPlanning struct {
 	MinterRunning bool
 	// Paused: the project or the deployment is paused (FR-10 AC3).
 	Paused bool
-	// DailyLimitReached: the project's daily agent-run limit is reached
+	// DailyLimitReached: the project's daily limit (agent runs or spend) is reached
 	// (FR-16 AC3, DailyCount.Reached).
 	DailyLimitReached bool
 }

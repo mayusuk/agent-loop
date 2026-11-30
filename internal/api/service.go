@@ -178,7 +178,7 @@ var MintRefusal = map[core.Reason]string{
 	core.ReasonMinterRunning:         "a mint is already running for the project",
 	core.ReasonOpenProposal:          "the project has an open plan proposal: merge or close it first",
 	core.ReasonMaterialiseUnfinished: "a materialise run hasn't finished: fix the plan, or abandon it with agent-loop plan abandon",
-	core.ReasonDailyLimit:            "the project's daily agent-run limit is reached: try again after 00:00",
+	core.ReasonDailyLimit:            "the project's daily limit (agent runs or spend) is reached: try again after 00:00",
 }
 
 // Mint starts the project's MintWorkflow (TECHNICAL-SPEC §11, FR-9 AC1).

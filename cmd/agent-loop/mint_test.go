@@ -11,10 +11,11 @@ import (
 // FR-9 AC1, work plan #158 D7: agent-loop mint starts the project's mint,
 // or prints the refusal reason and exits 1.
 func TestFR9AC1_MintCommandStartsOrSaysWhyNot(t *testing.T) {
-	cfg, wf, _ := testServer(t, "p", "q", "r")
+	cfg, wf, _ := testServer(t, "p", "q", "r", "s")
 	wf.mints = map[string]workflows.MintReply{
 		"p": {WorkflowID: "mint/p"},
 		"q": {WorkflowID: "mint/q", Refused: core.ReasonOpenProposal},
+		"s": {WorkflowID: "mint/s", Refused: core.ReasonDailyLimit},
 	}
 	code, out, errs := cli(t, "mint", "--config", cfg, "p")
 	if code != 0 || out != "Started mint/p\n" {
@@ -24,6 +25,8 @@ func TestFR9AC1_MintCommandStartsOrSaysWhyNot(t *testing.T) {
 		project, want string
 	}{
 		{"q", "agent-loop mint: mint refused (open_proposal): the project has an open plan proposal: merge or close it first\n"},
+		// #158 D10: the daily limit is the run limit or the spend limit.
+		{"s", "agent-loop mint: mint refused (daily_limit): the project's daily limit (agent runs or spend) is reached: try again after 00:00\n"},
 		{"r", "agent-loop mint: project r isn't running: start it with agent-loop server start\n"},
 		{"nope", "agent-loop mint: project \"nope\" isn't registered in the deployment config\n"},
 	} {
