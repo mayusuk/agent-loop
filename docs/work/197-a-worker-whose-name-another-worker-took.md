@@ -3,7 +3,7 @@
 **Issue:** [#197](https://github.com/mayusuk/agent-loop/issues/197) (bug)
 **Branch:** `issue/197-a-worker-whose-name-another-worker-took`
 **Base:** `main @ 485c2d9` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -22,8 +22,7 @@ When a worker's heartbeat finds that another healthy worker has taken its name w
 
 ## Steps
 
-- [ ] Test: a refused heartbeat claim stops the worker with exit 1 and names the other host's capabilities (fails before the fix).
-- [ ] Fix `recordHost`, `heartbeat` and `heartbeatLoop`.
+- [x] Test: a refused heartbeat claim stops the worker with exit 1 and names the other host's capabilities (before the fix the loop kept beating), and a passing heartbeat failure doesn't stop it; with the fix to `recordHost`, `heartbeat` and `heartbeatLoop` in the same commit, since the test needs the new signatures to compile.
 
 ## Acceptance criteria
 
@@ -32,7 +31,7 @@ When a worker's heartbeat finds that another healthy worker has taken its name w
 
 ## Decisions
 
-- **D1** [gap] FR-14 AC1, TECHNICAL-SPEC §6.4, work plan #162 D7: a worker whose heartbeat claim is refused, because another healthy worker now holds its name with other capabilities, stops all its queues and exits 1 with `host <name> was taken by another worker with capabilities <caps>: ...`. Other heartbeat failures (Temporal not answering, a failed SQLite write) are still only logged and the worker keeps polling, since they can pass. Why: #162 D7 covered only the refusal at start; a worker that kept polling under a name the board shows with other capabilities would answer for a host it no longer is.
+- **D1** [gap] FR-14 AC1, TECHNICAL-SPEC §6.4, work plan #162 D7: a worker whose heartbeat claim is refused, because another healthy worker now holds its name with other capabilities, stops all its queues and exits 1 with `another worker took this host's name, so this one stops polling: host <name> is already running with capabilities <caps>: give this worker another --name, ...`. Other heartbeat failures (Temporal not answering, a failed SQLite write) are still only logged and the worker keeps polling, since they can pass. Why: #162 D7 covered only the refusal at start; a worker that kept polling under a name the board shows with other capabilities would answer for a host it no longer is.
 
 ## Verification
 
@@ -44,4 +43,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned in `cmd/agent-loop/worker.go`, with tests in `cmd/agent-loop/hosts_test.go`. The two planned steps became one commit because the test needs the new `heartbeat`/`heartbeatLoop` signatures. The issue was claimed by hand (labels and assignee) because the sandbox blocks `wf start`'s worktree under `.worktrees/`. No follow-up issues.
