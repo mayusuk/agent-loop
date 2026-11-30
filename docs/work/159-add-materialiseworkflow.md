@@ -3,7 +3,7 @@
 **Issue:** [#159](https://github.com/mayusuk/agent-loop/issues/159) (feature)
 **Branch:** `issue/159-add-materialiseworkflow`
 **Base:** `origin/main @ f9e5c0a` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -37,7 +37,7 @@ Adds `MaterialiseWorkflow` (`plan/<project>/<plan-key>`), which turns an owner-m
 - [x] Materialise activity: read, approve, validate, create in order, track (with tests).
 - [x] `MaterialiseWorkflow` and plan notifications (with tests).
 - [x] Project supervisor: proposal merges, plan-fix detection, start and end of materialise (with tests).
-- [ ] Outcome, verify, ship.
+- [x] Outcome, verify, ship.
 
 ## Acceptance criteria
 
@@ -74,4 +74,7 @@ Temporal testsuite with the fake adapter for every acceptance criterion; activit
 
 ## Outcome
 
-_Filled in before shipping._
+- Added the `Materialise` activity (`internal/workflows/materialise.go`), `MaterialiseWorkflow` (`materialisewf.go`), the supervisor's merge and plan-fix detection and the materialise start and end (`projectplan.go`, `supervisor.go`, `project.go`), and plan notifications (`adapter.go`). The mint plan check and materialise share `validateTasks` and the `#17` mapping (`externalRef`).
+- The fake gained `CreatedItems()`, a test helper that lists items with their text, record, markers and dependencies.
+- Deviation: the workflow ends at `materialise_escalated` instead of waiting there (D1); the project holds the plan and detects the fix. No proposal comment is posted (D5).
+- Follow-ups: none filed; D12 is T7's.
