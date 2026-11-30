@@ -155,8 +155,7 @@ func TestFR16AC3_MintUsesADailyUnitAndNoWIPSlot(t *testing.T) {
 }
 
 // FR-9 AC1: mint is refused, with its reason and without starting
-// anything, while the project or deployment is paused, a minter runs, a
-// proposal is open, a materialise is running or escalated, or the daily
+// anything, while the project or deployment is paused, a proposal is open, a materialise is running or escalated, or the daily
 // limit is reached; and when the profile has no minter (#158 D3).
 func TestFR9AC1_MintRefusals(t *testing.T) {
 	day := func(w *wfHarness) string { return w.f.Now().UTC().Format(time.DateOnly) }
@@ -167,8 +166,6 @@ func TestFR9AC1_MintRefusals(t *testing.T) {
 	}{
 		{"paused", func(_ *wfHarness, st *ProjectState) { st.Paused = true }, core.ReasonProjectPaused},
 		{"deployment paused", func(_ *wfHarness, st *ProjectState) { st.DeploymentPaused = true }, core.ReasonProjectPaused},
-		{"minter running", func(_ *wfHarness, st *ProjectState) { st.Minting = &RunningMint{WorkflowID: "mint/p", RunID: "r"} },
-			core.ReasonMinterRunning},
 		{"open proposal", func(_ *wfHarness, st *ProjectState) {
 			st.Plans = []core.PlanState{{State: core.StatePlanProposed, PlanKey: "k", Proposal: "9"}}
 		}, core.ReasonOpenProposal},
@@ -196,7 +193,7 @@ func TestFR9AC1_MintRefusals(t *testing.T) {
 			if w.runs(contract.StageMint) != 0 || len(w.mintRuns()) != 0 {
 				t.Fatalf("a refused mint ran: %d handler runs", w.runs(contract.StageMint))
 			}
-			if c.want != core.ReasonMinterRunning && out.Minting != nil {
+			if out.Minting != nil {
 				t.Fatalf("minting = %+v after a refusal", out.Minting)
 			}
 		})
@@ -533,5 +530,100 @@ func TestFR16AC3_DailySpendLimitAtAdmissionEndsTheMint(t *testing.T) {
 	}
 	if st.Spend.Amount != 6 || st.Daily.Runs != 1 {
 		t.Fatalf("spend %+v, daily %+v", st.Spend, st.Daily)
+	}
+}
+
+// projectView queries the running project workflow.
+func (w *wfHarness) projectView(t *testing.T) ProjectView {
+	var pv ProjectView
+	v, err := w.env.QueryWorkflow(QueryState)
+	if err == nil {
+		err = v.Get(&pv)
+	}
+	if err != nil {
+		t.Errorf("project query: %v", err)
+	}
+	return pv
+}
+
+// sleepingMint is a MintWorkflow that runs for an hour without telling the
+// project it ended.
+func (w *wfHarness) sleepingMint() {
+	w.env.OnWorkflow(MintWorkflow, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ MintInput) error {
+		return workflow.Sleep(ctx, time.Hour)
+	})
+}
+
+// FR-9 AC1, AC6, #158 D4: while a mint runs, mint is refused with
+// minter_running, and the refused start leaves the running mint marked.
+func TestFR9AC1_MintRefusedWhileAMintRuns(t *testing.T) {
+	w := newMintWF(t)
+	w.sleepingMint()
+	first := w.mintAt(time.Minute)
+	second := w.mintAt(10 * time.Minute)
+	var after *RunningMint
+	w.env.RegisterDelayedCallback(func() { after = w.projectView(t).State.Minting }, 20*time.Minute)
+	st := w.runProject()
+	first.want(t, "")
+	second.want(t, core.ReasonMinterRunning)
+	if after == nil || after.WorkflowID != "mint/p" {
+		t.Fatalf("minting = %+v after the refused start, want the running mint kept", after)
+	}
+	// The mint ends at 1h01m without telling the project; the project
+	// frees the minter when it sees the child end.
+	if st.Minting != nil {
+		t.Fatalf("minting = %+v after the mint ended", st.Minting)
+	}
+}
+
+// FR-9 AC1, #158 D4: a minter flag left set by a mint that ended without
+// its mint_ended signal (in an earlier project run) refuses no mint: the
+// start succeeds, so no minter runs, and the new mint goes on.
+func TestFR9AC1_StaleMinterFlagAllowsMint(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	day := w.f.Now().UTC().Format(time.DateOnly)
+	r := w.mintAt(time.Minute)
+	st := w.runProjectFrom(&ProjectState{Daily: core.DailyCount{Day: day},
+		Minting: &RunningMint{WorkflowID: "mint/p", RunID: "terminated"}})
+	r.want(t, "")
+	if w.runs(contract.StageMint) != 1 || st.Minting != nil || len(st.Plans) != 1 {
+		t.Fatalf("mint runs %d, minting %+v, plans %+v", w.runs(contract.StageMint), st.Minting, st.Plans)
+	}
+}
+
+// FR-9 AC1, #158 D4: a stale minter flag with another reason to refuse
+// keeps minter_running, the first reason MintAllowed gives.
+func TestFR9AC1_StaleMinterFlagWithAnotherReasonRefuses(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	day := w.f.Now().UTC().Format(time.DateOnly)
+	r := w.mintAt(time.Minute)
+	w.runProjectFrom(&ProjectState{Daily: core.DailyCount{Day: day},
+		Minting: &RunningMint{WorkflowID: "mint/p", RunID: "terminated"},
+		Plans:   []core.PlanState{{State: core.StatePlanProposed, PlanKey: "k", Proposal: "9"}}})
+	r.want(t, core.ReasonMinterRunning)
+	if w.runs(contract.StageMint) != 0 {
+		t.Fatalf("mint handler runs = %d, want 0", w.runs(contract.StageMint))
+	}
+}
+
+// #158 D4: a mint that ends with no error but without its mint_ended
+// signal frees the minter when the project sees it end.
+func TestFR9AC1_MintEndedWithoutSignalFreesTheMinter(t *testing.T) {
+	w := newMintWF(t)
+	w.env.OnWorkflow(MintWorkflow, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ MintInput) error {
+		return workflow.Sleep(ctx, 5*time.Minute)
+	})
+	r := w.mintAt(time.Minute)
+	var during *RunningMint
+	w.env.RegisterDelayedCallback(func() { during = w.projectView(t).State.Minting }, 3*time.Minute)
+	st := w.runProject()
+	r.want(t, "")
+	if during == nil {
+		t.Fatal("minter not marked running while the mint ran")
+	}
+	if st.Minting != nil {
+		t.Fatalf("minting = %+v after the mint ended", st.Minting)
 	}
 }

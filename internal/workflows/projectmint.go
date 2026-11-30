@@ -30,13 +30,24 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 		DailyLimitReached: p.limitReached(workflow.Now(ctx)),
 	}
 	if ok, why := core.MintAllowed(pp); !ok {
-		return MintReply{WorkflowID: id, Refused: why}, nil
+		// The minter flag may outlive its mint: a mint terminated, timed
+		// out or whose mint_ended signal was lost after this project
+		// continued as new never clears it. When the flag is the only
+		// reason, the start below asks Temporal: the workflow ID refuses
+		// it while mint/<project> really runs (work plan #158 D4).
+		pp.MinterRunning = false
+		if again, _ := core.MintAllowed(pp); why != core.ReasonMinterRunning || p.st.Minting == nil || !again {
+			return MintReply{WorkflowID: id, Refused: why}, nil
+		}
 	}
 	in := MintInput{Settings: p.cfg.Item, WorkflowID: id, Prior: p.st.LastMint}
 	in.Settings.Project = p.cfg.Name
-	// Marked running before the start, so a second mint while this one
-	// starts is refused.
-	p.st.Minting = &RunningMint{WorkflowID: id}
+	// Marked running before the start, for the board and the reason; a
+	// second start meanwhile is refused by the workflow ID. A refused
+	// start puts back what was there.
+	prev := p.st.Minting
+	mine := &RunningMint{WorkflowID: id}
+	p.st.Minting = mine
 	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:            id,
 		TaskQueue:             CoreQueue,
@@ -46,7 +57,7 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 	f := workflow.ExecuteChildWorkflow(cctx, MintWorkflow, in)
 	var exec workflow.Execution
 	if err := f.GetChildWorkflowExecution().Get(ctx, &exec); err != nil {
-		p.st.Minting = nil
+		p.st.Minting = prev
 		var started *temporal.ChildWorkflowExecutionAlreadyStartedError
 		var running *serviceerror.WorkflowExecutionAlreadyStarted
 		if errors.As(err, &started) || errors.As(err, &running) {
@@ -54,19 +65,18 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 		}
 		return MintReply{}, err
 	}
-	// The run is filled in unless the mint already ended (its signal came
-	// before the start returned) and freed the minter.
-	if m := p.st.Minting; m != nil && m.RunID == "" {
-		m.RunID = exec.RunID
-	}
-	// A mint that fails without telling the project frees the minter when
-	// this run sees it end (work plan #158 D4).
+	// This start's mark gets its run, even while another mint Update's
+	// start holds the flag; a mint that already ended (its signal came
+	// before the start returned) has freed it.
+	mine.RunID = exec.RunID
+	// A mint that ends without telling the project, failed or not, frees
+	// the minter when this run sees it end (work plan #158 D4).
 	workflow.Go(p.ctx, func(gctx workflow.Context) {
 		if err := f.Get(gctx, nil); err != nil {
 			workflow.GetLogger(gctx).Error("mint workflow failed", "error", err)
-			if m := p.st.Minting; m != nil && m.RunID == exec.RunID {
-				p.st.Minting = nil
-			}
+		}
+		if m := p.st.Minting; m != nil && m.RunID == exec.RunID {
+			p.st.Minting = nil
 		}
 	})
 	return MintReply{WorkflowID: id}, nil
