@@ -423,6 +423,14 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 			o.warn("%s", w)
 		}
 	}
+	hookStages := stages
+	if prof != nil {
+		hookStages = map[string][]string{}
+		for st, s := range prof.Stages {
+			hookStages[st] = s.Command
+		}
+	}
+	o.setupHooks(ctx, red, handlerPrograms(hookStages), repoDir, []string{token})
 
 	// 7. Gates.
 	o.step(7, "Gates")
