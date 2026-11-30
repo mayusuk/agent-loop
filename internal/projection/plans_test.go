@@ -3,6 +3,7 @@ package projection
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -80,5 +81,29 @@ func TestRecordPlanDecisionRefusesAnIncompleteDecision(t *testing.T) {
 		if err := db.RecordPlanDecision(context.Background(), d); err == nil {
 			t.Errorf("%d: no error for %+v", i, d)
 		}
+	}
+}
+
+// work plan #158 D6: Plans orders rows by mint number, so mint-2 comes
+// before mint-10.
+func TestFR11AC1_PlansOrderByMintNumber(t *testing.T) {
+	db := openTest(t)
+	ctx := context.Background()
+	for _, n := range []int{10, 2, 1} {
+		id := "mint-" + strconv.Itoa(n)
+		if err := db.RecordPlanDecision(ctx, planDecision(1, t0, id, n, core.StateMinting, PlanRow{State: core.StateMinting})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.Plans(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.MintID)
+	}
+	if !reflect.DeepEqual(ids, []string{"mint-1", "mint-2", "mint-10"}) {
+		t.Fatalf("plans order = %v, want mint-1, mint-2, mint-10", ids)
 	}
 }

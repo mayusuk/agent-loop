@@ -121,10 +121,11 @@ func (p *DB) RecordPlanDecision(ctx context.Context, d PlanDecision) error {
 	return tx.Commit()
 }
 
-// Plans returns a project's plan rows, by mint ID.
+// Plans returns a project's plan rows, by mint number (mint-2 before
+// mint-10).
 func (p *DB) Plans(ctx context.Context, project string) ([]PlanRow, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT mint_id, plan_key, state, proposal, items, reason, updated_at
-		FROM plans WHERE project = ? ORDER BY mint_id`, project)
+		FROM plans WHERE project = ? ORDER BY CAST(substr(mint_id, 6) AS INTEGER), mint_id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("projection: plans: %w", err)
 	}
