@@ -282,7 +282,7 @@ func TestNFR2AC1_MintRunNeedsItsID(t *testing.T) {
 }
 
 // TestPlanD6_NextMintIDCountsEveryProposal: mint-<n> is one more than the
-// number of proposals, open or closed.
+// highest proposal number, open or closed; an item's change doesn't count.
 func TestPlanD6_NextMintIDCountsEveryProposal(t *testing.T) {
 	h := mintHarness(t)
 	ctx := context.Background()
@@ -297,6 +297,62 @@ func TestPlanD6_NextMintIDCountsEveryProposal(t *testing.T) {
 	h.implemented(h.item())
 	if id, err := h.a.NextMintID(ctx); err != nil || id != "mint-2" {
 		t.Fatalf("NextMintID = %q, %v; want mint-2", id, err)
+	}
+}
+
+// TestPlanD6_NextMintIDSkipsAFailedMintsBranch: a failed mint-3 leaves its
+// branch and no proposal. The next mint is mint-4, past the gap after
+// mint-1, and starts from the base tip, not the stale branch, so it passes
+// the checks. The stale branch is never deleted (PRODUCT-SPEC §8 item 3,
+// owner ruling #157 D3).
+func TestPlanD6_NextMintIDSkipsAFailedMintsBranch(t *testing.T) {
+	h := mintHarness(t)
+	ctx := context.Background()
+	h.run(h.mintReq("mint-1"), minter("p1", validPlan("plans/p1", "p1")))
+	stale := map[string]string{"README.md": "stale\n"}
+	for k, v := range validPlan("plans/p3", "p3") {
+		stale[k] = v
+	}
+	failed := h.run(h.mintReq("mint-3"), minter("p3", stale))
+	if failed.Result.Outcome != contract.OutcomeFailed {
+		t.Fatalf("mint-3 = %+v, want failed", failed.Result)
+	}
+	staleHead := h.head("agent/plan/mint-3")
+	if id, err := h.a.NextMintID(ctx); err != nil || id != "mint-4" {
+		t.Fatalf("NextMintID = %q, %v; want mint-4", id, err)
+	}
+	base := h.head("main")
+	var startedAt string
+	plan := minter("p4", validPlan("plans/p4", "p4"))
+	rep := h.run(h.mintReq("mint-4"), func(h *harness, in contract.Input, out string) string {
+		startedAt = in.Workspace.Head
+		return plan(h, in, out)
+	})
+	if startedAt != string(base) {
+		t.Errorf("mint-4 started at %s, want the base tip %s", startedAt, base)
+	}
+	if rep.Result.Outcome != contract.OutcomeDone || rep.Result.Mint.PlanKey != "p4" {
+		t.Fatalf("mint-4 = %+v, want done", rep.Result)
+	}
+	if got, err := h.f.BranchHead("agent/plan/mint-3"); err != nil || got != staleHead {
+		t.Errorf("mint-3 branch = %s, %v; want it kept at %s", got, err, staleHead)
+	}
+	if id, err := h.a.NextMintID(ctx); err != nil || id != "mint-5" {
+		t.Fatalf("NextMintID after mint-4 = %q, %v; want mint-5", id, err)
+	}
+}
+
+// TestPlanD6_NextMintIDIgnoresOtherPlanBranches: plan branches that aren't
+// mint-<n> (another name, a leading zero, a number with a suffix) and
+// mint-* branches outside the prefix don't move n.
+func TestPlanD6_NextMintIDIgnoresOtherPlanBranches(t *testing.T) {
+	h := mintHarness(t)
+	for _, b := range []string{"agent/plan/003-auth", "agent/plan/mint-07", "agent/plan/mint-9x", "agent/plan/mint-", "other/plan/mint-8", "agent/mint-6"} {
+		h.pushFiles(fake.Owner, b, map[string]string{"x.txt": "x\n"})
+	}
+	h.pushFiles(fake.Owner, "agent/plan/mint-2", map[string]string{"x.txt": "x\n"})
+	if id, err := h.a.NextMintID(context.Background()); err != nil || id != "mint-3" {
+		t.Fatalf("NextMintID = %q, %v; want mint-3", id, err)
 	}
 }
 

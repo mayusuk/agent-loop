@@ -22,6 +22,7 @@ import (
 // handler (INTEGRATION-SPEC §5.2, §5.3). workspace.Git implements them.
 type GitOps interface {
 	RemoteHead(ctx context.Context, repo ports.RepoRef, branch string) (ports.Commit, error)
+	RemoteBranches(ctx context.Context, repo ports.RepoRef, prefix string) ([]string, error)
 	FetchedHead(ctx context.Context, d ports.Dir, branch string) (ports.Commit, error)
 	MergeTree(ctx context.Context, d ports.Dir, ours, theirs ports.Commit) (tree string, conflicts []string, err error)
 	CommitMerge(ctx context.Context, d ports.Dir, tree string, parents []ports.Commit, msg string, sig workspace.Signature) (ports.Commit, error)

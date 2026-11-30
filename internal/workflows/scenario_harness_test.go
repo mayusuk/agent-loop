@@ -57,6 +57,10 @@ func (g scenGit) RemoteHead(_ context.Context, _ ports.RepoRef, branch string) (
 	return g.f.BranchHead(branch)
 }
 
+func (g scenGit) RemoteBranches(_ context.Context, _ ports.RepoRef, prefix string) ([]string, error) {
+	return g.f.Branches(prefix), nil
+}
+
 func (g scenGit) FetchedHead(_ context.Context, _ ports.Dir, branch string) (ports.Commit, error) {
 	return g.f.BranchHead(branch)
 }

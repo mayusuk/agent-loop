@@ -20,9 +20,12 @@ import (
 var mintIDRe = regexp.MustCompile(`^mint-[1-9][0-9]*$`)
 
 // NextMintID returns the provisional ID of the project's next mint:
-// mint-<n>, n one more than the number of plan proposals on the code host,
-// open, closed or merged (plan D6). MintWorkflow calls it once per mint, so
-// the mint's retries and crash reruns keep its branch and keys (#157 D2).
+// mint-<n>, n one more than the highest number among the plan proposals on
+// the code host (open, closed or merged) and the remote's
+// <branch_prefix>plan/mint-* branches, so a failed mint's leftover branch
+// is skipped and the next mint starts from the base tip (plan D6, #157 D3).
+// MintWorkflow calls it once per mint, so the mint's retries and crash
+// reruns keep its branch and keys (#157 D2).
 func (a *Activities) NextMintID(ctx context.Context) (string, error) {
 	var ps []ports.Change
 	err := a.retry(ctx, func() (err error) {
@@ -32,7 +35,28 @@ func (a *Activities) NextMintID(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "mint-" + strconv.Itoa(len(ps)+1), nil
+	prefix := a.BranchPrefix + "plan/"
+	var bs []string
+	if err := a.retry(ctx, func() (err error) {
+		bs, err = a.Git.RemoteBranches(ctx, a.Repo, prefix+"mint-")
+		return err
+	}); err != nil {
+		return "", err
+	}
+	for _, p := range ps {
+		bs = append(bs, p.Branch)
+	}
+	n := 0
+	for _, b := range bs {
+		id, ok := strings.CutPrefix(b, prefix)
+		if !ok || !mintIDRe.MatchString(id) {
+			continue
+		}
+		if k, err := strconv.Atoi(strings.TrimPrefix(id, "mint-")); err == nil && k > n {
+			n = k
+		}
+	}
+	return "mint-" + strconv.Itoa(n+1), nil
 }
 
 // plansDir is the profile's plans_dir with one trailing slash.

@@ -46,6 +46,29 @@ func (g *Git) RemoteHead(ctx context.Context, repo ports.RepoRef, branch string)
 	return "", fmt.Errorf("workspace: branch %s: %w", branch, ports.ErrNotFound)
 }
 
+// RemoteBranches returns the remote's branches whose names start with
+// prefix, fetched now with ls-remote, sorted by name.
+func (g *Git) RemoteBranches(ctx context.Context, repo ports.RepoRef, prefix string) ([]string, error) {
+	env, stop, err := g.authEnv(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	out, err := g.git(ctx, "", env, "ls-remote", "--heads", "--", repo.URL)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: ls-remote: %w: %w", ports.ErrTransient, err)
+	}
+	var bs []string
+	for _, line := range strings.Split(out, "\n") {
+		_, ref, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if b, isHead := strings.CutPrefix(ref, "refs/heads/"); ok && isHead && strings.HasPrefix(b, prefix) {
+			bs = append(bs, b)
+		}
+	}
+	slices.Sort(bs)
+	return bs, nil
+}
+
 // FetchedHead returns origin/<branch> in the run's tree: the remote's head
 // of branch at the fetch Prepare made.
 func (g *Git) FetchedHead(ctx context.Context, d ports.Dir, branch string) (ports.Commit, error) {

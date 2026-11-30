@@ -3,6 +3,8 @@ package fake
 import (
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
@@ -508,6 +510,21 @@ func (f *Fake) BranchHead(branch string) (ports.Commit, error) {
 		return "", fmt.Errorf("fake: branch %s: %w", branch, ports.ErrNotFound)
 	}
 	return c, nil
+}
+
+// Branches returns the branches whose names start with prefix, sorted
+// (`git ls-remote --heads`).
+func (f *Fake) Branches(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var bs []string
+	for b := range f.branches {
+		if strings.HasPrefix(b, prefix) {
+			bs = append(bs, b)
+		}
+	}
+	slices.Sort(bs)
+	return bs
 }
 
 // IsAncestor reports whether a is reachable from b (`git merge-base

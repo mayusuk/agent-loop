@@ -287,6 +287,10 @@ func (g *fakeGit) RemoteHead(_ context.Context, _ ports.RepoRef, branch string) 
 	return "", fmt.Errorf("branch %s: %w", branch, ports.ErrNotFound)
 }
 
+func (g *fakeGit) RemoteBranches(_ context.Context, _ ports.RepoRef, prefix string) ([]string, error) {
+	return g.f.Branches(prefix), nil
+}
+
 func (g *fakeGit) FetchedHead(ctx context.Context, _ ports.Dir, branch string) (ports.Commit, error) {
 	h := (*harness)(g)
 	h.mu.Lock()
