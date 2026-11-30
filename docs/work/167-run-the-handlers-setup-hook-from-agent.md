@@ -3,7 +3,7 @@
 **Issue:** [#167](https://github.com/mayusuk/agent-loop/issues/167) (feature)
 **Branch:** `issue/167-run-the-handlers-setup-hook-from-agent`
 **Base:** `origin/main @ 04b1997` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -32,7 +32,7 @@
 - [x] Hook runner: `handlerPrograms`, `hookEnv`, `runHook` with process group and time limit, with tests.
 - [x] Step 6 runs the hook; tests with fake handlers that exit 0, 1 and 64, `--yes`, decline, `--check`, the environment and the timeout.
 - [x] `agent-loop-claude init` exits 64, with a test.
-- [ ] INTEGRATION-SPEC §3 and §12.2, GETTING-STARTED, handlers README and CHANGELOG.
+- [x] INTEGRATION-SPEC §3 and §12.2, GETTING-STARTED, handlers README and CHANGELOG.
 
 ## Acceptance criteria
 
@@ -51,6 +51,7 @@
 - **D5** [gap] §3.5: at the time limit the hook's process group gets SIGTERM, then SIGKILL 5 seconds later if it hasn't ended. The limit isn't configurable in this release (10 minutes). Why: matches the stage runner's stop (FR-18 AC4); the plan gives only the default.
 - **D6** [gap] §3.5: `init --check` gets no stdin and its output is captured; `init` gets init's own stdin and stdout, and when stdin is a terminal its process group is made the terminal's foreground group for the run and init's group is restored after. Why: the hook runs in its own process group (to stop it), and a background group can't read the terminal.
 - **D7** [gap] §12.4, D12: until `agent-loop-claude init` is built, the starter handler answers `init` (with or without `--check`) with exit 64 and "agent-loop-claude: no repository setup in this release", so it counts as "no setup". Without it, its usage exit (2) would read as "needs setup" and every `init --check` would report drift.
+- **D8** [gap] §12.4: the handlers' CHANGELOG gets no entry for the `init` stub: its newest section must be the current release (`TestI12_4_ChangelogNamesTheRelease`), and there is no unreleased section. The README describes it. Why: the next release's notes add it.
 
 ## Verification
 
@@ -58,8 +59,11 @@
 
 ## Risks and open questions
 
-- The terminal hand-over (D6) is not covered by tests (they have no terminal); it is a small, guarded path that falls back to running without stdin when stdin isn't a terminal.
+- The terminal hand-over (D6) is not covered by tests (they have no terminal). When stdin is a file but not a terminal it is passed as it is; when it isn't a file (the tests' reader) the hook gets no stdin.
 
 ## Outcome
 
-_Filled in before shipping._
+- `cmd/agent-loop/handlerhook.go`: `handlerPrograms`, `hookEnv`, `runHook` (own process group, time limit, terminal hand-over) and `setupHooks`, called from step 6 of `init.go`. Tests in `handlerhook_test.go` use fake handlers that exit 0, 1, 64, 3/5 and hang, and a fake that records its environment.
+- `agent-loop-claude init [--check]` exits 64 (D7).
+- INTEGRATION-SPEC gets §3.5 (the hook) and a longer §12.2 step 6; GETTING-STARTED step 6 and the handlers' README describe it.
+- Deviation: none from the approach. No follow-up issues; the spec decisions go to the spec follow-up.
