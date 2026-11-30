@@ -31,7 +31,7 @@
 
 - [x] Hook runner: `handlerPrograms`, `hookEnv`, `runHook` with process group and time limit, with tests.
 - [x] Step 6 runs the hook; tests with fake handlers that exit 0, 1 and 64, `--yes`, decline, `--check`, the environment and the timeout.
-- [ ] `agent-loop-claude init` exits 64, with a test.
+- [x] `agent-loop-claude init` exits 64, with a test.
 - [ ] INTEGRATION-SPEC §3 and §12.2, GETTING-STARTED, handlers README and CHANGELOG.
 
 ## Acceptance criteria
