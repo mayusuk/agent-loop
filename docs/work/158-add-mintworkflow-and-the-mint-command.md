@@ -3,7 +3,7 @@
 **Issue:** [#158](https://github.com/mayusuk/agent-loop/issues/158) (feature)
 **Branch:** `issue/158-add-mintworkflow-and-the-mint-command`
 **Base:** `origin/main @ 628f3dd` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -28,7 +28,7 @@ Adds `MintWorkflow` (`mint/<project>`), driven by `core.DecidePlan`, and the own
 - [x] Projection `plans` table and `RecordPlanDecision`, with tests.
 - [x] `MintWorkflow`, the project's planning state, the `mint` Update and the `mint_ended` signal, with Temporal testsuite tests.
 - [x] `Mint` API call, `agent-loop mint`, the board's mint line, help text, with tests.
-- [ ] Outcome, verify, ship.
+- [x] Outcome, verify, ship.
 
 ## Acceptance criteria
 
@@ -48,8 +48,10 @@ Adds `MintWorkflow` (`mint/<project>`), driven by `core.DecidePlan`, and the own
 - **D5** [gap] FR-16 AC3, TECHNICAL-SPEC §6.3: a mint run asks the project for admission like an agent stage (a daily-limit unit, held by a pause, §6 paragraph 2). It isn't one of the project's items: it takes no WIP slot and isn't woken at the day boundary, because a refusal ends the mint (#155 D10). Its stage run is recorded in `stage_runs` with the mint ID as the item, so the day's count rebuilt from `stage_runs` includes it.
 - **D6** [gap] TECHNICAL-SPEC §10 (`plans`): `plans` has one row per mint, keyed by project and mint ID, with the plan key, state, proposal, created items (JSON), escalation or refusal reason, decision number and update time. A mint that continues an escalated plan writes a new row for its mint ID; the old row keeps the state its mint ended in. A planning decision goes in `decisions` with workflow ID `mint/<project>`, the mint number as the claim and the mint ID as the item, so `agent-loop log mint-<n>` shows it. Why: §10 lists the columns but no key, and a plan has no key until mint is done.
 - **D7** [gap] FR-9 AC1, TECHNICAL-SPEC §11: a refused `mint` exits 1 and prints `agent-loop mint: mint refused (<reason>): <explanation>`; a started one prints `Started mint/<project>` and exits 0. The API answers a refusal with `FailedPrecondition`. Why: the spec says only that the command says why.
-- **D8** [gap] FR-11 AC1, FR-10 AC1: the board shows a project's planning in its header line: `minting` while a mint runs, `mint_escalated (<reason>, mint-<n>)` for a mint waiting for the owner, and `plan proposed (<proposal>)` for each open proposal. Why: FR-11 AC1 says the board shows minting in progress, not how; the full plans view is T7.
-- **D9** [gap] FR-11 AC3, FR-10 AC1: mint notifications name the mint (`Mint mint-<n>: …`) instead of an item, with the escalation reason text when there is one, and for `mint_refused` and `complete` a fixed sentence. Why: the notifier's item messages assume an item.
+- **D8** [gap] FR-11 AC1, FR-10 AC1: the board shows a project's planning in its header line: `minting` while a mint runs, `mint_escalated (<reason>, mint-<n>)` for a mint waiting for the owner, and `plan_proposed (<plan key>, mint-<n>, proposal <ref>)` for each open proposal (the API's `ProjectBoard.plans`). Why: FR-11 AC1 says the board shows minting in progress, not how; the full plans view is T7.
+- **D9** [gap] FR-11 AC3, FR-10 AC1: mint notifications name the mint (`Mint mint-<n>: …`) instead of an item, with the escalation reason text when there is one, and for `mint_refused` and `complete` a fixed sentence. The notification's reason is the escalation reason, or the event (`mint_refused`, `complete`) otherwise. Why: the notifier's item messages assume an item.
+- **D10** [ambiguity] FR-9 AC1, FR-16 AC3: "its daily limit is reached" includes the daily spend limit (`limits.daily_spend`), as for items: the refusal reason is `daily_limit` for either. Reading: FR-16 AC3 makes the spend limit part of the daily limit.
+- **D11** [open] FR-9 AC1, FR-12 AC4, FR-17 AC1: the project keeps a proposed plan in its planning state as `plan_proposed` until T6/T7 move it (owner merge to materialise, close to `plan_rejected`). Until they land, `mint` stays refused with `open_proposal` after the proposal is closed or merged. Why: detecting proposal merges and closes is T6/T7's scope.
 
 ## Verification
 
@@ -57,7 +59,15 @@ Standard checks; `go test -race -count=1 -run 'TestFR9|TestFR16AC3_Mint|TestFR10
 
 ## Risks and open questions
 
-- T6 must move a plan in `Plans` through materialise and remove ended plans; until then a proposal the owner closes or merges stays `plan_proposed` in the project's state, so `mint` stays refused with `open_proposal` until T6/T7 land. This is recorded for T6 rather than worked around here.
+- T6 must move a plan in `Plans` through materialise and remove ended plans (D11).
 - Updates need a Temporal server with workflow Update enabled (on by default in current servers and the dev server).
 
 ## Outcome
+
+Done as planned:
+- `internal/projection/plans.go`: the `plans` table and `RecordPlanDecision` (decision plus plan row in one transaction).
+- `internal/workflows/mintwf.go`: `MintWorkflow`, its admission, the `RecordPlanDecision` activity. `item.go`'s stage run is factored into `stageRun`, shared by items and mints, with the same commands in the same order (the replay tests pass).
+- `internal/workflows/projectmint.go`: the `mint` Update and the `mint_ended` signal on `ProjectWorkflow`; `project.go` carries the planning state and waits for Update handlers before continue-as-new.
+- `Mint` RPC, `agent-loop mint`, the board's planning waits, and `MintEnabled` from the profile.
+
+Deviation: a mint that ends before its start returns to the Update handler (its `mint_ended` signal comes first) frees the minter at once; found by the FR-9 AC6 test (D4). No follow-up issues filed; D11 is T6/T7's scope.
