@@ -470,3 +470,33 @@ func ptyHelper(dir string) {
 	_ = os.WriteFile(filepath.Join(dir, "helper"), []byte(msg+"\n"), 0o600)
 	os.Exit(0)
 }
+
+// TestFR1AC5_HookStoppedWhenInitIsCancelled: when init's context ends,
+// the hook's process group is stopped and runHook returns the context's
+// error.
+func TestFR1AC5_HookStoppedWhenInitIsCancelled(t *testing.T) {
+	shortHookLimits(t, time.Minute, 200*time.Millisecond)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	res, err := runHook(ctx, "/bin/sh", []string{"-c", "sleep 30 & echo $! > '" + pidFile + "'; wait"}, dir, os.Environ(), false, nil, nil)
+	if err != context.Canceled || res.timedOut || res.code != -1 {
+		t.Errorf("res %+v, err %v", res, err)
+	}
+	waitGone(t, readPid(t, pidFile), 5*time.Second)
+}
+
+// TestFR1AC5_HookExitCodeWhenOutputOutlivesIt: a check that exits 0 while
+// a child it left behind still holds its output reads as exit 0 (ready)
+// once the grace period ends, not as a failure.
+func TestFR1AC5_HookExitCodeWhenOutputOutlivesIt(t *testing.T) {
+	shortHookLimits(t, time.Minute, 200*time.Millisecond)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	res, err := runHook(context.Background(), "/bin/sh", []string{"-c", "echo partial; sleep 30 & echo $! > '" + pidFile + "'; exit 0"}, dir, os.Environ(), false, nil, nil)
+	t.Cleanup(func() { _ = syscall.Kill(readPid(t, pidFile), syscall.SIGKILL) })
+	if err != nil || res.timedOut || res.code != 0 || !strings.Contains(res.output, "partial") {
+		t.Errorf("res %+v, err %v", res, err)
+	}
+}

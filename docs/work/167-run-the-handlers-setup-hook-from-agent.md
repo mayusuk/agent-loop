@@ -67,3 +67,4 @@
 - `agent-loop-claude init [--check]` exits 64 (D7).
 - INTEGRATION-SPEC gets §3.5 (the hook) and a longer §12.2 step 6; GETTING-STARTED step 6 and the handlers' README describe it.
 - Deviation: none from the approach. No follow-up issues; the spec decisions go to the spec follow-up.
+- Review round 1: R2 changed the hook's environment to the owner's environment minus `AGENT_LOOP_SECRET_*` and the stage-contract variables (D1 rewritten from plan D12); R3–R5 added tests for ready/no-setup without `--check`, the SIGKILL escalation, the setup's time limit and start failure, and a timed-out check under `--check`; R6 fixed `signal.Ignore(SIGTTOU)` leaking into the hook (now only around the restore) and added a pty test of the hand-over; R7 made §3.5 say the starter handler's checks are planned (D12) and that it exits 64 today. Coverage added for a cancelled init and a check whose output outlives it. No pushbacks.
