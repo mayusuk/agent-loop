@@ -122,6 +122,8 @@ func checkStages(p *profile.Profile) []ports.Problem {
 		key := "stages." + name
 		if len(st.Command) == 0 {
 			add(ports.SeverityError, "handler_not_found", key+".command is empty", "set the handler's command, for example [\"agent-loop-claude\", \""+name+"\"]")
+		} else if st.Runner == profile.RunnerDocker {
+			// The command is looked up in the image, not on this host.
 		} else if err := findCommand(st.Command[0], filepath.Dir(p.Path)); err != nil {
 			add(ports.SeverityError, "handler_not_found", fmt.Sprintf("%s.command: %v", key, err), "install the handler, or fix the command's path")
 		}
@@ -138,9 +140,12 @@ func checkStages(p *profile.Profile) []ports.Problem {
 		case profile.RunnerLocalUnsandboxed:
 			add(ports.SeverityWarning, "handler_unsandboxed", fmt.Sprintf("%s runs with runner = \"local-unsandboxed\". %s", key, runners.UnsandboxedWarning),
 				"use a sandboxed handler with runner = \"local\"")
+		case profile.RunnerDocker:
+			// Run by DockerRunner on a worker with the docker capability
+			// (#164); the image is checked when the profile loads.
 		default:
 			add(ports.SeverityError, "runner_unsupported", fmt.Sprintf("%s.runner = %q isn't available in this release", key, st.Runner),
-				"use runner = \"local\"; the docker runner comes in v0.2")
+				"use runner = \"local\" or \"docker\"")
 		}
 	}
 	return out

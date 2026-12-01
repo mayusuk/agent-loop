@@ -144,16 +144,16 @@ func TestFR1AC2_ValidateUsageAndUnknownProject(t *testing.T) {
 	}
 }
 
-// TestFR1AC2_ValidateRejectsDockerRunner: v0.1 has no docker runner, so a
-// stage with runner = "docker" is the error runner_unsupported (work plan
-// #23 D5).
-func TestFR1AC2_ValidateRejectsDockerRunner(t *testing.T) {
+// TestFR1AC2_ValidateAcceptsDockerRunner: the docker runner shipped in
+// v0.2 (#164), so a docker stage isn't runner_unsupported, and its
+// command, which lives in the image, isn't looked up on this host (work
+// plan #165 D1).
+func TestFR1AC2_ValidateAcceptsDockerRunner(t *testing.T) {
 	prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
-		`command  = ["agent-loop-claude", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
+		`command  = ["only-in-the-image", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
 	tp := newTestProject(t, prof)
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
-	if code != 1 || !strings.Contains(out, `error   runner_unsupported: stages.review.runner = "docker"`) ||
-		!strings.Contains(out, "widgets: 1 error(s), 0 warning(s)") {
+	if strings.Contains(out, "runner_unsupported") || strings.Contains(out, "only-in-the-image") {
 		t.Errorf("code %d\n%s", code, out)
 	}
 }

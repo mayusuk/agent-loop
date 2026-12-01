@@ -258,6 +258,9 @@ type scen struct {
 	// runHook, when set, wraps every RunStage activity (the worker kill of
 	// step 4).
 	runHook func(ctx context.Context, req StageRequest) (StageReport, error)
+	// fallback runs a stage for an item with no script left, so the items
+	// materialise creates (§11.2) run without a script each.
+	fallback map[contract.Stage]handler
 }
 
 func newScenario(t *testing.T) *scen {
@@ -354,6 +357,9 @@ func (s *scen) dispatch(h *harness, in contract.Input, out string) string {
 	var hd handler
 	if len(q) > 0 {
 		hd, s.scripts[item][in.Stage] = q[0], q[1:]
+	}
+	if hd == nil {
+		hd = s.fallback[in.Stage]
 	}
 	s.smu.Unlock()
 	if hd == nil {

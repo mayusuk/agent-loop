@@ -124,7 +124,21 @@ agent-loop server start                  # terminal 1
 agent-loop worker --capabilities agent   # terminal 2
 ```
 
-You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`; the board's hosts section shows each one and whether it's healthy. In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3.
+### Several workers
+
+You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`. A worker with a name that a healthy worker already uses, with other capabilities, is refused. The board's hosts section lists each worker, its capabilities and whether it's healthy (it has recorded itself within the last minute). In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3.
+
+A stage runs only on a worker whose capabilities include all the stage's. By default a stage needs `agent`. To make a stage need more, list the capabilities in the profile, for example a review that needs a tool only one machine has:
+
+```toml
+[stages.review]
+command      = ["agent-loop-claude", "review"]
+capabilities = ["x", "agent"]
+```
+
+Then start one worker with `--capabilities agent` and another with `--capabilities agent,x`. The review runs only on the second one, and the other stages run on either. While no healthy worker has `x`, the review waits, the item stays in `in_review`, and `agent-loop board` shows `capable_host agent,x` as the reason. It doesn't time out or use a retry. Start a worker with `x` and it runs at once. A worker adds `docker` to its capabilities itself when the Docker daemon answers; `--capabilities docker` fails if it doesn't.
+
+Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
 
 Pick a small, well-described issue, and give it the labels `ready` and `feature` (or `bug`). Within a minute it gets `in-progress`. Then watch:
 
@@ -147,7 +161,36 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 
 You can also leave review comments on the pull request yourself. Each one blocks the merge until it's answered and the reviewer accepts the answer, or until you resolve it.
 
+### Waits that aren't problems
+
+- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own.
+- **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
+
 Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
+
+## 6a. Plan the next milestone (v0.2)
+
+Instead of writing issues yourself, you can have an agent propose the next milestone from your specs and create the issues once you approve. This needs two things in `.agent-loop.toml`: `source_of_truth`, an ordered list of the spec files, and a `[stages.mint]` handler. The starter handler `agent-loop-claude` doesn't support `mint` yet (it reports "mint is not supported in this release"), so for now `mint` needs a handler of your own (`specs/INTEGRATION-SPEC.md` §5.2). Without both settings the minter is off.
+
+```bash
+agent-loop mint my-project
+```
+
+This starts the mint and returns. You can run it while other items are escalated. The minter reads the source of truth and your existing plans, then opens a pull request that adds `plans/<plan-key>/plan.md` and `tasks.yaml` (the task list) with the label `plan-proposal`. Only one mint or open proposal at a time: running `mint` again is refused with the reason. The board shows the mint and each open plan in its plans section.
+
+Nothing is created until you act on the pull request:
+
+- **Merge it** to approve. You must be the one who merges it. Materialise then creates one `ready` issue for each task, with its dependencies, and a tracking issue labelled `plan` that closes when all task issues are closed. It makes each issue once, even if the worker is killed halfway.
+- **Close it** to reject the plan.
+- **Edit the task list** before merging, if you like. It's validated again at the merge (`agent-loop plan validate plans/<plan-key>` checks it by hand).
+
+If materialise can't proceed, the plan goes to `materialise_escalated`: the task list is invalid, someone other than an owner merged the proposal, or creating the issues kept failing. Nothing is created from an invalid list. You're notified. Merge a fix to the plan on the base branch and materialise restarts by itself, creating the issues once. Or give the plan up:
+
+```bash
+agent-loop plan abandon <plan-key>
+```
+
+This creates nothing, clears `needs-owner` from the proposal, records the abandon on it, and lets you mint again.
 
 ## 7. Make it yours
 
@@ -163,9 +206,9 @@ You don't have to do any of this. Each step is optional:
 ### Run stages in a container (v0.2)
 
 With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker
-that runs it needs Docker. Docker stages run from the release that adds the Docker runner (T11,
-#164); until then `agent-loop project validate` reports `runner_unsupported` for them, so you can
-prepare the image and profile but not run them yet.
+that runs it needs Docker: it adds the `docker` capability when the daemon answers, and only such a
+worker polls the stage's queue, so a docker stage waits like any other stage that needs a
+capability if no worker has it. The stage's command is looked up in the image, not on your machine.
 
 agent-loop publishes a base image for each release, `ghcr.io/mayusuk/agent-loop-base:<version>`
 (for example `0.2.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
