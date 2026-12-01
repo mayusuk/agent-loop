@@ -101,7 +101,7 @@ func providerWindow(at, retryAt time.Time, waited, budget time.Duration) (time.D
 }
 
 // holdEnd is when the project's hold of a limited scope ends: retry_at,
-// floored at MinProviderWait from now (work plan #178 D4, D6).
+// floored at MinProviderWait from now (work plan #178 D4, D15).
 func holdEnd(at, retryAt time.Time) time.Time {
 	return at.Add(max(retryAt.Sub(at), MinProviderWait))
 }
@@ -112,7 +112,7 @@ func holdEnd(at, retryAt time.Time) time.Time {
 func (d *decision) providerLimit(scope string, retryAt time.Time, report bool) {
 	r := d.s.Run
 	// The project's hold lasts until retry_at, whatever the item's own
-	// budget allows (FR-16 AC5, work plan #178 D6).
+	// budget allows (FR-16 AC5, work plan #178 D15).
 	if report {
 		d.emit(ProviderHold{Stage: r.Stage, Scope: scope, Until: holdEnd(d.at, retryAt)})
 	}

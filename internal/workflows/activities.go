@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -129,6 +130,8 @@ type Activities struct {
 	// (TECHNICAL-SPEC §6.5). Zero means 3 tries, 1 s apart.
 	Retries    int
 	RetryDelay time.Duration
+
+	redactorMu sync.Mutex
 }
 
 func (a *Activities) now() time.Time {
@@ -138,7 +141,13 @@ func (a *Activities) now() time.Time {
 	return time.Now()
 }
 
+// redactor returns the redactor, making one on first use. Activities run
+// concurrently, so the lazy make is under a lock: two racing makes would
+// each hold a different redactor, and a token added to one would go
+// unmasked by the other.
 func (a *Activities) redactor() *secrets.Redactor {
+	a.redactorMu.Lock()
+	defer a.redactorMu.Unlock()
 	if a.Redactor == nil {
 		a.Redactor = secrets.NewRedactor()
 	}

@@ -19,9 +19,9 @@ import (
 // providerHistories are the provider-wait histories (work plan #178 R4,
 // TestT15_RecordProviderWaitHistories): an item whose implement run is
 // limited, which waits on its timer and runs the same attempt again to the
-// merge; and a project run that takes a provider_wait signal, refuses an
-// admission with provider_limit, takes the owner's bypass and grants the
-// bypassed item, up to its continue-as-new.
+// merge; and a project run that takes a provider_wait signal (the hold),
+// refuses an admission with provider_limit, then takes the owner's bypass
+// and grants the bypassed item's next admission, up to its continue-as-new.
 var providerHistories = []string{"item_provider_wait_to_merge.json", "project_provider_hold_run.json"}
 
 // TestT15_RecordProviderWaitHistories writes providerHistories from a run
