@@ -1,0 +1,335 @@
+package workflows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"testing/fstest"
+	"time"
+
+	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/contract/tasklist"
+	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
+)
+
+// PlanWorkflowID is a plan's MaterialiseWorkflow ID, plan/<project>/<plan
+// key> (TECHNICAL-SPEC §6.1).
+func PlanWorkflowID(project, plan string) string { return "plan/" + project + "/" + plan }
+
+// MaterialiseRequest is one materialise run: the plan workflow, whose ID
+// makes the write keys, and the core's Materialise action.
+type MaterialiseRequest struct {
+	WorkflowID string
+	Action     core.Materialise
+}
+
+// MaterialiseReport is a materialise run's outcome for the core's
+// MaterialiseResult, and the plan commit it read (work plan #159 D2).
+type MaterialiseReport struct {
+	Outcome     contract.Outcome
+	Items       []string `json:",omitempty"`
+	Tracking    string   `json:",omitempty"`
+	Invalid     bool     `json:",omitempty"`
+	NotApproved string   `json:",omitempty"`
+	Reason      string   `json:",omitempty"`
+	Commit      string   `json:",omitempty"`
+}
+
+// Materialise is the deterministic materialise stage, run as the loop
+// identity with no handler (FR-17 AC5). It reads the plan as of the latest
+// base-branch commit that changed it and checks the owner merged that
+// change (AC8), validates the whole task list before any write (AC6),
+// then creates each task item in dependency order and the tracking item
+// (AC2, INTEGRATION-SPEC §7). Every write's key comes from the plan and
+// task keys, so a rerun or a restart after a fix finds what an earlier run
+// created and creates only what is missing (AC3, work plan #159 D7).
+func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (MaterialiseReport, error) {
+	act := req.Action
+	dir := a.plansDir() + act.PlanKey
+	var pv ports.PlanVersion
+	err := a.retry(ctx, func() (err error) {
+		pv, err = a.Host.PlanAt(ctx, dir)
+		return err
+	})
+	if errors.Is(err, ports.ErrNotFound) {
+		return MaterialiseReport{Outcome: contract.OutcomeFailed, Reason: dir + "/ is not on the base branch"}, nil
+	}
+	if err != nil {
+		return MaterialiseReport{}, err
+	}
+	rep := MaterialiseReport{Commit: string(pv.Commit)}
+	if pv.MergedBy == nil || a.role(*pv.MergedBy) != core.RoleOwner {
+		rep.Outcome, rep.NotApproved = contract.OutcomeFailed, planMerge(pv.Change, pv.Commit)
+		rep.Reason = fmt.Sprintf("the latest change to %s/ (%s) was not merged by an owner account", dir, rep.NotApproved)
+		return rep, nil
+	}
+	tl, reason, err := a.readTasks(ctx, act.PlanKey, dir, pv.Files)
+	if err != nil {
+		return MaterialiseReport{}, err
+	}
+	if reason != "" {
+		rep.Outcome, rep.Invalid, rep.Reason = contract.OutcomeFailed, true, reason
+		return rep, nil
+	}
+
+	var since time.Time
+	if act.Proposal != "" {
+		var ch ports.Change
+		if err := a.retry(ctx, func() (err error) {
+			ch, err = a.Host.Change(ctx, ports.ChangeRef(act.Proposal))
+			return err
+		}); err != nil {
+			return MaterialiseReport{}, err
+		}
+		since = ch.MergedAt
+	}
+	bodies := map[string]ports.UntrustedText{}
+	for _, f := range pv.Files {
+		bodies[f.Path] = f.Content
+	}
+	refs := map[string]ports.ItemRef{}
+	for _, t := range dependencyOrder(tl.Tasks) {
+		a.beat(ctx)
+		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since)
+		if err != nil {
+			return MaterialiseReport{}, err
+		}
+		refs[t.Key] = ref
+	}
+	for _, t := range tl.Tasks {
+		rep.Items = append(rep.Items, string(refs[t.Key]))
+	}
+	tracking, err := a.createTracking(ctx, req.WorkflowID, act, dir, tl.Tasks, refs, since)
+	if err != nil {
+		return MaterialiseReport{}, err
+	}
+	rep.Outcome, rep.Tracking = contract.OutcomeDone, string(tracking)
+	return rep, nil
+}
+
+// PlanVersionReport is a plan's latest version on the base branch for the
+// plan workflow's fix check: its commit and the merge that brought it in,
+// as a PlanFixMerged (FR-17 AC8, work plan #159 D2, D4). Found is false
+// when no base commit has the plan directory.
+type PlanVersionReport struct {
+	Found  bool
+	Commit string              `json:",omitempty"`
+	Change string              `json:",omitempty"`
+	Fix    *core.PlanFixMerged `json:",omitempty"`
+}
+
+func (v PlanVersionReport) seen() PlanSeen {
+	if !v.Found {
+		return PlanSeen{Absent: true}
+	}
+	return PlanSeen{Commit: v.Commit}
+}
+
+// PlanVersion reads a plan's latest version on the base branch.
+func (a *Activities) PlanVersion(ctx context.Context, plan string) (PlanVersionReport, error) {
+	pv, err := a.Host.PlanAt(ctx, a.plansDir()+plan)
+	if errors.Is(err, ports.ErrNotFound) {
+		return PlanVersionReport{}, nil
+	}
+	if err != nil {
+		return PlanVersionReport{}, err
+	}
+	return PlanVersionReport{Found: true, Commit: string(pv.Commit), Change: string(pv.Change), Fix: a.planFix(pv)}, nil
+}
+
+// planFix is the merge that brought a plan version in. A direct push has
+// no merger, so it is not an owner's and names its commit (work plan #159
+// D4).
+func (a *Activities) planFix(pv ports.PlanVersion) *core.PlanFixMerged {
+	f := &core.PlanFixMerged{At: core.At{Time: a.now()}, By: core.RoleOther, Change: planMerge(pv.Change, pv.Commit)}
+	if pv.MergedBy != nil {
+		f.By = a.role(*pv.MergedBy)
+	}
+	if !pv.MergedAt.IsZero() {
+		f.At = core.At{Time: pv.MergedAt}
+	}
+	return f
+}
+
+// planMerge names the change that brought a plan commit in, or the commit
+// itself after a direct push (work plan #159 D4).
+func planMerge(ch ports.ChangeRef, c ports.Commit) string {
+	if ch != "" {
+		return string(ch)
+	}
+	return string(c)
+}
+
+func (a *Activities) beat(ctx context.Context) {
+	if a.Heartbeat != nil {
+		a.Heartbeat(ctx)
+	}
+}
+
+// readTasks validates the plan's task list as PlanAt returned it. reason
+// says why the list is invalid, "" when it is valid. A file PlanAt returned
+// without content (over 1 MiB) counts as too large (work plan #159 D11).
+func (a *Activities) readTasks(ctx context.Context, plan, dir string, files []ports.PlanFile) (contract.TaskList, string, error) {
+	tree := fstest.MapFS{}
+	var tasks []byte
+	found := false
+	for _, f := range files {
+		data := []byte(untrusted.Read(f.Content))
+		truncated := f.Size > int64(len(data))
+		if f.Path == "tasks.yaml" {
+			if truncated {
+				return contract.TaskList{}, fmt.Sprintf("%s/tasks.yaml is larger than 1 MiB", dir), nil
+			}
+			tasks, found = data, true
+		}
+		if truncated {
+			data = make([]byte, tasklist.MaxBody+1)
+		}
+		tree[f.Path] = &fstest.MapFile{Data: data}
+	}
+	if !found {
+		return contract.TaskList{}, fmt.Sprintf("%s/tasks.yaml is missing", dir), nil
+	}
+	tl, probs, err := a.validateTasks(ctx, plan, tasks, tree)
+	if err != nil || len(probs) == 0 {
+		return tl, "", err
+	}
+	return contract.TaskList{}, problemText(dir, probs), nil
+}
+
+// dependencyOrder orders tasks so each task's in-plan dependencies come
+// before it, otherwise keeping file order (INTEGRATION-SPEC §7). The list
+// is valid, so it has no cycle.
+func dependencyOrder(tasks []contract.Task) []contract.Task {
+	byKey := map[string]contract.Task{}
+	for _, t := range tasks {
+		byKey[t.Key] = t
+	}
+	seen := map[string]bool{}
+	var out []contract.Task
+	var visit func(t contract.Task)
+	visit = func(t contract.Task) {
+		if seen[t.Key] {
+			return
+		}
+		seen[t.Key] = true
+		for _, d := range t.DependsOn {
+			if dt, ok := byKey[d]; ok {
+				visit(dt)
+			}
+		}
+		out = append(out, t)
+	}
+	for _, t := range tasks {
+		visit(t)
+	}
+	return out
+}
+
+// createTask creates one task item, or finds the one an earlier run
+// created, with its title, body, type marker and task record; adds its
+// native dependencies; then sets ready, so the item can't be picked before
+// its dependencies exist (work plan #159 D6, D7). An item an earlier run
+// finished is left as it is: no dependency is added and ready is not set
+// again, so a fix or a rerun never changes it and never puts ready back
+// on an item the loop has claimed or closed (D13).
+func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract.Task, body ports.UntrustedText,
+	refs map[string]ports.ItemRef, since time.Time) (ports.ItemRef, error) {
+	key := wf + ":task:" + t.Key
+	rec, err := record(contract.Record{Type: contract.RecordTask, Key: key, Plan: plan, Task: t.Key})
+	if err != nil {
+		return "", err
+	}
+	n := ports.NewItem{
+		Markers: []ports.Marker{ports.Marker("type:" + t.Type)},
+		Title:   untrusted.New(t.Title),
+		Body:    body,
+		Record:  rec,
+		Since:   since,
+	}
+	var ref ports.ItemRef
+	if err := a.retry(ctx, func() (err error) {
+		ref, err = a.Tracker.CreateItem(ctx, n, ports.IdemKey(key))
+		return err
+	}); err != nil {
+		return "", err
+	}
+	var it ports.Item
+	if err := a.retry(ctx, func() (err error) {
+		it, err = a.Tracker.Item(ctx, ref)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if finished(it) {
+		return ref, nil
+	}
+	for _, d := range t.DependsOn {
+		blocker, ok := refs[d]
+		if !ok {
+			blocker = externalRef(d)
+		}
+		dkey := ports.IdemKey(fmt.Sprintf("%s:dep:%s:%s", wf, t.Key, blocker))
+		if err := a.retry(ctx, func() error { return a.Tracker.AddDependency(ctx, ref, blocker, dkey) }); err != nil {
+			return "", err
+		}
+	}
+	rkey := ports.IdemKey(wf + ":ready:" + t.Key)
+	if err := a.retry(ctx, func() error { return a.Tracker.SetMarker(ctx, ref, ports.MarkerReady, true, rkey) }); err != nil {
+		return "", err
+	}
+	return ref, nil
+}
+
+// finished reports whether a task item is past materialise: it is closed,
+// or has a marker other than its type, which materialise sets last (ready)
+// and the loop or the owner set later (in-progress, needs-owner, ...). An
+// open item with only its type marker is one a run created and didn't
+// finish (work plan #159 D6, D13).
+func finished(it ports.Item) bool {
+	if it.CloseReason != "" && it.CloseReason != ports.CloseOpen {
+		return true
+	}
+	return slices.ContainsFunc(it.Markers, func(m ports.Marker) bool { return !strings.HasPrefix(string(m), "type:") })
+}
+
+// createTracking creates the plan's tracking item: the plan marker, no type
+// and no ready marker, and a plan record listing every task item (FR-17
+// AC2, work plan #159 D8).
+func (a *Activities) createTracking(ctx context.Context, wf string, act core.Materialise, dir string, tasks []contract.Task,
+	refs map[string]ports.ItemRef, since time.Time) (ports.ItemRef, error) {
+	key := wf + ":tracking"
+	r := contract.Record{Type: contract.RecordPlan, Key: key, Plan: act.PlanKey}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Tracking item for plan `%s` (`%s/`)", act.PlanKey, dir)
+	if act.Proposal != "" {
+		fmt.Fprintf(&b, ", approved in change %s", act.Proposal)
+	}
+	b.WriteString(". agent-loop works the task items below; this item is never picked.\n\n| Task | Item |\n|---|---|\n")
+	for _, t := range tasks {
+		r.Tasks = append(r.Tasks, contract.PlanTaskLink{Task: t.Key, Item: string(refs[t.Key])})
+		fmt.Fprintf(&b, "| %s | %s |\n", t.Key, refs[t.Key])
+	}
+	rec, err := record(r)
+	if err != nil {
+		return "", err
+	}
+	n := ports.NewItem{
+		Markers: []ports.Marker{ports.MarkerPlan},
+		Title:   untrusted.New("Plan " + act.PlanKey),
+		Body:    untrusted.New(b.String()),
+		Record:  rec,
+		Since:   since,
+	}
+	var ref ports.ItemRef
+	err = a.retry(ctx, func() (err error) {
+		ref, err = a.Tracker.CreateItem(ctx, n, ports.IdemKey(key))
+		return err
+	})
+	return ref, err
+}

@@ -118,6 +118,9 @@ var reasonText = map[string]string{
 	core.ReasonGateFailed:                "a required gate failed",
 	core.ReasonMergeRefused:              "the code host refused the merge",
 	core.ReasonMergeFailed:               "the merge call failed",
+	core.ReasonInvalidTaskList:           "the plan's task list is invalid, so no item was created",
+	core.ReasonPlanNotApproved:           "the latest change to the plan was not merged by an owner account, so no item was created",
+	core.ReasonMergedByNonOwner:          "the plan or a change to it was merged by an account that is not an owner, so materialise didn't run",
 }
 
 // statusText is the comment's plain-language text. It names references
@@ -168,11 +171,16 @@ func (a *Activities) statusText(act core.PostStatus) string {
 }
 
 // NotifyRequest is a Notify action on an item, or on a mint when Mint is
-// set: Item is then the mint ID (work plan #158 D9).
+// set: Item is then the mint ID (work plan #158 D9). With Plan set, Item
+// is the plan key, Detail names the problem (an invalid list) and Merge
+// the merged change the escalation names (work plan #159 D5).
 type NotifyRequest struct {
 	Item   string
 	URL    string
-	Mint   bool `json:",omitempty"`
+	Mint   bool   `json:",omitempty"`
+	Plan   bool   `json:",omitempty"`
+	Detail string `json:",omitempty"`
+	Merge  string `json:",omitempty"`
 	Action core.Notify
 }
 
@@ -202,6 +210,9 @@ func (a *Activities) Notify(ctx context.Context, req NotifyRequest) error {
 		msg = fmt.Sprintf("Item %s needs you: %s", req.Item, why)
 	}
 	n := ports.Notification{Project: a.Project, Item: ports.ItemRef(req.Item), Reason: act.Reason, Message: msg, URL: req.URL, Key: ports.IdemKey(act.Key)}
+	if req.Plan {
+		n.Item, n.Message = "", planText(req.Item, req)
+	}
 	if req.Mint {
 		n.Item, n.Message = "", mintText(req.Item, act)
 		if act.Event != contract.EventEscalate || n.Reason == "" {

@@ -169,6 +169,16 @@ type PollRequest struct {
 	// Proposals are the open plan proposals the project holds, whose
 	// closes the poll reports (FR-12 AC4, work plan #158 D11).
 	Proposals []string `json:",omitempty"`
+	// Watch are the plans in materialise_escalated, whose latest version
+	// the poll reads for their plan workflows (FR-17 AC8, work plan #159
+	// D2).
+	Watch []string `json:",omitempty"`
+}
+
+// PlanVersionAt is a watched plan's latest version.
+type PlanVersionAt struct {
+	PlanKey string
+	Version PlanVersionReport
 }
 
 // Routed is one normalised event for an item's workflow.
@@ -184,6 +194,11 @@ type PollReport struct {
 	// ProposalsClosed are closes without merging of the requested
 	// proposals, for the project's DecidePlan (work plan #158 D11).
 	ProposalsClosed []core.ChangeClosed `json:",omitempty"`
+	// ProposalsMerged are merges of the requested proposals, for the
+	// project's DecidePlan (FR-17 AC1, FR-12 AC4).
+	ProposalsMerged []core.ChangeMerged `json:",omitempty"`
+	// PlanVersions are the watched plans' latest versions.
+	PlanVersions []PlanVersionAt `json:",omitempty"`
 }
 
 // Poll reads both change feeds from the cursors and turns each change into
@@ -250,9 +265,13 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 			changes[ev.Change] = ch
 		}
 		if slices.Contains(req.Proposals, string(ch.Ref)) {
-			if d, ok := ev.Detail.(ports.ChangeClosed); ok {
+			switch d := ev.Detail.(type) {
+			case ports.ChangeClosed:
 				rep.ProposalsClosed = append(rep.ProposalsClosed,
 					core.ChangeClosed{At: core.At{Time: ev.At}, By: a.role(d.Actor), Change: string(ch.Ref)})
+			case ports.Merged:
+				rep.ProposalsMerged = append(rep.ProposalsMerged,
+					core.ChangeMerged{At: core.At{Time: ev.At}, By: a.role(d.Actor), Change: string(ch.Ref)})
 			}
 			continue
 		}
@@ -269,6 +288,13 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 		}
 	}
 	rep.Cursors.Host = hcur
+	for _, key := range req.Watch {
+		v, err := a.PlanVersion(ctx, key)
+		if err != nil {
+			return rep, err
+		}
+		rep.PlanVersions = append(rep.PlanVersions, PlanVersionAt{PlanKey: key, Version: v})
+	}
 	return rep, nil
 }
 

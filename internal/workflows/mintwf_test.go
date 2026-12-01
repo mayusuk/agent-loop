@@ -57,10 +57,13 @@ func (w *wfHarness) mintAt(d time.Duration) *mintReply {
 	return r
 }
 
-// runProjectFrom is runProject from a given project state.
+// runProjectFrom is runProject from a given project state. A plan in st
+// has no plan workflow running, so the poll's plan versions sent to it are
+// accepted and dropped.
 func (w *wfHarness) runProjectFrom(st *ProjectState) ProjectState {
 	w.t.Helper()
 	w.env.OnSignalExternalWorkflow(mock.Anything, DeploymentID, "", SignalRegister, mock.Anything).Return(nil).Maybe()
+	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", SignalPlanVersion, mock.Anything).Return(nil).Maybe()
 	w.deployment()
 	w.env.ExecuteWorkflow(ProjectWorkflow, ProjectInput{Config: w.cfg, State: st})
 	var can *workflow.ContinueAsNewError

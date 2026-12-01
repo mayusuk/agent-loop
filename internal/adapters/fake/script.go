@@ -487,6 +487,36 @@ func (f *Fake) Files(c ports.Commit) (map[string]string, error) {
 	return maps.Clone(cm.files), nil
 }
 
+// CreatedItem is an item as created, for tests that check what the loop
+// wrote.
+type CreatedItem struct {
+	Ref         ports.ItemRef
+	Author      ports.Actor
+	Title, Body string
+	Record      *ports.Record
+	Markers     []ports.Marker
+	Deps        []ports.ItemRef
+}
+
+// CreatedItems returns every item in creation order, with its title, body,
+// body record, markers and dependencies.
+func (f *Fake) CreatedItems() []CreatedItem {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []CreatedItem
+	for _, ref := range f.itemOrder {
+		it := f.items[ref]
+		ci := CreatedItem{Ref: ref, Author: it.author, Title: untrusted.Read(it.title), Body: untrusted.Read(it.body),
+			Markers: sortedMarkers(it.markers), Deps: append([]ports.ItemRef(nil), it.deps...)}
+		if it.bodyRec != nil {
+			r := *it.bodyRec
+			ci.Record = &r
+		}
+		out = append(out, ci)
+	}
+	return out
+}
+
 // LabelledBy returns the account that last set or cleared marker m on the
 // change, and false when no one has (FR-13 AC4).
 func (f *Fake) LabelledBy(ref ports.ChangeRef, m ports.Marker) (ports.Actor, bool) {

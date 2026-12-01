@@ -106,7 +106,7 @@ func runPlanValidate(args []string, stdout, stderr io.Writer) int {
 		}
 		defer ad.close()
 		itemExists = func(ref string) bool {
-			_, err := ad.tracker.Item(ctx, itemRef(ref))
+			_, err := ad.tracker.Item(ctx, ports.ItemRef(tasklist.ItemKey(ref)))
 			if err == nil {
 				return true
 			}
@@ -165,12 +165,6 @@ func readTasks(dir string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Join(dir, tasksFile))
 	}
 	return fs.ReadFile(fsys, tasksFile)
-}
-
-// itemRef turns an external depends_on ref into the tracker's item key:
-// "#17" is item 17 (work plan #166 D3).
-func itemRef(ref string) ports.ItemRef {
-	return ports.ItemRef(strings.TrimPrefix(ref, "#"))
 }
 
 // externalRefs counts the depends_on entries that aren't task keys.

@@ -104,6 +104,9 @@ type projectWF struct {
 	loc *time.Location
 	// ready: the state is built, so the mint Update may read it.
 	ready bool
+	// planSent is the plan version last sent to each waiting plan
+	// workflow, so a plan that doesn't change isn't signalled every poll.
+	planSent map[string]PlanVersionReport
 	// childEnded carries the ID of an item or mint workflow this run saw
 	// end, from the coroutine that waits on it to the main loop, which
 	// frees its slots (work plan #161 D12).
@@ -172,6 +175,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
 	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
+	planState := workflow.GetSignalChannel(ctx, SignalPlanState)
 	released := workflow.GetSignalChannel(ctx, SignalSlotReleased)
 	granted := workflow.GetSignalChannel(ctx, SignalSlotGrant)
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
@@ -220,6 +224,12 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.mintEnded(e)
+		case planState:
+			var e PlanUpdate
+			if !recv(ctx, c, &e, async) {
+				return false
+			}
+			p.planState(e)
 		case released:
 			var r SlotReleased
 			if !recv(ctx, c, &r, async) {
@@ -247,7 +257,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, released, granted, queued, p.childEnded}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, p.childEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -487,7 +497,7 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 func (p *projectWF) pass(full bool) {
 	ctx := p.coreCtx()
 	var rep PollReport
-	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals()}
+	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals(), Watch: p.watchedPlans()}
 	if err := workflow.ExecuteActivity(ctx, acts.Poll, req).Get(ctx, &rep); err != nil {
 		workflow.GetLogger(p.ctx).Error("poll failed", "error", err)
 	} else {
@@ -498,6 +508,10 @@ func (p *projectWF) pass(full bool) {
 		for _, e := range rep.ProposalsClosed {
 			p.proposalClosed(e)
 		}
+		for _, e := range rep.ProposalsMerged {
+			p.proposalMerged(e)
+		}
+		p.planVersions(rep.PlanVersions)
 	}
 	if full {
 		p.resyncSlots()
