@@ -313,17 +313,39 @@ func (t *Tracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.Ide
 	if f.killed("CreateItem", BeforeWrite) {
 		return "", ErrKilled
 	}
-	for _, ref := range f.itemOrder {
-		it := f.items[ref]
-		if it.author.ID == f.cfg.Loop.ID && !it.createdAt.Before(n.Since) && it.bodyRec != nil && it.bodyRec.Key == key {
-			return ref, nil
-		}
+	if ref, ok := f.findItem(n.Record.Type, key, n.Since); ok {
+		return ref, nil
 	}
 	it := f.newItem(f.cfg.Loop, n.Title, n.Body, n.Markers, withKey(n.Record, key))
 	if f.killed("CreateItem", AfterWrite) {
 		return "", ErrKilled
 	}
 	return it.ref, nil
+}
+
+// findItem is the loop's item since since whose body record has the key.
+// The caller holds the lock.
+func (f *Fake) findItem(rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, bool) {
+	for _, ref := range f.itemOrder {
+		it := f.items[ref]
+		if it.author.ID == f.cfg.Loop.ID && !it.createdAt.Before(since) && it.bodyRec != nil && it.bodyRec.Key == key {
+			return ref, true
+		}
+	}
+	return "", false
+}
+
+// FindItem returns the item CreateItem made with key (INTEGRATION-SPEC §8).
+func (t *Tracker) FindItem(ctx context.Context, rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, error) {
+	f := (*Fake)(t)
+	if err := f.begin(ctx); err != nil {
+		return "", err
+	}
+	defer f.mu.Unlock()
+	if ref, ok := f.findItem(rt, key, since); ok {
+		return ref, nil
+	}
+	return "", fmt.Errorf("fake: no item with %s key %s: %w", rt, key, ports.ErrNotFound)
 }
 
 // AddDependency records that item is blocked by blockedBy.

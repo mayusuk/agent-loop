@@ -20,6 +20,7 @@ type WorkTracker interface {
 	Comment(ctx context.Context, ref ItemRef, rec Record, body UntrustedText, key IdemKey) (CommentRef, error)
 	FindRecords(ctx context.Context, ref ItemRef, t RecordType) ([]Record, error) // author-checked (§6.1)
 	CreateItem(ctx context.Context, n NewItem, key IdemKey) (ItemRef, error)
+	FindItem(ctx context.Context, t RecordType, key IdemKey, since time.Time) (ItemRef, error) // the item CreateItem made with key, or ErrNotFound; creates nothing
 	AddDependency(ctx context.Context, item, blockedBy ItemRef, key IdemKey) error
 	Dependencies(ctx context.Context, ref ItemRef) ([]Dependency, error) // each with state and close reason
 	Close(ctx context.Context, ref ItemRef, reason CloseReason, key IdemKey) error

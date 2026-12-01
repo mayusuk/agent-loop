@@ -29,6 +29,7 @@ const (
 	AgentLoop_DeploymentCommand_FullMethodName = "/agentloop.api.v1.AgentLoop/DeploymentCommand"
 	AgentLoop_ItemLog_FullMethodName           = "/agentloop.api.v1.AgentLoop/ItemLog"
 	AgentLoop_Mint_FullMethodName              = "/agentloop.api.v1.AgentLoop/Mint"
+	AgentLoop_PlanAbandon_FullMethodName       = "/agentloop.api.v1.AgentLoop/PlanAbandon"
 )
 
 // AgentLoopClient is the client API for AgentLoop service.
@@ -49,6 +50,9 @@ type AgentLoopClient interface {
 	// Mint starts the project's MintWorkflow, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
 	Mint(ctx context.Context, in *MintRequest, opts ...grpc.CallOption) (*MintReply, error)
+	// PlanAbandon abandons a plan in materialise_escalated, or fails with
+	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
+	PlanAbandon(ctx context.Context, in *PlanAbandonRequest, opts ...grpc.CallOption) (*PlanAbandonReply, error)
 }
 
 type agentLoopClient struct {
@@ -119,6 +123,16 @@ func (c *agentLoopClient) Mint(ctx context.Context, in *MintRequest, opts ...grp
 	return out, nil
 }
 
+func (c *agentLoopClient) PlanAbandon(ctx context.Context, in *PlanAbandonRequest, opts ...grpc.CallOption) (*PlanAbandonReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PlanAbandonReply)
+	err := c.cc.Invoke(ctx, AgentLoop_PlanAbandon_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentLoopServer is the server API for AgentLoop service.
 // All implementations must embed UnimplementedAgentLoopServer
 // for forward compatibility.
@@ -137,6 +151,9 @@ type AgentLoopServer interface {
 	// Mint starts the project's MintWorkflow, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
 	Mint(context.Context, *MintRequest) (*MintReply, error)
+	// PlanAbandon abandons a plan in materialise_escalated, or fails with
+	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
+	PlanAbandon(context.Context, *PlanAbandonRequest) (*PlanAbandonReply, error)
 	mustEmbedUnimplementedAgentLoopServer()
 }
 
@@ -164,6 +181,9 @@ func (UnimplementedAgentLoopServer) ItemLog(context.Context, *ItemLogRequest) (*
 }
 func (UnimplementedAgentLoopServer) Mint(context.Context, *MintRequest) (*MintReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Mint not implemented")
+}
+func (UnimplementedAgentLoopServer) PlanAbandon(context.Context, *PlanAbandonRequest) (*PlanAbandonReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method PlanAbandon not implemented")
 }
 func (UnimplementedAgentLoopServer) mustEmbedUnimplementedAgentLoopServer() {}
 func (UnimplementedAgentLoopServer) testEmbeddedByValue()                   {}
@@ -294,6 +314,24 @@ func _AgentLoop_Mint_Handler(srv interface{}, ctx context.Context, dec func(inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentLoop_PlanAbandon_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PlanAbandonRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentLoopServer).PlanAbandon(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentLoop_PlanAbandon_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentLoopServer).PlanAbandon(ctx, req.(*PlanAbandonRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentLoop_ServiceDesc is the grpc.ServiceDesc for AgentLoop service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -324,6 +362,10 @@ var AgentLoop_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Mint",
 			Handler:    _AgentLoop_Mint_Handler,
+		},
+		{
+			MethodName: "PlanAbandon",
+			Handler:    _AgentLoop_PlanAbandon_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

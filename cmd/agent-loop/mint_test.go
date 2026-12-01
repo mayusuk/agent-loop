@@ -56,8 +56,8 @@ func TestFR11AC1_MintBoardShowsPlanningWaits(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
 	for _, want := range []string{
-		"Project p: minting; plan_proposed (003-auth, mint-1, proposal 12)",
-		"Project q: mint_escalated (needs_owner, mint-4)",
+		"Project p: minting -> the minter proposes a plan; plan_proposed (003-auth, mint-1, proposal 12) -> merge the proposal to approve it, or close it to reject it",
+		"Project q: mint_escalated (needs_owner, mint-4) -> run agent-loop mint again",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("board lacks %q:\n%s", want, out)

@@ -452,13 +452,17 @@ func (x *ProjectBoard) GetPlans() []*BoardPlan {
 // BoardPlan is one planning wait on the board (work plan #158 D8).
 type BoardPlan struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// state is a planning state: minting, mint_escalated or plan_proposed.
+	// state is a planning state: minting, mint_escalated, plan_proposed,
+	// materialising or materialise_escalated.
 	State    string `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
 	MintId   string `protobuf:"bytes,2,opt,name=mint_id,json=mintId,proto3" json:"mint_id,omitempty"`
 	PlanKey  string `protobuf:"bytes,3,opt,name=plan_key,json=planKey,proto3" json:"plan_key,omitempty"`
 	Proposal string `protobuf:"bytes,4,opt,name=proposal,proto3" json:"proposal,omitempty"`
 	// reason is the escalation reason, if any.
-	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	Reason string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	// next_action is what happens next, or what the owner can do (FR-11 AC1,
+	// work plan #160 D4).
+	NextAction    string `protobuf:"bytes,6,opt,name=next_action,json=nextAction,proto3" json:"next_action,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -524,6 +528,13 @@ func (x *BoardPlan) GetProposal() string {
 func (x *BoardPlan) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *BoardPlan) GetNextAction() string {
+	if x != nil {
+		return x.NextAction
 	}
 	return ""
 }
@@ -928,6 +939,105 @@ func (x *MintReply) GetWorkflowId() string {
 	return ""
 }
 
+type PlanAbandonRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// project names the plan's project. Empty is the only registered project.
+	Project string `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	// plan is the plan key.
+	Plan          string `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlanAbandonRequest) Reset() {
+	*x = PlanAbandonRequest{}
+	mi := &file_api_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlanAbandonRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlanAbandonRequest) ProtoMessage() {}
+
+func (x *PlanAbandonRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlanAbandonRequest.ProtoReflect.Descriptor instead.
+func (*PlanAbandonRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PlanAbandonRequest) GetProject() string {
+	if x != nil {
+		return x.Project
+	}
+	return ""
+}
+
+func (x *PlanAbandonRequest) GetPlan() string {
+	if x != nil {
+		return x.Plan
+	}
+	return ""
+}
+
+type PlanAbandonReply struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// workflow_id is the plan's workflow.
+	WorkflowId    string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlanAbandonReply) Reset() {
+	*x = PlanAbandonReply{}
+	mi := &file_api_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlanAbandonReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlanAbandonReply) ProtoMessage() {}
+
+func (x *PlanAbandonReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlanAbandonReply.ProtoReflect.Descriptor instead.
+func (*PlanAbandonReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PlanAbandonReply) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
 type ItemLogRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
@@ -938,7 +1048,7 @@ type ItemLogRequest struct {
 
 func (x *ItemLogRequest) Reset() {
 	*x = ItemLogRequest{}
-	mi := &file_api_proto_msgTypes[12]
+	mi := &file_api_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -950,7 +1060,7 @@ func (x *ItemLogRequest) String() string {
 func (*ItemLogRequest) ProtoMessage() {}
 
 func (x *ItemLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[12]
+	mi := &file_api_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -963,7 +1073,7 @@ func (x *ItemLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemLogRequest.ProtoReflect.Descriptor instead.
 func (*ItemLogRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ItemLogRequest) GetProject() string {
@@ -990,7 +1100,7 @@ type ItemLogReply struct {
 
 func (x *ItemLogReply) Reset() {
 	*x = ItemLogReply{}
-	mi := &file_api_proto_msgTypes[13]
+	mi := &file_api_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1002,7 +1112,7 @@ func (x *ItemLogReply) String() string {
 func (*ItemLogReply) ProtoMessage() {}
 
 func (x *ItemLogReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[13]
+	mi := &file_api_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1015,7 +1125,7 @@ func (x *ItemLogReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemLogReply.ProtoReflect.Descriptor instead.
 func (*ItemLogReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ItemLogReply) GetProject() string {
@@ -1058,7 +1168,7 @@ type LogEntry struct {
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_api_proto_msgTypes[14]
+	mi := &file_api_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1070,7 +1180,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[14]
+	mi := &file_api_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1083,7 +1193,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *LogEntry) GetAtUnixNano() int64 {
@@ -1223,13 +1333,15 @@ const file_api_proto_rawDesc = "" +
 	"\vdaily_spend\x18\n" +
 	" \x01(\x01R\n" +
 	"dailySpend\x121\n" +
-	"\x05plans\x18\v \x03(\v2\x1b.agentloop.api.v1.BoardPlanR\x05plans\"\x89\x01\n" +
+	"\x05plans\x18\v \x03(\v2\x1b.agentloop.api.v1.BoardPlanR\x05plans\"\xaa\x01\n" +
 	"\tBoardPlan\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x17\n" +
 	"\amint_id\x18\x02 \x01(\tR\x06mintId\x12\x19\n" +
 	"\bplan_key\x18\x03 \x01(\tR\aplanKey\x12\x1a\n" +
 	"\bproposal\x18\x04 \x01(\tR\bproposal\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\x97\x02\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x1f\n" +
+	"\vnext_action\x18\x06 \x01(\tR\n" +
+	"nextAction\"\x97\x02\n" +
 	"\tBoardItem\x12\x12\n" +
 	"\x04item\x18\x01 \x01(\tR\x04item\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x14\n" +
@@ -1257,6 +1369,12 @@ const file_api_proto_rawDesc = "" +
 	"\vMintRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\",\n" +
 	"\tMintReply\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\"B\n" +
+	"\x12PlanAbandonRequest\x12\x18\n" +
+	"\aproject\x18\x01 \x01(\tR\aproject\x12\x12\n" +
+	"\x04plan\x18\x02 \x01(\tR\x04plan\"3\n" +
+	"\x10PlanAbandonReply\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\">\n" +
 	"\x0eItemLogRequest\x12\x18\n" +
@@ -1292,14 +1410,15 @@ const file_api_proto_rawDesc = "" +
 	"\x10PauseCommandKind\x12\"\n" +
 	"\x1ePAUSE_COMMAND_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18PAUSE_COMMAND_KIND_PAUSE\x10\x01\x12\x1d\n" +
-	"\x19PAUSE_COMMAND_KIND_RESUME\x10\x022\xf4\x03\n" +
+	"\x19PAUSE_COMMAND_KIND_RESUME\x10\x022\xcd\x04\n" +
 	"\tAgentLoop\x12E\n" +
 	"\x05Board\x12\x1e.agentloop.api.v1.BoardRequest\x1a\x1c.agentloop.api.v1.BoardReply\x12S\n" +
 	"\vItemCommand\x12$.agentloop.api.v1.ItemCommandRequest\x1a\x1e.agentloop.api.v1.CommandReply\x12Y\n" +
 	"\x0eProjectCommand\x12'.agentloop.api.v1.ProjectCommandRequest\x1a\x1e.agentloop.api.v1.CommandReply\x12_\n" +
 	"\x11DeploymentCommand\x12*.agentloop.api.v1.DeploymentCommandRequest\x1a\x1e.agentloop.api.v1.CommandReply\x12K\n" +
 	"\aItemLog\x12 .agentloop.api.v1.ItemLogRequest\x1a\x1e.agentloop.api.v1.ItemLogReply\x12B\n" +
-	"\x04Mint\x12\x1d.agentloop.api.v1.MintRequest\x1a\x1b.agentloop.api.v1.MintReplyB5Z3github.com/mayusuk/agent-loop/internal/api/v1;apiv1b\x06proto3"
+	"\x04Mint\x12\x1d.agentloop.api.v1.MintRequest\x1a\x1b.agentloop.api.v1.MintReply\x12W\n" +
+	"\vPlanAbandon\x12$.agentloop.api.v1.PlanAbandonRequest\x1a\".agentloop.api.v1.PlanAbandonReplyB5Z3github.com/mayusuk/agent-loop/internal/api/v1;apiv1b\x06proto3"
 
 var (
 	file_api_proto_rawDescOnce sync.Once
@@ -1314,7 +1433,7 @@ func file_api_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_api_proto_goTypes = []any{
 	(ItemCommandKind)(0),             // 0: agentloop.api.v1.ItemCommandKind
 	(PauseCommandKind)(0),            // 1: agentloop.api.v1.PauseCommandKind
@@ -1330,9 +1449,11 @@ var file_api_proto_goTypes = []any{
 	(*CommandReply)(nil),             // 11: agentloop.api.v1.CommandReply
 	(*MintRequest)(nil),              // 12: agentloop.api.v1.MintRequest
 	(*MintReply)(nil),                // 13: agentloop.api.v1.MintReply
-	(*ItemLogRequest)(nil),           // 14: agentloop.api.v1.ItemLogRequest
-	(*ItemLogReply)(nil),             // 15: agentloop.api.v1.ItemLogReply
-	(*LogEntry)(nil),                 // 16: agentloop.api.v1.LogEntry
+	(*PlanAbandonRequest)(nil),       // 14: agentloop.api.v1.PlanAbandonRequest
+	(*PlanAbandonReply)(nil),         // 15: agentloop.api.v1.PlanAbandonReply
+	(*ItemLogRequest)(nil),           // 16: agentloop.api.v1.ItemLogRequest
+	(*ItemLogReply)(nil),             // 17: agentloop.api.v1.ItemLogReply
+	(*LogEntry)(nil),                 // 18: agentloop.api.v1.LogEntry
 }
 var file_api_proto_depIdxs = []int32{
 	5,  // 0: agentloop.api.v1.BoardReply.projects:type_name -> agentloop.api.v1.ProjectBoard
@@ -1342,21 +1463,23 @@ var file_api_proto_depIdxs = []int32{
 	0,  // 4: agentloop.api.v1.ItemCommandRequest.command:type_name -> agentloop.api.v1.ItemCommandKind
 	1,  // 5: agentloop.api.v1.ProjectCommandRequest.command:type_name -> agentloop.api.v1.PauseCommandKind
 	1,  // 6: agentloop.api.v1.DeploymentCommandRequest.command:type_name -> agentloop.api.v1.PauseCommandKind
-	16, // 7: agentloop.api.v1.ItemLogReply.entries:type_name -> agentloop.api.v1.LogEntry
+	18, // 7: agentloop.api.v1.ItemLogReply.entries:type_name -> agentloop.api.v1.LogEntry
 	2,  // 8: agentloop.api.v1.AgentLoop.Board:input_type -> agentloop.api.v1.BoardRequest
 	8,  // 9: agentloop.api.v1.AgentLoop.ItemCommand:input_type -> agentloop.api.v1.ItemCommandRequest
 	9,  // 10: agentloop.api.v1.AgentLoop.ProjectCommand:input_type -> agentloop.api.v1.ProjectCommandRequest
 	10, // 11: agentloop.api.v1.AgentLoop.DeploymentCommand:input_type -> agentloop.api.v1.DeploymentCommandRequest
-	14, // 12: agentloop.api.v1.AgentLoop.ItemLog:input_type -> agentloop.api.v1.ItemLogRequest
+	16, // 12: agentloop.api.v1.AgentLoop.ItemLog:input_type -> agentloop.api.v1.ItemLogRequest
 	12, // 13: agentloop.api.v1.AgentLoop.Mint:input_type -> agentloop.api.v1.MintRequest
-	3,  // 14: agentloop.api.v1.AgentLoop.Board:output_type -> agentloop.api.v1.BoardReply
-	11, // 15: agentloop.api.v1.AgentLoop.ItemCommand:output_type -> agentloop.api.v1.CommandReply
-	11, // 16: agentloop.api.v1.AgentLoop.ProjectCommand:output_type -> agentloop.api.v1.CommandReply
-	11, // 17: agentloop.api.v1.AgentLoop.DeploymentCommand:output_type -> agentloop.api.v1.CommandReply
-	15, // 18: agentloop.api.v1.AgentLoop.ItemLog:output_type -> agentloop.api.v1.ItemLogReply
-	13, // 19: agentloop.api.v1.AgentLoop.Mint:output_type -> agentloop.api.v1.MintReply
-	14, // [14:20] is the sub-list for method output_type
-	8,  // [8:14] is the sub-list for method input_type
+	14, // 14: agentloop.api.v1.AgentLoop.PlanAbandon:input_type -> agentloop.api.v1.PlanAbandonRequest
+	3,  // 15: agentloop.api.v1.AgentLoop.Board:output_type -> agentloop.api.v1.BoardReply
+	11, // 16: agentloop.api.v1.AgentLoop.ItemCommand:output_type -> agentloop.api.v1.CommandReply
+	11, // 17: agentloop.api.v1.AgentLoop.ProjectCommand:output_type -> agentloop.api.v1.CommandReply
+	11, // 18: agentloop.api.v1.AgentLoop.DeploymentCommand:output_type -> agentloop.api.v1.CommandReply
+	17, // 19: agentloop.api.v1.AgentLoop.ItemLog:output_type -> agentloop.api.v1.ItemLogReply
+	13, // 20: agentloop.api.v1.AgentLoop.Mint:output_type -> agentloop.api.v1.MintReply
+	15, // 21: agentloop.api.v1.AgentLoop.PlanAbandon:output_type -> agentloop.api.v1.PlanAbandonReply
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -1373,7 +1496,7 @@ func file_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_rawDesc), len(file_api_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   15,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

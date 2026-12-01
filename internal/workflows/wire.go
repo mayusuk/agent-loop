@@ -47,6 +47,11 @@ const (
 	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
 	UpdateMint = "mint"
 
+	// UpdatePlanAbandon is the owner's abandon, an Update on the plan's
+	// workflow: it abandons a plan in materialise_escalated or says why
+	// not (FR-17 AC9, work plan #160 D1).
+	UpdatePlanAbandon = "plan_abandon"
+
 	// Deployment signals (SignalPause too). SignalSlotRequest and
 	// SignalSlotRelease ask for and give back a deployment-wide agent-run
 	// slot; SignalLimits sets the deployment limit (work plan #161 D4).

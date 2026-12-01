@@ -167,7 +167,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
 				MaxBaseUpdates: p.MaxBaseUpdates, Stages: stages, ProviderWait: p.Limits.ProviderWait},
-			StageCaps: caps, PollInterval: p.Intervals.Poll,
+			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
 		Pick:      core.PickPolicy{Types: p.Types, Priority: p.Priority, WIP: p.WIP},
 		DailyRuns: p.Limits.DailyAgentRuns, DailySpend: p.Limits.DailySpend, Timezone: p.TimezoneName, AgentRuns: p.Limits.AgentRuns,

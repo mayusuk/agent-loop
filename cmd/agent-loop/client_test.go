@@ -36,6 +36,23 @@ type fakeWorkflows struct {
 	// mints answers each project's mint; a project not listed isn't
 	// running.
 	mints map[string]workflows.MintReply
+	// abandons answers each plan's abandon, keyed project/plan; a plan not
+	// listed has no running workflow. abandoned records the ones sent.
+	abandons  map[string]workflows.PlanAbandonReply
+	abandoned []string
+}
+
+func (f *fakeWorkflows) PlanAbandon(_ context.Context, project, plan string) (workflows.PlanAbandonReply, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.abandons[project+"/"+plan]
+	if !ok {
+		return r, api.ErrNotRunning
+	}
+	if r.Abandoned {
+		f.abandoned = append(f.abandoned, project+"/"+plan)
+	}
+	return r, nil
 }
 
 func (f *fakeWorkflows) Mint(_ context.Context, p string) (workflows.MintReply, error) {

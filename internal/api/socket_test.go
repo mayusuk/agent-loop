@@ -104,6 +104,9 @@ func (s *stubWorkflows) QueryProject(context.Context, string) (workflows.Project
 func (s *stubWorkflows) Mint(context.Context, string) (workflows.MintReply, error) {
 	return workflows.MintReply{}, ErrNotRunning
 }
+func (s *stubWorkflows) PlanAbandon(context.Context, string, string) (workflows.PlanAbandonReply, error) {
+	return workflows.PlanAbandonReply{}, ErrNotRunning
+}
 func (s *stubWorkflows) QueryDeployment(context.Context) (workflows.DeploymentState, error) {
 	return workflows.DeploymentState{Paused: true}, nil
 }

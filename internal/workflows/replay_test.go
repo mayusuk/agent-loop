@@ -36,15 +36,20 @@ import (
 var histories = []string{
 	"item_claim_to_merge.json", "project_first_run.json",
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
-	planHistories[0], planHistories[1],
+	planHistories[0], planHistories[1], planHistories[2], planHistories[3],
 	providerHistories[0], providerHistories[1],
 }
 
 // A plan's workflow (work plan #159 D1, TestT16_RecordPlanHistories): a
 // proposal a non-owner merged, a direct push that escalates again and
 // continue-as-new while it waits; then the next run, where the owner's fix
-// materialises the plan.
-var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_materialised.json"}
+// materialises the plan. The second was recorded before the plan workflow
+// watched its task items (work plan #160 D3), and stays as it was: a
+// workflow of that version must still replay. The third is the plan's last
+// run since: it watches the task items, then closes the tracking item and
+// ends. The fourth is a plan a non-owner merged and the owner then abandons
+// with the abandon Update (work plan #160 D1, D2).
+var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_materialised.json", "plan_fix_to_done.json", "plan_abandon.json"}
 
 // TestT16_ReplayRecordedHistories replays each recorded history against
 // the current workflow code. A workflow change that would break a running
@@ -341,6 +346,7 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second
 	cfg.Item.EventLimit = 2
+	cfg.Item.SupervisorInterval = 2 * time.Second
 	cfg.SupervisorInterval = time.Hour
 	st := &ProjectState{Plans: []core.PlanState{{State: core.StatePlanProposed, WorkflowID: "mint/p", MintID: "mint-1", PlanKey: "003-auth", Proposal: string(prop)}}}
 	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg, State: st}); err != nil {
@@ -399,8 +405,18 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 	if err := w.f.MergeChange(fake.Owner, fix); err != nil {
 		t.Fatal(err)
 	}
+	waitFor("the plan is materialised", func() bool { return view().State.State == core.StateMaterialised })
+	tracking := view().State.Tracking
+	for _, it := range view().State.Items {
+		if err := w.f.CloseItem(fake.Owner, ports.ItemRef(it), ports.CloseCompleted); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := c.GetWorkflow(ctx, planID, second).Get(ctx, nil); err != nil {
 		t.Fatal(err)
+	}
+	if it, err := w.f.Tracker().Item(ctx, ports.ItemRef(tracking)); err != nil || it.CloseReason != ports.CloseCompleted {
+		t.Fatalf("tracking item %s = %+v, %v: want it closed", tracking, it, err)
 	}
 	save := func(runID, name string) {
 		var events []*history.HistoryEvent
@@ -424,6 +440,102 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 		}
 	}
 	save(first, planHistories[0])
-	save(second, planHistories[1])
+	save(runOf(), planHistories[2]) // the run that ended
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// TestT16_RecordPlanAbandonHistory writes the plan workflow's history of an
+// abandon: a plan a non-owner merged waits in materialise_escalated, and
+// the owner's abandon Update ends it with a comment on its proposal.
+func TestT16_RecordPlanAbandonHistory(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newMintWF(t)
+	w.a.Now = time.Now
+	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
+	RegisterWorkflows(wk)
+	RegisterActivities(wk, w.a)
+	if err := wk.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer wk.Stop()
+	other := ports.Actor{ID: "777", Login: "someone", Kind: ports.ActorHuman}
+	if err := w.f.AddAdmin(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.f.PushFiles(fake.Owner, "plan-003-auth", twoTaskPlan("plans/003-auth", "003-auth")); err != nil {
+		t.Fatal(err)
+	}
+	prop, err := w.f.OpenChange(fake.Owner, "", "plan-003-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := w.cfg
+	cfg.Pick.Types = []string{"bug"}
+	cfg.PollInterval = time.Second
+	cfg.Item.PollInterval = time.Second
+	cfg.SupervisorInterval = time.Hour
+	st := &ProjectState{Plans: []core.PlanState{{State: core.StatePlanProposed, WorkflowID: "mint/p", MintID: "mint-1", PlanKey: "003-auth", Proposal: string(prop)}}}
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg, State: st}); err != nil {
+		t.Fatal(err)
+	}
+	planID := PlanWorkflowID("p", "003-auth")
+	time.Sleep(3 * time.Second) // the project's first poll sets its cursors; the merge comes after
+	if err := w.f.MergeChange(other, prop); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		var v PlanView
+		if q, err := c.QueryWorkflow(ctx, planID, "", QueryState); err == nil {
+			_ = q.Get(&v)
+		}
+		if v.State.State == core.StateMaterialiseEscalated {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the plan is not in materialise_escalated within a minute")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	h, err := c.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{WorkflowID: planID, UpdateName: UpdatePlanAbandon, WaitForStage: client.WorkflowUpdateStageCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply PlanAbandonReply
+	if err := h.Get(ctx, &reply); err != nil || !reply.Abandoned {
+		t.Fatalf("abandon = %+v, %v", reply, err)
+	}
+	if err := c.GetWorkflow(ctx, planID, "").Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	var events []*history.HistoryEvent
+	it := c.GetWorkflowHistory(ctx, planID, "", false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for it.HasNext() {
+		e, err := it.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, e)
+	}
+	hist := &history.History{Events: events}
+	host, _ := os.Hostname()
+	scrub(hist.ProtoReflect(), w.a.RunsDir, host)
+	b, err := protojson.MarshalOptions{Indent: "  "}.Marshal(hist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("testdata", "histories", planHistories[3]), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }

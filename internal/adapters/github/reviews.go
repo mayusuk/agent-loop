@@ -333,6 +333,30 @@ func (h *Host) ResolveFinding(ctx context.Context, ref ports.ChangeRef, f ports.
 	return fmt.Errorf("github: finding %s on change %s: %w", f, ref, ports.ErrNotFound)
 }
 
+// CommentOnChange posts a conversation comment on the pull request as the
+// loop identity, once per key (INTEGRATION-SPEC §8, work plan #160 D2).
+func (h *Host) CommentOnChange(ctx context.Context, ref ports.ChangeRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) error {
+	n, err := changeNumber(ref)
+	if err != nil {
+		return err
+	}
+	marker, err := encodeMarker(rec, key)
+	if err != nil {
+		return err
+	}
+	cs, err := List[comment](ctx, h.c, asLoop, h.c.RepoPath("/issues/%d/comments", n), nil)
+	if err != nil {
+		return err
+	}
+	for _, c := range cs {
+		if r, ok := h.ids.recordIn(c.Body, c.User, c.CreatedAt, "", ""); ok && r.Key == key && c.User.actor().ID == h.ids.Loop.ID {
+			return nil
+		}
+	}
+	return h.c.Send(ctx, asLoop, http.MethodPost, h.c.RepoPath("/issues/%d/comments", n),
+		map[string]any{"body": withMarker(untrusted.Read(body), marker)}, nil)
+}
+
 // PostReply posts a coder reply in a thread, or on the change itself for a
 // finding with no thread (§6.4, fake D3, work plan D7).
 func (h *Host) PostReply(ctx context.Context, ref ports.ChangeRef, to ports.ThreadRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) error {

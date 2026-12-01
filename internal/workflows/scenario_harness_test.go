@@ -194,6 +194,11 @@ func (x tapHost) PostReview(ctx context.Context, ref ports.ChangeRef, rp ports.R
 	return x.CodeHost.PostReview(ctx, ref, rp, key)
 }
 
+func (x tapHost) CommentOnChange(ctx context.Context, ref ports.ChangeRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) error {
+	x.p.add(body)
+	return x.CodeHost.CommentOnChange(ctx, ref, rec, body, key)
+}
+
 func (x tapHost) PostReply(ctx context.Context, ref ports.ChangeRef, to ports.ThreadRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) error {
 	x.p.add(body)
 	return x.CodeHost.PostReply(ctx, ref, to, rec, body, key)

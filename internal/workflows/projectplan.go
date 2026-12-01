@@ -57,7 +57,7 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 	}
 	s, actions := core.DecidePlan(p.st.Plans[i], e, p.cfg.Item.Policy)
 	p.st.Plans[i] = s
-	planActions(p.ctx, s, actions, "")
+	planActions(p.ctx, s, actions, "", PlanWorkflowID(p.cfg.Item.Project, s.PlanKey))
 	var run *core.Materialise
 	for _, a := range actions {
 		if m, ok := a.(core.Materialise); ok {

@@ -49,6 +49,10 @@ const (
 	PlanRecordAbandoned = "abandoned"
 )
 
+// PlanDone is EndPlan's reason when a materialised plan's tracking item was
+// closed (FR-17 AC10).
+const PlanDone = "done"
+
 // PlanState is everything the core knows about one plan, from the owner's
 // mint to its end (PRODUCT-SPEC §6). It holds references only, never plan
 // or tracker text. DecidePlan never changes the value it is given.
@@ -178,10 +182,16 @@ type PlanFixMerged struct {
 // commands act as the owner.
 type PlanAbandoned struct{ At }
 
+// PlanTasksClosed: every task item the plan's tracking item lists is closed
+// (FR-17 AC10). The plan workflow reports it when it checks, at each
+// supervisor interval (work plan #160 D3).
+type PlanTasksClosed struct{ At }
+
 func (MintRequested) Name() string     { return "mint_requested" }
 func (MaterialiseResult) Name() string { return "materialise_result" }
 func (PlanFixMerged) Name() string     { return "plan_fix_merged" }
 func (PlanAbandoned) Name() string     { return "plan_abandoned" }
+func (PlanTasksClosed) Name() string   { return "plan_tasks_closed" }
 
 // Materialise runs the deterministic materialise stage as the loop
 // identity (FR-17). Its outcome comes back as MaterialiseResult.
@@ -212,6 +222,13 @@ type RecordPlan struct {
 	Tracking string
 }
 
+// CloseTracking closes the plan's tracking item as completed, because every
+// task item it lists is closed (FR-17 AC10).
+type CloseTracking struct {
+	Key      string
+	Tracking string
+}
+
 // EndPlan says the plan reached an end state, so its workflow can end.
 // Reason is the state, or mint_refused for a mint the daily limit refused
 // (work plan #155 D10).
@@ -222,10 +239,14 @@ func (MarkProposal) Kind() string { return "mark_proposal" }
 func (RecordPlan) Kind() string   { return "record_plan" }
 func (EndPlan) Kind() string      { return "end_plan" }
 
+func (CloseTracking) Kind() string { return "close_tracking" }
+
 func (Materialise) isAction()  {}
 func (MarkProposal) isAction() {}
 func (RecordPlan) isAction()   {}
 func (EndPlan) isAction()      {}
+
+func (CloseTracking) isAction() {}
 
 // PlanBasis is the plan state a planning decision saw (work plan #155 D2).
 type PlanBasis struct {
@@ -305,6 +326,8 @@ func (d *planDecision) route(e Event) {
 		d.fixMerged(e)
 	case PlanAbandoned:
 		d.abandoned()
+	case PlanTasksClosed:
+		d.tasksClosed()
 	}
 }
 
@@ -541,6 +564,19 @@ func (d *planDecision) fixMerged(e PlanFixMerged) {
 	}
 	d.start(StageMaterialise, 1, 0)
 	d.rule = "FR-17 AC8 owner merged a plan fix: materialise restarts with a new attempt count"
+}
+
+// tasksClosed: a materialised plan whose task items are all closed closes
+// its tracking item, once (FR-17 AC10). EndPlan reason "done" says the plan
+// workflow is finished; the plan stays materialised, which has no state
+// after it in §6 (work plan #160 D3).
+func (d *planDecision) tasksClosed() {
+	if d.s.State != StateMaterialised || d.s.Tracking == "" {
+		d.rule = "FR-17 AC10 tasks closed for a plan that isn't materialised: ignored"
+		return
+	}
+	d.emit(CloseTracking{Key: d.key("close"), Tracking: d.s.Tracking}, EndPlan{Reason: PlanDone})
+	d.rule = "FR-17 AC10 every task item is closed: tracking item closed"
 }
 
 // abandoned: the owner abandons a plan in materialise_escalated (FR-17 AC9).

@@ -682,3 +682,25 @@ func TestNFR5AC1_DecidePlanIsDeterministic(t *testing.T) {
 		t.Fatal("two calls with the same input differ")
 	}
 }
+
+func TestFR17AC10_TasksClosedClosesTheTrackingItemOnce(t *testing.T) {
+	h := newPlan(t).materialising().matResult(MaterialiseResult{Outcome: contract.OutcomeDone, Items: []string{"101"}, Tracking: "100"})
+	h.do(PlanTasksClosed{At: h.at()}).state(StateMaterialised)
+	if c := h.find("close_tracking").(CloseTracking); c.Tracking != "100" || c.Key == "" {
+		t.Fatalf("close = %+v", c)
+	}
+	if e := h.find("end_plan").(EndPlan); e.Reason != PlanDone {
+		t.Fatalf("end = %+v", e)
+	}
+}
+
+func TestFR17AC10_TasksClosedOutsideMaterialisedDoesNothing(t *testing.T) {
+	for _, from := range []func(*planHarness) *planHarness{(*planHarness).mint, (*planHarness).proposed, (*planHarness).materialising, (*planHarness).matEscalated} {
+		h := from(newPlan(t))
+		st := h.s.State
+		h.do(PlanTasksClosed{At: h.at()}).state(st)
+		if len(h.kinds()) != 0 {
+			t.Fatalf("%s: acted: %v", st, h.kinds())
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/contract/tasklist"
+	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 )
@@ -26,10 +27,10 @@ const tasksFile = "tasks.yaml"
 // --project: the one in the current directory (work plan #166 D1).
 const defaultProfile = ".agent-loop.toml"
 
-const planUsage = "plan validate [--profile <path> | --project <name> [--config <path>]] <dir> | plan abandon <plan>"
+const planUsage = "plan validate [--profile <path> | --project <name> [--config <path>]] <dir> | plan abandon [--config <path>] [--project <name>] <plan>"
 
-// runPlan is `agent-loop plan`. Only validate is built; abandon comes with
-// the planning lifecycle (FR-17 AC9).
+// runPlan is `agent-loop plan`: validate runs in the CLI process, abandon
+// is an API call (FR-17 AC9).
 func runPlan(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return usageErr(stderr, planUsage)
@@ -38,10 +39,28 @@ func runPlan(args []string, stdout, stderr io.Writer) int {
 	case "validate":
 		return runPlanValidate(args[1:], stdout, stderr)
 	case "abandon":
-		fmt.Fprintln(stderr, "agent-loop plan abandon: not implemented yet (v0.2, FR-17 AC9)")
-		return 1
+		return runPlanAbandon(args[1:], stdout, stderr)
 	}
 	return usageErr(stderr, planUsage)
+}
+
+// runPlanAbandon is `agent-loop plan abandon <plan>`: it abandons a plan in
+// materialise_escalated, or prints why it can't and exits 1 (FR-17 AC9, work
+// plan #160 D1, D5).
+func runPlanAbandon(args []string, stdout, stderr io.Writer) int {
+	fs, cfg := newFlags("plan abandon", stderr)
+	project := fs.String("project", "", "the plan's project, when more than one is registered")
+	if fs.Parse(args) != nil || fs.NArg() != 1 {
+		return usageErr(stderr, "plan abandon [--config <path>] [--project <name>] <plan>")
+	}
+	return withClient(*cfg, stderr, "plan abandon", func(ctx context.Context, c apiv1.AgentLoopClient) error {
+		r, err := c.PlanAbandon(ctx, &apiv1.PlanAbandonRequest{Project: *project, Plan: fs.Arg(0)})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Abandoned %s\n", r.GetWorkflowId())
+		return nil
+	})
 }
 
 // runPlanValidate is `agent-loop plan validate <dir>` (plan D11, FR-17

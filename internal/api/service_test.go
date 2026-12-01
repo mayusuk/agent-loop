@@ -5,10 +5,13 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"go.temporal.io/api/serviceerror"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -99,5 +102,18 @@ func TestQueryErr(t *testing.T) {
 	other := serviceerror.NewQueryFailed("panic in query handler")
 	if err := queryErr(other); errors.Is(err, ErrStarting) || errors.Is(err, ErrNotRunning) || !errors.Is(err, other) {
 		t.Errorf("other query failure: %v", err)
+	}
+}
+
+// FR-17 AC9, work plan #160 D9, review R10: with no project registered an
+// abandon is refused saying so, with or without --project, and never lists
+// an empty set of projects.
+func TestFR17AC9_PlanAbandonWithNoProjectsRegistered(t *testing.T) {
+	s := &Service{Workflows: &stubWorkflows{}, Now: time.Now}
+	for _, project := range []string{"", "p"} {
+		_, err := s.PlanAbandon(context.Background(), &apiv1.PlanAbandonRequest{Plan: "003-auth", Project: project})
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "no projects are registered") || strings.Contains(err.Error(), "registered projects are") {
+			t.Errorf("project %q: %v, want FailedPrecondition 'no projects are registered'", project, err)
+		}
 	}
 }

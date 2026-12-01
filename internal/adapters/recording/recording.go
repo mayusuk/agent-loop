@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -104,6 +105,11 @@ func (t Tracker) CreateItem(_ context.Context, n ports.NewItem, key ports.IdemKe
 	return "", nil
 }
 
+func (t Tracker) FindItem(_ context.Context, rt ports.RecordType, key ports.IdemKey, _ time.Time) (ports.ItemRef, error) {
+	t.rec("FindItem", "-", key, "%s record", rt)
+	return "", ports.ErrNotFound
+}
+
 func (t Tracker) AddDependency(_ context.Context, item, blockedBy ports.ItemRef, key ports.IdemKey) error {
 	t.rec("AddDependency", item, key, "blocked by %s", blockedBy)
 	return nil
@@ -136,6 +142,11 @@ func (h Host) ResolveFinding(_ context.Context, ref ports.ChangeRef, f ports.Fin
 
 func (h Host) PostReply(_ context.Context, ref ports.ChangeRef, to ports.ThreadRef, rec ports.Record, _ ports.UntrustedText, key ports.IdemKey) error {
 	h.rec("PostReply", ref, key, "%s record in thread %s", rec.Type, to)
+	return nil
+}
+
+func (h Host) CommentOnChange(_ context.Context, ref ports.ChangeRef, rec ports.Record, _ ports.UntrustedText, key ports.IdemKey) error {
+	h.rec("CommentOnChange", ref, key, "%s record", rec.Type)
 	return nil
 }
 

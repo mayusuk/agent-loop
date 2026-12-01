@@ -564,6 +564,34 @@ func (h *Host) PostReply(ctx context.Context, ref ports.ChangeRef, to ports.Thre
 	return nil
 }
 
+// CommentOnChange posts a comment with rec as the loop identity on the
+// change. A loop comment with the same key is not posted again.
+func (h *Host) CommentOnChange(ctx context.Context, ref ports.ChangeRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) error {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return err
+	}
+	defer f.mu.Unlock()
+	if f.killed("CommentOnChange", BeforeWrite) {
+		return ErrKilled
+	}
+	c, err := f.change(ref)
+	if err != nil {
+		return err
+	}
+	for _, cm := range c.comments {
+		if cm.author.ID == f.cfg.Loop.ID && cm.rec != nil && cm.rec.Key == key {
+			return nil
+		}
+	}
+	f.tick()
+	c.comments = append(c.comments, &comment{id: f.nextID(), author: f.cfg.Loop, body: body, rec: withKey(rec, key), at: f.now})
+	if f.killed("CommentOnChange", AfterWrite) {
+		return ErrKilled
+	}
+	return nil
+}
+
 // Merge merges the change as the loop identity if its head is still pinned
 // and the base branch's rules allow it (D9).
 func (h *Host) Merge(ctx context.Context, ref ports.ChangeRef, pinned ports.Commit, m ports.MergeMethod, key ports.IdemKey) (ports.MergeOutcome, error) {

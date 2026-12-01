@@ -279,7 +279,7 @@ Every record the worker writes ends with a hidden marker:
 | `finding` | reviewer | Inline review comment, file-level review comment, or a review-text section for findings with no file (I8) | One finding | Posted with its review, so found with it |
 | `reply` | coder | Reply in the finding's thread | Coder reply to a finding (§6.4) | The thread's comments, or the change's comments for a finding with no thread |
 | `manual_reply` | coder | Reply in the manual comment's thread, or a change comment that links the review | Coder reply to a manual comment | The same |
-| `status` | loop | Item comment | Claim, escalation, resume, abort and manual-action records | The item's comments |
+| `status` | loop | Item comment, or a change comment (a pull request conversation comment, written by `CommentOnChange`, for the abort record of a plan proposal) | Claim, escalation, resume, abort and manual-action records | The item's comments, or the change's conversation comments for one written there |
 | `approved_commits` | loop | Item comment | Commits the owner approved on resume (FR-13 AC6) | The item's comments |
 | `followup` | loop | Follow-up item body | FR-8 | Issues created by the loop app since the change merged (`GET /issues?creator=<loop app>&state=all&since=<merge time>`), then their bodies |
 | `task` | loop | Created item body | Plan and task key (FR-17 AC3) | Issues created by the loop app since the plan was merged, as for `followup` |
@@ -401,6 +401,7 @@ type WorkTracker interface {
     Comment(ctx context.Context, ref ItemRef, rec Record, body UntrustedText, key IdemKey) (CommentRef, error)
     FindRecords(ctx context.Context, ref ItemRef, t RecordType) ([]Record, error) // author-checked (§6.1)
     CreateItem(ctx context.Context, n NewItem, key IdemKey) (ItemRef, error)
+    FindItem(ctx context.Context, t RecordType, key IdemKey, since time.Time) (ItemRef, error) // the item CreateItem made with key, or ErrNotFound; creates nothing
     AddDependency(ctx context.Context, item, blockedBy ItemRef, key IdemKey) error
     Dependencies(ctx context.Context, ref ItemRef) ([]Dependency, error) // each with state and close reason
     Close(ctx context.Context, ref ItemRef, reason CloseReason, key IdemKey) error
@@ -411,6 +412,7 @@ type WorkTracker interface {
 - `ItemEvent` is one of `MarkerChanged{Actor, Marker, On}`, `Closed{Actor, Reason}`, `Reopened`, `AssigneeChanged{Actor, Human bool}`, `Commented{Actor}` or `DependencyChanged`. Each carries the item ref, the time and the item's new `Version`.
 - `Claim` sets `in_progress`, clears `ready` and, when `Capabilities().Assign` is true, assigns the coder identity, all only if the item's version still equals `expect`.
 - `CreateItem` finds an earlier item with the same key in the place §6.1 names for its record type. `NewItem.Since` gives the time from which to look (the change's merge time for a follow-up, the plan's merge time for task and tracking items).
+- `FindItem` is the lookup `CreateItem` does before it writes, on its own: it returns the item an earlier `CreateItem` with the same record type and key made, looking from `since` (as `NewItem.Since`), or `ErrNotFound`, and creates nothing. The plan workflow uses it to find a tracking item a lost materialise run created (FR-17 AC9, work plan #160 D6).
 - `TrackerCaps` has `Assign`, `NativeDependencies`, `StatusMarkers` (markers can map to workflow statuses) and `MaxBody`.
 
 ### 8.3 `CodeHost`
@@ -435,6 +437,7 @@ type CodeHost interface {
     ResolveFinding(ctx context.Context, ref ChangeRef, f FindingID, key IdemKey) error
     ManualComments(ctx context.Context, ref ChangeRef) ([]ManualComment, error)
     PostReply(ctx context.Context, ref ChangeRef, to ThreadRef, rec Record, body UntrustedText, key IdemKey) error
+    CommentOnChange(ctx context.Context, ref ChangeRef, rec Record, body UntrustedText, key IdemKey) error // a loop comment on the change
 
     Merge(ctx context.Context, ref ChangeRef, pinned Commit, m MergeMethod, key IdemKey) (MergeOutcome, error)
 
@@ -445,6 +448,7 @@ type CodeHost interface {
 
 - `Change` also carries `Plan`. On a plan proposal (a change whose branch is under `<branch_prefix>plan/` and that has the coder's `proposal` record, §6.1) it is the record's plan key. A proposal has no `Item`.
 - `OpenChange` opens a plan proposal when `NewChange.Record` is a `proposal` record. The proposal has no `Item`, its branch must be under `<branch_prefix>plan/`, and the record must carry `plan`. Otherwise the call returns `ErrConflict`. A repeat with the same key finds the proposal as §6.1 says.
+- `CommentOnChange` posts a comment on the change itself (on GitHub: a conversation comment on the pull request) as the loop identity, with `rec` as its record. The loop uses it to record on a plan proposal that the plan was abandoned (FR-17 AC9). Its idempotency key is the plan decision's key (TECHNICAL-SPEC §9) with `:proposal` added, for example `<workflow id>#mint-1:record:abandoned:3:proposal`: the decision's key is `<workflow id>#<mint id>:record:abandoned:<decision number>`. The loop's comment on the plan's tracking item, if it has one, uses the same decision key with `:tracking`. A repeat with the same key from the loop identity posts nothing more. An unknown change is `ErrNotFound`.
 - `Proposals` returns every plan proposal on the code host, open, closed or merged, oldest first, each with `Plan` set. A change without the coder's `proposal` record, or off a plan branch, is not one. The mint ID `mint-<n>` is numbered past them and past the remote's `mint-*` plan branches (§5.2). On GitHub: `GET /pulls?state=all`, kept to plan branches whose body has the coder's `proposal` record.
 
 - `ChangeEvent` is one of `HeadMoved{Commit, Pusher}`, `Merged{Actor}`, `Closed{Actor}`, `Reopened`, `Opened{Actor, Item}`, `ReviewSubmitted{Actor}`, `ThreadResolved{Actor}`, `ThreadUnresolved{Actor}`, `ReviewDismissed{Actor}` or `GateChanged{Commit}`.
@@ -621,6 +625,8 @@ Every `WorkTracker` and `CodeHost` adapter must pass `conformance/` (TECHNICAL-S
 | C20 | `OpenChange` with a `proposal` record on a plan branch, called twice with the same key, opens one proposal. `Change` reports its plan key, and no plan key on other changes. A proposal off a plan branch, or one with an item, is `ErrConflict` |
 | C21 | `CreateItem` with a `task` or a `plan` record, repeated with the same key and `Since` right after the write, returns the first item. Another key creates a new item (FR-17 AC3) |
 | C22 | `Proposals` lists a proposal the coder opened on a plan branch, still after it is closed without merging, with its plan key. A change linked to an item, and a change a human opened on a plan branch with no `proposal` record, are not listed |
+| C23 | `CommentOnChange` called twice with the same key leaves one comment on the change, authored by the loop identity and carrying the record. Another key adds a second comment. An unknown change is `ErrNotFound` |
+| C24 | `FindItem` returns the item a `CreateItem` with the same record type and key made, from a `since` before the write, and `ErrNotFound` for another key, and for a `since` after the write. It creates nothing |
 
 The `fake` adapter passes the same suite, so scenario tests against it mean the same as they would against GitHub.
 
