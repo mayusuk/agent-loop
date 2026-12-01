@@ -1,0 +1,49 @@
+# Work plan: Remove containers and networks left by a crashed worker (follow-up from #203 D11)
+
+**Issue:** [#207](https://github.com/mayusuk/agent-loop/issues/207) (feature)
+**Branch:** `issue/207-remove-containers-and-networks-left-by`
+**Base:** `origin/main @ 6761e84` (checked before branching)
+**Status:** Done
+
+## Summary
+
+The Docker runner labels every container with its worker's name. A worker with docker removes the containers (and networks) of its own name whose run is not running in it, at start and every 5 minutes, so a crash no longer strands them.
+
+## Context
+
+TECHNICAL-SPEC §7.2, NFR-7 AC1; #164 D11. The runner already labels containers `dev.agent-loop.run=<run_id>`. The handler runs with `--network none` and a proxy container on the default bridge, so the runner creates no networks of its own.
+
+## Approach
+
+Add `WorkerLabel` and `Docker.Worker`; `Docker` tracks its active run IDs; `Docker.Sweep` lists `docker ps -a` and `docker network ls` filtered by the worker label and removes those whose run label is not active; `SweepEvery` runs it at once and on a ticker. `runWorker` starts it when the worker has the docker capability. Files: internal/runners/docker.go, docker_sweep.go, cmd/agent-loop/{wire,worker}.go.
+
+## Steps
+
+- [x] Label containers with the worker name
+- [x] Sweep, with active-run tracking
+- [x] Wire into the worker; tests with the fake docker; a live test; docs
+
+## Acceptance criteria
+
+- Containers and networks are labelled with the run and the worker name.
+- At start and periodically a worker removes labelled resources of its own name whose runs are not active.
+- Tests with the fake docker; a live check under AGENT_LOOP_LIVE=1.
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC §7.2: label `dev.agent-loop.worker=<worker name>` (the `--name`, default the OS host name) on both containers of a run, beside `dev.agent-loop.run`. The issue's `agent-loop.run` example is not used: #164 D7 already fixed `dev.agent-loop.run`. Why: the sweep must touch only its own worker's resources. Two workers sharing a name is already refused (#185).
+- **D2** [gap] TECHNICAL-SPEC §7.2, NFR-7 AC1: the sweep runs when the worker starts and every 5 minutes (`SweepInterval`), only on a worker that advertises docker. A failure is logged to stderr and does not stop the worker. Why: the issue says "when a worker starts, and periodically" with no period.
+- **D3** [ambiguity] NFR-7 AC1: "runs no longer active" means a run ID the worker's own Docker runner is not running now (tracked in memory, from the start of `Run` to its return). It does not ask Temporal. Why: one worker name means one process, so its own memory is the truth after a restart, where nothing is active.
+- **D4** [gap] TECHNICAL-SPEC §7.2: the runner creates no per-run network (the handler has `--network none`, the proxy uses the default bridge), so there is nothing of that kind to remove today. The sweep still removes labelled networks, for a runner that adds one. Why: the issue names networks.
+
+## Verification
+
+Live test `TestNFR7AC1_LiveSweepRemovesAStrandedContainer` (AGENT_LOOP_LIVE=1) needs a Docker daemon and the base image.
+
+## Risks and open questions
+
+_If a question needs the owner, block the issue instead of guessing._
+
+## Outcome
+
+Done as planned. No deviations. No follow-up issues.
