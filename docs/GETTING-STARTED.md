@@ -201,6 +201,25 @@ image    = "widgets-agent:1"
 `agent-loop project validate` rejects a docker stage with no `image`, and an `image` on a stage
 that doesn't use `runner = "docker"`.
 
+What a docker run needs and refuses:
+
+- The image must have `sh` and `node` on its `PATH` (the base image does). agent-loop runs its
+  own entry script and egress proxy in it, so the image's `ENTRYPOINT` and `CMD` are ignored.
+- The worker must not run as root: a docker run as uid 0 is refused.
+- An `env`, pass-on or cache value that contains a newline is refused; the local runner
+  accepts it.
+- The run fails if its egress proxy doesn't start within 15 seconds. The handler exits with
+  code 125 ("the run's credential helper or egress tunnel didn't start") if git's credential
+  helper or the egress tunnel isn't ready within 30 seconds.
+- The handler's container has no network (`--network none`): no route anywhere, no DNS, and
+  nothing on your machine or in Docker Desktop's VM is reachable from it. Its only way out
+  is `HTTPS_PROXY` / `HTTP_PROXY` (`http://127.0.0.1:3128`), a tunnel to the run's egress
+  proxy, which lets through only the allowlist's hosts. git, npm and Claude Code use these
+  variables; a tool that ignores them has no network. Any Docker version works.
+- A host whose name resolves to a loopback, private or link-local address is refused, so a
+  server on your own network can't be used from a docker stage. Pulling a missing image
+  counts against the stage's time limit.
+
 For maintainers: GHCR creates a package private on its first publish. After the first release
 that publishes the base image, the repository owner makes `agent-loop-base` public once (the
 package's settings on GitHub, "Change visibility"); until then the `FROM` line above fails to pull

@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
@@ -30,6 +31,25 @@ func parseCapabilities(s string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// dockerCapability is the docker capability's name (TECHNICAL-SPEC §7.2).
+const dockerCapability = "docker"
+
+// withDocker adds the docker capability to caps when the Docker daemon
+// answers, and refuses caps that name it when the daemon doesn't, so only
+// a host that can run containers polls a docker stage's queue (FR-14 AC2,
+// work plan #164 D9). The result is sorted.
+func withDocker(caps []string, reachable func() bool) ([]string, error) {
+	listed := slices.Contains(caps, dockerCapability)
+	switch up := reachable(); {
+	case up && !listed:
+		caps = append(slices.Clone(caps), dockerCapability)
+		slices.Sort(caps)
+	case !up && listed:
+		return nil, errors.New("--capabilities names docker, but the Docker daemon doesn't answer `docker version`: start Docker or drop docker from --capabilities")
+	}
+	return caps, nil
 }
 
 // workerName is the worker's host name: --name, trimmed, or the OS host
@@ -122,6 +142,9 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := untilSignal()
 	defer stop()
+	if caps, err = withDocker(caps, func() bool { return runners.DockerReachable(ctx, nil) }); err != nil {
+		return fail(err)
+	}
 	db, err := projection.Open(ctx, dep.Projection.Path)
 	if err != nil {
 		return fail(err)

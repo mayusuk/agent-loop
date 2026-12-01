@@ -1,0 +1,739 @@
+package runners
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/profile"
+)
+
+// fakeDocker is the fake docker CLI: it records every call (arguments and
+// environment) in $FAKE_DOCKER_DIR/calls.jsonl and acts as the file
+// $FAKE_DOCKER_DIR/start-mode says when a container is started attached.
+// A call whose arguments start with the text of $FAKE_DOCKER_DIR/fail
+// fails.
+func fakeDocker(args []string) int {
+	dir := os.Getenv("FAKE_DOCKER_DIR")
+	rec, _ := json.Marshal(map[string]any{"args": args, "env": os.Environ()})
+	if f, err := os.OpenFile(filepath.Join(dir, "calls.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		f.Write(append(rec, '\n'))
+		f.Close()
+	}
+	exists := func(n string) bool { _, err := os.Stat(filepath.Join(dir, n)); return err == nil }
+	if len(args) == 0 {
+		return 2
+	}
+	if fail, err := os.ReadFile(filepath.Join(dir, "fail")); err == nil && strings.HasPrefix(strings.Join(args, " "), string(fail)) {
+		fmt.Fprintln(os.Stderr, "fake docker: failed")
+		return 1
+	}
+	switch args[0] {
+	case "version":
+		if exists("down") {
+			fmt.Fprintln(os.Stderr, "Cannot connect to the Docker daemon")
+			return 1
+		}
+		fmt.Println("29.0.0")
+	case "network", "create":
+		if args[0] == "create" {
+			name := args[slices.Index(args, "--name")+1]
+			b, _ := json.Marshal(args)
+			os.WriteFile(filepath.Join(dir, "create-"+name+".json"), b, 0o600)
+		}
+		fmt.Println("0123abcd")
+	case "cp":
+		b, _ := io.ReadAll(os.Stdin)
+		container, _, _ := strings.Cut(args[len(args)-1], ":")
+		os.WriteFile(filepath.Join(dir, "cp-"+container+".tar"), b, 0o600)
+	case "inspect":
+		fmt.Println("true")
+	case "exec":
+		if slices.Contains(args, "test") {
+			return 0
+		}
+		if i := slices.Index(args, ContainerDir+"/tunnel.js"); i >= 0 {
+			return fakeTunnel(dir, args[i+1])
+		}
+		// The credential relay: pass on one request, keep the answer.
+		if req, err := os.ReadFile(filepath.Join(dir, "relay-req")); err == nil {
+			line, _ := json.Marshal(map[string]any{"id": 7, "req": string(req)})
+			fmt.Println(string(line))
+			resp, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			os.WriteFile(filepath.Join(dir, "relay-resp"), []byte(resp), 0o600)
+			os.WriteFile(filepath.Join(dir, "relay-done"), nil, 0o600)
+		}
+		io.Copy(io.Discard, os.Stdin)
+	case "kill":
+		b, _ := os.ReadFile(filepath.Join(dir, "start.pid"))
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		sig := syscall.SIGKILL
+		if len(args) > 2 && args[1] == "--signal" && args[2] == "TERM" {
+			sig = syscall.SIGTERM
+		}
+		if pid > 0 {
+			syscall.Kill(pid, sig)
+		}
+	case "start":
+		if args[1] != "--attach" {
+			return 0
+		}
+		return fakeStart(dir, args[2])
+	}
+	return 0
+}
+
+// fakeTunnel is one side of the egress tunnel: each side writes a line
+// naming itself and keeps the line it reads, so a test sees that one side's
+// stdout reaches the other's stdin.
+func fakeTunnel(dir, mode string) int {
+	fmt.Println("from " + mode)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	os.WriteFile(filepath.Join(dir, "tunnel-"+mode), []byte(line), 0o600)
+	io.Copy(io.Discard, os.Stdin)
+	return 0
+}
+
+// fakeStart is an attached container run, scripted by start-mode.
+func fakeStart(dir, name string) int {
+	os.WriteFile(filepath.Join(dir, "start.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+	b, _ := os.ReadFile(filepath.Join(dir, "start-mode"))
+	mode, rest, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	var create []string
+	cb, _ := os.ReadFile(filepath.Join(dir, "create-"+name+".json"))
+	json.Unmarshal(cb, &create)
+	env := func(k string) string {
+		for i, a := range create {
+			if a == "--env" && strings.HasPrefix(create[i+1], k+"=") {
+				return strings.TrimPrefix(create[i+1], k+"=")
+			}
+		}
+		return ""
+	}
+	switch mode {
+	case "exit":
+		code, _ := strconv.Atoi(rest)
+		return code
+	case "print":
+		fmt.Println(rest)
+	case "result":
+		os.WriteFile(env("AGENT_LOOP_RESULT"), []byte(rest), 0o644)
+		out := env("AGENT_LOOP_OUT")
+		os.MkdirAll(filepath.Join(out, "sub"), 0o755)
+		os.WriteFile(filepath.Join(out, "sub", "body.md"), []byte("body"), 0o644)
+		os.Symlink("/etc/passwd", filepath.Join(out, "link"))
+	case "relay": // wait for the relay's exchange, then print rest
+		for i := 0; i < 500; i++ {
+			if _, err := os.Stat(filepath.Join(dir, "relay-done")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		fmt.Println(rest)
+	case "tunnel": // wait until both sides of the tunnel have read a line
+		for i := 0; i < 500; i++ {
+			_, e1 := os.Stat(filepath.Join(dir, "tunnel-dial"))
+			_, e2 := os.Stat(filepath.Join(dir, "tunnel-listen"))
+			if e1 == nil && e2 == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	case "hang":
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM)
+		<-ch
+		return 143
+	case "ignore-term":
+		signal.Ignore(syscall.SIGTERM)
+		time.Sleep(time.Hour)
+	}
+	return 0
+}
+
+type dockerFixture struct {
+	*fixture
+	fake string // the fake docker's directory
+	d    *Docker
+	env  map[string]string // the worker's environment for PassEnv
+}
+
+const fakeContainer = "al-item-p-42-1-implement-1-a"
+
+func newDockerFixture(t *testing.T) *dockerFixture {
+	f := &dockerFixture{fixture: newFixture(t), fake: t.TempDir(), env: map[string]string{}}
+	t.Setenv("FAKE_DOCKER_DIR", f.fake)
+	t.Setenv("GORACE", "atexit_sleep_ms=0") // a race-enabled fake otherwise sleeps 1s at exit
+	f.spec.Runner = profile.RunnerDocker
+	f.spec.Image = "ghcr.io/o/project:1"
+	f.spec.Command = []string{"agent-loop-claude", "implement", "--skill", "work-issue"}
+	f.d = &Docker{
+		Command:   []string{f.self, "fake-docker"},
+		KillGrace: 300 * time.Millisecond,
+		User:      "1000:1000",
+		TempRoot:  t.TempDir(),
+		Getenv:    func(k string) (string, bool) { v, ok := f.env[k]; return v, ok },
+	}
+	f.mode("exit 0")
+	return f
+}
+
+func (f *dockerFixture) mode(m string) {
+	os.WriteFile(filepath.Join(f.fake, "start-mode"), []byte(m), 0o600)
+}
+
+type dockerCall struct {
+	Args []string `json:"args"`
+	Env  []string `json:"env"`
+}
+
+func (f *dockerFixture) calls() []dockerCall {
+	f.t.Helper()
+	b, _ := os.ReadFile(filepath.Join(f.fake, "calls.jsonl"))
+	var out []dockerCall
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l == "" {
+			continue
+		}
+		var c dockerCall
+		if err := json.Unmarshal([]byte(l), &c); err != nil {
+			f.t.Fatalf("calls: %v", err)
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// index is the position of the first call whose arguments start with
+// prefix, or -1.
+func (f *dockerFixture) index(prefix ...string) int {
+	return slices.IndexFunc(f.calls(), func(c dockerCall) bool {
+		return len(c.Args) >= len(prefix) && slices.Equal(c.Args[:len(prefix)], prefix)
+	})
+}
+
+// lastIndex is the position of the last call whose arguments start with
+// prefix, or -1.
+func (f *dockerFixture) lastIndex(prefix ...string) int {
+	calls := f.calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if a := calls[i].Args; len(a) >= len(prefix) && slices.Equal(a[:len(prefix)], prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *dockerFixture) createArgs(name string) []string {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.fake, "create-"+name+".json"))
+	if err != nil {
+		f.t.Fatalf("no docker create for %s: %v", name, err)
+	}
+	var args []string
+	json.Unmarshal(b, &args)
+	return args
+}
+
+// flagValues are the values of every occurrence of flag in args.
+func flagValues(args []string, flag string) []string {
+	var out []string
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+// tarFiles are the files copied into a container, by name.
+func (f *dockerFixture) tarFiles(container string) map[string]*tar.Header {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.fake, "cp-"+container+".tar"))
+	if err != nil {
+		f.t.Fatalf("nothing copied into %s: %v", container, err)
+	}
+	out := map[string]*tar.Header{}
+	tr := tar.NewReader(bytes.NewReader(b))
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		data, _ := io.ReadAll(tr)
+		h.PAXRecords = map[string]string{"data": string(data)}
+		out[h.Name] = h
+	}
+}
+
+func TestT8_DockerRunMountsOnlyTheTreeAndTheIODir(t *testing.T) {
+	f := newDockerFixture(t)
+	f.mode(`result {"result":"implemented"}`)
+	out, err := f.d.Run(context.Background(), f.spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.TimedOut || out.ExitCode != 0 {
+		t.Errorf("outcome = %+v", out)
+	}
+	args := f.createArgs(fakeContainer)
+	if v := flagValues(args, "--volume"); len(v) > 0 || slices.Contains(args, "-v") {
+		t.Errorf("volume flags %v, want only --mount", v)
+	}
+	mounts := flagValues(args, "--mount")
+	if len(mounts) != 2 {
+		t.Fatalf("mounts = %q, want the tree and the io directory", mounts)
+	}
+	wt, _ := filepath.EvalSymlinks(f.spec.Dir.Path)
+	if want := "type=bind,source=" + f.spec.Dir.Path + ",target=" + f.spec.Dir.Path; mounts[0] != want {
+		t.Errorf("mount 0 = %q, want %q (%s)", mounts[0], want, wt)
+	}
+	ioDir := strings.TrimPrefix(strings.Split(mounts[1], ",")[1], "source=")
+	root, _ := filepath.EvalSymlinks(f.d.TempRoot)
+	if filepath.Dir(ioDir) != root {
+		t.Errorf("io directory %s isn't a fresh directory in the temp root %s", ioDir, root)
+	}
+	env := flagValues(args, "--env")
+	for _, kv := range []string{"AGENT_LOOP_INPUT=" + ioDir + "/input.json", "AGENT_LOOP_RESULT=" + ioDir + "/result.json", "AGENT_LOOP_OUT=" + ioDir + "/out"} {
+		if !slices.Contains(env, kv) {
+			t.Errorf("env %q missing from %q", kv, env)
+		}
+	}
+	if proxy := f.createArgs(fakeContainer + "-egress"); len(flagValues(proxy, "--mount")) != 0 {
+		t.Errorf("the egress proxy has mounts: %q", proxy)
+	}
+	// The result and the out directory come back; a link doesn't.
+	if b, err := os.ReadFile(f.spec.ResultPath); err != nil || string(b) != `{"result":"implemented"}` {
+		t.Errorf("result = %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.spec.OutDir, "sub", "body.md")); err != nil || string(b) != "body" {
+		t.Errorf("out/sub/body.md = %q, %v", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.spec.OutDir, "link")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a link in out was copied back: %v", err)
+	}
+	if _, err := os.Stat(ioDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("io directory left behind: %v", err)
+	}
+	if f.lastIndex("rm", "--force", fakeContainer, fakeContainer+"-egress") < f.index("start", "--attach", fakeContainer) {
+		t.Errorf("the containers weren't removed after the run")
+	}
+}
+
+func TestDockerRunContainerSettings(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.Env = map[string]string{"FOO": "bar", "GOCACHE": "/cache/go"}
+	f.spec.Caches = []string{"MY_CACHE"}
+	f.spec.Author = ports.Signature{Name: "coder[bot]", Email: "1+coder[bot]@users.noreply.github.com"}
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	args := f.createArgs(fakeContainer)
+	env := flagValues(args, "--env")
+	for _, kv := range []string{
+		"FOO=bar", "GOCACHE=/cache/go", "GOMODCACHE=/tmp/agent-loop/tmp/go-mod", "MY_CACHE=/tmp/agent-loop/tmp/caches/MY_CACHE",
+		"HOME=/tmp/agent-loop/home", "TMPDIR=/tmp/agent-loop/tmp", "GIT_TERMINAL_PROMPT=0", "AGENT_LOOP_CONTRACT=1.0",
+		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128",
+		"http_proxy=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
+		"GIT_AUTHOR_NAME=coder[bot]", "GIT_COMMITTER_EMAIL=1+coder[bot]@users.noreply.github.com",
+		"GIT_CONFIG_GLOBAL=/tmp/agent-loop/gitconfig", "GIT_CONFIG_NOSYSTEM=1",
+	} {
+		if !slices.Contains(env, kv) {
+			t.Errorf("env %q missing from %q", kv, env)
+		}
+	}
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "PATH" || k == ClaudeSettingsEnv || k == "GH_TOKEN" {
+			t.Errorf("container env has %s", kv)
+		}
+	}
+	for _, want := range [][]string{
+		{"--user", "1000:1000"}, {"--network", "none"}, {"--workdir", f.spec.Dir.Path},
+		{"--cap-drop", "ALL"}, {"--security-opt", "no-new-privileges"}, {"--log-driver", "none"},
+		{"--label", RunLabel + "=" + f.spec.RunID},
+	} {
+		if !slices.Contains(flagValues(args, want[0]), want[1]) {
+			t.Errorf("create lacks %s %s: %q", want[0], want[1], args)
+		}
+	}
+	if !slices.Contains(args, "--init") {
+		t.Errorf("create lacks --init")
+	}
+	tail := append([]string{"--entrypoint", "sh", f.spec.Image, "/tmp/agent-loop/entry.sh"}, f.spec.Command...)
+	if !slices.Equal(args[len(args)-len(tail):], tail) {
+		t.Errorf("create ends %q, want %q", args[len(args)-len(tail):], tail)
+	}
+	files := f.tarFiles(fakeContainer)
+	for _, n := range []string{"agent-loop/", "agent-loop/tmp/", "agent-loop/home/", "agent-loop/entry.sh", "agent-loop/credential.js", "agent-loop/relay.js", "agent-loop/tunnel.js", "agent-loop/gitconfig"} {
+		h, ok := files[n]
+		if !ok {
+			t.Errorf("%s not copied in: %v", n, files)
+			continue
+		}
+		if h.Uid != 1000 || h.Gid != 1000 {
+			t.Errorf("%s owned by %d:%d, want the container's user", n, h.Uid, h.Gid)
+		}
+	}
+	if _, ok := files["agent-loop/env"]; ok {
+		t.Errorf("a secrets file with no secret in it")
+	}
+	if f.index("cp", "--archive", "-", fakeContainer+":/tmp") < 0 {
+		t.Errorf("the run's files weren't copied in from stdin: %v", f.calls())
+	}
+
+	// A review run has no git identity.
+	g := newDockerFixture(t)
+	if _, err := g.d.Run(context.Background(), g.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range flagValues(g.createArgs(fakeContainer), "--env") {
+		if strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "GIT_TERMINAL_PROMPT=") {
+			t.Errorf("review run env has %s", kv)
+		}
+	}
+}
+
+func TestT9_DockerRunNetworkAllowsOnlyTheAllowlist(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.Egress = []string{"api.anthropic.com", "GitHub.com", "localhost", "*.example.com"}
+	f.mode("tunnel")
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	// No network is made: the handler has none but loopback, and only the
+	// proxy is on the default bridge (owner ruling on review R11, R12).
+	if i := f.index("network"); i >= 0 {
+		t.Errorf("docker %q: a docker run makes no network", f.calls()[i].Args)
+	}
+	if !slices.Equal(flagValues(f.createArgs(fakeContainer), "--network"), []string{"none"}) {
+		t.Errorf("the handler has a network: %q", f.createArgs(fakeContainer))
+	}
+	proxy := f.createArgs(fakeContainer + "-egress")
+	if !slices.Equal(flagValues(proxy, "--network"), []string{"bridge"}) {
+		t.Errorf("proxy create = %q, want it on the default bridge only", proxy)
+	}
+	// The image's ENTRYPOINT doesn't wrap the proxy (review R1).
+	if tail := []string{"--entrypoint", "node", f.spec.Image, "/tmp/agent-loop/egress.js", "/tmp/agent-loop/egress.json"}; !slices.Equal(proxy[len(proxy)-len(tail):], tail) {
+		t.Errorf("proxy create ends %q, want %q", proxy[len(proxy)-len(tail):], tail)
+	}
+	// The tunnel: tunnel.js in both containers, listening in the handler's
+	// and dialling only the proxy's port in the proxy's, each side's stdout
+	// joined to the other's stdin.
+	if _, ok := f.tarFiles(fakeContainer + "-egress")["agent-loop/tunnel.js"]; !ok {
+		t.Error("tunnel.js not copied into the proxy")
+	}
+	if f.index("exec", "--interactive", fakeContainer+"-egress", "node", "/tmp/agent-loop/tunnel.js", "dial", "3128") < 0 {
+		t.Errorf("no dial side in the proxy: %v", f.calls())
+	}
+	if f.index("exec", "--interactive", fakeContainer, "node", "/tmp/agent-loop/tunnel.js", "listen", "3128", "/tmp/agent-loop/tunnel.ready") < 0 {
+		t.Errorf("no listen side in the handler: %v", f.calls())
+	}
+	for mode, want := range map[string]string{"dial": "from listen\n", "listen": "from dial\n"} {
+		if got, _ := os.ReadFile(filepath.Join(f.fake, "tunnel-"+mode)); string(got) != want {
+			t.Errorf("the %s side read %q, want %q", mode, got, want)
+		}
+	}
+	var cfg struct {
+		Port  int      `json:"port"`
+		Allow []string `json:"allow"`
+		Deny  []string `json:"deny"`
+	}
+	h := f.tarFiles(fakeContainer + "-egress")["agent-loop/egress.json"]
+	if h == nil {
+		t.Fatal("no egress config copied into the proxy")
+	}
+	if err := json.Unmarshal([]byte(h.PAXRecords["data"]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"api.anthropic.com", "github.com", "*.example.com"}; !slices.Equal(cfg.Allow, want) {
+		t.Errorf("allow = %q, want %q", cfg.Allow, want)
+	}
+	if cfg.Port != EgressPort || !slices.Equal(cfg.Deny, LoopbackDomains) {
+		t.Errorf("config = %+v", cfg)
+	}
+}
+
+func TestNFR4_DockerSecretsStayOutOfTheContainerEnvArgsAndLogs(t *testing.T) {
+	const read, push, key = "ghs_READSECRET1111", "ghs_PUSHSECRET2222", "sk-ant-KEYSECRET3333"
+	f := newDockerFixture(t)
+	f.spec.Read = ports.StaticToken(ports.NewToken(read, ports.IdentityCoder, ports.Scope{}, time.Now().Add(time.Hour)))
+	f.spec.Push = ports.StaticToken(ports.NewToken(push, ports.IdentityCoder, ports.Scope{}, time.Now().Add(time.Hour)))
+	f.d.PassEnv = []string{"ANTHROPIC_API_KEY"}
+	f.env["ANTHROPIC_API_KEY"] = key
+	os.WriteFile(filepath.Join(f.fake, "relay-req"), []byte("get\nprotocol=https\nhost=github.com\n\n"), 0o600)
+	// The handler prints both tokens, as a careless agent might.
+	f.mode("relay token " + read + " and " + push)
+	f.spec.Command = []string{"agent-loop-claude", "implement"}
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls() {
+		for _, s := range []string{read, push, key} {
+			if strings.Contains(strings.Join(c.Args, " "), s) {
+				t.Errorf("docker %s has a secret in its arguments", c.Args[0])
+			}
+			if strings.Contains(strings.Join(c.Env, " "), s) {
+				t.Errorf("docker %s has a secret in its environment", c.Args[0])
+			}
+		}
+	}
+	// The secrets reach the handler only through the copied file.
+	env := f.tarFiles(fakeContainer)["agent-loop/env"]
+	if env == nil {
+		t.Fatal("no secrets file copied in")
+	}
+	if env.Mode != 0o600 {
+		t.Errorf("secrets file mode %o", env.Mode)
+	}
+	if data := env.PAXRecords["data"]; !strings.Contains(data, "export GH_TOKEN='"+read+"'") || !strings.Contains(data, "export ANTHROPIC_API_KEY='"+key+"'") {
+		t.Errorf("secrets file = %q", data)
+	}
+	// The push token is served through the relay's stdin.
+	resp, _ := os.ReadFile(filepath.Join(f.fake, "relay-resp"))
+	if !strings.Contains(string(resp), `"id":7`) || !strings.Contains(string(resp), "password="+push) {
+		t.Errorf("relay answer = %q", resp)
+	}
+	log := f.log()
+	if strings.Contains(log, read) || strings.Contains(log, push) {
+		t.Errorf("run log has a token: %q", log)
+	}
+	if !strings.Contains(log, "token ") {
+		t.Errorf("run log lacks the handler's output: %q", log)
+	}
+}
+
+func TestDockerRelayAnswersOnlyTheRepositorysHost(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.Push = ports.StaticToken(ports.NewToken("ghs_PUSHSECRET2222", ports.IdentityCoder, ports.Scope{}, time.Now().Add(time.Hour)))
+	os.WriteFile(filepath.Join(f.fake, "relay-req"), []byte("get\nprotocol=https\nhost=evil.example\n\n"), 0o600)
+	f.mode("relay done")
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := os.ReadFile(filepath.Join(f.fake, "relay-resp"))
+	if string(resp) != `{"id":7,"resp":""}`+"\n" {
+		t.Errorf("relay answer = %q, want an empty answer", resp)
+	}
+}
+
+func TestNFR7AC1_DockerHandlerThatNeverExitsIsKilledAndRemoved(t *testing.T) {
+	for _, mode := range []string{"hang", "ignore-term"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.mode(mode)
+			f.spec.TimeLimit = time.Second
+			start := time.Now()
+			out, err := f.d.Run(context.Background(), f.spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.TimedOut || out.ExitCode != -1 {
+				t.Errorf("outcome = %+v, want TimedOut and exit code -1", out)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("Run took %v for a 1s limit", took)
+			}
+			term := f.index("kill", "--signal", "TERM", fakeContainer)
+			if term < 0 {
+				t.Fatalf("no docker kill --signal TERM: %v", f.calls())
+			}
+			kill := f.index("kill", fakeContainer)
+			if mode == "ignore-term" && kill < term {
+				t.Errorf("no docker kill after the grace")
+			}
+			if f.lastIndex("rm", "--force", fakeContainer, fakeContainer+"-egress") < term {
+				t.Errorf("the container wasn't removed after it was killed")
+			}
+		})
+	}
+}
+
+func TestDockerRunStoppedWhenCancelled(t *testing.T) {
+	f := newDockerFixture(t)
+	f.mode("hang")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { // cancel once the container runs
+		for i := 0; i < 1000; i++ {
+			if _, err := os.Stat(filepath.Join(f.fake, "start.pid")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	_, err := f.d.Run(ctx, f.spec)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	calls := f.calls()
+	if c := calls[len(calls)-1].Args; !slices.Equal(c, []string{"rm", "--force", fakeContainer, fakeContainer + "-egress"}) {
+		t.Errorf("last call = %q, want the containers removed", c)
+	}
+	if f.index("kill", "--signal", "TERM", fakeContainer) < 0 {
+		t.Errorf("the container wasn't stopped")
+	}
+}
+
+// TestDockerRunRemovesEverythingAfterAFailedStart: whichever step of the
+// start fails, the run's containers are removed and its io
+// directory goes (work plan #164 D8, review R4).
+func TestDockerRunRemovesEverythingAfterAFailedStart(t *testing.T) {
+	proxy := fakeContainer + "-egress"
+	for name, fail := range map[string]string{
+		"proxy create":   "create --name " + proxy,
+		"proxy cp":       "cp --archive - " + proxy + ":/tmp",
+		"proxy start":    "start " + proxy,
+		"proxy ready":    "exec " + proxy + " test -e /tmp/agent-loop/ready",
+		"handler create": "create --name " + fakeContainer,
+		"handler cp":     "cp --archive - " + fakeContainer + ":/tmp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.d.proxyWait = 300 * time.Millisecond
+			os.WriteFile(filepath.Join(f.fake, "fail"), []byte(fail), 0o600)
+			out, err := f.d.Run(context.Background(), f.spec)
+			if err == nil {
+				t.Fatal("the run didn't fail")
+			}
+			if out != (ports.RunOutcome{}) {
+				t.Errorf("outcome = %+v, want none", out)
+			}
+			if f.index("start", "--attach", fakeContainer) >= 0 {
+				t.Errorf("the handler started")
+			}
+			calls := f.calls()
+			n := len(calls)
+			if n < 1 || !slices.Equal(calls[n-1].Args, []string{"rm", "--force", fakeContainer, proxy}) {
+				t.Errorf("calls end %q, want the containers removed", calls[max(0, n-1):])
+			}
+			if left, _ := os.ReadDir(f.d.TempRoot); len(left) != 0 {
+				t.Errorf("left in the temp root: %v", left)
+			}
+		})
+	}
+}
+
+func TestDockerRunExitCode(t *testing.T) {
+	f := newDockerFixture(t)
+	f.mode("exit 3")
+	out, err := f.d.Run(context.Background(), f.spec)
+	if err != nil || out.ExitCode != 3 || out.TimedOut {
+		t.Errorf("outcome = %+v, %v", out, err)
+	}
+}
+
+func TestDockerRunRefusals(t *testing.T) {
+	for name, edit := range map[string]func(f *dockerFixture){
+		"local runner":     func(f *dockerFixture) { f.spec.Runner = profile.RunnerLocal },
+		"no image":         func(f *dockerFixture) { f.spec.Image = "" },
+		"no egress":        func(f *dockerFixture) { f.spec.Egress = []string{"localhost"} },
+		"reserved env":     func(f *dockerFixture) { f.spec.Env = map[string]string{"GH_TOKEN": "x"} },
+		"secret pass-env":  func(f *dockerFixture) { f.d.PassEnv = []string{"AGENT_LOOP_SECRET_X"} },
+		"reserved cache":   func(f *dockerFixture) { f.spec.Caches = []string{"TMPDIR"} },
+		"unmountable tree": func(f *dockerFixture) { f.spec.Dir.Path = "/tmp/a,b" },
+		"root user":        func(f *dockerFixture) { f.d.User = "0:0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			edit(f)
+			if _, err := f.d.Run(context.Background(), f.spec); err == nil {
+				t.Fatal("run not refused")
+			}
+			if f.index("create") >= 0 {
+				t.Errorf("a container was created")
+			}
+		})
+	}
+}
+
+// TestDockerRunMakesTheCloneSelfContained: the shared clone's objects come
+// from a cache that isn't mounted, so the run's tree gets its own (#164 D4).
+func TestDockerRunMakesTheCloneSelfContained(t *testing.T) {
+	f := newDockerFixture(t)
+	src := filepath.Join(f.dir, "src")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(f.dir, "init", "--quiet", src)
+	git(src, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "--quiet", "--allow-empty", "-m", "one")
+	wt := filepath.Join(f.dir, "shared")
+	git(f.dir, "clone", "--quiet", "--shared", src, wt)
+	f.spec.Dir.Path = wt
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, ".git", "objects", "info", "alternates")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("alternates kept: %v", err)
+	}
+	os.RemoveAll(src)
+	git(wt, "cat-file", "-e", "HEAD^{commit}")
+	if h := git(wt, "config", "--local", "--get-all", "credential.helper"); h != "\n!node /tmp/agent-loop/credential.js /tmp/agent-loop/git.sock" && !strings.HasSuffix(h, "!node /tmp/agent-loop/credential.js /tmp/agent-loop/git.sock") {
+		t.Errorf("credential.helper = %q", h)
+	}
+}
+
+func TestDockerReachable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FAKE_DOCKER_DIR", dir)
+	self, _ := os.Executable()
+	cmd := []string{self, "fake-docker"}
+	if !DockerReachable(context.Background(), cmd) {
+		t.Errorf("an answering daemon isn't reachable")
+	}
+	os.WriteFile(filepath.Join(dir, "down"), nil, 0o600)
+	if DockerReachable(context.Background(), cmd) {
+		t.Errorf("a daemon that doesn't answer is reachable")
+	}
+	if DockerReachable(context.Background(), []string{filepath.Join(dir, "no-such-docker")}) {
+		t.Errorf("a missing docker CLI is reachable")
+	}
+}
+
+type recordingRunner struct{ got *[]string }
+
+func (r recordingRunner) Run(_ context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+	*r.got = append(*r.got, s.Runner)
+	return ports.RunOutcome{}, nil
+}
+
+func TestFR14AC2_ByRunnerRunsDockerStagesWithTheDockerRunner(t *testing.T) {
+	var local, docker []string
+	b := ByRunner{Local: recordingRunner{&local}, Docker: recordingRunner{&docker}}
+	for _, r := range []string{"", profile.RunnerLocal, profile.RunnerLocalUnsandboxed, profile.RunnerDocker} {
+		if _, err := b.Run(context.Background(), ports.RunSpec{Runner: r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(docker, []string{profile.RunnerDocker}) || len(local) != 3 {
+		t.Errorf("local ran %q, docker ran %q", local, docker)
+	}
+	if _, err := (ByRunner{Local: recordingRunner{&local}}).Run(context.Background(), ports.RunSpec{Runner: profile.RunnerDocker}); err == nil {
+		t.Errorf("a docker stage ran on a worker with no docker runner")
+	}
+}

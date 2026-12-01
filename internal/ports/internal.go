@@ -54,8 +54,10 @@ type RunSpec struct {
 	LogPath    string // where the redacted stdout and stderr go
 	TimeLimit  time.Duration
 	// Runner is the stage's runner from the profile: "local" (also when
-	// empty) or "local-unsandboxed" (TECHNICAL-SPEC §7.2).
+	// empty), "local-unsandboxed" or "docker" (TECHNICAL-SPEC §7.2).
 	Runner string
+	// Image is the container image of a docker run (TECHNICAL-SPEC T10).
+	Image  string
 	Egress []string // allowed domains
 	// Caches are the profile's extra cache variables: each one the stage
 	// env and PassEnv leave unset points into the run's temp directory

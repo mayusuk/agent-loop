@@ -321,6 +321,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		LogPath:    logPath,
 		TimeLimit:  r.limit,
 		Runner:     sc.Runner,
+		Image:      sc.Image,
 		Egress:     a.Egress,
 		Caches:     a.Caches,
 		Push:       push,
