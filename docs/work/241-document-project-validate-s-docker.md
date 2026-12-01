@@ -42,3 +42,4 @@ None.
 ## Outcome
 
 Done as planned; no follow-ups.
+Review round 1: R1 fixed (probe-once test now asserts exit code and both stages' docker_unreachable); R2 fixed (trailing newline). No pushbacks.
