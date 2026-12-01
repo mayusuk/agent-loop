@@ -60,7 +60,7 @@ func fakeDocker(args []string) int {
 				n = "net-out"
 			}
 			b, _ := os.ReadFile(filepath.Join(dir, n))
-			fmt.Print(string(b))
+			fmt.Print(fakeListing(string(b), args))
 			return 0
 		}
 		if args[0] == "network" {
@@ -111,6 +111,45 @@ func fakeDocker(args []string) int {
 		return fakeStart(dir, args[2])
 	}
 	return 0
+}
+
+// fakeListing applies the --filter label=... arguments to a listing file.
+// A line is "id<TAB>run<TAB>instance" with an optional fourth column, the
+// worker name; the fourth column is dropped from the output, and the output
+// is just the IDs when --format is {{.ID}}.
+func fakeListing(file string, args []string) string {
+	var out strings.Builder
+	for _, line := range strings.Split(file, "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		keep := true
+		for i, a := range args {
+			if a != "--filter" || i+1 >= len(args) {
+				continue
+			}
+			kv := strings.TrimPrefix(args[i+1], "label=")
+			if v, ok := strings.CutPrefix(kv, InstanceLabel+"="); ok && (len(f) < 3 || f[2] != v) {
+				keep = false
+			}
+			if v, ok := strings.CutPrefix(kv, WorkerLabel+"="); ok && len(f) == 4 && f[3] != v {
+				keep = false
+			}
+		}
+		if !keep {
+			continue
+		}
+		if slices.Contains(args, "{{.ID}}") {
+			out.WriteString(f[0] + "\n")
+			continue
+		}
+		if len(f) == 4 {
+			f = f[:3]
+		}
+		out.WriteString(strings.Join(f, "\t") + "\n")
+	}
+	return out.String()
 }
 
 // fakeTunnel is one side of the egress tunnel: each side writes a line
@@ -1164,5 +1203,135 @@ func TestNFR7AC1_ALockFileReplacedUnderASweeperIsNotDead(t *testing.T) {
 	}
 	if sameFile(filepath.Join(dir, "none"), f) {
 		t.Errorf("a missing path counted as the same")
+	}
+}
+
+// The tests below prove work plan #227.
+
+func TestNFR7AC1_SweepKeepsTheLockFileOfACrashedWorkerWithAnotherName(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	b := &Docker{Command: f.d.Command, Worker: "box-B", StateDir: f.state(), Getenv: f.d.Getenv}
+	bid, err := b.ensureInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.lockFile.Close() // B crashes: its lock is no longer held, its file stays
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("cb\trun-b\t"+bid+"\tbox-B\n"), 0o600)
+	n, err := f.d.Sweep(context.Background())
+	if err != nil || n != 0 {
+		t.Fatalf("A's sweep = %d, %v", n, err)
+	}
+	if _, err := os.Stat(f.lockPath(bid)); err != nil {
+		t.Fatalf("A's sweep deleted B's lock file: %v", err)
+	}
+	// B restarts under the same name: its sweep removes the containers,
+	// then the stale lock file.
+	b2 := &Docker{Command: f.d.Command, Worker: "box-B", StateDir: f.state(), Getenv: f.d.Getenv}
+	if _, err := b2.ensureInstance(); err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	n, err = b2.Sweep(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("B's sweep = %d, %v", n, err)
+	}
+	if _, err := os.Stat(f.lockPath(bid)); !os.IsNotExist(err) {
+		t.Errorf("the old lock file stayed: %v", err)
+	}
+}
+
+func TestNFR7AC1_SweepKeepsALockFileWhoseInstanceListingFails(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	gone := "0123456789abcdef0123456789abcdef"
+	os.WriteFile(f.lockPath(gone), nil, 0o600)
+	os.WriteFile(filepath.Join(f.fake, "fail"), []byte("ps -a --filter label="+InstanceLabel), 0o600)
+	if _, err := f.d.Sweep(context.Background()); err == nil {
+		t.Fatal("Sweep hid the failed listing")
+	}
+	if _, err := os.Stat(f.lockPath(gone)); err != nil {
+		t.Errorf("the lock file went though its containers couldn't be checked: %v", err)
+	}
+}
+
+func TestNFR7AC1_StartingWorkerLockIsNeverProbeableBeforeItIsHeld(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	id := f.ownInstance()
+	// The lock file is created under a name no sweep looks at and then
+	// renamed: no *.lock file ever exists unlocked, and none is left over.
+	if _, ok := lockFileDead(f.lockPath(id)); ok {
+		t.Fatal("a started worker's lock file was probeable")
+	}
+	if m, _ := filepath.Glob(filepath.Join(f.state(), "*.starting")); len(m) != 0 {
+		t.Errorf("temporary files left: %q", m)
+	}
+}
+
+func TestNFR7AC1_ConcurrentSweepsNeverFailAStartingWorker(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				f.d.Sweep(context.Background())
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		w := &Docker{Command: f.d.Command, Worker: "box-B", StateDir: f.state(), Getenv: f.d.Getenv}
+		if _, err := w.ensureInstance(); err != nil {
+			t.Fatalf("start %d failed beside a sweep: %v", i, err)
+		}
+		w.Close()
+	}
+	close(stop)
+	<-done
+}
+
+func TestNFR7AC1_CloseKeepsItsLockFileWhileAContainerRemains(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	id := f.ownInstance()
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\t"+id+"\tbox-1\n"), 0o600)
+	if err := f.d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.lockPath(id)); err != nil {
+		t.Fatalf("Close deleted its lock file with a container left: %v", err)
+	}
+	// The lock is released, so a later sweep (a restarted worker) removes
+	// the container and then the file.
+	g := &Docker{Command: f.d.Command, Worker: "box-1", StateDir: f.state(), Getenv: f.d.Getenv}
+	if _, err := g.ensureInstance(); err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	if n, err := g.Sweep(context.Background()); err != nil || n != 1 {
+		t.Fatalf("Sweep = %d, %v", n, err)
+	}
+	if _, err := os.Stat(f.lockPath(id)); !os.IsNotExist(err) {
+		t.Errorf("the old lock file stayed: %v", err)
+	}
+}
+
+func TestNFR7AC1_CloseKeepsItsLockFileWhenTheCheckFails(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	id := f.ownInstance()
+	os.WriteFile(filepath.Join(f.fake, "fail"), []byte("ps -a"), 0o600)
+	f.d.Close()
+	if _, err := os.Stat(f.lockPath(id)); err != nil {
+		t.Errorf("Close deleted its lock file without checking: %v", err)
 	}
 }
