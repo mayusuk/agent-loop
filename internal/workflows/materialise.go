@@ -26,6 +26,10 @@ func PlanWorkflowID(project, plan string) string { return "plan/" + project + "/
 type MaterialiseRequest struct {
 	WorkflowID string
 	Action     core.Materialise
+	// Done are the task items an earlier completed run of this plan
+	// finished, set ready included. A rerun leaves them as they are, so a
+	// ready the owner removed to hold one back stays off (work plan #216 D1).
+	Done []string `json:",omitempty"`
 }
 
 // MaterialiseReport is a materialise run's outcome for the core's
@@ -95,7 +99,7 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 	refs := map[string]ports.ItemRef{}
 	for _, t := range dependencyOrder(tl.Tasks) {
 		a.beat(ctx)
-		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since)
+		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since, req.Done)
 		if err != nil {
 			return MaterialiseReport{}, err
 		}
@@ -246,7 +250,7 @@ func dependencyOrder(tasks []contract.Task) []contract.Task {
 // again, so a fix or a rerun never changes it and never puts ready back
 // on an item the loop has claimed or closed (D13).
 func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract.Task, body ports.UntrustedText,
-	refs map[string]ports.ItemRef, since time.Time) (ports.ItemRef, error) {
+	refs map[string]ports.ItemRef, since time.Time, done []string) (ports.ItemRef, error) {
 	key := wf + ":task:" + t.Key
 	rec, err := record(contract.Record{Type: contract.RecordTask, Key: key, Plan: plan, Task: t.Key})
 	if err != nil {
@@ -273,7 +277,9 @@ func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract
 	}); err != nil {
 		return "", err
 	}
-	if finished(it) {
+	// An item an earlier completed run labelled ready is finished even if
+	// the owner has since removed ready to hold it back (#216 D1).
+	if finished(it) || slices.Contains(done, string(ref)) {
 		return ref, nil
 	}
 	for _, d := range t.DependsOn {

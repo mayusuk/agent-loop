@@ -440,7 +440,7 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
 	})
 	var rep MaterialiseReport
-	err := workflow.ExecuteActivity(actx, acts.Materialise, MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a}).Get(ctx, &rep)
+	err := workflow.ExecuteActivity(actx, acts.Materialise, MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a, Done: w.s.Items}).Get(ctx, &rep)
 	at := core.At{Time: workflow.Now(ctx)}
 	if ctx.Err() != nil {
 		return nil

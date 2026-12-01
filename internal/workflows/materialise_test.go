@@ -407,6 +407,38 @@ func TestFR17AC8_FixFinishesAnUnfinishedItem(t *testing.T) {
 	}
 }
 
+// FR-17 AC5, AC8, work plan #216 D1 (review R7 of #209): the owner removes
+// ready from an unclaimed task item to hold it back; a rerun after the
+// owner's fix, given the items the first completed run finished, leaves
+// ready off it and sets ready on the task the fix added.
+func TestFR17AC8_FixKeepsAnOwnersHoldOnAnUnclaimedItem(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("003-auth", validPlan("plans/003-auth", "003-auth"))
+	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+		t.Fatal(err)
+	}
+	first, err := h.materialise("003-auth", prop)
+	if err != nil || first.Outcome != contract.OutcomeDone {
+		t.Fatalf("first = %+v, %v", first, err)
+	}
+	held := ports.ItemRef(first.Items[0])
+	if err := h.f.SetMarker(fake.Owner, held, ports.MarkerReady, false); err != nil {
+		t.Fatal(err)
+	}
+	h.mergeFix(fake.Owner, "fix-1", twoTasks("logout"))
+	rep, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
+		Action: core.Materialise{Key: "k", RunID: "r2", PlanKey: "003-auth", Proposal: string(prop), Attempt: 1}, Done: first.Items})
+	if err != nil || rep.Outcome != contract.OutcomeDone {
+		t.Fatalf("rerun = %+v, %v", rep, err)
+	}
+	if it := h.created(held); slices.Contains(it.Markers, ports.MarkerReady) {
+		t.Fatalf("ready put back on a held item: %v", it.Markers)
+	}
+	if it := h.created(ports.ItemRef(rep.Items[0])); !slices.Contains(it.Markers, ports.MarkerReady) {
+		t.Fatalf("new item has no ready: %v", it.Markers)
+	}
+}
+
 // created is one created item by ref.
 func (h *harness) created(ref ports.ItemRef) fake.CreatedItem {
 	h.t.Helper()
