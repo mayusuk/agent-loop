@@ -347,7 +347,7 @@ func (w *planWF) decide(e core.Event) {
 			w.view.NextAction = a.Kind()
 		}
 	}
-	planActions(w.ctx, s, actions, w.detail)
+	planActions(w.ctx, s, actions, w.detail, w.in.WorkflowID)
 	if s.State != before {
 		w.tell()
 	}
@@ -358,7 +358,7 @@ func (w *planWF) decide(e core.Event) {
 // comment on the proposal and the tracking item, and the decision record
 // (#155 D11, work plan #160 D2).
 // Materialise, EndPlan and Wait are the caller's.
-func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, detail string) {
+func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, detail, wf string) {
 	cctx := coreOpts(ctx)
 	for _, a := range actions {
 		var err error
@@ -375,7 +375,7 @@ func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, 
 		case core.CloseTracking:
 			err = workflow.ExecuteActivity(cctx, acts.CloseTracking, CloseTrackingRequest{Action: a}).Get(ctx, nil)
 		case core.RecordPlan:
-			err = workflow.ExecuteActivity(cctx, acts.CommentPlan, PlanCommentRequest{Plan: s, Action: a}).Get(ctx, nil)
+			err = workflow.ExecuteActivity(cctx, acts.CommentPlan, PlanCommentRequest{Plan: s, Action: a, WorkflowID: wf}).Get(ctx, nil)
 		case core.RecordDecision:
 			err = workflow.ExecuteActivity(cctx, acts.RecordPlanDecision, PlanDecisionRequest{Plan: s, Record: a.Record}).Get(ctx, nil)
 		}

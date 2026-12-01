@@ -240,6 +240,35 @@ func TestFindRecords(t *testing.T) {
 	}
 }
 
+// TestFindItem: finds the loop's item by record type and key, from since;
+// the owner's copy and other keys aren't found; nothing is created (§8).
+func TestFindItem(t *testing.T) {
+	p := newStub(t, 100)
+	since := p.srv.Now()
+	k := ports.IdemKey("plan/x:tracking")
+	data, _ := json.Marshal(map[string]any{"type": "plan", "plan": "x", "key": k})
+	n := ports.NewItem{Markers: []ports.Marker{ports.MarkerPlan}, Record: ports.Record{Type: ports.RecordPlan, Data: data}, Since: since}
+	_, err := p.driver.NewItem(actorOf(p.owner), "copy", githubtest.Marker(ports.Record{Data: data}))
+	must(t, err)
+	if _, err := p.tracker.FindItem(ctx, ports.RecordPlan, k, since); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("before the create: %v, want ErrNotFound", err)
+	}
+	made, err := p.tracker.CreateItem(ctx, n, k)
+	must(t, err)
+	got, err := p.tracker.FindItem(ctx, ports.RecordPlan, k, since)
+	must(t, err)
+	if got != made {
+		t.Errorf("FindItem = %s, want %s", got, made)
+	}
+	if _, err := p.tracker.FindItem(ctx, ports.RecordPlan, "other", since); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("another key: %v, want ErrNotFound", err)
+	}
+	p.srv.Advance(3600e9)
+	if _, err := p.tracker.FindItem(ctx, ports.RecordPlan, k, p.srv.Now()); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("since after the create: %v, want ErrNotFound", err)
+	}
+}
+
 // TestCreateItem: lookup by creator, time and key; labels; default title
 // (§6.1, work plan D10).
 func TestCreateItem(t *testing.T) {

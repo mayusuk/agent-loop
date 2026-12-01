@@ -237,6 +237,8 @@ func (s *Service) PlanAbandon(ctx context.Context, req *apiv1.PlanAbandonRequest
 	switch {
 	case req.GetPlan() == "":
 		return nil, status.Error(codes.InvalidArgument, "name the plan to abandon")
+	case len(s.Projects) == 0:
+		return nil, status.Error(codes.FailedPrecondition, "no projects are registered, so there is no plan to abandon")
 	case project == "" && len(s.Projects) == 1:
 		project = s.Projects[0]
 	case project == "":

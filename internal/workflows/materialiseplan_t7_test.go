@@ -249,12 +249,12 @@ func TestFR17AC9_AbandonDuringContinueAsNewDrainIsDecided(t *testing.T) {
 }
 
 // FR-17 AC9, work plan #160 D2, D6: an abandon is recorded visibly: the
-// comment request names the plan's proposal and, when materialise created
-// one before escalating, its tracking item.
+// comment request names the plan's proposal and workflow, which the activity
+// finds the tracking item by (D6).
 func TestFR17AC9_AbandonCommentsOnProposalAndTrackingItem(t *testing.T) {
 	p := newPlanEnv(t)
 	p.versions = []PlanVersionReport{{}}
-	escalated := MaterialiseReport{Outcome: contract.OutcomeFailed, Reason: "the run failed", Items: []string{"10", "11"}, Tracking: "12"}
+	escalated := MaterialiseReport{Outcome: contract.OutcomeFailed, Reason: "the run failed", Items: []string{"10", "11"}}
 	p.reports = []MaterialiseReport{escalated}
 	reply := p.abandonAt(time.Hour)
 	p.run(p.start(core.RoleOwner), 24*time.Hour)
@@ -266,7 +266,7 @@ func TestFR17AC9_AbandonCommentsOnProposalAndTrackingItem(t *testing.T) {
 		t.Fatalf("comment requests = %+v, want one", p.comments)
 	}
 	c := p.comments[0]
-	if c.Action.Proposal != "57" || c.Action.Tracking != "12" || c.Action.Event != core.PlanRecordAbandoned || c.Plan.PlanKey != "003-auth" {
+	if c.Action.Proposal != "57" || c.WorkflowID != PlanWorkflowID("p", "003-auth") || c.Action.Event != core.PlanRecordAbandoned || c.Plan.PlanKey != "003-auth" {
 		t.Fatalf("comment request = %+v", c)
 	}
 	if len(p.closes) != 0 {

@@ -421,12 +421,6 @@ func (d *planDecision) materialiseResult(e MaterialiseResult) {
 		return
 	}
 	d.result = &ResultRef{Stage: r.Stage, RunID: r.RunID, Outcome: e.Outcome}
-	// A run that ends in an escalation after it created the tracking item
-	// still reports it, so an abandon can record on it (FR-17 AC9, work
-	// plan #160 D6).
-	if e.Tracking != "" {
-		d.s.Tracking = e.Tracking
-	}
 	// FR-17 AC8: an unapproved plan is never read, so no task list was
 	// validated and plan_not_approved wins over invalid_task_list.
 	switch {

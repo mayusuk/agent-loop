@@ -381,21 +381,12 @@ func (t *Tracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.Ide
 	if err != nil {
 		return "", err
 	}
-	q := url.Values{"creator": {t.ids.Loop.Login}, "state": {"all"}, "sort": {"created"}, "direction": {"asc"}}
-	if !n.Since.IsZero() {
-		q.Set("since", n.Since.UTC().Format(time.RFC3339))
-	}
-	its, err := List[issue](ctx, t.c, asLoop, t.c.RepoPath("/issues"), q)
+	ref, found, err := t.findItem(ctx, n.Record.Type, key, n.Since)
 	if err != nil {
 		return "", err
 	}
-	for _, it := range its {
-		if it.PullRequest != nil || it.CreatedAt.Before(n.Since.Truncate(time.Second)) {
-			continue
-		}
-		if r, ok := t.ids.recordIn(it.Body, it.User, it.CreatedAt, "", n.Record.Type); ok && r.Key == key {
-			return ports.ItemRef(strconv.Itoa(it.Number)), nil
-		}
+	if found {
+		return ref, nil
 	}
 	labels := []string{}
 	for _, m := range n.Markers {
@@ -415,6 +406,40 @@ func (t *Tracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.Ide
 		return "", err
 	}
 	return ports.ItemRef(strconv.Itoa(it.Number)), nil
+}
+
+// FindItem returns an issue the loop created since since whose body record
+// has the type and key, or ErrNotFound; it writes nothing (INTEGRATION-SPEC
+// §8, §6.1).
+func (t *Tracker) FindItem(ctx context.Context, rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, error) {
+	ref, found, err := t.findItem(ctx, rt, key, since)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("github: no item with %s key %s: %w", rt, key, ports.ErrNotFound)
+	}
+	return ref, nil
+}
+
+func (t *Tracker) findItem(ctx context.Context, rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, bool, error) {
+	q := url.Values{"creator": {t.ids.Loop.Login}, "state": {"all"}, "sort": {"created"}, "direction": {"asc"}}
+	if !since.IsZero() {
+		q.Set("since", since.UTC().Format(time.RFC3339))
+	}
+	its, err := List[issue](ctx, t.c, asLoop, t.c.RepoPath("/issues"), q)
+	if err != nil {
+		return "", false, err
+	}
+	for _, it := range its {
+		if it.PullRequest != nil || it.CreatedAt.Before(since.Truncate(time.Second)) {
+			continue
+		}
+		if r, ok := t.ids.recordIn(it.Body, it.User, it.CreatedAt, "", rt); ok && r.Key == key {
+			return ports.ItemRef(strconv.Itoa(it.Number)), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // Close closes the issue as the loop identity with the matching state

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -196,27 +195,90 @@ func (c createFailsTracker) CreateItem(ctx context.Context, n ports.NewItem, key
 	return ref, err
 }
 
-// FR-17 AC9, work plan #160 D6, review R5: a run that created the tracking
-// item and then failed reports it, with the task items, so the plan state
-// knows it when the run ends in an escalation.
-func TestFR17AC9_MaterialiseReportsTheTrackingItemOfAFailedRun(t *testing.T) {
-	h := mintHarness(t)
-	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
+// lostRun is a materialise run that created the tracking item and then
+// was lost, so nothing reported the item (work plan #160 D6, review R5).
+func (h *harness) lostRun() (prop ports.ChangeRef, tracking ports.ItemRef) {
+	h.t.Helper()
+	prop = h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
 	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	h.a.Tracker = createFailsTracker{h.a.Tracker}
-	rep, err := h.materialise("003-auth", prop)
-	if err != nil {
-		t.Fatal(err)
+	real := h.a.Tracker
+	h.a.Tracker = createFailsTracker{real}
+	if _, err := h.materialise("003-auth", prop); err == nil {
+		h.t.Fatal("the run was not lost")
 	}
-	var tracking ports.ItemRef
+	h.a.Tracker = real
 	for _, it := range h.loopItems() {
 		if slices.Contains(it.Markers, ports.MarkerPlan) {
 			tracking = it.Ref
 		}
 	}
-	if tracking == "" || rep.Outcome != contract.OutcomeFailed || rep.Tracking != string(tracking) || len(rep.Items) != 3 || rep.Reason == "" {
-		t.Fatalf("report = %+v, tracking item %q", rep, tracking)
+	if tracking == "" {
+		h.t.Fatal("the lost run created no tracking item")
+	}
+	return prop, tracking
+}
+
+// FR-17 AC9, work plan #160 D6, review R5: a run lost after it created the
+// tracking item reports nothing, and the abandon finds the item by the key
+// the create used: it comments on it and leaves it open. One comment,
+// however often it is retried.
+func TestFR17AC9_AbandonFindsTheTrackingItemOfALostRunByKey(t *testing.T) {
+	h := mintHarness(t)
+	prop, tracking := h.lostRun()
+	plan := core.PlanState{PlanKey: "003-auth", Proposal: string(prop)}
+	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop)}
+	req := PlanCommentRequest{Plan: plan, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
+	for i := 0; i < 2; i++ {
+		if err := h.a.CommentPlan(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := h.a.Tracker.FindRecords(context.Background(), tracking, ports.RecordStatus)
+	if err != nil || len(recs) != 1 || string(recs[0].Key) != "k:tracking" {
+		t.Fatalf("records on the tracking item = %+v, %v, want one", recs, err)
+	}
+	if it, err := h.a.Tracker.Item(context.Background(), tracking); err != nil || it.CloseReason != ports.CloseOpen {
+		t.Fatalf("tracking item = %+v, %v: it stays open", it, err)
+	}
+	if n := h.changeComments(prop, "k:proposal"); n != 1 {
+		t.Fatalf("loop comments on the proposal = %d, want 1", n)
+	}
+}
+
+// FR-17 AC9, review R5: a plan whose run created no tracking item gets the
+// comment on its proposal only, and the lookup creates nothing.
+func TestFR17AC9_AbandonWithNoTrackingItemFoundCommentsOnProposalOnly(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
+	before := len(h.loopItems())
+	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop)}
+	req := PlanCommentRequest{Plan: core.PlanState{PlanKey: "003-auth"}, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
+	if err := h.a.CommentPlan(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.changeComments(prop, "k:proposal"); n != 1 {
+		t.Fatalf("loop comments on the proposal = %d, want 1", n)
+	}
+	if got := len(h.loopItems()); got != before {
+		t.Fatalf("the abandon created %d items", got-before)
+	}
+}
+
+// FR-17 AC9, review R11: a tracking item the tracker no longer has (deleted)
+// is nothing left to record on: the call succeeds, and the proposal still
+// gets its comment, so the abandon is recorded and the workflow isn't held
+// by an endless retry.
+func TestFR17AC9_AbandonSkipsADeletedTrackingItem(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
+	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop), Tracking: "99999"}
+	req := PlanCommentRequest{Plan: core.PlanState{PlanKey: "003-auth", Tracking: "99999"}, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
+	if err := h.a.CommentPlan(context.Background(), req); err != nil {
+		t.Fatalf("CommentPlan with a tracking item the tracker lacks: %v, want nil", err)
+	}
+	if n := h.changeComments(prop, "k:proposal"); n != 1 {
+		t.Fatalf("loop comments on the proposal = %d, want 1", n)
 	}
 }

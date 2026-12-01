@@ -260,3 +260,35 @@ func c23(s *suite) {
 		s.t.Errorf("CommentOnChange on an unknown change: %v, want ErrNotFound", err)
 	}
 }
+
+// c24: FindItem finds what CreateItem made and creates nothing itself
+// (§8, work plan #160 D6).
+func c24(s *suite) {
+	e := s.env()
+	ctx := s.ctx()
+	since := s.getItem(s.item()).CreatedAt
+	plan := planKey("c24")
+	k := s.key("plan")
+	if _, err := e.Tracker.FindItem(ctx, ports.RecordPlan, k, since); !errors.Is(err, ports.ErrNotFound) {
+		s.t.Errorf("FindItem before any create: %v, want ErrNotFound", err)
+	}
+	n := ports.NewItem{Markers: []ports.Marker{ports.MarkerPlan}, Record: planRec(ports.RecordPlan, k, plan), Since: since}
+	made, err := e.Tracker.CreateItem(ctx, n, k)
+	s.must(err)
+	got, err := e.Tracker.FindItem(ctx, ports.RecordPlan, k, since)
+	s.must(err)
+	if got != made {
+		s.t.Errorf("FindItem returned %s, want %s", got, made)
+	}
+	if _, err := e.Tracker.FindItem(ctx, ports.RecordPlan, s.key("other"), since); !errors.Is(err, ports.ErrNotFound) {
+		s.t.Errorf("FindItem with another key: %v, want ErrNotFound", err)
+	}
+	if _, err := e.Tracker.FindItem(ctx, ports.RecordPlan, k, s.getItem(made).CreatedAt.Add(time.Hour)); !errors.Is(err, ports.ErrNotFound) {
+		s.t.Errorf("FindItem since after the write: %v, want ErrNotFound", err)
+	}
+	again, err := e.Tracker.CreateItem(ctx, n, k)
+	s.must(err)
+	if again != made {
+		s.t.Errorf("CreateItem after FindItem made %s, want %s", again, made)
+	}
+}
