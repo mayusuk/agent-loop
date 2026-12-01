@@ -86,6 +86,11 @@ type PlanState struct {
 	// Items and Tracking are what materialise created (FR-17 AC2, AC7).
 	Items    []string
 	Tracking string
+	// Labelled are the task items materialise finished (created and marked
+	// ready, with their dependencies), across every run, a failed or
+	// escalated one included. A rerun after an owner's fix leaves them as
+	// they are (work plan #216 D1).
+	Labelled []string `json:",omitempty"`
 
 	// Seq counts decisions; Starts counts run starts (run_id suffix).
 	Seq    int
@@ -136,6 +141,7 @@ func (s PlanState) Clone() PlanState {
 		c.LimitWait = &w
 	}
 	c.Items = slices.Clone(s.Items)
+	c.Labelled = slices.Clone(s.Labelled)
 	return c
 }
 

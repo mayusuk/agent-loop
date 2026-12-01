@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
@@ -440,12 +441,27 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
 	})
 	var rep MaterialiseReport
-	err := workflow.ExecuteActivity(actx, acts.Materialise, MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a}).Get(ctx, &rep)
+	// Before this version a run was told nothing of earlier runs' items.
+	track := workflow.GetVersion(ctx, "plan-labelled", workflow.DefaultVersion, 1) >= 1
+	req := MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a}
+	if track {
+		req.Done = slices.Clone(w.s.Labelled)
+	}
+	err := workflow.ExecuteActivity(actx, acts.Materialise, req).Get(ctx, &rep)
 	at := core.At{Time: workflow.Now(ctx)}
 	if ctx.Err() != nil {
 		return nil
 	}
 	if err != nil {
+		if track {
+			// A run that stopped part-way returns its error with the
+			// items it finished as details (#216 D1).
+			var ae *temporal.ApplicationError
+			var done []string
+			if errors.As(err, &ae) && ae.Type() == LabelledErrorType && ae.Details(&done) == nil {
+				w.mergeLabelled(done)
+			}
+		}
 		var te *temporal.TimeoutError
 		if errors.As(err, &te) && te.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE {
 			return core.StageTimedOut{At: at, RunID: a.RunID}
@@ -453,12 +469,24 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		workflow.GetLogger(ctx).Warn("materialise run lost", "error", err)
 		return core.StageCrashed{At: at, RunID: a.RunID}
 	}
+	if track {
+		w.mergeLabelled(rep.Labelled)
+	}
 	if rep.Commit != "" {
 		w.seen = PlanSeen{Commit: rep.Commit}
 	}
 	w.detail = rep.Reason
 	return core.MaterialiseResult{At: at, RunID: a.RunID, Outcome: rep.Outcome, Items: rep.Items, Tracking: rep.Tracking,
 		Invalid: rep.Invalid, NotApproved: rep.NotApproved, Reason: rep.Reason}
+}
+
+// mergeLabelled adds the task items a run finished to the plan's Labelled.
+func (w *planWF) mergeLabelled(items []string) {
+	for _, it := range items {
+		if !slices.Contains(w.s.Labelled, it) {
+			w.s.Labelled = append(w.s.Labelled, it)
+		}
+	}
 }
 
 // planText is a plan notification's message (work plan #159 D5).

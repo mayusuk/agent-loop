@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -422,5 +423,108 @@ func TestFR17AC8_PollSendsEachNewPlanVersionOnce(t *testing.T) {
 	}
 	if !slices.Equal(sent, []string{string(c1), string(c2)}) {
 		t.Fatalf("versions sent = %v, want %s then %s once each", sent, c1, c2)
+	}
+}
+
+// failTask is a tracker that cannot create the item for the task key it
+// names, while on is set: a run that stops after the earlier tasks.
+type failTask struct {
+	ports.WorkTracker
+	key string
+	on  *bool
+}
+
+func (f failTask) CreateItem(ctx context.Context, n ports.NewItem, key ports.IdemKey) (ports.ItemRef, error) {
+	if *f.on && strings.HasSuffix(string(n.Record.Key), ":task:"+f.key) {
+		return "", fmt.Errorf("tracker down for %s", f.key)
+	}
+	return f.WorkTracker.CreateItem(ctx, n, key)
+}
+
+// FR-17 AC5, AC7, AC8, work plan #216 D1 (review R3 of #238): a run
+// creates and labels task A, then stops on task B until retries are used
+// up, and the plan escalates. The owner removes ready from A to hold it
+// back, then merges a fix that adds task C. The rerun, through the plan
+// workflow, leaves A unlabelled and labels B and C.
+func TestFR17AC8_FixAfterEscalationKeepsAnOwnersHold(t *testing.T) {
+	w := newMaterialiseWF(t)
+	w.handle(contract.StageMint, minter("003-auth", twoTaskPlan("plans/003-auth", "003-auth")))
+	down := true
+	w.a.Tracker = failTask{WorkTracker: w.a.Tracker, key: "login-ui", on: &down}
+	w.mintAt(time.Minute)
+	w.at(20*time.Minute, func() { w.merge(fake.Owner, w.proposal()) })
+	var held ports.ItemRef
+	w.at(40*time.Minute, func() {
+		its := w.loopItems()
+		if len(its) != 1 || !slices.Contains(its[0].Markers, ports.MarkerReady) {
+			t.Errorf("after the stopped run: loop items %+v, want task A labelled", its)
+			return
+		}
+		held = its[0].Ref
+		if err := w.f.SetMarker(fake.Owner, held, ports.MarkerReady, false); err != nil {
+			t.Error(err)
+		}
+		down = false
+		files := twoTaskPlan("plans/003-auth", "003-auth")
+		files["plans/003-auth/tasks.yaml"] += "  - key: login-docs\n    type: feature\n    title: Document login\n    body: tasks/login-docs.md\n"
+		files["plans/003-auth/tasks/login-docs.md"] = "The docs.\n"
+		w.fix(fake.Owner, "fix-1", files)
+	})
+	w.runProject()
+
+	if got := w.planStates(); !slices.Contains(got, core.StateMaterialiseEscalated) || got[len(got)-1] != core.StateMaterialised {
+		t.Fatalf("plan states = %v, want escalated, then materialised", got)
+	}
+	ready := map[string]bool{}
+	for _, it := range w.loopItems() {
+		ready[string(it.Ref)] = slices.Contains(it.Markers, ports.MarkerReady)
+	}
+	if len(ready) != 4 || ready[string(held)] {
+		t.Fatalf("ready by item = %v: want A (%s) held back", ready, held)
+	}
+	n := 0
+	for _, r := range ready {
+		if r {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("labelled items = %d, want B and C", n)
+	}
+}
+
+// FR-17 AC7, FR-16 AC1, work plan #159 D9, #216 D1 (review R5 of #238): a
+// port error after the first task item is a crash, as before: the plan
+// reruns with the same attempt and escalates retries_exhausted, the same
+// as when the first task fails.
+func TestFR17AC7_PortErrorAfterFirstTaskIsACrash(t *testing.T) {
+	run := func(key string) ([]int, []string, core.PlanState) {
+		w := newMaterialiseWF(t)
+		w.handle(contract.StageMint, minter("003-auth", twoTaskPlan("plans/003-auth", "003-auth")))
+		down := true
+		w.a.Tracker = failTask{WorkTracker: w.a.Tracker, key: key, on: &down}
+		runs := w.recordMaterialise(nil)
+		w.mintAt(time.Minute)
+		w.at(20*time.Minute, func() { w.merge(fake.Owner, w.proposal()) })
+		st := w.runProject()
+		w.rec.mu.Lock()
+		var rules []string
+		for _, d := range w.rec.plans {
+			rules = append(rules, d.Record.Rule)
+		}
+		w.rec.mu.Unlock()
+		if len(st.Plans) != 1 {
+			t.Fatalf("plans = %+v", st.Plans)
+		}
+		return runs.list(), rules, st.Plans[0]
+	}
+	// login-api is the first task, login-ui the second (after it).
+	firstRuns, firstRules, first := run("login-api")
+	laterRuns, laterRules, later := run("login-ui")
+	if !slices.Equal(firstRuns, laterRuns) || !slices.Equal(firstRules, laterRules) {
+		t.Fatalf("attempts %v vs %v, rules %q vs %q: want the same", firstRuns, laterRuns, firstRules, laterRules)
+	}
+	if later.State != core.StateMaterialiseEscalated || later.Escalation.Reason != core.ReasonWorkerLost || first.State != later.State || first.Escalation.Reason != later.Escalation.Reason || first.Starts != later.Starts {
+		t.Fatalf("plan = %+v, want escalated worker_lost like %+v", later, first)
 	}
 }
