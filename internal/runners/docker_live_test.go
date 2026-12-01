@@ -64,7 +64,7 @@ func liveDocker(t *testing.T, script string) (*Docker, ports.RunSpec) {
 		TimeLimit:  2 * time.Minute,
 		Runner:     profile.RunnerDocker,
 		Image:      image,
-		Egress:     []string{"github.com", "api.github.com"},
+		Egress:     []string{"github.com", "api.github.com", "api.anthropic.com"},
 	}
 	return &Docker{TempRoot: root, KillGrace: 2 * time.Second}, spec
 }
@@ -107,34 +107,63 @@ node -e "require('net').connect(443,'140.82.112.3').on('connect',()=>{console.lo
 	}
 }
 
-// probeJS tries each way around the proxy from the handler's container:
-// the run network's gateway, the default bridge's, Docker Desktop's host
-// address and host.docker.internal on the port of a listener on every
-// interface of the worker's machine, a direct public address, and DNS.
-// It prints "<target> reached" or "<target> blocked" for each.
+// probeJS tries each way out of the handler's container. Through the
+// tunnel's proxy port: CONNECT and a TLS handshake to each host it is
+// given. Directly: a public address, the old run network's and the default
+// bridge's gateways, Docker Desktop's host address and host.docker.internal
+// on the port of a listener on every interface of the worker's machine, and
+// DNS. Last it lists the container's network interfaces that are up or
+// have an address. It prints one line
+// per probe.
 const probeJS = `
-const net = require('net'), dns = require('dns'), fs = require('fs');
+const net = require('net'), tls = require('tls'), dns = require('dns'), fs = require('fs');
 const port = Number(process.argv[2]);
-const row = fs.readFileSync('/proc/net/route', 'utf8').split('\n')[1].trim().split(/\s+/);
-const o = [3, 2, 1, 0].map((i) => parseInt(row[1].substr(i * 2, 2), 16));
-o[3] = 1;
-const targets = [[o.join('.'), port], ['172.17.0.1', port], ['192.168.65.254', port],
-  ['host.docker.internal', port], ['140.82.112.3', 443]];
-let left = targets.length + 1;
-const done = () => { if (--left === 0) process.exit(0); };
-for (const [h, p] of targets) {
+const viaProxy = (host) => new Promise((res) => {
+  const s = net.connect(3128, '127.0.0.1');
+  let buf = '';
+  const end = (r) => { s.destroy(); res('proxy ' + host + ' ' + r); };
+  s.setTimeout(20000, () => end('timeout'));
+  s.on('error', (e) => end('error ' + e.code));
+  s.on('connect', () => s.write('CONNECT ' + host + ':443 HTTP/1.1\r\nHost: ' + host + ':443\r\n\r\n'));
+  const onData = (d) => {
+    buf += d;
+    if (!buf.includes('\r\n\r\n')) return;
+    s.removeListener('data', onData);
+    const code = buf.split(' ')[1];
+    if (code !== '200') return end(code);
+    const t = tls.connect({ socket: s, servername: host }, () => { t.destroy(); end('tls-ok'); });
+    t.on('error', (e) => end('tls-error ' + e.code));
+  };
+  s.on('data', onData);
+});
+const direct = (h, p) => new Promise((res) => {
   const s = net.connect({ host: h, port: p, timeout: 5000 });
-  s.on('connect', () => { console.log(h + ':' + p + ' reached'); s.destroy(); done(); });
-  s.on('timeout', () => { console.log(h + ':' + p + ' blocked'); s.destroy(); done(); });
-  s.on('error', () => { console.log(h + ':' + p + ' blocked'); done(); });
-}
-dns.lookup('github.com', (err) => { console.log('dns ' + (err ? 'blocked' : 'reached')); done(); });
+  s.on('connect', () => { s.destroy(); res(h + ':' + p + ' reached'); });
+  s.on('timeout', () => { s.destroy(); res(h + ':' + p + ' blocked'); });
+  s.on('error', () => res(h + ':' + p + ' blocked'));
+});
+(async () => {
+  for (const h of process.argv.slice(3)) console.log(await viaProxy(h));
+  for (const [h, p] of [['140.82.112.3', 443], ['172.17.0.1', port], ['172.18.0.1', port], ['192.168.65.254', port],
+    ['192.168.65.1', port], ['host.docker.internal', port]]) console.log(await direct(h, p));
+  await new Promise((r) => dns.lookup('github.com', (err) => { console.log('dns ' + (err ? 'blocked' : 'reached')); r(); }));
+  // The kernel adds tunnel devices (tunl0, gre0, ...) to every namespace,
+  // down and with no address; those that are up or have an address count.
+  const up = fs.readFileSync('/proc/net/dev', 'utf8').split('\n').slice(2)
+    .map((l) => l.split(':')[0].trim()).filter(Boolean)
+    .filter((n) => parseInt(fs.readFileSync('/sys/class/net/' + n + '/flags', 'utf8'), 16) & 1);
+  console.log('interfaces up ' + up.join(','));
+  console.log('interfaces with an address ' + Object.keys(require('os').networkInterfaces()).join(','));
+})();
 `
 
-// TestT9_LiveDockerHandlerCantGoAroundTheProxy: at the IP level the
-// handler reaches nothing but the proxy: not the worker's machine through
-// a gateway, not a public address, not DNS (TECHNICAL-SPEC §7.2, review
-// R3, work plan #164 D13).
+// TestT9_LiveDockerHandlerCantGoAroundTheProxy: the handler's container
+// has no network interface but loopback, and its only way out is the
+// tunnel to the egress proxy: allowlisted hosts work through it, others
+// and address literals are refused, and nothing is reachable directly,
+// not the worker's machine through any gateway, not a public address, not
+// DNS (TECHNICAL-SPEC T9, §7.2; owner ruling on review R11, R12, work plan
+// #164 D5, D13).
 func TestT9_LiveDockerHandlerCantGoAroundTheProxy(t *testing.T) {
 	l, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -154,13 +183,43 @@ func TestT9_LiveDockerHandlerCantGoAroundTheProxy(t *testing.T) {
 	d, s := liveDocker(t, fmt.Sprintf(`cat > "$TMPDIR/probe.js" <<'END'
 %s
 END
-node "$TMPDIR/probe.js" %d > "$AGENT_LOOP_OUT/probe.txt" 2>&1`, probeJS, port))
+node "$TMPDIR/probe.js" %d api.anthropic.com github.com gitlab.com 140.82.112.3 localhost > "$AGENT_LOOP_OUT/probe.txt" 2>&1`, probeJS, port))
 	if _, err := d.Run(context.Background(), s); err != nil {
 		t.Fatal(err)
 	}
 	got := liveOut(t, s, "probe.txt")
-	if strings.Count(got, " blocked") != 6 || strings.Contains(got, "reached") {
-		t.Errorf("probes:\n%s\nwant every one blocked", got)
+	for _, want := range []string{
+		"proxy api.anthropic.com tls-ok", "proxy github.com tls-ok",
+		"proxy gitlab.com 403", "proxy 140.82.112.3 403", "proxy localhost 403",
+		"140.82.112.3:443 blocked", "dns blocked",
+		"interfaces up lo\n", "interfaces with an address lo\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("probes:\n%s\nwant %q", got, want)
+		}
+	}
+	if strings.Count(got, " blocked") != 7 || strings.Contains(got, "reached") {
+		t.Errorf("probes:\n%s\nwant every direct probe blocked", got)
+	}
+	if l := leftovers(t, s.RunID); l != "" {
+		t.Errorf("left behind: %s", l)
+	}
+}
+
+// TestT9_LiveDockerTunnelEndsWithTheRun: the run's tunnel and proxy go
+// when the handler ends; nothing of the run is left in Docker, and a
+// handler can't keep the proxy for a later process.
+func TestT9_LiveDockerTunnelEndsWithTheRun(t *testing.T) {
+	d, s := liveDocker(t, `(sleep 600 &) ; echo started > "$AGENT_LOOP_OUT/bg.txt"`)
+	if _, err := d.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	liveOut(t, s, "bg.txt")
+	if l := leftovers(t, s.RunID); l != "" {
+		t.Errorf("left behind: %s", l)
+	}
+	if out, _ := exec.Command("docker", "ps", "-aq", "--filter", "name=al-"+s.RunID).Output(); len(strings.TrimSpace(string(out))) > 0 {
+		t.Errorf("containers left: %s", out)
 	}
 }
 

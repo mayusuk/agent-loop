@@ -1,8 +1,10 @@
 'use strict';
 // The egress proxy of a docker run (TECHNICAL-SPEC T9, §7.2, work plan #164
-// D5): `node egress.js <config>`. The handler's network has no route out;
-// this proxy, on that network and on the default bridge, allows CONNECT and
-// plain HTTP only to a host the allowlist names. The config is JSON:
+// D5): `node egress.js <config>`. The handler's container has no network;
+// its connections reach this proxy, which listens on the proxy container's
+// loopback only, through tunnel.js. The proxy, on the default bridge, allows
+// CONNECT and plain HTTP only to a host the allowlist names. The config is
+// JSON:
 // {"port":3128,"allow":["github.com","*.example.com"],"deny":["localhost"],
 // "ready":"/tmp/agent-loop/ready"}. A name is resolved here, and a run is
 // refused when any of its addresses is loopback, private, link-local,
@@ -87,9 +89,11 @@ const srv = http.createServer((req, res) => {
       res.end(status === 403 ? localRefusal(host) : '');
       return;
     }
+    // The upstream's Host is the allowed name, never the client's, so a
+    // shared-address host can't front for another site (review R13).
     const up = http.request({
       host: addr, port: u.port || 80, method: req.method,
-      path: u.pathname + u.search, headers: req.headers,
+      path: u.pathname + u.search, headers: { ...req.headers, host: u.host },
     }, (r) => {
       res.writeHead(r.statusCode, r.headers);
       r.pipe(res);
@@ -141,4 +145,4 @@ srv.on('connect', (req, sock, head) => {
   });
 });
 
-srv.listen(cfg.port, () => fs.writeFileSync(cfg.ready, ''));
+srv.listen(cfg.port, '127.0.0.1', () => fs.writeFileSync(cfg.ready, ''));

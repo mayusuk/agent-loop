@@ -209,10 +209,14 @@ What a docker run needs and refuses:
 - An `env`, pass-on or cache value that contains a newline is refused; the local runner
   accepts it.
 - The run fails if its egress proxy doesn't start within 15 seconds. The handler exits with
-  code 125 ("the run's credential helper didn't start") if git's credential helper isn't ready
-  within 30 seconds.
-- The handler reaches the network only through the proxy, and only to the allowlist's hosts.
-  A host whose name resolves to a loopback, private or link-local address is refused, so a
+  code 125 ("the run's credential helper or egress tunnel didn't start") if git's credential
+  helper or the egress tunnel isn't ready within 30 seconds.
+- The handler's container has no network (`--network none`): no route anywhere, no DNS, and
+  nothing on your machine or in Docker Desktop's VM is reachable from it. Its only way out
+  is `HTTPS_PROXY` / `HTTP_PROXY` (`http://127.0.0.1:3128`), a tunnel to the run's egress
+  proxy, which lets through only the allowlist's hosts. git, npm and Claude Code use these
+  variables; a tool that ignores them has no network. Any Docker version works.
+- A host whose name resolves to a loopback, private or link-local address is refused, so a
   server on your own network can't be used from a docker stage. Pulling a missing image
   counts against the stage's time limit.
 

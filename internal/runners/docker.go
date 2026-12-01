@@ -37,33 +37,42 @@ const (
 	// the egress proxy: the scripts, the temp directory, HOME and the
 	// credential relay's socket (work plan #164 D6).
 	ContainerDir = "/tmp/agent-loop"
-	// RunLabel labels a run's containers and network with its run ID
-	// (work plan #164 D7, D11).
+	// RunLabel labels a run's containers with its run ID (work plan #164
+	// D7, D11).
 	RunLabel = "dev.agent-loop.run"
-	// EgressAlias is the egress proxy's name on the run's network.
-	EgressAlias = "egress"
-	// EgressPort is the egress proxy's port.
+	// EgressPort is the egress proxy's port on the proxy container's
+	// loopback, and the tunnel's port on the handler container's loopback
+	// (work plan #164 D5).
 	EgressPort = 3128
 	// DockerReachTimeout bounds the daemon check.
 	DockerReachTimeout = 10 * time.Second
 )
 
 // ProxyEnv are the variables a docker run's handler gets that name the
-// egress proxy (work plan #164 D5). The runner's values win over the run's
-// env.
+// egress tunnel on its loopback (work plan #164 D5). The runner's values win
+// over the run's env.
 var ProxyEnv = []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
+
+// NoProxyEnv are the variables that keep loopback off the proxy, and
+// NoProxy their value (work plan #164 D5).
+var NoProxyEnv = []string{"NO_PROXY", "no_proxy"}
+
+// NoProxy is the value of NoProxyEnv.
+const NoProxy = "localhost,127.0.0.1,::1"
 
 var (
 	containerTmp  = ContainerDir + "/tmp"
 	containerHome = ContainerDir + "/home"
 	containerSock = ContainerDir + "/git.sock"
+	tunnelReady   = ContainerDir + "/tunnel.ready"
 	nameRE        = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 )
 
 // Docker is the v0.2 `docker` runner (TECHNICAL-SPEC T8–T10, §7.2, §7.3):
 // one container per run from the stage's image, with only the run's tree
-// and a per-run input and result directory mounted, on a network whose only
-// way out is an egress proxy that allows the allowlist.
+// and a per-run input and result directory mounted, with no network but
+// loopback, whose only way out is a tunnel to an egress proxy that allows the
+// allowlist.
 type Docker struct {
 	// Command is the docker CLI. Empty means "docker".
 	Command []string
@@ -107,15 +116,15 @@ func DockerReachable(ctx context.Context, command []string) bool {
 
 // runPaths are one docker run's names and paths.
 type runPaths struct {
-	name, proxy, network string
-	ioDir                string // the mounted input and result directory (D3)
-	input, result, out   string // in ioDir
+	name, proxy        string
+	ioDir              string // the mounted input and result directory (D3)
+	input, result, out string // in ioDir
 }
 
 // Run runs the handler in a container and waits for it to end or for its
 // time limit, as Local.Run does: the outcome says TimedOut when the limit
 // stopped it, and ctx's error is returned when ctx ended first. The
-// containers and the network are removed after every run.
+// containers are removed after every run.
 func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
 	if err := d.check(s); err != nil {
 		return ports.RunOutcome{}, err
@@ -154,7 +163,7 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 		return ports.RunOutcome{}, err
 	}
 
-	// Whatever happens, the run's containers and network go (D8). A
+	// Whatever happens, the run's containers go (D8). A
 	// leftover with the same names from an earlier try goes first.
 	d.remove(p)
 	defer d.remove(p)
@@ -268,7 +277,7 @@ func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (s
 // input.json, an empty out directory, and the result path.
 func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	name := "al-" + nameRE.ReplaceAllString(s.RunID, "-")
-	p := runPaths{name: name, proxy: name + "-egress", network: name}
+	p := runPaths{name: name, proxy: name + "-egress"}
 	dir, err := os.MkdirTemp(d.TempRoot, "al-io-")
 	if err != nil {
 		return p, err
@@ -348,7 +357,10 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 	vars["TMPDIR"] = containerTmp
 	vars["GIT_TERMINAL_PROMPT"] = "0"
 	for _, k := range ProxyEnv {
-		vars[k] = fmt.Sprintf("http://%s:%d", EgressAlias, EgressPort)
+		vars[k] = fmt.Sprintf("http://127.0.0.1:%d", EgressPort)
+	}
+	for _, k := range NoProxyEnv {
+		vars[k] = NoProxy
 	}
 	if a := s.Author; a != (ports.Signature{}) {
 		vars["GIT_AUTHOR_NAME"], vars["GIT_AUTHOR_EMAIL"] = a.Name, a.Email
@@ -405,17 +417,11 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 	}
 }
 
-// createProxy creates the run's network and its egress proxy and starts
-// the proxy (D5).
+// createProxy creates the run's egress proxy on the default bridge, the
+// only container of the run with a network, and starts it (D5).
 func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) error {
-	if _, err := d.docker(ctx, nil, "network", "create", "--internal",
-		"--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-		"--opt", "com.docker.network.bridge.gateway_mode_ipv6=isolated",
-		"--label", RunLabel+"="+s.RunID, p.network); err != nil {
-		return err
-	}
 	args := slices.Concat([]string{"create"}, d.commonFlags(s, p.proxy),
-		[]string{"--network", p.network, "--network-alias", EgressAlias, "--entrypoint", "node", s.Image, ContainerDir + "/egress.js", ContainerDir + "/egress.json"})
+		[]string{"--network", "bridge", "--entrypoint", "node", s.Image, ContainerDir + "/egress.js", ContainerDir + "/egress.json"})
 	if _, err := d.docker(ctx, nil, args...); err != nil {
 		return err
 	}
@@ -425,10 +431,7 @@ func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) e
 	if err != nil {
 		return err
 	}
-	if err := d.copyIn(ctx, p.proxy, map[string]file{"egress.js": script("egress.js"), "egress.json": {data: cfg, mode: 0o400}}); err != nil {
-		return err
-	}
-	if _, err := d.docker(ctx, nil, "network", "connect", "bridge", p.proxy); err != nil {
+	if err := d.copyIn(ctx, p.proxy, map[string]file{"egress.js": script("egress.js"), "egress.json": {data: cfg, mode: 0o400}, "tunnel.js": script("tunnel.js")}); err != nil {
 		return err
 	}
 	if _, err := d.docker(ctx, nil, "start", p.proxy); err != nil {
@@ -452,12 +455,13 @@ func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) e
 	}
 }
 
-// createHandler creates the handler's container with only the run's tree
-// and its input and result directory mounted (T8), and copies in the
-// entry script, git's credential client, the relay and the secrets file.
+// createHandler creates the handler's container with no network but
+// loopback (D5) and only the run's tree and its input and result directory
+// mounted (T8), and copies in the entry script, git's credential client, the
+// relay, the tunnel and the secrets file.
 func (d *Docker) createHandler(ctx context.Context, s ports.RunSpec, p runPaths, cfgEnv, secretEnv []string) error {
 	args := slices.Concat([]string{"create"}, d.commonFlags(s, p.name), []string{
-		"--network", p.network, "--workdir", s.Dir.Path,
+		"--network", "none", "--workdir", s.Dir.Path,
 		"--mount", "type=bind,source=" + s.Dir.Path + ",target=" + s.Dir.Path,
 		"--mount", "type=bind,source=" + p.ioDir + ",target=" + p.ioDir,
 	})
@@ -474,6 +478,7 @@ func (d *Docker) createHandler(ctx context.Context, s ports.RunSpec, p runPaths,
 		"entry.sh":      script("entry.sh"),
 		"credential.js": script("credential.js"),
 		"relay.js":      script("relay.js"),
+		"tunnel.js":     script("tunnel.js"),
 		"gitconfig":     {mode: 0o600},
 		"tmp/":          {mode: 0o700},
 		"home/":         {mode: 0o700},
@@ -543,7 +548,8 @@ func (d *Docker) copyIn(ctx context.Context, container string, files map[string]
 }
 
 // start runs the handler's container attached, serves its credential
-// relay, and stops the container at the time limit or when ctx ends (D8).
+// relay and its egress tunnel, and stops the container at the time limit or
+// when ctx ends (D8).
 func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers *credAnswers, log io.Writer) (ports.RunOutcome, error) {
 	grace := d.KillGrace
 	if grace <= 0 {
@@ -563,10 +569,14 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 
 	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
 	var relayDone sync.WaitGroup
-	relayDone.Add(1)
+	relayDone.Add(2)
 	go func() {
 		defer relayDone.Done()
 		d.relay(relayCtx, p.name, answers, log)
+	}()
+	go func() {
+		defer relayDone.Done()
+		d.tunnel(relayCtx, p, log)
 	}()
 	defer func() { stopRelay(); relayDone.Wait() }()
 
@@ -620,16 +630,8 @@ func (d *Docker) stop(name string, grace time.Duration, cmd *exec.Cmd, done <-ch
 // container runs, starts the relay with `docker exec -i`, and answers each
 // request it passes on, until the container or ctx ends.
 func (d *Docker) relay(ctx context.Context, name string, answers *credAnswers, log io.Writer) {
-	for {
-		out, err := d.docker(ctx, nil, "inspect", "--format", "{{.State.Running}}", name)
-		if err == nil && out == "true" {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(100 * time.Millisecond):
-		}
+	if !d.waitRunning(ctx, name) {
+		return
 	}
 	c := d.cmd()
 	cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive", name, "node", ContainerDir + "/relay.js", containerSock})...)
@@ -666,13 +668,81 @@ func (d *Docker) relay(ctx context.Context, name string, answers *credAnswers, l
 	cmd.Wait()
 }
 
-// remove removes the run's containers and network, with a context the
-// run's cancellation doesn't end (D8).
+// waitRunning waits until the container runs, and reports false when ctx
+// ends first.
+func (d *Docker) waitRunning(ctx context.Context, name string) bool {
+	for {
+		out, err := d.docker(ctx, nil, "inspect", "--format", "{{.State.Running}}", name)
+		if err == nil && out == "true" {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// tunnel joins the handler's loopback port to the egress proxy (D5): it
+// runs tunnel.js in the proxy's container (dial) and in the handler's
+// (listen), each with `docker exec -i`, and connects one's stdout to the
+// other's stdin. Frames name no destination, so the handler reaches only
+// the proxy. Both end when the handler's container stops, the proxy's is
+// removed, or ctx ends.
+func (d *Docker) tunnel(ctx context.Context, p runPaths, log io.Writer) {
+	if !d.waitRunning(ctx, p.name) {
+		return
+	}
+	c := d.cmd()
+	execIn := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive"}, args)...)
+		cmd.Env = dockerEnv()
+		cmd.Stderr = log
+		return cmd
+	}
+	port := strconv.Itoa(EgressPort)
+	dial := execIn(p.proxy, "node", ContainerDir+"/tunnel.js", "dial", port)
+	listen := execIn(p.name, "node", ContainerDir+"/tunnel.js", "listen", port, tunnelReady)
+	upR, upW, err := os.Pipe()
+	if err != nil {
+		fmt.Fprintf(log, "agent-loop: egress tunnel: %v\n", err)
+		return
+	}
+	downR, downW, err := os.Pipe()
+	if err != nil {
+		upR.Close()
+		upW.Close()
+		fmt.Fprintf(log, "agent-loop: egress tunnel: %v\n", err)
+		return
+	}
+	listen.Stdout, dial.Stdin = upW, upR
+	dial.Stdout, listen.Stdin = downW, downR
+	var started []*exec.Cmd
+	for _, cmd := range []*exec.Cmd{dial, listen} {
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintf(log, "agent-loop: egress tunnel: %v\n", err)
+			break
+		}
+		started = append(started, cmd)
+	}
+	// The children hold the ends now; when one side ends, the other reads
+	// the end of its stdin and ends too.
+	upR.Close()
+	upW.Close()
+	downR.Close()
+	downW.Close()
+	for _, cmd := range started {
+		cmd.Wait()
+	}
+}
+
+// remove removes the run's containers, with a context the run's
+// cancellation doesn't end (D8).
 func (d *Docker) remove(p runPaths) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	d.docker(ctx, nil, "rm", "--force", p.name, p.proxy)
-	d.docker(ctx, nil, "network", "rm", p.network)
 }
 
 // copyBack copies the handler's result and out directory to the spec's

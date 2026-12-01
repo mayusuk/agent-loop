@@ -68,6 +68,9 @@ func fakeDocker(args []string) int {
 		if slices.Contains(args, "test") {
 			return 0
 		}
+		if i := slices.Index(args, ContainerDir+"/tunnel.js"); i >= 0 {
+			return fakeTunnel(dir, args[i+1])
+		}
 		// The credential relay: pass on one request, keep the answer.
 		if req, err := os.ReadFile(filepath.Join(dir, "relay-req")); err == nil {
 			line, _ := json.Marshal(map[string]any{"id": 7, "req": string(req)})
@@ -93,6 +96,17 @@ func fakeDocker(args []string) int {
 		}
 		return fakeStart(dir, args[2])
 	}
+	return 0
+}
+
+// fakeTunnel is one side of the egress tunnel: each side writes a line
+// naming itself and keeps the line it reads, so a test sees that one side's
+// stdout reaches the other's stdin.
+func fakeTunnel(dir, mode string) int {
+	fmt.Println("from " + mode)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	os.WriteFile(filepath.Join(dir, "tunnel-"+mode), []byte(line), 0o600)
+	io.Copy(io.Discard, os.Stdin)
 	return 0
 }
 
@@ -132,6 +146,15 @@ func fakeStart(dir, name string) int {
 			time.Sleep(10 * time.Millisecond)
 		}
 		fmt.Println(rest)
+	case "tunnel": // wait until both sides of the tunnel have read a line
+		for i := 0; i < 500; i++ {
+			_, e1 := os.Stat(filepath.Join(dir, "tunnel-dial"))
+			_, e2 := os.Stat(filepath.Join(dir, "tunnel-listen"))
+			if e1 == nil && e2 == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	case "hang":
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM)
@@ -314,9 +337,6 @@ func TestT8_DockerRunMountsOnlyTheTreeAndTheIODir(t *testing.T) {
 	if f.lastIndex("rm", "--force", fakeContainer, fakeContainer+"-egress") < f.index("start", "--attach", fakeContainer) {
 		t.Errorf("the containers weren't removed after the run")
 	}
-	if f.index("network", "rm", fakeContainer) < 0 {
-		t.Errorf("the network wasn't removed")
-	}
 }
 
 func TestDockerRunContainerSettings(t *testing.T) {
@@ -332,7 +352,8 @@ func TestDockerRunContainerSettings(t *testing.T) {
 	for _, kv := range []string{
 		"FOO=bar", "GOCACHE=/cache/go", "GOMODCACHE=/tmp/agent-loop/tmp/go-mod", "MY_CACHE=/tmp/agent-loop/tmp/caches/MY_CACHE",
 		"HOME=/tmp/agent-loop/home", "TMPDIR=/tmp/agent-loop/tmp", "GIT_TERMINAL_PROMPT=0", "AGENT_LOOP_CONTRACT=1.0",
-		"HTTPS_PROXY=http://egress:3128", "http_proxy=http://egress:3128",
+		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128",
+		"http_proxy=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
 		"GIT_AUTHOR_NAME=coder[bot]", "GIT_COMMITTER_EMAIL=1+coder[bot]@users.noreply.github.com",
 		"GIT_CONFIG_GLOBAL=/tmp/agent-loop/gitconfig", "GIT_CONFIG_NOSYSTEM=1",
 	} {
@@ -347,7 +368,7 @@ func TestDockerRunContainerSettings(t *testing.T) {
 		}
 	}
 	for _, want := range [][]string{
-		{"--user", "1000:1000"}, {"--network", fakeContainer}, {"--workdir", f.spec.Dir.Path},
+		{"--user", "1000:1000"}, {"--network", "none"}, {"--workdir", f.spec.Dir.Path},
 		{"--cap-drop", "ALL"}, {"--security-opt", "no-new-privileges"}, {"--log-driver", "none"},
 		{"--label", RunLabel + "=" + f.spec.RunID},
 	} {
@@ -363,7 +384,7 @@ func TestDockerRunContainerSettings(t *testing.T) {
 		t.Errorf("create ends %q, want %q", args[len(args)-len(tail):], tail)
 	}
 	files := f.tarFiles(fakeContainer)
-	for _, n := range []string{"agent-loop/", "agent-loop/tmp/", "agent-loop/home/", "agent-loop/entry.sh", "agent-loop/credential.js", "agent-loop/relay.js", "agent-loop/gitconfig"} {
+	for _, n := range []string{"agent-loop/", "agent-loop/tmp/", "agent-loop/home/", "agent-loop/entry.sh", "agent-loop/credential.js", "agent-loop/relay.js", "agent-loop/tunnel.js", "agent-loop/gitconfig"} {
 		h, ok := files[n]
 		if !ok {
 			t.Errorf("%s not copied in: %v", n, files)
@@ -395,31 +416,42 @@ func TestDockerRunContainerSettings(t *testing.T) {
 func TestT9_DockerRunNetworkAllowsOnlyTheAllowlist(t *testing.T) {
 	f := newDockerFixture(t)
 	f.spec.Egress = []string{"api.anthropic.com", "GitHub.com", "localhost", "*.example.com"}
+	f.mode("tunnel")
 	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
 		t.Fatal(err)
 	}
-	if f.index("network", "create", "--internal") < 0 {
-		t.Errorf("the run's network isn't internal: %v", f.calls())
+	// No network is made: the handler has none but loopback, and only the
+	// proxy is on the default bridge (owner ruling on review R11, R12).
+	if i := f.index("network"); i >= 0 {
+		t.Errorf("docker %q: a docker run makes no network", f.calls()[i].Args)
+	}
+	if !slices.Equal(flagValues(f.createArgs(fakeContainer), "--network"), []string{"none"}) {
+		t.Errorf("the handler has a network: %q", f.createArgs(fakeContainer))
 	}
 	proxy := f.createArgs(fakeContainer + "-egress")
-	if !slices.Contains(flagValues(proxy, "--network-alias"), EgressAlias) || !slices.Contains(flagValues(proxy, "--network"), fakeContainer) {
-		t.Errorf("proxy create = %q", proxy)
+	if !slices.Equal(flagValues(proxy, "--network"), []string{"bridge"}) {
+		t.Errorf("proxy create = %q, want it on the default bridge only", proxy)
 	}
 	// The image's ENTRYPOINT doesn't wrap the proxy (review R1).
 	if tail := []string{"--entrypoint", "node", f.spec.Image, "/tmp/agent-loop/egress.js", "/tmp/agent-loop/egress.json"}; !slices.Equal(proxy[len(proxy)-len(tail):], tail) {
 		t.Errorf("proxy create ends %q, want %q", proxy[len(proxy)-len(tail):], tail)
 	}
-	// The host has no address on the run's network (review R3).
-	for _, o := range []string{"com.docker.network.bridge.gateway_mode_ipv4=isolated", "com.docker.network.bridge.gateway_mode_ipv6=isolated"} {
-		if !slices.Contains(flagValues(f.calls()[f.index("network", "create")].Args, "--opt"), o) {
-			t.Errorf("network create lacks --opt %s", o)
+	// The tunnel: tunnel.js in both containers, listening in the handler's
+	// and dialling only the proxy's port in the proxy's, each side's stdout
+	// joined to the other's stdin.
+	if _, ok := f.tarFiles(fakeContainer + "-egress")["agent-loop/tunnel.js"]; !ok {
+		t.Error("tunnel.js not copied into the proxy")
+	}
+	if f.index("exec", "--interactive", fakeContainer+"-egress", "node", "/tmp/agent-loop/tunnel.js", "dial", "3128") < 0 {
+		t.Errorf("no dial side in the proxy: %v", f.calls())
+	}
+	if f.index("exec", "--interactive", fakeContainer, "node", "/tmp/agent-loop/tunnel.js", "listen", "3128", "/tmp/agent-loop/tunnel.ready") < 0 {
+		t.Errorf("no listen side in the handler: %v", f.calls())
+	}
+	for mode, want := range map[string]string{"dial": "from listen\n", "listen": "from dial\n"} {
+		if got, _ := os.ReadFile(filepath.Join(f.fake, "tunnel-"+mode)); string(got) != want {
+			t.Errorf("the %s side read %q, want %q", mode, got, want)
 		}
-	}
-	if f.index("network", "connect", "bridge", fakeContainer+"-egress") < 0 {
-		t.Errorf("the proxy isn't on the bridge")
-	}
-	if !slices.Equal(flagValues(f.createArgs(fakeContainer), "--network"), []string{fakeContainer}) {
-		t.Errorf("the handler is on another network")
 	}
 	var cfg struct {
 		Port  int      `json:"port"`
@@ -555,8 +587,8 @@ func TestDockerRunStoppedWhenCancelled(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	calls := f.calls()
-	if c := calls[len(calls)-1].Args; !slices.Equal(c, []string{"network", "rm", fakeContainer}) {
-		t.Errorf("last call = %q, want the network removed", c)
+	if c := calls[len(calls)-1].Args; !slices.Equal(c, []string{"rm", "--force", fakeContainer, fakeContainer + "-egress"}) {
+		t.Errorf("last call = %q, want the containers removed", c)
 	}
 	if f.index("kill", "--signal", "TERM", fakeContainer) < 0 {
 		t.Errorf("the container wasn't stopped")
@@ -564,15 +596,13 @@ func TestDockerRunStoppedWhenCancelled(t *testing.T) {
 }
 
 // TestDockerRunRemovesEverythingAfterAFailedStart: whichever step of the
-// start fails, the run's containers and network are removed and its io
+// start fails, the run's containers are removed and its io
 // directory goes (work plan #164 D8, review R4).
 func TestDockerRunRemovesEverythingAfterAFailedStart(t *testing.T) {
 	proxy := fakeContainer + "-egress"
 	for name, fail := range map[string]string{
-		"network create": "network create",
 		"proxy create":   "create --name " + proxy,
 		"proxy cp":       "cp --archive - " + proxy + ":/tmp",
-		"proxy connect":  "network connect bridge " + proxy,
 		"proxy start":    "start " + proxy,
 		"proxy ready":    "exec " + proxy + " test -e /tmp/agent-loop/ready",
 		"handler create": "create --name " + fakeContainer,
@@ -594,8 +624,8 @@ func TestDockerRunRemovesEverythingAfterAFailedStart(t *testing.T) {
 			}
 			calls := f.calls()
 			n := len(calls)
-			if n < 2 || !slices.Equal(calls[n-2].Args, []string{"rm", "--force", fakeContainer, proxy}) || !slices.Equal(calls[n-1].Args, []string{"network", "rm", fakeContainer}) {
-				t.Errorf("calls end %q, want the containers and the network removed", calls[max(0, n-2):])
+			if n < 1 || !slices.Equal(calls[n-1].Args, []string{"rm", "--force", fakeContainer, proxy}) {
+				t.Errorf("calls end %q, want the containers removed", calls[max(0, n-1):])
 			}
 			if left, _ := os.ReadDir(f.d.TempRoot); len(left) != 0 {
 				t.Errorf("left in the temp root: %v", left)

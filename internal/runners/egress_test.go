@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +19,7 @@ import (
 // startEgress runs the docker runner's egress proxy (dockerfiles/egress.js)
 // with node on a local port and returns its address. It skips the test
 // when node isn't installed.
-func startEgress(t *testing.T, allow, deny []string) string {
+func startEgress(t *testing.T, allow, deny []string, nodeArgs ...string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -35,7 +37,7 @@ func startEgress(t *testing.T, allow, deny []string) string {
 	ready := filepath.Join(dir, "ready")
 	cfg, _ := json.Marshal(map[string]any{"port": port, "allow": allow, "deny": deny, "ready": ready})
 	os.WriteFile(filepath.Join(dir, "egress.json"), cfg, 0o600)
-	cmd := exec.Command(node, filepath.Join(dir, "egress.js"), filepath.Join(dir, "egress.json"))
+	cmd := exec.Command(node, append(nodeArgs, filepath.Join(dir, "egress.js"), filepath.Join(dir, "egress.json"))...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -50,7 +52,6 @@ func startEgress(t *testing.T, allow, deny []string) string {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	// egress.js listens on every interface; tests talk to it on loopback.
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 }
 
@@ -170,4 +171,54 @@ func TestT9_EgressProxyRefusesNamesThatLeadToLocalAddresses(t *testing.T) {
 		t.Error("the proxy connected to a loopback listener")
 	default:
 	}
+}
+
+// TestT9_EgressProxySendsTheAllowedHostUpstream: a plain-HTTP request's
+// Host header is the allowed URL's host, not the client's, so an allowed
+// host on a shared address can't front for another site (review R13). The
+// test lifts the local-address refusal with a preload, so the upstream can
+// be a listener on loopback.
+func TestT9_EgressProxySendsTheAllowedHostUpstream(t *testing.T) {
+	hosts := make(chan string, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts <- r.Host
+	}))
+	defer up.Close()
+	hook := filepath.Join(t.TempDir(), "local-ok.js")
+	os.WriteFile(hook, []byte("require('net').BlockList.prototype.check = () => false;\n"), 0o600)
+	addr := startEgress(t, []string{"127.0.0.1"}, []string{}, "--require", hook)
+	target := strings.TrimPrefix(up.URL, "http://")
+	// proxyStatus sends "Host: x", which isn't the URL's host.
+	if got, body := proxyStatus(t, addr, "GET http://"+target+"/ HTTP/1.1"); got != "200" {
+		t.Fatalf("status %s %q, want 200", got, body)
+	}
+	if h := <-hosts; h != target {
+		t.Errorf("upstream Host = %q, want %q", h, target)
+	}
+}
+
+// TestT9_EgressProxyListensOnlyOnLoopback: the proxy answers on loopback
+// only, so it is reachable through the run's tunnel and not from another
+// container on the bridge.
+func TestT9_EgressProxyListensOnlyOnLoopback(t *testing.T) {
+	addr := startEgress(t, []string{"github.com"}, LoopbackDomains)
+	_, port, _ := net.SplitHostPort(addr)
+	ip := nonLoopbackIP(t)
+	if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, port), 2*time.Second); err == nil {
+		c.Close()
+		t.Errorf("the proxy answers on %s", ip)
+	}
+}
+
+// nonLoopbackIP is an IPv4 address of this machine that isn't loopback.
+func nonLoopbackIP(t *testing.T) string {
+	t.Helper()
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
+			return n.IP.String()
+		}
+	}
+	t.Skip("no address but loopback")
+	return ""
 }
