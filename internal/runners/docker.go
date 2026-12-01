@@ -115,10 +115,13 @@ type Docker struct {
 	StateDir string
 
 	mu       sync.Mutex
-	instance string         // this process's instance ID, once Worker is set and a run or sweep needs it
-	lockPath string         // the lock file's path, for Close
-	lockFile *os.File       // holds the instance's flock
-	active   map[string]int // run IDs this runner is running now, with a count
+	instance string // this process's instance ID, once Worker is set and a run or sweep needs it
+	// afterCreate, if set, runs between creating and locking the instance
+	// file; tests use it to run a sweep in that window.
+	afterCreate func(path string)
+	lockPath    string         // the lock file's path, for Close
+	lockFile    *os.File       // holds the instance's flock
+	active      map[string]int // run IDs this runner is running now, with a count
 
 	// proxyWait is how long the egress proxy has to start. Zero means
 	// ProxyStartLimit. Tests shorten it.

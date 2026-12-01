@@ -1335,3 +1335,83 @@ func TestNFR7AC1_CloseKeepsItsLockFileWhenTheCheckFails(t *testing.T) {
 		t.Errorf("Close deleted its lock file without checking: %v", err)
 	}
 }
+
+func TestNFR7AC1_SweepBetweenCreateAndLockDoesNotFailTheStartingWorker(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	ran := false
+	b := &Docker{Command: f.d.Command, Worker: "box-B", StateDir: f.state(), Getenv: f.d.Getenv}
+	b.afterCreate = func(path string) {
+		ran = true
+		if _, err := f.d.Sweep(context.Background()); err != nil {
+			t.Errorf("sweep in the window: %v", err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the sweep removed the starting file: %v", err)
+		}
+	}
+	id, err := b.ensureInstance()
+	if err != nil {
+		t.Fatalf("a sweep between create and lock failed the starting worker: %v", err)
+	}
+	defer b.Close()
+	if !ran {
+		t.Fatal("hook did not run")
+	}
+	// The lock is held: another process cannot take it.
+	if _, dead := lockFileDead(f.lockPath(id)); dead {
+		t.Error("the starting worker's lock file is not held")
+	}
+}
+
+func TestNFR7AC1_SweepLeavesAnUnlockedStartingFileAlone(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	p := filepath.Join(f.state(), "0123456789abcdef0123456789abcdef.starting")
+	os.WriteFile(p, nil, 0o600)
+	if _, err := f.d.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fh, err := os.Open(p)
+	if err != nil {
+		t.Fatalf("the sweep removed an unlocked .starting file: %v", err)
+	}
+	defer fh.Close()
+	if err := syscall.Flock(int(fh.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("the sweep held a lock on the .starting file: %v", err)
+	}
+}
+
+func TestNFR7AC1_SweepKeepsALockFileWhoseInstanceHasOnlyANetwork(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-A"
+	f.ownInstance()
+	b := &Docker{Command: f.d.Command, Worker: "box-B", StateDir: f.state(), Getenv: f.d.Getenv}
+	bid, err := b.ensureInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.lockFile.Close()
+	os.WriteFile(filepath.Join(f.fake, "net-out"), []byte("n1\trun-b\t"+bid+"\tbox-B\n"), 0o600)
+	if n, err := f.d.Sweep(context.Background()); err != nil || n != 0 {
+		t.Fatalf("sweep = %d, %v", n, err)
+	}
+	if _, err := os.Stat(f.lockPath(bid)); err != nil {
+		t.Errorf("the sweep deleted the lock file of an instance with a network: %v", err)
+	}
+}
+
+func TestNFR7AC1_CloseKeepsItsLockFileWhileANetworkRemains(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	id := f.ownInstance()
+	os.WriteFile(filepath.Join(f.fake, "net-out"), []byte("n1\trun-x\t"+id+"\tbox-1\n"), 0o600)
+	if err := f.d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.lockPath(id)); err != nil {
+		t.Errorf("Close deleted its lock file with a network left: %v", err)
+	}
+}

@@ -47,3 +47,5 @@ None.
 ## Outcome
 
 Done as planned. No follow-up issues.
+
+Review round 1: R2 and R3 led to new tests (a test hook `afterCreate` runs a sweep between create and lock; a sweep leaves an unlocked `.starting` file alone; a network as the only leftover for Sweep and Close). Each fails with its fix reverted. R1 (macOS runner unavailable): CI re-run after the push.

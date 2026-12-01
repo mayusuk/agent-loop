@@ -88,6 +88,9 @@ func (d *Docker) ensureInstance() (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("instance lock: %w", err)
 		}
+		if d.afterCreate != nil {
+			d.afterCreate(tmp)
+		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			f.Close()
 			os.Remove(tmp)
