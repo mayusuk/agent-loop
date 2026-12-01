@@ -328,7 +328,7 @@ func (t *Tracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.Ide
 func (f *Fake) findItem(rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, bool) {
 	for _, ref := range f.itemOrder {
 		it := f.items[ref]
-		if it.author.ID == f.cfg.Loop.ID && !it.createdAt.Before(since) && it.bodyRec != nil && it.bodyRec.Key == key {
+		if it.author.ID == f.cfg.Loop.ID && !it.createdAt.Before(since) && it.bodyRec != nil && it.bodyRec.Type == rt && it.bodyRec.Key == key {
 			return ref, true
 		}
 	}

@@ -286,6 +286,10 @@ func c24(s *suite) {
 	if _, err := e.Tracker.FindItem(ctx, ports.RecordPlan, k, s.getItem(made).CreatedAt.Add(time.Hour)); !errors.Is(err, ports.ErrNotFound) {
 		s.t.Errorf("FindItem since after the write: %v, want ErrNotFound", err)
 	}
+	// The record type counts: a task record under the same key is not a plan item.
+	if _, err := e.Tracker.FindItem(ctx, ports.RecordTask, k, since); !errors.Is(err, ports.ErrNotFound) {
+		s.t.Errorf("FindItem with another record type: %v, want ErrNotFound", err)
+	}
 	again, err := e.Tracker.CreateItem(ctx, n, k)
 	s.must(err)
 	if again != made {
