@@ -76,3 +76,86 @@ func TestFR14AC1_TaskQueues(t *testing.T) {
 		t.Errorf("worker with no capabilities polls %v", q)
 	}
 }
+
+// FR-9 (agent-run slots), #161 D13: a slot request repeated while it waits
+// is queued once, and one repeated after its grant is granted again without
+// taking a second slot. A full supervisor pass can therefore re-send every
+// pending request safely.
+func TestFR9_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	env.RegisterWorkflow(DeploymentWorkflow)
+	var mu sync.Mutex
+	var granted, queued []SlotToken
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", SignalDeploymentPause, mock.Anything).Return(nil)
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", SignalSlotGrant, mock.Anything).Return(
+		func(_, _, _, _ string, arg any) error {
+			mu.Lock()
+			defer mu.Unlock()
+			granted = append(granted, arg.(SlotToken))
+			return nil
+		})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", SignalSlotQueued, mock.Anything).Return(
+		func(_, _, _, _ string, arg any) error {
+			mu.Lock()
+			defer mu.Unlock()
+			queued = append(queued, arg.(SlotToken))
+			return nil
+		})
+	a := SlotToken{Project: "project/a", Token: "1"}
+	b := SlotToken{Project: "project/b", Token: "1"}
+	state := func(step string, slots, waiting int) {
+		v, err := env.QueryWorkflow(QueryState)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var st DeploymentState
+		if err := v.Get(&st); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(st.Slots) != slots || len(st.Waiting) != waiting {
+			t.Errorf("%s: slots %v waiting %v, want %d and %d", step, st.Slots, st.Waiting, slots, waiting)
+		}
+	}
+	at := func(d time.Duration, f func()) { env.RegisterDelayedCallback(f, d) }
+	send := func(tok SlotToken) func() { return func() { env.SignalWorkflow(SignalSlotRequest, tok) } }
+	at(time.Second, func() { env.SignalWorkflow(SignalLimits, LimitsSignal{AgentRuns: 1}) })
+	at(2*time.Second, send(a))
+	at(3*time.Second, send(b))
+	at(4*time.Second, send(b)) // repeated while queued
+	at(5*time.Second, func() { state("b waiting twice requested", 1, 1) })
+	at(6*time.Second, func() { env.SignalWorkflow(SignalSlotRelease, a) })
+	at(7*time.Second, func() { state("b granted", 1, 0) })
+	at(8*time.Second, send(b)) // repeated after its grant
+	at(9*time.Second, func() {
+		state("b requested after grant", 1, 0)
+		env.CancelWorkflow()
+	})
+	env.ExecuteWorkflow(DeploymentWorkflow, DeploymentState{})
+
+	mu.Lock()
+	defer mu.Unlock()
+	count := func(l []SlotToken, tok SlotToken) int {
+		n := 0
+		for _, x := range l {
+			if x == tok {
+				n++
+			}
+		}
+		return n
+	}
+	// The grant of b is sent when a releases, and once more for the repeat
+	// after it; the repeat while it waited produced no grant.
+	if n := count(granted, b); n != 2 {
+		t.Errorf("b granted %d times, want 2 (once from the queue, once re-sent)", n)
+	}
+	if n := count(granted, a); n != 1 {
+		t.Errorf("a granted %d times, want 1", n)
+	}
+	// The queued notice is re-sent to a waiting request; the queue holds it once.
+	if n := count(queued, b); n < 1 {
+		t.Errorf("b never told it waits: %v", queued)
+	}
+}
