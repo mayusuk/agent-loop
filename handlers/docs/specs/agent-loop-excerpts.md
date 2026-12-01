@@ -1,7 +1,7 @@
 # agent-loop spec excerpts (vendored)
 
 Verbatim excerpts from the agent-loop specs that this repository implements, copied from
-[mayusuk/agent-loop@9e4f006](https://github.com/mayusuk/agent-loop/tree/9e4f006520535514f561969df78351c57320fe20/specs).
+[mayusuk/agent-loop@6761e84](https://github.com/mayusuk/agent-loop/tree/6761e84df6839a5fd762e5b7fd7fd2143050bab9/specs).
 
 **agent-loop's specs win.** This file is a convenience copy so agents can read the contract
 offline. If it disagrees with the specs on agent-loop's `main`, the agent-loop specs are right
@@ -38,6 +38,7 @@ The worker starts the stage's `command` from the profile:
 | `AGENT_LOOP_RESULT` | Absolute path where the handler writes `result.json` |
 | `AGENT_LOOP_OUT` | A directory for files the result points to (text bodies, §5.1). Only files in this directory are read |
 | `AGENT_LOOP_CONTRACT` | The contract version the worker speaks, for example `1.0` |
+| `AGENT_LOOP_SANDBOX` | Set only by the `docker` runner, to `docker`: the run's container is the handler's sandbox, so its agent may skip permissions there (TECHNICAL-SPEC §7.2). Unset in every other run. A handler that skips permissions only when it is set must still check, as far as it can, that it runs in that container (#206) |
 | Git credentials | A git credential helper is configured in the worktree. It serves the stage's push token, or nothing for read-only stages (§3.4) |
 | `GH_TOKEN` (GitHub) | A **read-only** token for the stage's identity, so tools like `gh` can read issues, pull requests and comments. It is valid for at least 55 minutes. For longer runs the handler gets a fresh one from `agent-loop-token read`, which asks the worker over the same socket as the credential helper |
 | stdin | Closed |
@@ -56,7 +57,7 @@ Every run is a new process and a new agent session (NFR-8). The input never hold
 - The worker prepares a worktree from a cached clone, fetched just before the run.
 - The item's branch is `<branch_prefix><item-key>`, for example `agent/42` or `agent/PROJ-42`. After the owner closes an item's change without merging, its next change gets a new branch, `<branch_prefix><item-key>-<n>`, where *n* is one more than the number of the item's changes that were closed without merging (`agent/42-2`, then `agent/42-3`, product spec D44). `branch_prefix` comes from the profile (default `agent/`). The input names the branch, so a handler never builds the name itself.
 - **implement:** if the branch doesn't exist, the worktree is created on a new branch from the base tip. Otherwise it checks out the branch head (for example after a crash, before the change was opened). After the owner closed the change without merging (FR-12 AC4), implement runs on the next branch name, from the base tip, so it never builds on the rejected commits. The old branch stays as it is (product spec §8 item 3, D44).
-- **review:** the worktree is checked out at `review.commit`, detached, so the handler can't push.
+- **review:** the worktree is checked out at `review.commit`, detached, so the handler can't push. The input's `workspace.branch` still names the change's branch (§4.1), but the checkout isn't on it.
 - **Base update (D41):** the worker first tries the merge itself, with no handler and no agent run (§5.3). Only when the merge has conflicts does it start an address run in base-update mode.
 - **address, base-update mode:** the handler resolves the conflicts by **merging** the base into the branch. It never rebases, and never force-pushes (§8.3 of the product spec).
 - **mint:** the worktree is on the plan branch `<branch_prefix>plan/<plan-key>`, from the base tip.
@@ -72,6 +73,21 @@ Every run is a new process and a new agent session (NFR-8). The input never hold
 | mint | coder | Yes. The same coder token: it isn't limited to the plan branch, and the push ruleset covers the plan branch like every branch under the prefix | Yes | None. The worker opens the proposal |
 
 The loop identity's credentials never reach a handler (product spec §8.8).
+
+### 3.5 Setup hook (optional)
+
+A handler program may also provide repository setup, outside the stage contract. The worker never runs it; only `agent-loop init` does (§12.2 step 6), once for each distinct program (`command[0]`) the profile's stages name:
+
+| Aspect | Contract |
+|---|---|
+| `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: ready. Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: it needs setup, and its output says what is missing |
+| `<program> init` | Sets the repository up. It may write files in the repository, after asking the owner. Exit 0: done. Any other exit: it failed |
+| Working directory | The repository's root |
+| Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`, `AGENT_LOOP_SANDBOX`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
+| stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask |
+| Time limit | 10 minutes for each run. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
+
+The hook runs on the owner's machine, outside the sandbox, like `init` itself. It never writes to the tracker or the code host and never commits: like the profile, the owner reviews and commits what it writes. The starter handler's Claude-specific checks (§12.4) are planned for `agent-loop-claude init` in a later release (plan D12). Today `agent-loop-claude init` and `agent-loop-claude init --check` exit 64 (no setup), and `init` step 6 still checks `claude` itself.
 
 ## 4. Input (`input.json`)
 
@@ -96,6 +112,8 @@ The loop identity's credentials never reach a handler (product spec §8.8).
 - `run_id` is unique for each handler start: workflow ID, claim number (TECHNICAL-SPEC §6.1), stage, attempt, and a start suffix. A rerun after a worker crash is a new start and gets a new `run_id`, but keeps the same `attempt`, because a crash doesn't use an attempt (FR-16 AC1, D42, TECHNICAL-SPEC §6.5). `attempt` is the counted attempt. A handler can see a rerun only by its new `run_id`, and must expect the branch to hold pushes from the interrupted run.
 - `item` and `change` are **references only** (NFR-8 AC1). The handler reads the title, body and comments itself, and treats them as data (product spec §8.5). The input never copies tracker text.
 - `change` (when there is one): `{ "ref": "57", "url": "…", "head": "…", "base_tip": "…" }`.
+- `deadline` is when the run's time limit ends: the start of the stage activity plus the stage's `time_limit`, cut to the core's deadline for the stage if it has one. It is the same moment at which the worker's activity timeout ends the run. The runner gives the handler what is left of that time once the workspace is ready, so a handler is never stopped before the deadline it was given (TECHNICAL-SPEC §6.5).
+- `workspace.branch` always names the change's branch (§3.3). For a review the checkout is detached at `review.commit`, so a review handler must not read the field as the branch it is on.
 
 ### 4.2 Stage fields
 
@@ -201,7 +219,7 @@ The worker gives each new finding the next ID on the change (`F1`, `F2`, … in 
 }
 ```
 
-The loop doesn't know the next plan's key before the minter decides what to plan. So the input's `plan_key` is a provisional mint ID (`mint-<n>`), and the branch is `<branch_prefix>plan/mint-<n>`. `done.plan_key` is the key the minter chose. It must match `[a-z0-9-]{1,64}`, and no `plans/<plan_key>/` may exist on the base branch. The worker checks that the plan branch holds `plans/<plan_key>/plan.md` and a valid `plans/<plan_key>/tasks.yaml` (§7), and that the branch changes nothing outside `plans/<plan_key>/`. It then opens the proposal as the coder identity, and the loop identity labels it `plan-proposal`. An invalid task list makes the result `failed`, so a bad plan is caught before the owner sees it (materialise still validates again, FR-17 AC6).
+The loop doesn't know the next plan's key before the minter decides what to plan. So the input's `plan_key` is a provisional mint ID (`mint-<n>`), and the branch is `<branch_prefix>plan/mint-<n>`. *n* is one more than the highest number among the plan proposals on the code host, open, closed or merged (`Proposals`, §8.3, each numbered by its `mint-<n>` branch), and the remote's existing `<branch_prefix>plan/mint-*` branches. It is worked out once per mint so that a rerun keeps its branch. A mint that ended without a proposal leaves its branch, so its number is skipped: after a failed `mint-3`, the next mint is `mint-4` from the base tip. Gaps in the numbers are fine. The loop never deletes the stale branch (PRODUCT-SPEC §8 item 3); the owner may. `done.plan_key` is the key the minter chose. It must match `[a-z0-9-]{1,64}`, and no `plans/<plan_key>/` may exist on the base branch. The worker checks that the plan branch holds `plans/<plan_key>/plan.md` and a valid `plans/<plan_key>/tasks.yaml` (§7), and that the branch changes nothing outside `plans/<plan_key>/`. It then opens the proposal as the coder identity, and the loop identity labels it `plan-proposal`. An invalid task list makes the result `failed`, so a bad plan is caught before the owner sees it (materialise still validates again, FR-17 AC6).
 
 ### 5.3 Base update without an agent (D41)
 
@@ -211,6 +229,7 @@ When an item needs a base update (TECHNICAL-SPEC §8.1 cause 3), the worker does
 2. If the merge has **no conflicts**, it makes one merge commit (first parent the branch head, second parent the base tip) with the coder identity as author and committer, and pushes it to the item's branch as the coder identity. The push is a plain fast-forward. If the branch head moved in between, the push is refused, nothing is retried, and the merge conditions are checked again (cause 2). It never force-pushes.
 3. If the merge has **conflicts**, it pushes nothing and starts an address run in `base_update` mode (§5.2, address). Only this case is an agent run, and only this case counts toward the daily agent-run limit (FR-16 AC3).
 
+Either way a `base_update` review follows. After a clean merge its `resolved_paths` is empty. The push uses the **coder worker token**, which has `contents: write` for this (§9.1). The worker records the merge as a coder run for I11 (§9.8 step 6), with its own start and end, and revokes the token when it ends. The loop identity is never used for it, because the loop identity never pushes code (product spec §8 item 8).
 
 ### 12.1 Integration levels
 
@@ -225,7 +244,7 @@ Every level uses the same contracts. Moving up a level never needs a change to t
 
 ### 12.4 Starter handlers (D38)
 
-Official starter handlers live in a separate repository, `agent-loop-handlers`, not in the core (D34). They are one program, `agent-loop-claude`, with one subcommand per stage:
+Official starter handlers live in agent-loop's repository under `handlers/`, apart from the core (D34): no core package imports them, and they import only `contract/` (TECHNICAL-SPEC §3.1). They moved there from the `mayusuk/agent-loop-handlers` repository, now archived (PRODUCT-SPEC D38). They are one program, `agent-loop-claude`, with one subcommand per stage:
 
 ```toml
 [stages.implement]
@@ -239,7 +258,7 @@ contract = "1.0"
 
 - Each subcommand runs Claude Code headless in the workspace, with a stage prompt, and turns the agent's output into a `result.json` that meets §5. It handles text files, the result shape and the `failed` cases, so a project never deals with the contract at levels 0 and 1.
 - **Prompts** (level 1): the default prompt for each stage is built in. A project overrides one by adding `.agent-loop/prompts/<stage>.md` to its repository, or by naming a skill (`--skill work-issue`). Prompts are read from the base branch at the start of the run. They are project files the owner controls, never tracker text (product spec §8.5).
-- The starter handlers follow the contract's major version. A release of `agent-loop-handlers` names the contract versions it supports, and `project validate` checks it like any other handler (§2).
+- The starter handlers follow the contract's major version. A release of `agent-loop-claude` names the contract versions it supports, and `project validate` checks it like any other handler (§2).
 - The first adopter's skills (`work-issue`, `review-pr`, `address-pr`, `plan-work`) run through the starter handlers with `--skill` (owner decision N12, 2026-11-15). Each skill gets a result-only mode, which writes its result for the starter handler to turn into `result.json` and never posts to GitHub itself (I1, I2). `plan-work` in that mode creates no issues (FR-9 AC3).
 
 ## 13. Profile reference (contract-relevant keys)
@@ -255,10 +274,12 @@ contract = "1.0"
 | `stages.<stage>.command` | list of strings | required for each stage used | §3.1 |
 | `stages.<stage>.contract` | `MAJOR.MINOR` | required | §2 |
 | `stages.<stage>.capabilities`, `.runner`, `.time_limit`, `.attempts` | | `["agent"]`, `local`, `2h`, `2` | TECHNICAL-SPEC §6–§7 |
+| `stages.<stage>.image` | container image reference (v0.2) | required when `runner = "docker"`, rejected otherwise | TECHNICAL-SPEC T10, §7.2, §13 |
 | `gates` | list of strings | the base branch's required checks | §9.7 |
 | `manual_comment_bots` | list of bot logins | `[]` | §9.6 (I7) |
 | `merge_method` | `squash` \| `merge` \| `rebase` | `squash` | §9.7 |
 | `egress.allow`, `egress.replace` | list of domains, bool | the defaults in TECHNICAL-SPEC §7.2, `false` | TECHNICAL-SPEC §7.2 |
+| `caches` | list of environment variable names | `[]`: the runner's default caches only | TECHNICAL-SPEC §7.2 (each named variable points into the run's temp directory) |
 | `release_apps` | list of app IDs | `[]` | §9.8 step 1 (tag ruleset bypass) |
 
 The other profile keys (limits, rounds, intervals, follow-up policy, time zone, priority) are in TECHNICAL-SPEC §13.
@@ -282,9 +303,10 @@ The other profile keys (limits, rounds, intervals, follow-up policy, time zone, 
 - **AC2:** What `done` carries: implement, the change reference; review, the review result (FR-4 AC2); address, the replies and the new head if it moved; mint, the plan proposal reference; materialise, the created item references.
 - **AC3:** A result that is missing, malformed, or not allowed for the stage is treated as `failed`.
 - **AC4:** A handler that goes over its time limit is stopped, and the item is escalated (FR-16 AC1).
+- **AC5:** Merge is deterministic and has no handler result. Its outcomes are in FR-7 AC6.
 
 - **D34** Owner ruling 2026-11-14 (D22 rejected): the core ships no stage handlers. It defines only the stage contracts, what a handler receives and returns. Each project supplies its handlers, and the first adopter's skills are one such set (§3, §9, FR-1 AC3).
-- **D38** Owner ruling 2026-11-14: official starter handlers, based on Claude Code, are maintained in a separate repository (`agent-loop-handlers`), so a project can start without writing a handler. They are not part of the core, so D34 holds: the core still ships no handlers, and a project can use, fork or ignore them. They meet the stage contracts like any other handler.
+- **D38** Owner ruling 2026-11-14: official starter handlers, based on Claude Code, are maintained alongside the core, so a project can start without writing a handler. They are not part of the core, so D34 holds: the core still ships no handlers, and a project can use, fork or ignore them. They meet the stage contracts like any other handler. They were first kept in a separate repository, `mayusuk/agent-loop-handlers`. Owner ruling 2026-11-26 (v0.2 plan D14): they live in this repository as `handlers/`, in the same Go module, so a contract change and the handler change it needs land together; the old repository is archived. `agent-loop-claude` stays a separate program with its own binary and Homebrew formula, and a test keeps `handlers/` importing only `contract/` from the module and keeps everything else from importing `handlers/` (TECHNICAL-SPEC §3.1).
 
 ---
 
@@ -294,7 +316,7 @@ The other profile keys (limits, rounds, intervals, follow-up policy, time zone, 
 
 | # | Area | Decision | Why |
 |---|---|---|---|
-| T7 | First handlers (outside the core) | The starter handlers `agent-loop-claude` (D38, INTEGRATION-SPEC §12.4), which run Claude Code headless and can use the adopter's skills through `--skill`. Their first release ships with v0.1 (owner decision X7, §15) | The v0.1 adopter's skills already exist. A Claude Agent SDK handler was considered and is not planned: D38 names Claude Code |
+| T7 | First handlers (outside the core) | The starter handlers `agent-loop-claude` (D38, INTEGRATION-SPEC §12.4), which run Claude Code headless and can use the adopter's skills through `--skill`. Their first release ships with v0.1 (owner decision X7, §15), and they are distributed through the same Homebrew tap as agent-loop (`brew install mayusuk/tap/agent-loop-claude`, §15) | The v0.1 adopter's skills already exist. A Claude Agent SDK handler was considered and is not planned: D38 names Claude Code |
 
 ## 7. Stage execution
 
@@ -334,8 +356,18 @@ The v0.1 sandbox only covers Claude-based handlers. The sandbox is required (own
 The `local` runner generates the sandbox settings for each run:
 
 - **Writes:** the worktree, the run's `AGENT_LOOP_OUT` and result path, and a per-run temp directory. Nothing else.
-- **Reads denied:** agent-loop's config and state directory (`~/.config/agent-loop`, which holds the API socket and any env/file secrets), the projection database, the server's Temporal data, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/.docker`, `~/.kube`, the git credential stores, and macOS Keychain files (`~/Library/Keychains`). The Keychain backend (T12) also gives each item an access list that names only the agent-loop binary, so another process gets a prompt, not the key.
+- **Reads denied:** agent-loop's config and state directory (`~/.config/agent-loop`, which holds the API socket and any env/file secrets), the projection database, the server's Temporal data, `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/.docker`, `~/.kube`, the git credential stores, and macOS Keychain files (`~/Library/Keychains`). The Keychain backend (T12) also gives each item an access list that names only the agent-loop binary, so another process gets a prompt, not the key (Keychain trust, below). An access list that allows any application is never used.
+- **Keychain trust (macOS):** macOS names an application in an item's access list by its designated requirement. agent-loop is signed with a stable self-signed code-signing certificate, common name `agent-loop code signing`, and the fixed identifier `dev.agent-loop`. Its requirement is then that identifier and that certificate, so every build signed with it, including rebuilds and upgrades, reads the items with no prompt after the first approval (owner decision on #95, 2026-11-25; not a Developer ID).
+  - *Certificate.* `agent-loop sign` (§11) creates it when it is missing, in the owner's default keychain (normally the login keychain) or the one `--keychain` names (§11): RSA-2048, self-signed, with the code-signing extended key usage, valid 10 years. It is not marked trusted, so creating it needs no admin prompt: codesign signs with it and the Keychain matches its leaf hash. Each user has their own certificate, so a build signed on one machine is a different application on another, and a shared private key is never distributed. Release binaries are signed locally by the owner (below).
+  - *Signing.* `sign` signs a copy next to the binary and renames it over the original, so a running agent-loop is never rewritten in place. Owners run it after every source build, and after `brew install` and every `brew upgrade`. The Homebrew formula can't run it, because Homebrew's `post_install` sandbox can't reach the login keychain, so the formula's caveat tells the owner to run `agent-loop sign` (owner decision on #124, 2026-11-25). An ad-hoc signed build would be a new application at every rebuild.
+  - *Stale items.* An item is stale when it exists and the running binary can't read it with user interaction off; a missing item is not stale. An upgraded build that isn't signed yet doesn't match the items' requirement, so its items are stale.
+  - *Unattended commands.* `server start` and `worker` stop with an error, before any work starts, when an item is stale, naming the items and `agent-loop sign` then `agent-loop init` as the fix, instead of waiting at a prompt. `worker` checks the GitHub App items (app ID, private key and installation ID of each identity); `server start` checks those too, plus the gateway token when the gateway is on, so a stale item shows up when the server starts rather than as a stalled run. Both warn, without stopping, when the running build is ad-hoc signed. A locked keychain can't be checked (macOS refuses every read with prompts off), so both stop with "the keychain is locked" and the fix (`security unlock-keychain`, or log in to the Mac).
+  - *Interactive commands.* `init` and `init --check` report and re-trust stale items (INTEGRATION-SPEC §12.2 step 2). On a locked keychain they note that the trust can't be checked and go on, and macOS asks the owner to unlock it when a later step reads the items. `project validate` and `run --dry-run` don't check.
 - **Network:** only the egress allowlist. Loopback and the local network are denied, so a handler can't reach the server's gateway or other local services.
+- **Certificate checks (macOS):** the sandbox allows one system service, the certificate trust service (`com.apple.trustd.agent`), so Go tools such as `gh` and `go mod download` can verify HTTPS certificates. That service runs outside the sandbox and may fetch intermediate certificates and revocation data from URLs named in a certificate, which are not checked against the egress allowlist. The owner accepted this narrow path (#99, PR #111); no other system service is allowed. The setting (`sandbox.network.allowMachLookup`) is written on every platform, so the settings file has one shape; the Linux sandbox ignores it.
+- **Tool caches and config:** the toolchains' default cache and config directories (such as `~/Library/Caches/go-build` and `~/.config/gh`) are outside the writable paths, or denied. So the runner sets a fixed default list to directories in the run's temp directory (`$TMPDIR`): `GOCACHE` (`go-build`), `GOMODCACHE` (`go-mod`), `XDG_CACHE_HOME` (`cache`), `npm_config_cache` (`npm`), `PIP_CACHE_DIR` (`pip`), `CARGO_HOME` (`cargo`) and `GH_CONFIG_DIR` (`gh`) (owner decision, 2026-11-25, #97). The profile's `caches` (§13) names more variables, and each points at `$TMPDIR/caches/<NAME>`. The run's extra variables (below) win over both: a value the run's own env sets, or the worker's value of a variable passed on. A `caches` name that is reserved (below), a secret, one the handler inherits from the worker (such as `PATH` or `HOME`) or one already in the default list is refused by `project validate` (an error, `cache_reserved`) and by the runner, before the run starts, since the runner would ignore it or, for an inherited variable the worker lacks, point it into the temp directory. `CARGO_HOME` also holds Cargo's config and installed binaries, so `~/.cargo/config.toml` doesn't apply in a run. `gh` reads its config directory even with `GH_TOKEN` set, so without `GH_CONFIG_DIR` a handler couldn't read its own item. Caches are per run: they start empty on every run and are removed with the run's directory (the runner first makes the Go module cache's read-only directories writable). No cache is shared between runs in v0.1, so one run can't poison the next run's build; builds are slower, but runs stay isolated.
+- **Git identity in coder runs:** implement, address and mint runs set `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` to the coder identity (as for the worker's own base merges, INTEGRATION-SPEC §5.3), `GIT_CONFIG_GLOBAL` to an empty file `gitconfig` in the run directory (removed with it), and `GIT_CONFIG_NOSYSTEM=1`. So the owner's global and system git config, with its identity, signing, hooks and aliases, doesn't reach the run. Review runs keep the inherited git config.
+- **Reserved variables:** these variables are reserved for the runner on every run: `AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`, `AGENT_LOOP_SANDBOX`, `GH_TOKEN`, `TMPDIR`, `GIT_TERMINAL_PROMPT` and the six git variables above. Only the runner sets them, and only where this section says: the six git variables only in coder runs, `GH_TOKEN` only when the run is given a read token, and `AGENT_LOOP_SANDBOX` (to `docker`) only in docker runs (INTEGRATION-SPEC §3.1, #206). Extra variables given to a run (the run's own env, or the runner's list of worker variables to pass on) may not name one of them, nor an env/file secret (`AGENT_LOOP_SECRET_*`): the run is refused. So no setting can make agent commits look like someone else's.
 - **Default egress allowlist (T9):** the Anthropic API (`api.anthropic.com`), the code host (on GitHub: `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`), and common package registries (`registry.npmjs.org`, `proxy.golang.org`, `sum.golang.org`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `static.crates.io`). The profile's `egress.allow` adds to it. `egress.replace = true` replaces it.
 
 A host with Docker advertises the capability `docker`. A stage with `runner = "docker"` requires it automatically.
