@@ -118,6 +118,15 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 	add := func(sev ports.Severity, code, msg, hint string) {
 		out = append(out, ports.Problem{Severity: sev, Code: code, Message: msg, Hint: hint})
 	}
+	// The daemon is probed at most once per run, and only if a docker
+	// stage needs it (work plan #241 R8).
+	var daemonProbed, daemonUp bool
+	dockerUp := func() bool {
+		if !daemonProbed {
+			daemonProbed, daemonUp = true, runners.DockerReachable(ctx, dockerCommand)
+		}
+		return daemonUp
+	}
 	for _, name := range agentStages {
 		st, ok := p.Stages[name]
 		if !ok {
@@ -151,7 +160,7 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 			// the daemon must answer (an error, like a missing host
 			// handler) and the image should be local (a warning: the
 			// first run pulls it).
-			if !runners.DockerReachable(ctx, dockerCommand) {
+			if !dockerUp() {
 				add(ports.SeverityError, "docker_unreachable", key+" runs in docker, and the Docker daemon doesn't answer on this host",
 					"start Docker, or run the stage on a host where it is available")
 			} else if !runners.DockerImagePresent(ctx, dockerCommand, st.Image) {
