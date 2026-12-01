@@ -216,7 +216,7 @@ func TestFR10AC8_ResumeOfProviderWaitResetsAttemptAndTotal(t *testing.T) {
 	}
 }
 
-// FR-16 AC5, work plan #178 D6: the project's hold lasts until retry_at,
+// FR-16 AC5, work plan #178 D15: the project's hold lasts until retry_at,
 // whatever the item's clamped wait is, and is also set when the item
 // escalates for exceeding limits.provider_wait.
 func TestFR16AC5_HoldLastsUntilRetryAt(t *testing.T) {
