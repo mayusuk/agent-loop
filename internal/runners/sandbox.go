@@ -16,6 +16,16 @@ import (
 // `claude --settings` (work plan D1).
 const ClaudeSettingsEnv = "AGENT_LOOP_CLAUDE_SETTINGS"
 
+// SandboxEnv names the environment variable that tells a handler which
+// sandbox it runs in, when that sandbox isn't the Claude sandbox. Only the
+// docker runner sets it, to SandboxDocker: the container is the sandbox, so
+// an agent may skip permissions there (TECHNICAL-SPEC §7.2, work plan #206
+// D1).
+const SandboxEnv = "AGENT_LOOP_SANDBOX"
+
+// SandboxDocker is SandboxEnv's value in a docker run.
+const SandboxDocker = "docker"
+
 // WrappedHandlers are the handler programs that run their agent inside the
 // Claude Code sandbox with the settings this runner writes (work plan D11).
 var WrappedHandlers = []string{"agent-loop-claude"}

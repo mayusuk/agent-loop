@@ -480,6 +480,7 @@ func TestHandlerEnvironment(t *testing.T) {
 	worker := map[string]string{
 		"PATH": os.Getenv("PATH"), "HOME": "/home/owner", "ANTHROPIC_API_KEY": "sk-x",
 		"AGENT_LOOP_SECRET_GITHUB_APP_CODER_PRIVATE_KEY": "pem", "AWS_SECRET_ACCESS_KEY": "aws", "GIT_DIR": "/elsewhere",
+		SandboxEnv: SandboxDocker,
 	}
 	l.Getenv = func(k string) (string, bool) { v, ok := worker[k]; return v, ok }
 	if _, err := l.Run(context.Background(), f.spec); err != nil {
@@ -507,7 +508,7 @@ func TestHandlerEnvironment(t *testing.T) {
 		}
 	}
 	for k := range got {
-		if strings.HasPrefix(k, "AGENT_LOOP_SECRET_") || k == "AWS_SECRET_ACCESS_KEY" || k == "GIT_DIR" {
+		if strings.HasPrefix(k, "AGENT_LOOP_SECRET_") || k == "AWS_SECRET_ACCESS_KEY" || k == "GIT_DIR" || k == SandboxEnv {
 			t.Errorf("the handler got %s", k)
 		}
 	}
@@ -774,6 +775,8 @@ func TestHandlerEnvironmentRefusesSecretsAndReservedNames(t *testing.T) {
 		{env: map[string]string{"GH_TOKEN": "v"}},
 		{env: map[string]string{"AGENT_LOOP_RESULT": "/x"}},
 		{env: map[string]string{ClaudeSettingsEnv: "/x"}},
+		{env: map[string]string{SandboxEnv: SandboxDocker}},
+		{pass: []string{SandboxEnv}},
 		{env: map[string]string{"A=B": "v"}},
 		{pass: []string{"AGENT_LOOP_SECRET_GITHUB_APP_CODER_APP_ID"}},
 		{pass: []string{"TMPDIR"}},

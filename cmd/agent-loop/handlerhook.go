@@ -69,7 +69,7 @@ func handlerPrograms(stages map[string][]string) []string {
 // stageEnv are the stage-contract variables (§3.1) a stage run gets from
 // the worker. The hook isn't a stage run, so it never gets them, even when
 // the owner's shell has them set.
-var stageEnv = []string{"AGENT_LOOP_INPUT", "AGENT_LOOP_RESULT", "AGENT_LOOP_OUT", "AGENT_LOOP_CONTRACT", runners.ClaudeSettingsEnv}
+var stageEnv = []string{"AGENT_LOOP_INPUT", "AGENT_LOOP_RESULT", "AGENT_LOOP_OUT", "AGENT_LOOP_CONTRACT", runners.ClaudeSettingsEnv, runners.SandboxEnv}
 
 // hookEnv is the owner's environment without agent-loop's secrets (the
 // env-file secrets, AGENT_LOOP_SECRET_*) and without the stage-contract

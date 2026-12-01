@@ -63,6 +63,7 @@ The worker starts the stage's `command` from the profile:
 | `AGENT_LOOP_RESULT` | Absolute path where the handler writes `result.json` |
 | `AGENT_LOOP_OUT` | A directory for files the result points to (text bodies, §5.1). Only files in this directory are read |
 | `AGENT_LOOP_CONTRACT` | The contract version the worker speaks, for example `1.0` |
+| `AGENT_LOOP_SANDBOX` | Set only by the `docker` runner, to `docker`: the run's container is the handler's sandbox, so its agent may skip permissions there (TECHNICAL-SPEC §7.2). Unset in every other run. A handler that skips permissions only when it is set must still check, as far as it can, that it runs in that container (#206) |
 | Git credentials | A git credential helper is configured in the worktree. It serves the stage's push token, or nothing for read-only stages (§3.4) |
 | `GH_TOKEN` (GitHub) | A **read-only** token for the stage's identity, so tools like `gh` can read issues, pull requests and comments. It is valid for at least 55 minutes. For longer runs the handler gets a fresh one from `agent-loop-token read`, which asks the worker over the same socket as the credential helper |
 | stdin | Closed |
@@ -107,7 +108,7 @@ A handler program may also provide repository setup, outside the stage contract.
 | `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: ready. Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: it needs setup, and its output says what is missing |
 | `<program> init` | Sets the repository up. It may write files in the repository, after asking the owner. Exit 0: done. Any other exit: it failed |
 | Working directory | The repository's root |
-| Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
+| Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`, `AGENT_LOOP_SANDBOX`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
 | stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask |
 | Time limit | 10 minutes for each run. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
 

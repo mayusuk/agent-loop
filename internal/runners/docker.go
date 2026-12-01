@@ -354,6 +354,7 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 	vars["AGENT_LOOP_RESULT"] = p.result
 	vars["AGENT_LOOP_OUT"] = p.out
 	vars["AGENT_LOOP_CONTRACT"] = contract.Version
+	vars[SandboxEnv] = SandboxDocker
 	vars["TMPDIR"] = containerTmp
 	vars["GIT_TERMINAL_PROMPT"] = "0"
 	for _, k := range ProxyEnv {

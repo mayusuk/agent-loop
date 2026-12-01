@@ -240,7 +240,7 @@ func TestNFR4_HookEnvDropsSecrets(t *testing.T) {
 	got := hookEnv([]string{
 		"PATH=/bin", "AGENT_LOOP_SECRET_X=1", "AGENT_LOOP_RESULT=/r", "AGENT_LOOP_INPUT=/i",
 		"AGENT_LOOP_OUT=/o", "AGENT_LOOP_CONTRACT=1.0", "AGENT_LOOP_CLAUDE_SETTINGS=/s",
-		"AGENT_LOOP_CLAUDE_BIN=/c", "GH_TOKEN=tok", "EMPTY=",
+		"AGENT_LOOP_SANDBOX=docker", "AGENT_LOOP_CLAUDE_BIN=/c", "GH_TOKEN=tok", "EMPTY=",
 	})
 	if want := []string{"PATH=/bin", "AGENT_LOOP_CLAUDE_BIN=/c", "GH_TOKEN=tok", "EMPTY="}; !slices.Equal(got, want) {
 		t.Errorf("env %q, want %q", got, want)

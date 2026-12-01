@@ -49,7 +49,7 @@ var InheritedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", 
 // PassEnv may not set them.
 var reservedEnv = []string{
 	"AGENT_LOOP_INPUT", "AGENT_LOOP_RESULT", "AGENT_LOOP_OUT", "AGENT_LOOP_CONTRACT",
-	ClaudeSettingsEnv, "GH_TOKEN", "TMPDIR", "GIT_TERMINAL_PROMPT",
+	ClaudeSettingsEnv, SandboxEnv, "GH_TOKEN", "TMPDIR", "GIT_TERMINAL_PROMPT",
 	"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
 	"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 }
