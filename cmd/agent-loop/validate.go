@@ -70,7 +70,7 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 		return out
 	}
 	p := lp.prof
-	out := checkStages(p)
+	out := checkStages(ctx, p)
 	for i, k := range p.Caches {
 		if err := runners.CheckCacheName(k); err != nil {
 			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "cache_reserved",
@@ -103,13 +103,17 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 	return out
 }
 
+// dockerCommand is the docker CLI validate runs. Nil means "docker"; tests
+// replace it with a fake.
+var dockerCommand []string
+
 // agentStages are the v0.1 stages that run a handler, in order.
 var agentStages = []string{profile.StageImplement, profile.StageReview, profile.StageAddress, profile.StageMint}
 
 // checkStages checks each stage's handler: its command, contract version
 // and sandbox rule (INTEGRATION-SPEC §2, TECHNICAL-SPEC §7.2, work plan
 // #23 D3–D5).
-func checkStages(p *profile.Profile) []ports.Problem {
+func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 	var out []ports.Problem
 	add := func(sev ports.Severity, code, msg, hint string) {
 		out = append(out, ports.Problem{Severity: sev, Code: code, Message: msg, Hint: hint})
@@ -123,7 +127,8 @@ func checkStages(p *profile.Profile) []ports.Problem {
 		if len(st.Command) == 0 {
 			add(ports.SeverityError, "handler_not_found", key+".command is empty", "set the handler's command, for example [\"agent-loop-claude\", \""+name+"\"]")
 		} else if st.Runner == profile.RunnerDocker {
-			// The command is looked up in the image, not on this host.
+			// The command is looked up in the image, not on this host;
+			// the daemon and the image are checked below (work plan #165 D1).
 		} else if err := findCommand(st.Command[0], filepath.Dir(p.Path)); err != nil {
 			add(ports.SeverityError, "handler_not_found", fmt.Sprintf("%s.command: %v", key, err), "install the handler, or fix the command's path")
 		}
@@ -142,7 +147,17 @@ func checkStages(p *profile.Profile) []ports.Problem {
 				"use a sandboxed handler with runner = \"local\"")
 		case profile.RunnerDocker:
 			// Run by DockerRunner on a worker with the docker capability
-			// (#164); the image is checked when the profile loads.
+			// (#164). The profile load checks the image is named; here
+			// the daemon must answer (an error, like a missing host
+			// handler) and the image should be local (a warning: the
+			// first run pulls it).
+			if !runners.DockerReachable(ctx, dockerCommand) {
+				add(ports.SeverityError, "docker_unreachable", key+" runs in docker, and the Docker daemon doesn't answer on this host",
+					"start Docker, or run the stage on a host where it is available")
+			} else if !runners.DockerImagePresent(ctx, dockerCommand, st.Image) {
+				add(ports.SeverityWarning, "image_not_local", fmt.Sprintf("%s.image %q isn't on this host, so the first run pulls it", key, st.Image),
+					"docker pull "+st.Image)
+			}
 		default:
 			add(ports.SeverityError, "runner_unsupported", fmt.Sprintf("%s.runner = %q isn't available in this release", key, st.Runner),
 				"use runner = \"local\" or \"docker\"")

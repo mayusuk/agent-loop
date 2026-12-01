@@ -34,10 +34,11 @@ T12 of the v0.2 plan. Builds on mint (#158), materialise (#159, #160), deploymen
 
 ## Decisions
 
-- **D1** [gap] FR-1 AC2, TECHNICAL-SPEC §7.2: `project validate` accepts `runner = "docker"` (it reported `runner_unsupported`, a leftover from v0.1), and does not look up a docker stage's command on the host, since it lives in the image. Why: #164 shipped the runner and the worker uses it; the base image has `agent-loop-claude` though the host may not.
+- **D1** [gap] FR-1 AC2, TECHNICAL-SPEC §7.2: `project validate` accepts `runner = "docker"` (it reported `runner_unsupported`, a leftover from v0.1), and does not look up a docker stage's command on the host, since it lives in the image. Owner: FR-1 AC2 applies to docker stages too. So validate checks the Docker daemon answers (`docker version`): if not, the error `docker_unreachable`, as for an unreachable host handler command. It also checks the stage's image is local (`docker image inspect`): if not, the warning `image_not_local`, saying the first run pulls it. Why: #164 shipped the runner and the worker uses it; the base image has `agent-loop-claude` though the host may not.
 - **D2** [gap] FR-11 AC1, FR-14 AC2: the fake step 11 shows "the board shows why" as the board row having the queued review stage and no host while no healthy host has x. The wait-reason text `capable_host agent,x` is built in `internal/api` (tested there, and asserted by the live step 11), which `internal/workflows` tests can't import. Why: import cycle.
 - **D3** [gap] PRODUCT-SPEC §11.2 step 10: the "owner edits the task list by hand" is the owner pushing an invalid `tasks.yaml` to the proposal's branch before merging it; the fix is a separate merged change. Why: the spec doesn't say how the edit is made.
 - **D4** [gap] §11.2 step 10 live: skipped with a message, since the starter handler's `mint` reports "not supported" (issue text).
+- **D6** [gap] FR-17 AC3, §11.2 step 10: the worker kill in the fake step 10 is a tracker wrapper that returns a non-transient error after the first loop-created item was written, so the activity dies with some items made (the adapter's own retry would absorb a transient one). The retry creates only the rest.
 - **D5** [open] FR-11 AC1: the board row's state can briefly still read `implementing` while the review's run is queued, because the decision record and the run start are separate writes. Not asserted.
 
 ## Verification
@@ -52,3 +53,4 @@ The live step 11 can't run in CI and was not run against a real repository.
 
 Both §11.2 steps pass on the fakes with the §11.1 steps in one suite, stable over repeated runs. One bug found and fixed: `project validate` rejected docker stages (D1). No replay-affecting change. Live step 11 added, unrun.
 
+Review round 1: R1 (assert E's state is escalated), R2 (docker validate checks, D1 amended), R3 (exit code and summary), R4 (kill part-way, D6), R5 (comment) and R6 (the §11.1 live run refuses the §11.2 profile) all changed code or tests. No pushbacks.

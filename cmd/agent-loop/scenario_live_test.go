@@ -211,6 +211,9 @@ func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, s
 	if caps && !slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
 		t.Fatalf("the §11.2 run needs [stages.review] capabilities = [%q, \"agent\"]", liveCapability)
 	}
+	if !caps && slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
+		t.Fatalf("[stages.review] lists capability %q, which only the §11.2 run needs; remove it from capabilities (docs/LIVE-SCENARIO.md) or the review waits for a host that has it", liveCapability)
+	}
 	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
 		sc := prof.Stages[string(st)]
 		if !slices.Equal(sc.Command, []string{handler, socket}) || sc.Runner != profile.RunnerLocalUnsandboxed {

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/activity"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -53,7 +52,7 @@ func mintScenario(t *testing.T) *scen {
 	return s
 }
 
-// plansFor lists the loop-created items whose title is in titles.
+// created lists the loop-created items whose title is in titles.
 func (s *scen) created(titles ...string) []ports.ItemRef {
 	var out []ports.ItemRef
 	for _, it := range s.loopItems() {
@@ -62,6 +61,40 @@ func (s *scen) created(titles ...string) []ports.ItemRef {
 		}
 	}
 	return out
+}
+
+// crashTracker kills the worker once: the first time an item is created,
+// the call returns errKilled after the item was written, so the activity
+// dies with some of the plan's items made and the rest not.
+type crashTracker struct {
+	ports.WorkTracker
+	f              *fake.Fake
+	mu             sync.Mutex
+	kills, partial int
+}
+
+func (c *crashTracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.IdemKey) (ports.ItemRef, error) {
+	ref, err := c.WorkTracker.CreateItem(ctx, n, key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil && c.kills == 0 {
+		c.kills++
+		for _, it := range c.f.CreatedItems() {
+			if it.Author.ID == fake.Loop.ID {
+				c.partial++
+			}
+		}
+		return "", errKilled
+	}
+	return ref, err
+}
+
+// lastState is the last state in a decision history, or "" for none.
+func lastState(states []core.State) core.State {
+	if len(states) == 0 {
+		return ""
+	}
+	return states[len(states)-1]
 }
 
 // Step 10: item E is escalated, the owner mints, and nothing is created
@@ -79,20 +112,11 @@ func TestScenario11_2_Step10_MintMaterialiseAndFix(t *testing.T) {
 	s.on("mint-1", contract.StageMint, minter("003-auth", twoTaskPlan("plans/003-auth", "003-auth")))
 	s.on("mint-2", contract.StageMint, minter("004-pay", payPlan("plans/004-pay", "004-pay")))
 
-	// The worker is killed once, after materialise created the items and
-	// before its result reached the workflow.
-	var kmu sync.Mutex
-	kills := 0
-	s.env.OnActivity("Materialise", mock.Anything, mock.Anything).Return(func(ctx context.Context, req MaterialiseRequest) (MaterialiseReport, error) {
-		rep, err := s.a.Materialise(ctx, req)
-		kmu.Lock()
-		defer kmu.Unlock()
-		if err == nil && kills == 0 {
-			kills++
-			return MaterialiseReport{}, errKilled
-		}
-		return rep, err
-	})
+	// The worker is killed once part-way through creating the first
+	// plan's items: after the first CreateItem wrote, before the next
+	// (FR-17 AC3). The retry must create only what is missing.
+	crash := &crashTracker{WorkTracker: s.a.Tracker, f: s.f}
+	s.a.Tracker = crash
 
 	// E is escalated by the owner while the gate holds it.
 	s.at(30*time.Minute, func() { s.must(s.f.SetMarker(fake.Owner, e, ports.MarkerNeedsOwner, true)) })
@@ -101,7 +125,7 @@ func TestScenario11_2_Step10_MintMaterialiseAndFix(t *testing.T) {
 	var prop1 ports.ChangeRef
 	var beforeMerge, afterMerge int
 	s.at(2*time.Hour, func() {
-		escalatedAtMint = hasMarker(s.itemState(e), ports.MarkerNeedsOwner) && s.holdsSlot(e)
+		escalatedAtMint = hasMarker(s.itemState(e), ports.MarkerNeedsOwner) && s.holdsSlot(e) && lastState(s.itemStates(e)) == core.StateEscalated
 		prop1 = s.proposal()
 		beforeMerge = len(s.loopItems())
 	})
@@ -142,8 +166,9 @@ func TestScenario11_2_Step10_MintMaterialiseAndFix(t *testing.T) {
 	if beforeMerge != 0 {
 		t.Fatalf("%d items exist before the owner merged the proposal", beforeMerge)
 	}
-	if kills != 1 {
-		t.Fatalf("kills = %d, want the worker killed once during materialise", kills)
+	// Some items existed when the worker died, and not all of them.
+	if crash.kills != 1 || crash.partial < 1 || crash.partial >= 3 {
+		t.Fatalf("kills = %d with %d items existing at the kill; want one kill with some but not all 3 of the first plan's items", crash.kills, crash.partial)
 	}
 	for _, title := range []string{"Add login", "Login screen", "Add payments", "Payment screen"} {
 		if n := len(s.created(title)); n != 1 {
@@ -177,8 +202,8 @@ func TestScenario11_2_Step10_MintMaterialiseAndFix(t *testing.T) {
 	if len(st.Plans) != 0 {
 		t.Fatalf("plans still in the planning state: %+v", st.Plans)
 	}
-	if !hasMarker(s.itemState(e), ports.MarkerNeedsOwner) {
-		t.Error("E left escalation on its own")
+	if !hasMarker(s.itemState(e), ports.MarkerNeedsOwner) || lastState(s.itemStates(e)) != core.StateEscalated {
+		t.Errorf("E left escalation on its own: states %v", s.itemStates(e))
 	}
 }
 

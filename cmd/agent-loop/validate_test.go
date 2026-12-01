@@ -144,16 +144,63 @@ func TestFR1AC2_ValidateUsageAndUnknownProject(t *testing.T) {
 	}
 }
 
+// fakeDockerCLI installs a docker CLI that answers `version` unless up is
+// false and has `image inspect` succeed only when imagePresent is true.
+func fakeDockerCLI(t *testing.T, up, imagePresent bool) {
+	t.Helper()
+	script := "#!/bin/sh\ncase \"$1\" in\nversion) " + map[bool]string{true: "echo 27.0.0; exit 0", false: "echo down >&2; exit 1"}[up] +
+		" ;;\nimage) " + map[bool]string{true: "echo sha256:abc; exit 0", false: "echo no such image >&2; exit 1"}[imagePresent] + " ;;\nesac\nexit 1\n"
+	path := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := dockerCommand
+	dockerCommand = []string{path}
+	t.Cleanup(func() { dockerCommand = old })
+}
+
+func dockerStageProfile() string {
+	return strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
+		`command  = ["only-in-the-image", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
+}
+
 // TestFR1AC2_ValidateAcceptsDockerRunner: the docker runner shipped in
 // v0.2 (#164), so a docker stage isn't runner_unsupported, and its
-// command, which lives in the image, isn't looked up on this host (work
-// plan #165 D1).
+// command, which lives in the image, isn't looked up on this host. With
+// Docker up and the image local there is nothing to report (work plan
+// #165 D1).
 func TestFR1AC2_ValidateAcceptsDockerRunner(t *testing.T) {
-	prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
-		`command  = ["only-in-the-image", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
-	tp := newTestProject(t, prof)
+	fakeDockerCLI(t, true, true)
+	tp := newTestProject(t, dockerStageProfile())
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
-	if strings.Contains(out, "runner_unsupported") || strings.Contains(out, "only-in-the-image") {
+	if code != 0 || !strings.Contains(out, "widgets: 0 error(s), 0 warning(s)") ||
+		strings.Contains(out, "runner_unsupported") || strings.Contains(out, "only-in-the-image") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+}
+
+// TestFR1AC2_ValidateDockerDaemonDownIsAnError: a docker stage on a host
+// whose daemon doesn't answer is an error, like a missing host handler
+// (work plan #165 D1).
+func TestFR1AC2_ValidateDockerDaemonDownIsAnError(t *testing.T) {
+	fakeDockerCLI(t, false, true)
+	tp := newTestProject(t, dockerStageProfile())
+	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	if code != 1 || !strings.Contains(out, "error   docker_unreachable: stages.review runs in docker") ||
+		!strings.Contains(out, "widgets: 1 error(s), 0 warning(s)") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+}
+
+// TestFR1AC2_ValidateDockerImageNotLocalIsAWarning: an image that isn't in
+// the local store is a warning, since the first run pulls it (work plan
+// #165 D1).
+func TestFR1AC2_ValidateDockerImageNotLocalIsAWarning(t *testing.T) {
+	fakeDockerCLI(t, true, false)
+	tp := newTestProject(t, dockerStageProfile())
+	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	if code != 0 || !strings.Contains(out, `warning image_not_local: stages.review.image "ghcr.io/acme/widgets:1" isn't on this host`) ||
+		!strings.Contains(out, "widgets: 0 error(s), 1 warning(s)") {
 		t.Errorf("code %d\n%s", code, out)
 	}
 }

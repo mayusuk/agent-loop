@@ -144,6 +144,16 @@ func DockerReachable(ctx context.Context, command []string) bool {
 	return err == nil && out != ""
 }
 
+// DockerImagePresent reports whether the image is in the local Docker
+// store (`docker image inspect`).
+func DockerImagePresent(ctx context.Context, command []string, image string) bool {
+	ctx, cancel := context.WithTimeout(ctx, DockerReachTimeout)
+	defer cancel()
+	d := &Docker{Command: command}
+	_, err := d.docker(ctx, nil, "image", "inspect", "--format", "{{.Id}}", image)
+	return err == nil
+}
+
 // runPaths are one docker run's names and paths.
 type runPaths struct {
 	name, proxy        string
