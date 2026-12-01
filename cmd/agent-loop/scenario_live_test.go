@@ -69,6 +69,59 @@ func TestScenario11_1_Live_Step9(t *testing.T) {
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
 }
 
+// TestScenario11_2_Live is PRODUCT-SPEC §11.2 on the GitHub test
+// repository: step 10's mint is skipped, with a message, until a starter
+// mint handler exists (v0.2 plan D2, T12); step 11 runs with two workers.
+// Its profile is the 11.1 one plus `capabilities = ["x", "agent"]` on
+// [stages.review] (docs/LIVE-SCENARIO.md).
+func TestScenario11_2_Live(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
+		t.Skip("the live scenario runs only with AGENT_LOOP_LIVE=1")
+	}
+	t.Run("Step10_MintAndMaterialise", func(t *testing.T) {
+		t.Skip("step 10 mints with a handler on the mint stage, and the starter handlers have no mint handler yet: " +
+			"the fake run (TestScenario11_2_Step10_MintMaterialiseAndFix) proves mint, materialise, the worker kill and the plan fix")
+	})
+	lv := newLiveMode(t, false, true)
+	t.Run("Step11_CapabilityHosts", lv.step11)
+	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
+}
+
+// liveCapability is the capability the §11.2 profile's review stage needs.
+const liveCapability = "x"
+
+// Step 11: with only the agent worker running, the review waits for a host
+// with x and the board says so; a second worker with x joins and runs the
+// review, and the other stages stay on the first worker.
+func (lv *live) step11(t *testing.T) {
+	a := lv.newItem(t, "A11")
+	lv.on(a, contract.StageImplement, lv.impl())
+	lv.on(a, contract.StageReview, lv.clean())
+	want := api.CapableHostWait([]string{liveCapability, "agent"})
+	lv.await(t, "A11's review to wait for a host with x", func() bool {
+		r := lv.row(a)
+		return r != nil && r.WaitReason == want
+	})
+	if got := lv.stagesOf(a); !slices.Equal(got, []contract.Stage{contract.StageImplement}) {
+		t.Fatalf("A11's handler runs %v while no host has x, want only the implement", got)
+	}
+	h2, err := lv.startHost("scenario-h2", "agent,"+liveCapability)
+	lv.must(t, err)
+	defer func() { h2.Process.Signal(syscall.SIGTERM); h2.Wait() }()
+	lv.await(t, "A11 merged", func() bool { return lv.merged(a) })
+	runs, err := lv.db.Runs(context.Background(), lv.project, string(a))
+	lv.must(t, err)
+	for _, r := range runs {
+		onH2 := r.Host == "scenario-h2"
+		if (r.Stage == contract.StageReview) != onH2 {
+			t.Errorf("run %s (%s) ran on host %q: only the review belongs on scenario-h2", r.RunID, r.Stage, r.Host)
+		}
+	}
+	if len(runs) != 2 {
+		t.Errorf("A11's runs %v, want an implement and a review", runs)
+	}
+}
+
 // step9Limit is the daily limit step 9 needs, as in the fake run: both
 // implements and both round reviews, so Y's base-update review waits.
 const step9Limit = 4
@@ -153,8 +206,14 @@ func liveEnv(t *testing.T, name string) string {
 // checkProfile fails unless the profile is the one the scenario needs
 // (docs/LIVE-SCENARIO.md): scripthandler on every stage, one gate, and the
 // default WIP, rounds and threshold the steps count with.
-func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, step9 bool) {
+func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, step9, caps bool) {
 	t.Helper()
+	if caps && !slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
+		t.Fatalf("the §11.2 run needs [stages.review] capabilities = [%q, \"agent\"]", liveCapability)
+	}
+	if !caps && slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
+		t.Fatalf("[stages.review] lists capability %q, which only the §11.2 run needs; remove it from capabilities (docs/LIVE-SCENARIO.md) or the review waits for a host that has it", liveCapability)
+	}
 	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
 		sc := prof.Stages[string(st)]
 		if !slices.Equal(sc.Command, []string{handler, socket}) || sc.Runner != profile.RunnerLocalUnsandboxed {
@@ -177,7 +236,11 @@ func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, s
 	}
 }
 
-func newLive(t *testing.T, step9 bool) *live {
+func newLive(t *testing.T, step9 bool) *live { return newLiveMode(t, step9, false) }
+
+// newLiveMode is newLive; caps is the §11.2 run, whose profile makes the
+// review stage need capability x.
+func newLiveMode(t *testing.T, step9, caps bool) *live {
 	t.Helper()
 	ctx := context.Background()
 	lv := &live{t: t, cfg: liveEnv(t, "AGENT_LOOP_LIVE_CONFIG"), timeout: time.Hour,
@@ -199,7 +262,7 @@ func newLive(t *testing.T, step9 bool) *live {
 		t.Fatal(err)
 	}
 	handler, socket := liveEnv(t, "AGENT_LOOP_LIVE_HANDLER"), liveEnv(t, "AGENT_LOOP_LIVE_HANDLER_SOCKET")
-	checkProfile(t, prof, handler, socket, step9)
+	checkProfile(t, prof, handler, socket, step9, caps)
 	lv.project, lv.prof, lv.gate = name, prof, prof.Gates[0]
 	lv.quiet = 2*prof.Intervals.Poll + 30*time.Second
 	apiBase := os.Getenv("AGENT_LOOP_GITHUB_API")
@@ -545,20 +608,36 @@ func (lv *live) release(item ports.ItemRef) {
 }
 
 func (lv *live) startWorker() error {
-	f, err := os.CreateTemp(lv.t.TempDir(), "worker-*.log")
+	w, err := lv.startHost("", "agent")
 	if err != nil {
-		return err
-	}
-	w := exec.Command(lv.bin, "worker", "--capabilities", "agent", "--config", lv.cfg)
-	w.Stdout, w.Stderr = f, f
-	if err := w.Start(); err != nil {
 		return err
 	}
 	lv.mu.Lock()
 	defer lv.mu.Unlock()
-	lv.logs = append(lv.logs, f.Name())
 	lv.worker = w
 	return nil
+}
+
+// startHost runs an agent-loop worker with the capabilities (and the host
+// name, when given), logging to a file the credential check reads.
+func (lv *live) startHost(name, caps string) (*exec.Cmd, error) {
+	f, err := os.CreateTemp(lv.t.TempDir(), "worker-*.log")
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"worker", "--capabilities", caps, "--config", lv.cfg}
+	if name != "" {
+		args = append(args, "--name", name)
+	}
+	w := exec.Command(lv.bin, args...)
+	w.Stdout, w.Stderr = f, f
+	if err := w.Start(); err != nil {
+		return nil, err
+	}
+	lv.mu.Lock()
+	defer lv.mu.Unlock()
+	lv.logs = append(lv.logs, f.Name())
+	return w, nil
 }
 
 // killWorker kills the worker process outright, as a lost host.

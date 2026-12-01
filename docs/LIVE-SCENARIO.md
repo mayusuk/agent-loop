@@ -106,6 +106,14 @@ The test checks, as the fake run does, that the limit is reached after four agen
 
 Afterwards, close any items and pull requests a failed run left, delete the `agent/` branches, and put the profile's stages back.
 
+## 4. The v0.2 additions (§11.2)
+
+`TestScenario11_2_Live` (`cmd/agent-loop`) takes the 11.1 setup, plus `capabilities = ["x", "agent"]` on `[stages.review]`. Step 10 (mint and materialise) is skipped with a message until the starter handlers have a mint handler: the fake run, `TestScenario11_2_Step10_MintMaterialiseAndFix`, proves it. Step 11 runs: the test's own worker has only `agent`, so A11's review waits and the board shows `capable_host agent,x`; the test then starts a second worker, `scenario-h2`, with `agent,x`, and checks that only the review ran there.
+
+```sh
+AGENT_LOOP_LIVE=1 go test -count=1 -timeout 4h -run 'TestScenario11_2_Live' -v ./cmd/agent-loop/
+```
+
 ### Polling budget (TECHNICAL-SPEC Q4)
 
 `TestQ4_PollingBudget` (`internal/adapters/github`) measures the calls against the GitHub stub. With two claimed items, both merging on a pending gate at the 60-second poll, an hour costs about 120 counted REST calls and 180 GraphQL queries. On the live run, read each installation's `GET /rate_limit` (`core` and `graphql`) before and after an idle hour with two items claimed, and record the GraphQL points used. The test fails if the measured cost passes half of GitHub's 5,000 an hour.
