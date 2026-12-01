@@ -315,3 +315,106 @@ func TestDependencyOrderKeepsFileOrder(t *testing.T) {
 		t.Fatalf("order = %v", got)
 	}
 }
+
+// twoTasks is a tasks.yaml with login-api and logout; logout depends on
+// deps.
+func twoTasks(deps string) map[string]string {
+	return map[string]string{
+		"plans/003-auth/tasks.yaml": "version: 1\nplan: 003-auth\ntasks:\n" +
+			"  - key: logout\n    type: feature\n    title: Logout\n    body: tasks/logout.md\n" +
+			"  - key: login-api\n    type: feature\n    title: Add login\n    body: tasks/login-api.md\n    depends_on: [" + deps + "]\n",
+		"plans/003-auth/tasks/logout.md": "Log out.\n",
+	}
+}
+
+// FR-17 AC5, AC8, work plan #159 D13, review R3, R4: an item an earlier
+// run finished is left as it is by a later run. The loop claimed it
+// (ready removed, in-progress set), then the owner's fix gave its task a
+// new dependency: the rerun adds no dependency and doesn't put ready back.
+// A closed item is left alone the same way.
+func TestFR17AC8_FixLeavesFinishedItemsAlone(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		h := mintHarness(t)
+		prop := h.propose("003-auth", validPlan("plans/003-auth", "003-auth"))
+		if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+			t.Fatal(err)
+		}
+		// The first run finishes login-api (ready set), then is lost before
+		// the tracking item.
+		h.a.Retries = 1
+		h.f.KillAt("SetMarker", fake.AfterWrite)
+		if _, err := h.materialise("003-auth", prop); !errors.Is(err, fake.ErrKilled) {
+			t.Fatalf("killed run err = %v", err)
+		}
+		h.a.Retries = 0
+		api := h.loopItems()[0].Ref
+		if closed {
+			if err := h.f.CloseItem(fake.Owner, api, ports.CloseCompleted); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := h.f.SetMarker(fake.Loop, api, ports.MarkerReady, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.f.SetMarker(fake.Loop, api, ports.MarkerInProgress, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := h.created(api)
+		h.mergeFix(fake.Owner, "fix-1", twoTasks("logout"))
+		rep, err := h.materialise("003-auth", prop)
+		if err != nil || rep.Outcome != contract.OutcomeDone || len(rep.Items) != 2 || rep.Items[1] != string(api) {
+			t.Fatalf("closed %v: report = %+v, %v", closed, rep, err)
+		}
+		it := h.created(api)
+		if len(it.Deps) != 0 || !slices.Equal(it.Markers, before.Markers) {
+			t.Fatalf("closed %v: the finished item changed: deps %v, markers %v, before %v", closed, it.Deps, it.Markers, before.Markers)
+		}
+		if !closed && slices.Contains(it.Markers, ports.MarkerReady) {
+			t.Fatalf("ready put back on a claimed item: %v", it.Markers)
+		}
+	}
+}
+
+// FR-17 AC3, AC8, work plan #159 D6, D13: an item a lost run created but
+// didn't finish (only its type marker) is finished by the next run from
+// the list it reads, the owner's fix included: its dependencies, then
+// ready.
+func TestFR17AC8_FixFinishesAnUnfinishedItem(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("003-auth", validPlan("plans/003-auth", "003-auth"))
+	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+		t.Fatal(err)
+	}
+	h.a.Retries = 1
+	h.f.KillAt("SetMarker", fake.BeforeWrite)
+	if _, err := h.materialise("003-auth", prop); !errors.Is(err, fake.ErrKilled) {
+		t.Fatalf("killed run err = %v", err)
+	}
+	h.a.Retries = 0
+	api := h.loopItems()[0].Ref
+	if it := h.created(api); slices.Contains(it.Markers, ports.MarkerReady) {
+		t.Fatalf("killed before ready, markers %v", it.Markers)
+	}
+	h.mergeFix(fake.Owner, "fix-1", twoTasks("logout"))
+	rep, err := h.materialise("003-auth", prop)
+	if err != nil || rep.Outcome != contract.OutcomeDone {
+		t.Fatalf("report = %+v, %v", rep, err)
+	}
+	it, logout := h.created(api), h.created(ports.ItemRef(rep.Items[0]))
+	if !slices.Equal(it.Deps, []ports.ItemRef{logout.Ref}) || !slices.Contains(it.Markers, ports.MarkerReady) {
+		t.Fatalf("unfinished item: deps %v, markers %v", it.Deps, it.Markers)
+	}
+}
+
+// created is one created item by ref.
+func (h *harness) created(ref ports.ItemRef) fake.CreatedItem {
+	h.t.Helper()
+	for _, it := range h.f.CreatedItems() {
+		if it.Ref == ref {
+			return it
+		}
+	}
+	h.t.Fatalf("no item %s", ref)
+	return fake.CreatedItem{}
+}

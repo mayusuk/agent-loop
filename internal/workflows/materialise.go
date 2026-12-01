@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"testing/fstest"
 	"time"
@@ -189,7 +190,10 @@ func dependencyOrder(tasks []contract.Task) []contract.Task {
 // createTask creates one task item, or finds the one an earlier run
 // created, with its title, body, type marker and task record; adds its
 // native dependencies; then sets ready, so the item can't be picked before
-// its dependencies exist (work plan #159 D6, D7).
+// its dependencies exist (work plan #159 D6, D7). An item an earlier run
+// finished is left as it is: no dependency is added and ready is not set
+// again, so a fix or a rerun never changes it and never puts ready back
+// on an item the loop has claimed or closed (D13).
 func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract.Task, body ports.UntrustedText,
 	refs map[string]ports.ItemRef, since time.Time) (ports.ItemRef, error) {
 	key := wf + ":task:" + t.Key
@@ -211,6 +215,16 @@ func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract
 	}); err != nil {
 		return "", err
 	}
+	var it ports.Item
+	if err := a.retry(ctx, func() (err error) {
+		it, err = a.Tracker.Item(ctx, ref)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if finished(it) {
+		return ref, nil
+	}
 	for _, d := range t.DependsOn {
 		blocker, ok := refs[d]
 		if !ok {
@@ -226,6 +240,18 @@ func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract
 		return "", err
 	}
 	return ref, nil
+}
+
+// finished reports whether a task item is past materialise: it is closed,
+// or has a marker other than its type, which materialise sets last (ready)
+// and the loop or the owner set later (in-progress, needs-owner, ...). An
+// open item with only its type marker is one a run created and didn't
+// finish (work plan #159 D6, D13).
+func finished(it ports.Item) bool {
+	if it.CloseReason != "" && it.CloseReason != ports.CloseOpen {
+		return true
+	}
+	return slices.ContainsFunc(it.Markers, func(m ports.Marker) bool { return !strings.HasPrefix(string(m), "type:") })
 }
 
 // createTracking creates the plan's tracking item: the plan marker, no type
