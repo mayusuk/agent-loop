@@ -60,6 +60,16 @@ var NoProxyEnv = []string{"NO_PROXY", "no_proxy"}
 // NoProxy is the value of NoProxyEnv.
 const NoProxy = "localhost,127.0.0.1,::1"
 
+// SandboxEnv names the environment variable that tells a handler which
+// sandbox it runs in, when that sandbox isn't the Claude sandbox. Only the
+// docker runner sets it, to SandboxDocker: the container is the sandbox, so
+// an agent may skip permissions there (TECHNICAL-SPEC §7.2, INTEGRATION-SPEC
+// §3.1, work plan #206 D1).
+const SandboxEnv = "AGENT_LOOP_SANDBOX"
+
+// SandboxDocker is SandboxEnv's value in a docker run.
+const SandboxDocker = "docker"
+
 var (
 	containerTmp  = ContainerDir + "/tmp"
 	containerHome = ContainerDir + "/home"

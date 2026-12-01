@@ -31,6 +31,9 @@ type Env struct {
 	Getenv func(string) string
 	// Environ is the environment claude starts with; EnvDraft is added.
 	Environ []string
+	// InContainer checks that the run is in the docker runner's
+	// container (claude.SandboxMode). Nil means claude.InContainer.
+	InContainer func() error
 }
 
 // Implement runs the implement stage (plan T5).
@@ -110,12 +113,20 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		return run.Failed(err.Error())
 	}
 	// The sandbox is required unless --unsandboxed; claude never starts
-	// without it (plan T8, D12, TECHNICAL-SPEC §7.2).
-	settings, err := claude.Sandbox(env.Getenv(claude.EnvSettings), f.Unsandboxed)
+	// without it (plan T8, D12, TECHNICAL-SPEC §7.2). In the docker
+	// runner's container, the container is the sandbox (work plan #206).
+	inContainer := env.InContainer
+	if inContainer == nil {
+		inContainer = claude.InContainer
+	}
+	mode, err := claude.SandboxMode(env.Getenv, f.Unsandboxed, inContainer)
 	if err != nil {
 		return run.Failed(err.Error())
 	}
-	if settings == "" {
+	switch {
+	case mode.Container:
+		r.Logf("%s", claude.ContainerNote)
+	case mode.Unsandboxed():
 		r.Logf("%s", claude.UnsandboxedWarning)
 	}
 	bin, err := claude.Find(f.Claude, env.Getenv)
@@ -142,7 +153,7 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 
 	out, err := claude.Run(ctx, claude.Options{
 		Bin:    bin,
-		Args:   claude.Args(p.Text, settings),
+		Args:   mode.Args(p.Text),
 		Dir:    in.Workspace.Path,
 		Env:    append(append([]string(nil), env.Environ...), EnvDraft+"="+draftPath),
 		StopAt: stopAt,

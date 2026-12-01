@@ -27,7 +27,7 @@ The docker runner now tells the handler that the container is its sandbox, with 
 ## Steps
 
 - [x] Runner: reserved `AGENT_LOOP_SANDBOX`, set by the docker runner, stripped from the setup hook; specs updated.
-- [ ] Handler: container mode in `claude.Sandbox`, `Args`, the stages; README and CHANGELOG.
+- [x] Handler: container mode in `claude.Sandbox`, `Args`, the stages; README.
 - [ ] Live docker test with the base image and a fake claude.
 
 ## Acceptance criteria
