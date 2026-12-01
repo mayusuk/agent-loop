@@ -127,7 +127,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 	stages := map[contract.Stage]workflows.StageConfig{}
 	for n, s := range p.Stages {
 		if len(s.Command) > 0 {
-			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, TimeLimit: s.TimeLimit}
+			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, Image: s.Image, TimeLimit: s.TimeLimit}
 		}
 	}
 	var owners []ports.OwnerAccount
@@ -281,10 +281,13 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 	if coder := g.Tokens[ports.IdentityCoder]; coder != nil {
 		git.Auth = func(ctx context.Context, _ ports.RepoRef) (ports.Token, error) { return coder.Token(ctx) }
 	}
-	runner, err := runners.NewLocal(dep, red)
+	local, err := runners.NewLocal(dep, red)
 	if err != nil {
 		return nil, err
 	}
+	// A docker stage runs only on a worker that advertises docker, which
+	// it does only when the daemon answers (FR-14 AC2, work plan #164 D9).
+	runner := runners.ByRunner{Local: local, Docker: &runners.Docker{Redactor: red}}
 	note, warnings, err := notify.New(dep.Notifiers, notify.Options{})
 	if err != nil {
 		return nil, err

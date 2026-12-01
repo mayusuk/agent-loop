@@ -49,7 +49,8 @@ type CoderRuns interface {
 // StageConfig is one handler stage's settings from the profile.
 type StageConfig struct {
 	Command   []string
-	Runner    string // "local" (also when empty) or "local-unsandboxed"
+	Runner    string // "local" (also when empty), "local-unsandboxed" or "docker"
+	Image     string // the container image of a docker stage
 	TimeLimit time.Duration
 }
 
