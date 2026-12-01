@@ -131,6 +131,8 @@ func TestFR17AC10_OpenTaskItemKeepsTheTrackingItemOpen(t *testing.T) {
 	p.reports = []MaterialiseReport{doneRun}
 	p.run(p.start(core.RoleOwner), 3*time.Hour)
 
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if len(p.closes) != 0 || p.checks == 0 {
 		t.Fatalf("closes = %v, checks = %d", p.closes, p.checks)
 	}

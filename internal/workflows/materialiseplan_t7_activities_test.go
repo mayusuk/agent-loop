@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"go.temporal.io/sdk/temporal"
+
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -139,12 +141,12 @@ func (h *harness) changeComments(ch ports.ChangeRef, key string) int {
 // it is retried; the tracking item stays open. A reject writes nothing.
 func TestFR17AC9_CommentPlanRecordsTheAbandonOnProposalAndTracking(t *testing.T) {
 	h := mintHarness(t)
-	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
-	tr := h.newItem("tracking")
-	plan := core.PlanState{PlanKey: "003-auth", Proposal: string(prop), Tracking: string(tr)}
-	act := core.RecordPlan{Key: "plan/p/003-auth:record:abandoned", Event: core.PlanRecordAbandoned, Proposal: string(prop), Tracking: string(tr)}
+	prop, tr := h.lostRun()
+	plan := core.PlanState{PlanKey: "003-auth", Proposal: string(prop)}
+	wf := PlanWorkflowID("p", "003-auth")
+	act := core.RecordPlan{Key: "plan/p/003-auth:record:abandoned", Event: core.PlanRecordAbandoned, Proposal: string(prop)}
 	for i := 0; i < 2; i++ {
-		if err := h.a.CommentPlan(context.Background(), PlanCommentRequest{Plan: plan, Action: act}); err != nil {
+		if err := h.a.CommentPlan(context.Background(), PlanCommentRequest{Plan: plan, Action: act, WorkflowID: wf}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -273,12 +275,37 @@ func TestFR17AC9_AbandonWithNoTrackingItemFoundCommentsOnProposalOnly(t *testing
 func TestFR17AC9_AbandonSkipsADeletedTrackingItem(t *testing.T) {
 	h := mintHarness(t)
 	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
-	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop), Tracking: "99999"}
-	req := PlanCommentRequest{Plan: core.PlanState{PlanKey: "003-auth", Tracking: "99999"}, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
+	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop)}
+	req := PlanCommentRequest{Plan: core.PlanState{PlanKey: "003-auth"}, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
 	if err := h.a.CommentPlan(context.Background(), req); err != nil {
 		t.Fatalf("CommentPlan with a tracking item the tracker lacks: %v, want nil", err)
 	}
 	if n := h.changeComments(prop, "k:proposal"); n != 1 {
 		t.Fatalf("loop comments on the proposal = %d, want 1", n)
+	}
+}
+
+// work plan #216 D1, #238 R6: a failure creating the tracking item stops the
+// run after every task item is finished, so every one is in the details.
+func TestFR17AC7_TrackingFailureReportsEveryTaskItem(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("004-pay", threeTaskPlan("plans/004-pay", "004-pay", string(h.newItem("ext2"))))
+	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+		t.Fatal(err)
+	}
+	h.a.Tracker = createFailsTracker{h.a.Tracker}
+	_, err := h.materialise("004-pay", prop)
+	var ae *temporal.ApplicationError
+	var done []string
+	if !errors.As(err, &ae) || ae.Type() != LabelledErrorType || ae.Details(&done) != nil {
+		t.Fatalf("err = %v, want a %s error with details", err, LabelledErrorType)
+	}
+	if len(done) != 3 {
+		t.Fatalf("details list %v, want all 3 task items", done)
+	}
+	for _, ref := range done {
+		if _, err := h.a.Tracker.Item(context.Background(), ports.ItemRef(ref)); err != nil {
+			t.Errorf("reported item %s: %v", ref, err)
+		}
 	}
 }

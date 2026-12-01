@@ -105,9 +105,10 @@ func (t Tracker) CreateItem(_ context.Context, n ports.NewItem, key ports.IdemKe
 	return "", nil
 }
 
-func (t Tracker) FindItem(_ context.Context, rt ports.RecordType, key ports.IdemKey, _ time.Time) (ports.ItemRef, error) {
-	t.rec("FindItem", "-", key, "%s record", rt)
-	return "", ports.ErrNotFound
+// FindItem is a read: it asks the real tracker and records nothing
+// (INTEGRATION-SPEC §12.3).
+func (t Tracker) FindItem(ctx context.Context, rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, error) {
+	return t.WorkTracker.FindItem(ctx, rt, key, since)
 }
 
 func (t Tracker) AddDependency(_ context.Context, item, blockedBy ports.ItemRef, key ports.IdemKey) error {

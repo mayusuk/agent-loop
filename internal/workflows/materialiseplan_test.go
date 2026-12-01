@@ -79,6 +79,10 @@ func newPlanEnv(t *testing.T) *planEnv {
 		if block {
 			return MaterialiseReport{}, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil)
 		}
+		if r.Reason == "crash" {
+			// A crash with no details: another error type.
+			return MaterialiseReport{}, temporal.NewApplicationError("worker lost", "SomethingElse")
+		}
 		if r.Outcome == "" && len(r.Labelled) > 0 {
 			// A stopped run: the error again, with the items it finished.
 			return MaterialiseReport{}, temporal.NewApplicationError("tracker down", LabelledErrorType, r.Labelled)
@@ -344,6 +348,40 @@ func TestFR17AC8_LabelledAccumulatesAndContinuesAsNew(t *testing.T) {
 	}
 	if !slices.Equal(next.Plan.Labelled, []string{"10", "11"}) {
 		t.Fatalf("carried Labelled = %v, want [10 11]", next.Plan.Labelled)
+	}
+}
+
+// work plan #216 D1, #238 R6: a crash that carries no finished items (an
+// error of another type) leaves the plan's Labelled as it was.
+func TestFR17AC8_CrashWithoutDetailsLeavesLabelledUnchanged(t *testing.T) {
+	p := newPlanEnv(t)
+	p.versions = []PlanVersionReport{at("c1", "57", core.RoleOwner)}
+	p.reports = []MaterialiseReport{
+		{Labelled: []string{"10"}},
+		{Reason: "crash"},
+	}
+	for i := 1; i <= 3; i++ {
+		p.version(time.Duration(i)*time.Hour, at("c1", "57", core.RoleOwner))
+	}
+	in := p.start(core.RoleOwner)
+	in.Settings.EventLimit = 4
+	_, err := p.run(in, 24*time.Hour)
+	var can *workflow.ContinueAsNewError
+	if !errors.As(err, &can) {
+		t.Fatalf("workflow ended with %v, want continue-as-new", err)
+	}
+	var next MaterialiseInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(next.Plan.Labelled, []string{"10"}) {
+		t.Fatalf("carried Labelled = %v, want [10]", next.Plan.Labelled)
+	}
+	p.mu.Lock()
+	runs := len(p.runs)
+	p.mu.Unlock()
+	if runs < 2 {
+		t.Fatalf("%d materialise runs, want the crashing one too", runs)
 	}
 }
 
