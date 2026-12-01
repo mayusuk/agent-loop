@@ -112,6 +112,50 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 	return rep, nil
 }
 
+// PlanVersionReport is a plan's latest version on the base branch for the
+// plan workflow's fix check: its commit and the merge that brought it in,
+// as a PlanFixMerged (FR-17 AC8, work plan #159 D2, D4). Found is false
+// when no base commit has the plan directory.
+type PlanVersionReport struct {
+	Found  bool
+	Commit string              `json:",omitempty"`
+	Change string              `json:",omitempty"`
+	Fix    *core.PlanFixMerged `json:",omitempty"`
+}
+
+func (v PlanVersionReport) seen() PlanSeen {
+	if !v.Found {
+		return PlanSeen{Absent: true}
+	}
+	return PlanSeen{Commit: v.Commit}
+}
+
+// PlanVersion reads a plan's latest version on the base branch.
+func (a *Activities) PlanVersion(ctx context.Context, plan string) (PlanVersionReport, error) {
+	pv, err := a.Host.PlanAt(ctx, a.plansDir()+plan)
+	if errors.Is(err, ports.ErrNotFound) {
+		return PlanVersionReport{}, nil
+	}
+	if err != nil {
+		return PlanVersionReport{}, err
+	}
+	return PlanVersionReport{Found: true, Commit: string(pv.Commit), Change: string(pv.Change), Fix: a.planFix(pv)}, nil
+}
+
+// planFix is the merge that brought a plan version in. A direct push has
+// no merger, so it is not an owner's and names its commit (work plan #159
+// D4).
+func (a *Activities) planFix(pv ports.PlanVersion) *core.PlanFixMerged {
+	f := &core.PlanFixMerged{At: core.At{Time: a.now()}, By: core.RoleOther, Change: planMerge(pv.Change, pv.Commit)}
+	if pv.MergedBy != nil {
+		f.By = a.role(*pv.MergedBy)
+	}
+	if !pv.MergedAt.IsZero() {
+		f.At = core.At{Time: pv.MergedAt}
+	}
+	return f
+}
+
 // planMerge names the change that brought a plan commit in, or the commit
 // itself after a direct push (work plan #159 D4).
 func planMerge(ch ports.ChangeRef, c ports.Commit) string {

@@ -74,10 +74,6 @@ type ProjectState struct {
 	Minting  *RunningMint     `json:",omitempty"`
 	LastMint *core.PlanState  `json:",omitempty"`
 	Plans    []core.PlanState `json:",omitempty"`
-	// PlanSeen is the plan commit each plan last saw, by plan key, so the
-	// poll can tell a fix to a plan in materialise_escalated (work plan
-	// #159 D2).
-	PlanSeen map[string]string `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -99,6 +95,9 @@ type projectWF struct {
 	loc *time.Location
 	// ready: the state is built, so the mint Update may read it.
 	ready bool
+	// planSent is the plan version last sent to each waiting plan
+	// workflow, so a plan that doesn't change isn't signalled every poll.
+	planSent map[string]PlanVersionReport
 }
 
 func (p *projectWF) coreCtx() workflow.Context {
@@ -163,7 +162,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	pause := workflow.GetSignalChannel(ctx, SignalPause)
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
 	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
-	planEnded := workflow.GetSignalChannel(ctx, SignalPlanEnded)
+	planState := workflow.GetSignalChannel(ctx, SignalPlanState)
 	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
@@ -208,16 +207,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.mintEnded(e)
-		case planEnded:
-			var e PlanEnded
+		case planState:
+			var e PlanUpdate
 			if !recv(ctx, c, &e, async) {
 				return false
 			}
-			p.planEnded(e)
+			p.planState(e)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planEnded}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -445,9 +444,10 @@ func (p *projectWF) pass(full bool) {
 		for _, e := range rep.ProposalsClosed {
 			p.proposalClosed(e)
 		}
-		for _, e := range rep.PlanEvents {
-			p.planEvent(e)
+		for _, e := range rep.ProposalsMerged {
+			p.proposalMerged(e)
 		}
+		p.planVersions(rep.PlanVersions)
 	}
 	if full {
 		var closed []Routed

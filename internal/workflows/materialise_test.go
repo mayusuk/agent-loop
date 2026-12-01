@@ -418,3 +418,30 @@ func (h *harness) created(ref ports.ItemRef) fake.CreatedItem {
 	h.t.Fatalf("no item %s", ref)
 	return fake.CreatedItem{}
 }
+
+// FR-17 AC8, work plan #159 D2, D4: PlanVersion reads the plan's latest
+// version for the plan workflow: not found before the plan is on the base;
+// the merge an owner made, as an owner's fix; and a change pushed straight
+// to the base, which has no merger and names its commit.
+func TestFR17AC8_PlanVersionNamesTheMerge(t *testing.T) {
+	h := mintHarness(t)
+	if v, err := h.a.PlanVersion(context.Background(), "003-auth"); err != nil || v.Found || v.Fix != nil {
+		t.Fatalf("before the plan: %+v, %v", v, err)
+	}
+	prop := h.propose("003-auth", validPlan("plans/003-auth", "003-auth"))
+	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+		t.Fatal(err)
+	}
+	v, err := h.a.PlanVersion(context.Background(), "003-auth")
+	if err != nil || !v.Found || v.Change != string(prop) || v.Fix == nil || v.Fix.By != core.RoleOwner || v.Fix.Change != string(prop) {
+		t.Fatalf("after the owner's merge: %+v, %v", v, err)
+	}
+	c, err := h.f.PushFiles(fake.Owner, "main", map[string]string{"plans/003-auth/plan.md": "# Pushed\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err = h.a.PlanVersion(context.Background(), "003-auth")
+	if err != nil || v.Commit != string(c) || v.Change != "" || v.Fix.By != core.RoleOther || v.Fix.Change != string(c) {
+		t.Fatalf("after a direct push: %+v, %v", v, err)
+	}
+}

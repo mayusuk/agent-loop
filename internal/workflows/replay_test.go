@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -26,7 +27,12 @@ import (
 // The recorded histories (TECHNICAL-SPEC §14): an item from claim to the
 // loop's merge, and the project run that claimed it, up to its first
 // continue-as-new.
-var histories = []string{"item_claim_to_merge.json", "project_first_run.json"}
+// A plan's workflow (work plan #159 D1): a proposal a non-owner merged, a
+// direct push that escalates again and continue-as-new while it waits;
+// then the next run, where the owner's fix materialises the plan.
+var histories = []string{"item_claim_to_merge.json", "project_first_run.json", planHistories[0], planHistories[1]}
+
+var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_materialised.json"}
 
 // TestT16_ReplayRecordedHistories replays each recorded history against
 // the current workflow code. A workflow change that would break a running
@@ -255,5 +261,131 @@ func TestT16_RecordHistories(t *testing.T) {
 	}
 	save(itemID, "", histories[0])
 	save(ProjectID("p"), run.GetRunID(), histories[1])
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// TestT16_RecordPlanHistories writes the plan workflow's histories from a
+// run on a local Temporal dev server, like TestT16_RecordHistories.
+func TestT16_RecordPlanHistories(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newMintWF(t)
+	w.a.Now = time.Now
+	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
+	RegisterWorkflows(wk)
+	RegisterActivities(wk, w.a)
+	if err := wk.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer wk.Stop()
+	other := ports.Actor{ID: "777", Login: "someone", Kind: ports.ActorHuman}
+	if err := w.f.AddAdmin(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.f.PushFiles(fake.Owner, "plan-003-auth", twoTaskPlan("plans/003-auth", "003-auth")); err != nil {
+		t.Fatal(err)
+	}
+	prop, err := w.f.OpenChange(fake.Owner, "", "plan-003-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := w.cfg
+	cfg.Pick.Types = []string{"bug"}
+	cfg.PollInterval = time.Second
+	cfg.Item.PollInterval = time.Second
+	cfg.Item.EventLimit = 2
+	cfg.SupervisorInterval = time.Hour
+	st := &ProjectState{Plans: []core.PlanState{{State: core.StatePlanProposed, WorkflowID: "mint/p", MintID: "mint-1", PlanKey: "003-auth", Proposal: string(prop)}}}
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg, State: st}); err != nil {
+		t.Fatal(err)
+	}
+	planID := PlanWorkflowID("p", "003-auth")
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(time.Minute)
+		for !ok() {
+			if time.Now().After(deadline) {
+				d, err := c.DescribeWorkflowExecution(ctx, planID, "")
+				t.Logf("plan workflow: %+v %v", d.GetWorkflowExecutionInfo().GetStatus(), err)
+				t.Fatalf("%s: not within a minute", what)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	runOf := func() string {
+		d, err := c.DescribeWorkflowExecution(ctx, planID, "")
+		if err != nil {
+			return ""
+		}
+		return d.WorkflowExecutionInfo.Execution.RunId
+	}
+	view := func() PlanView {
+		var v PlanView
+		if q, err := c.QueryWorkflow(ctx, planID, "", QueryState); err == nil {
+			_ = q.Get(&v)
+		}
+		return v
+	}
+	// The project's first poll sets its cursors; the merge comes after.
+	time.Sleep(3 * time.Second)
+	if err := w.f.MergeChange(other, prop); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("the plan workflow waits on the proposal's version", func() bool { return view().Seen.Commit != "" })
+	first := runOf()
+	pushed, err := w.f.PushFiles(fake.Owner, "main", map[string]string{"plans/003-auth/plan.md": "# Pushed\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor("continue-as-new after the direct push", func() bool { r := runOf(); return r != "" && r != first })
+	second := runOf()
+	if got := view().Seen.Commit; got != string(pushed) {
+		t.Fatalf("seen after continue-as-new = %s, want %s", got, pushed)
+	}
+	if _, err := w.f.PushFiles(fake.Owner, "fix-1", map[string]string{"plans/003-auth/plan.md": "# Owner\n"}); err != nil {
+		t.Fatal(err)
+	}
+	fix, err := w.f.OpenChange(fake.Owner, "", "fix-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.f.MergeChange(fake.Owner, fix); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GetWorkflow(ctx, planID, second).Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	save := func(runID, name string) {
+		var events []*history.HistoryEvent
+		it := c.GetWorkflowHistory(ctx, planID, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		for it.HasNext() {
+			e, err := it.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			events = append(events, e)
+		}
+		h := &history.History{Events: events}
+		host, _ := os.Hostname()
+		scrub(h.ProtoReflect(), w.a.RunsDir, host)
+		b, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join("testdata", "histories", name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(first, planHistories[0])
+	save(second, planHistories[1])
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }

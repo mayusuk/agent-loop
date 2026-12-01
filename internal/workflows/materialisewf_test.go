@@ -29,10 +29,13 @@ func twoTaskPlan(dir, key string) map[string]string {
 }
 
 // newMaterialiseWF is the mint harness with the supervisor picking only
-// bugs, so the created feature items are left for the test to check.
+// bugs, so the created feature items are left for the test to check. The
+// run ends with the project's: a plan workflow waiting for the owner
+// lives on (work plan #159 D1), and the test doesn't wait for it.
 func newMaterialiseWF(t *testing.T) *wfHarness {
 	w := newMintWF(t)
 	w.cfg.Pick.Types = []string{"bug"}
+	w.env.SetDetachedChildWait(false)
 	return w
 }
 
@@ -386,5 +389,38 @@ func TestFR17AC4_ClosedProposalCreatesNothing(t *testing.T) {
 	st := w.runProject()
 	if n := len(w.loopItems()); n != 0 || len(runs.list()) != 0 || len(st.Plans) != 0 {
 		t.Fatalf("loop items %d, materialise runs %v, plans %+v", n, runs.list(), st.Plans)
+	}
+}
+
+// FR-17 AC8, work plan #159 D2: each poll reads the version of every plan
+// in materialise_escalated and sends it to the plan's workflow only when
+// it differs from the version last sent, so a plan that doesn't change
+// isn't signalled every poll.
+func TestFR17AC8_PollSendsEachNewPlanVersionOnce(t *testing.T) {
+	w := newMaterialiseWF(t)
+	c1, err := w.f.PushFiles(fake.Owner, "main", validPlan("plans/003-auth", "003-auth"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c2 ports.Commit
+	w.at(30*time.Minute, func() {
+		c2, err = w.f.PushFiles(fake.Owner, "main", map[string]string{"plans/003-auth/plan.md": "# Pushed\n"})
+	})
+	var mu sync.Mutex
+	var sent []string
+	w.env.OnSignalExternalWorkflow(mock.Anything, PlanWorkflowID("p", "003-auth"), "", SignalPlanVersion, mock.Anything).Return(
+		func(_, _, _, _ string, arg interface{}) error {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, arg.(PlanVersionReport).Commit)
+			return nil
+		})
+	st := &ProjectState{Plans: []core.PlanState{{State: core.StateMaterialiseEscalated, PlanKey: "003-auth", Proposal: "9"}}}
+	w.runProjectFrom(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sent, []string{string(c1), string(c2)}) {
+		t.Fatalf("versions sent = %v, want %s then %s once each", sent, c1, c2)
 	}
 }
