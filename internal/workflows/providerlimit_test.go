@@ -275,8 +275,11 @@ func TestFR16_ProviderWaitBoundEscalates(t *testing.T) {
 	escalated := false
 	w.closeAt(4*time.Hour, func() { escalated = hasMarker(w.itemState(item), ports.MarkerNeedsOwner) }, &item)
 	w.runProject()
-	if got := w.runs(contract.StageImplement); got != 3 {
-		t.Fatalf("implement ran %d times, want 3 (90m, then 30m left)", got)
+	// The first run waits 90m, the second the 30m left; the project's
+	// hold (until the second retry_at, 180m) then refuses a third start,
+	// and nothing is left of the budget.
+	if got := w.runs(contract.StageImplement); got != 2 {
+		t.Fatalf("implement ran %d times, want 2 (90m, then 30m left)", got)
 	}
 	if !escalated {
 		t.Fatal("not escalated")
@@ -399,8 +402,8 @@ func TestFR16_MintProviderLimitWaitsThenEscalates(t *testing.T) {
 	st := w.runProject()
 	r.want(t, "")
 	runs := w.mintRuns()
-	if len(runs) != 3 {
-		t.Fatalf("mint runs %+v, want 3 (90m, then 30m left)", runs)
+	if len(runs) != 2 {
+		t.Fatalf("mint runs %+v, want 2 (90m, then 30m left; the hold refuses a third)", runs)
 	}
 	for _, run := range runs {
 		if run.Attempt != 1 {

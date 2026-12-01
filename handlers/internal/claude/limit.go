@@ -83,8 +83,10 @@ func Scope(getenv func(string) string) string {
 	if a := strings.Join(strings.Fields(getenv(EnvAccount)), "_"); a != "" {
 		s = "claude:" + a
 	}
-	if len(s) > 200 {
-		s = s[:200]
+	// Cut at 200 characters, as contract.MaxScope counts them, never
+	// inside a multibyte one.
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200])
 	}
 	return s
 }

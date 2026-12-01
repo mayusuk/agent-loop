@@ -14,12 +14,15 @@ import (
 // providerWait records a provider-limit wait reported by an item or mint
 // run: the project holds the scope until the latest end reported for it,
 // and the owner is told once when a hold of the scope starts (v0.2 plan
-// D13, work plan #178 D8, D11). A release by the owner ends the hold.
+// D13, work plan #178 D8, D11). An owner resume of an item's wait lets that item's next agent stage start
+// despite the hold, which stays until its end (work plan #178 D7).
 func (p *projectWF) providerWait(s ProviderWaitSignal) {
 	now := workflow.Now(p.ctx)
 	p.pruneHolds(now)
-	if s.Release {
-		delete(p.st.ProviderHolds, s.Scope)
+	if s.Bypass {
+		if !slices.Contains(p.st.HoldBypass, s.Item) {
+			p.st.HoldBypass = append(p.st.HoldBypass, s.Item)
+		}
 		return
 	}
 	if s.Stage != "" {
@@ -98,7 +101,7 @@ func (p *projectWF) heldUntil(stage contract.Stage, now time.Time) (string, time
 // waiting_limit, reason provider_limit, and reports whether it did (D13,
 // work plan #178 D9).
 func (p *projectWF) refuseHeld(r AdmitRequest) bool {
-	if !r.Agent {
+	if !r.Agent || r.Bypass {
 		return false
 	}
 	scope, until, ok := p.heldUntil(r.Stage, workflow.Now(p.ctx))
@@ -110,5 +113,15 @@ func (p *projectWF) refuseHeld(r AdmitRequest) bool {
 	if err := workflow.SignalExternalWorkflow(ctx, r.WorkflowID, "", SignalAdmission, rep).Get(ctx, nil); err != nil {
 		workflow.GetLogger(ctx).Warn("admission not delivered", "item", r.Item, "error", err)
 	}
+	return true
+}
+
+// takeBypass uses up an item's one-time bypass of the hold.
+func (p *projectWF) takeBypass(item string) bool {
+	i := slices.Index(p.st.HoldBypass, item)
+	if i < 0 {
+		return false
+	}
+	p.st.HoldBypass = slices.Delete(p.st.HoldBypass, i, i+1)
 	return true
 }

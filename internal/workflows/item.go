@@ -358,9 +358,9 @@ func (w *itemWF) do(a core.Action) error {
 	case core.ProviderHold:
 		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
 			Stage: a.Stage, Scope: a.Scope, Until: a.Until})
-	case core.ReleaseProviderHold:
+	case core.BypassProviderHold:
 		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
-			Scope: a.Scope, Release: true})
+			Bypass: true})
 	case core.Wait:
 	}
 	return nil

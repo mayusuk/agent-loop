@@ -225,6 +225,10 @@ type AdmitRequest struct {
 	// Stage is the stage to start; a provider-limit hold covers it by its
 	// handler's last reported scope (work plan #178 D8).
 	Stage contract.Stage `json:",omitempty"`
+	// Bypass is set by the project, never the item: the owner ended the
+	// item's provider wait, so the hold doesn't refuse this request (work
+	// plan #178 D7).
+	Bypass bool `json:",omitempty"`
 }
 
 // AdmitWaitSlot is the project's answer to a stage that waits for an
@@ -257,16 +261,17 @@ func (r AdmissionReply) event(at time.Time) core.Event {
 }
 
 // ProviderWaitSignal tells the project that a stage's handler reported its
-// AI provider limited until Until, so the project holds Scope; with Release
-// set, the owner ended such a wait and the hold of Scope ends (v0.2 plan
-// D13, work plan #178 D7).
+// AI provider limited until Until, so the project holds Scope; with Bypass
+// set, the owner ended the item's wait, and the item's next agent stage
+// starts once despite the hold, which stays (v0.2 plan D13, work plan #178
+// D7).
 type ProviderWaitSignal struct {
 	WorkflowID string
 	Item       string
 	Stage      contract.Stage `json:",omitempty"`
 	Scope      string         `json:",omitempty"`
 	Until      time.Time      `json:",omitzero"`
-	Release    bool           `json:",omitempty"`
+	Bypass     bool           `json:",omitempty"`
 }
 
 // SlotReleased frees the agent-run slot of a stage run that ended, or drops

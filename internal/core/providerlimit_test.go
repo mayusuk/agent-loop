@@ -110,14 +110,15 @@ func TestFR16_ProviderWaitsAreBounded(t *testing.T) {
 }
 
 // FR-10 AC2, work plan #178 D7: an owner resume ends the wait at once and
-// releases the project's hold; a pause holds the item past retry_at.
+// bypasses the project's hold for this item only; a pause holds the item
+// past retry_at.
 func TestFR10AC2_OwnerResumeEndsProviderWait(t *testing.T) {
 	h := inReview(t, Policy{})
 	retry := t0.Add(time.Hour)
 	h.limited(retry, "claude:me")
 	h.do(OwnerCommand{At: h.at(), Command: CommandResume}).reviewKind(contract.KindRound)
-	if rel, ok := h.act("release_provider_hold").(ReleaseProviderHold); !ok || rel.Scope != "claude:me" {
-		t.Fatalf("hold not released: %v", h.record().Actions)
+	if _, ok := h.act("bypass_provider_hold").(BypassProviderHold); !ok {
+		t.Fatalf("hold not bypassed: %v", h.record().Actions)
 	}
 
 	p := inReview(t, Policy{})
@@ -191,5 +192,57 @@ func TestD13_PickStopsUnderProviderHold(t *testing.T) {
 	r := Pick("p", []Candidate{cand("1", "bug", 0)}, ProjectView{ProviderLimited: true}, PickPolicy{})
 	if len(r.Picks) != 0 || r.Verdicts[0].Reason != ExcludeProviderLimit {
 		t.Fatalf("pick %+v", r)
+	}
+}
+
+// FR-10 AC8, work plan #178 D6: an owner resume of a provider wait gives
+// the next stage a new attempt count and a new provider-wait total.
+func TestFR10AC8_ResumeOfProviderWaitResetsAttemptAndTotal(t *testing.T) {
+	h := inReview(t, Policy{})
+	h.result(contract.OutcomeFailed).state(StateInReview)
+	if h.runStage().Attempt != 2 {
+		t.Fatalf("attempt = %d, want 2", h.runStage().Attempt)
+	}
+	h.limited(t0.Add(3*time.Hour), "claude:me").state(StateWaitingLimit)
+	if h.s.ProviderWaited == 0 {
+		t.Fatal("the wait was not counted")
+	}
+	h.do(OwnerCommand{At: h.at(), Command: CommandResume}).reviewKind(contract.KindRound)
+	if got := h.runStage().Attempt; got != 1 {
+		t.Fatalf("attempt after resume = %d, want 1", got)
+	}
+	if h.s.ProviderWaited != 0 {
+		t.Fatalf("provider waited %v after a resume", h.s.ProviderWaited)
+	}
+}
+
+// FR-16 AC5, work plan #178 D6: the project's hold lasts until retry_at,
+// whatever the item's clamped wait is, and is also set when the item
+// escalates for exceeding limits.provider_wait.
+func TestFR16AC5_HoldLastsUntilRetryAt(t *testing.T) {
+	h := inReview(t, Policy{ProviderWait: time.Hour})
+	retry := t0.Add(5 * time.Hour)
+	h.limited(retry, "claude:me").state(StateWaitingLimit)
+	hold, ok := h.act("provider_hold").(ProviderHold)
+	if !ok || !hold.Until.Equal(retry) {
+		t.Fatalf("hold %+v, want until %v", hold, retry)
+	}
+	if h.s.LimitWait.Until.Equal(retry) {
+		t.Fatalf("the item's wait should be clamped, got %v", h.s.LimitWait.Until)
+	}
+	h.do(ProviderLimitEnded{At: At{h.s.LimitWait.Until}}).state(StateInReview)
+	h.n += 60
+	h.limited(retry, "claude:me").escalation(ReasonProviderLimit)
+	hold, ok = h.act("provider_hold").(ProviderHold)
+	if !ok || !hold.Until.Equal(retry) {
+		t.Fatalf("escalation emitted hold %+v, want until %v", hold, retry)
+	}
+
+	// A past retry_at holds a minute.
+	p := inReview(t, Policy{})
+	p.limited(t0.Add(-time.Hour), "s")
+	hold, _ = p.act("provider_hold").(ProviderHold)
+	if got := hold.Until.Sub(p.record().At); got != MinProviderWait {
+		t.Fatalf("past retry_at holds %v", got)
 	}
 }

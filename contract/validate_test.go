@@ -216,6 +216,15 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 		{name: "failed scope two lines", stage: StageImplement, edit: func(in, r doc, _ string) {
 			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": "a\nb"})
 		}, want: "failed.scope is more than one line", shape: true},
+		{name: "failed scope of exactly 200 characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("s", 200)})
+		}},
+		{name: "failed scope of 200 multibyte characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("é", 200)})
+		}},
+		{name: "failed scope of 201 multibyte characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("é", 201)})
+		}, want: "longer than 200", shape: true},
 		{name: "failed scope of 201 characters", stage: StageImplement, edit: func(in, r doc, _ string) {
 			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("s", 201)})
 		}, want: "longer than 200", shape: true},

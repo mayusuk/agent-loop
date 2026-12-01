@@ -90,6 +90,9 @@ type ProjectState struct {
 	// #178 D8).
 	ProviderHolds map[string]time.Time      `json:",omitempty"`
 	StageScopes   map[contract.Stage]string `json:",omitempty"`
+	// HoldBypass are the items whose next agent stage the hold doesn't
+	// refuse, once (work plan #178 D7).
+	HoldBypass []string `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -220,6 +223,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				delete(p.st.Items, e.Item)
 			}
 			delete(p.st.Waiting, e.Item)
+			p.takeBypass(e.Item)
 			p.workflowEnded(e.WorkflowID)
 		case pause, dpause:
 			var s PauseSignal
@@ -392,6 +396,11 @@ func (p *projectWF) admit(r AdmitRequest) {
 			p.st.Held = append(p.st.Held, r)
 		}
 		return
+	}
+	// The bypass is for the item's next stage only: a stage that isn't an
+	// agent run uses it up.
+	if p.takeBypass(r.Item) && r.Agent {
+		r.Bypass = true
 	}
 	if p.refuseHeld(r) {
 		return

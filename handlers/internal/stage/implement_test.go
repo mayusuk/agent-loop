@@ -351,6 +351,18 @@ func TestD13_UsageLimitReportsRetryAt(t *testing.T) {
 	}
 }
 
+// Work plan #178 D13: only a run that ended in error is read for a limit. A
+// successful run whose final message mentions a limit and a reset time is
+// done, not failed with retry_at.
+func TestD13_SuccessfulRunMentioningALimitIsNotLimited(t *testing.T) {
+	f := newFixture(t, false)
+	ok := `{"type":"result","subtype":"success","is_error":false,"result":"Added the rate limit; the quota resets 3pm (America/Los_Angeles)","total_cost_usd":0}`
+	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_OUTPUT", ok, claude.EnvAccount, "work")
+	if o.res.Result != contract.OutcomeDone || o.res.Failed != nil {
+		t.Fatalf("result = %s, failed %+v\n%s", o.res.Result, o.res.Failed, o.stderr)
+	}
+}
+
 func TestFR18AC3_MissingDraftIsFailed(t *testing.T) {
 	f := newFixture(t, false)
 	o := f.implement("true", "")

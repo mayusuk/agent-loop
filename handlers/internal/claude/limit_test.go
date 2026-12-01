@@ -1,8 +1,12 @@
 package claude
 
 import (
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/mayusuk/agent-loop/contract"
 )
 
 // agent-loop work plan #178 D13: the limit forms Claude Code prints and the
@@ -52,5 +56,38 @@ func TestD13_Scope(t *testing.T) {
 	env[EnvAccount] = "two\nlines"
 	if s := Scope(get); s != "claude:two_lines" {
 		t.Errorf("scope %q", s)
+	}
+}
+
+// Work plan #178 D13: the scope is cut at contract.MaxScope characters,
+// never inside a multibyte one, so a long account name still gives a valid
+// result.
+func TestD13_ScopeBoundaries(t *testing.T) {
+	env := map[string]string{}
+	get := func(k string) string { return env[k] }
+	for _, c := range []struct {
+		name, account string
+		runes         int
+	}{
+		{"exactly 200", strings.Repeat("a", 200-len("claude:")), 200},
+		{"one over", strings.Repeat("a", 200-len("claude:")+1), 200},
+		{"long multibyte", strings.Repeat("é", 250), 200},
+		{"multibyte just under", strings.Repeat("é", 200-len("claude:")), 200},
+	} {
+		env[EnvAccount] = c.account
+		s := Scope(get)
+		if !utf8.ValidString(s) || utf8.RuneCountInString(s) != c.runes && c.name != "multibyte just under" {
+			t.Errorf("%s: scope of %d runes, valid %v", c.name, utf8.RuneCountInString(s), utf8.ValidString(s))
+		}
+		if utf8.RuneCountInString(s) > contract.MaxScope {
+			t.Errorf("%s: scope longer than %d characters", c.name, contract.MaxScope)
+		}
+		if !strings.HasPrefix(s, "claude:") {
+			t.Errorf("%s: scope %q", c.name, s)
+		}
+	}
+	env[EnvAccount] = strings.Repeat("é", 250)
+	if got := utf8.RuneCountInString(Scope(get)); got != 200 {
+		t.Errorf("long multibyte scope has %d characters, want 200", got)
 	}
 }

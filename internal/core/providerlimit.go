@@ -61,14 +61,16 @@ type ProviderHold struct {
 	Until time.Time
 }
 
-// ReleaseProviderHold tells the project the owner ended a provider-limit
-// wait of Scope, so its hold ends too (work plan #178 D7).
-type ReleaseProviderHold struct{ Scope string }
+// BypassProviderHold tells the project the owner ended this item's
+// provider-limit wait, so the item's next agent stage starts once despite
+// the project's hold. The hold itself stays until its end for every other
+// item (FR-16 AC5, work plan #178 D7).
+type BypassProviderHold struct{}
 
-func (ProviderHold) Kind() string        { return "provider_hold" }
-func (ReleaseProviderHold) Kind() string { return "release_provider_hold" }
-func (ProviderHold) isAction()           {}
-func (ReleaseProviderHold) isAction()    {}
+func (ProviderHold) Kind() string       { return "provider_hold" }
+func (BypassProviderHold) Kind() string { return "bypass_provider_hold" }
+func (ProviderHold) isAction()          {}
+func (BypassProviderHold) isAction()    {}
 
 // ProviderWaitText is the board's text for a provider-limit wait (FR-11
 // AC1, work plan #178 D10).
@@ -98,11 +100,22 @@ func providerWindow(at, retryAt time.Time, waited, budget time.Duration) (time.D
 	return min(max(retryAt.Sub(at), MinProviderWait), left), true
 }
 
+// holdEnd is when the project's hold of a limited scope ends: retry_at,
+// floored at MinProviderWait from now (work plan #178 D4, D6).
+func holdEnd(at, retryAt time.Time) time.Time {
+	return at.Add(max(retryAt.Sub(at), MinProviderWait))
+}
+
 // providerLimit moves the item to waiting_limit until its provider allows
 // runs again. The limited run stays the pending run, so the next stage
 // keeps its attempt (D13, work plan #178 D3). report tells the project.
 func (d *decision) providerLimit(scope string, retryAt time.Time, report bool) {
 	r := d.s.Run
+	// The project's hold lasts until retry_at, whatever the item's own
+	// budget allows (FR-16 AC5, work plan #178 D6).
+	if report {
+		d.emit(ProviderHold{Stage: r.Stage, Scope: scope, Until: holdEnd(d.at, retryAt)})
+	}
 	wait, ok := providerWindow(d.at, retryAt, d.s.ProviderWaited, d.p.providerWait())
 	if !ok {
 		d.escalate(Escalation{Reason: ReasonProviderLimit, Stage: r.Stage},
@@ -113,9 +126,6 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report bool) {
 	until := d.at.Add(wait)
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
-	if report {
-		d.emit(ProviderHold{Stage: r.Stage, Scope: scope, Until: until})
-	}
 	d.emit(Wait{Reason: ProviderWaitText(scope, until)})
 	d.rule = "FR-16 provider limit: wait until retry_at without using an attempt (v0.2 plan D13)"
 }
@@ -147,13 +157,16 @@ func (d *decision) providerLimitEnded() {
 }
 
 // resumeProviderWait is the owner's resume of a provider-limit wait: it
-// ends at once, with the project's hold of its scope (FR-10 AC2, work plan
-// #178 D7).
+// ends at once, the next stage gets a new attempt count and a new
+// provider-wait total (FR-10 AC2, AC8), and it starts despite the
+// project's hold (work plan #178 D6, D7).
 func (d *decision) resumeProviderWait() bool {
 	if !d.providerWaiting() {
 		return false
 	}
-	d.emit(ReleaseProviderHold{Scope: d.s.LimitWait.Scope})
+	d.emit(BypassProviderHold{})
+	d.s.Run = nil // a new attempt count and time limit (FR-10 AC8)
+	d.s.ProviderWaited = 0
 	d.nextStage(false)
 	if d.s.State != StateEscalated {
 		d.rule = "FR-10 AC2 owner resume ends the provider-limit wait (work plan #178 D7)"
@@ -165,6 +178,9 @@ func (d *decision) resumeProviderWait() bool {
 // allows runs again (work plan #178 D12).
 func (d *planDecision) providerLimit(scope string, retryAt time.Time, report bool) {
 	r := d.s.Run
+	if report {
+		d.emit(ProviderHold{Stage: r.Stage, Scope: scope, Until: holdEnd(d.at, retryAt)})
+	}
 	wait, ok := providerWindow(d.at, retryAt, d.s.ProviderWaited, d.p.providerWait())
 	if !ok {
 		d.escalateRun(ReasonProviderLimit, "FR-16 provider-limit waits used up limits.provider_wait (work plan #178 D12)")
@@ -173,9 +189,6 @@ func (d *planDecision) providerLimit(scope string, retryAt time.Time, report boo
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
-	if report {
-		d.emit(ProviderHold{Stage: r.Stage, Scope: scope, Until: until})
-	}
 	d.emit(Wait{Reason: ProviderWaitText(scope, until)})
 	d.rule = "FR-16 provider limit: the mint waits until retry_at without using an attempt (work plan #178 D12)"
 }
