@@ -3,7 +3,7 @@
 **Issue:** [#161](https://github.com/mayusuk/agent-loop/issues/161) (feature)
 **Branch:** `issue/161-add-agent-run-slots`
 **Base:** `origin/main @ f9e5c0a` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -39,7 +39,7 @@ Agent stages and mint runs now take an agent-run slot before they start. `Projec
 - [x] Core: `PickPolicy.Compare`.
 - [x] Deployment-wide slots in `DeploymentWorkflow`, with tests.
 - [x] Project slots, `wait_slot` and releases in `ProjectWorkflow`, items and mints, with tests.
-- [ ] Config wiring, deployment schema range, board wait, TECHNICAL-SPEC §13.
+- [x] Config wiring, deployment schema range, board wait, TECHNICAL-SPEC §13.
 
 ## Acceptance criteria
 
@@ -73,4 +73,6 @@ Workflow tests in Temporal's testsuite: project limit, deployment limit across t
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned: project and deployment slots, `wait_slot`, release on every stage end, mint slots without WIP, the board wait, `limits.agent_runs` wired into the project config, `[limits] agent_runs` sent to the deployment by `server start`, its schema range 1 to 32, and TECHNICAL-SPEC §13.
+
+Deviation: `wait_slot` is sent only when a stage really waits, which needed a `slot_queued` signal from the deployment (D11). The recorded histories still replay; new histories weren't recorded, since that needs a live dev server; continue-as-new is covered by tests that carry the slot state into a new run of each workflow. No follow-up issues filed.

@@ -141,7 +141,14 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		}, wf, arg)
 		return err
 	}
-	if err := start(workflows.DeploymentID, "DeploymentWorkflow", workflows.DeploymentState{}); err != nil {
+	// The deployment gets [limits] agent_runs as a signal, which also
+	// reaches a deployment workflow that is already running (work plan
+	// #161 D4).
+	_, err = c.SignalWithStartWorkflow(ctx, workflows.DeploymentID, workflows.SignalLimits,
+		workflows.LimitsSignal{AgentRuns: dep.Limits.AgentRuns},
+		client.StartWorkflowOptions{ID: workflows.DeploymentID, TaskQueue: workflows.CoreQueue},
+		"DeploymentWorkflow", workflows.DeploymentState{})
+	if err != nil {
 		l.Close()
 		return fail(err)
 	}
