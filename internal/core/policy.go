@@ -17,6 +17,10 @@ type Policy struct {
 	// Stages holds each stage's limits, keyed by stage (implement, review,
 	// address, merge, mint, materialise; work plan #155 D9).
 	Stages map[contract.Stage]StageLimits
+	// ProviderWait is limits.provider_wait, the most time one claim (or
+	// mint) waits on provider limits; zero is DefaultProviderWait (FR-16,
+	// v0.2 plan D13).
+	ProviderWait time.Duration `json:",omitempty"`
 }
 
 // StageLimits are a stage's time and attempt limits (FR-16 AC1).

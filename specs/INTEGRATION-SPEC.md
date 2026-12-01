@@ -170,9 +170,11 @@ The hook runs on the owner's machine, outside the sandbox, like `init` itself. I
 | Result | Object | Fields |
 |---|---|---|
 | `blocked` | `blocked` | `reason_file`, optional `dependency` (an item ref) |
-| `failed` | `failed` | `reason` (one line, at most 500 characters, stored in the log only) |
+| `failed` | `failed` | `reason` (one line, at most 500 characters, stored in the log only); optional `retry_at` (an RFC 3339 time) and `scope` (one line, 1 to 200 characters, only with `retry_at`) when the AI provider's usage or rate limit stopped the run (v0.2) |
 | `needs_owner` | `needs_owner` | `question_file` |
 | `complete` | `complete` | none (mint only) |
+
+**Provider limits** (v0.2, product spec FR-16 AC5). A handler that stops because its AI provider's usage or rate limit is reached, and knows when the limit resets, writes `failed` with `retry_at`, the reset time, and `scope`, a name for what is limited (such as `claude:<account>`; stages that share a provider account share a scope). The worker then waits until `retry_at` without using an attempt. A `failed` without `retry_at` uses an attempt as before. A `retry_at` that isn't an RFC 3339 time, or a `scope` without `retry_at`, makes the result invalid. The fields are optional, so contract 1.0 handlers that never write them are unaffected.
 
 ### 5.2 `done` per stage
 
@@ -682,7 +684,7 @@ command  = ["agent-loop-claude", "review"]
 contract = "1.0"
 ```
 
-- Each subcommand runs Claude Code headless in the workspace, with a stage prompt, and turns the agent's output into a `result.json` that meets §5. It handles text files, the result shape and the `failed` cases, so a project never deals with the contract at levels 0 and 1.
+- Each subcommand runs Claude Code headless in the workspace, with a stage prompt, and turns the agent's output into a `result.json` that meets §5. It handles text files, the result shape and the `failed` cases, so a project never deals with the contract at levels 0 and 1. When Claude Code stops at its usage limit and prints the reset time, the subcommand writes `failed` with `retry_at` and `scope` `claude:<AGENT_LOOP_CLAUDE_ACCOUNT>` (or `claude:default`) (§5.1, v0.2).
 - **Prompts** (level 1): the default prompt for each stage is built in. A project overrides one by adding `.agent-loop/prompts/<stage>.md` to its repository, or by naming a skill (`--skill work-issue`). Prompts are read from the base branch at the start of the run. They are project files the owner controls, never tracker text (product spec §8.5).
 - The starter handlers follow the contract's major version. A release of `agent-loop-claude` names the contract versions it supports, and `project validate` checks it like any other handler (§2).
 - The first adopter's skills (`work-issue`, `review-pr`, `address-pr`, `plan-work`) run through the starter handlers with `--skill` (owner decision N12, 2026-11-15). Each skill gets a result-only mode, which writes its result for the starter handler to turn into `result.json` and never posts to GitHub itself (I1, I2). `plan-work` in that mode creates no issues (FR-9 AC3).

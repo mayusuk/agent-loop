@@ -128,6 +128,9 @@ type Outcome struct {
 	// Usage is the run's cost and tokens, or nil when the output gives
 	// none (work plan D4, D5).
 	Usage *contract.Usage
+	// Limit is set when claude stopped at its usage or rate limit
+	// (ParseLimit, agent-loop work plan #178 D13).
+	Limit *Limit
 }
 
 // Run runs claude and waits for it and its process group. It returns
@@ -185,6 +188,11 @@ func Run(ctx context.Context, opts Options) (Outcome, error) {
 	_ = signalGroup(cmd, syscall.SIGKILL)
 
 	out := Outcome{Usage: ParseUsage(tail.Bytes())}
+	// Only a run that ended in error is read for a limit, so a successful
+	// run whose text mentions one isn't taken for it.
+	if werr != nil || bytes.Contains(tail.Bytes(), []byte(`"is_error":true`)) {
+		out.Limit = ParseLimit(tail.Bytes(), time.Now())
+	}
 	if stopped.Load() {
 		// Stopped by the context: by the stop time unless the caller's
 		// context ended first.

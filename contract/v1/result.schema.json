@@ -26,8 +26,21 @@
       "additionalProperties": false,
       "required": ["reason"],
       "properties": {
-        "reason": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\r\\n]*$" }
-      }
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\r\\n]*$" },
+        "retry_at": {
+          "description": "RFC 3339. The run stopped at its AI provider's rate or usage limit, which allows runs again at this time.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "scope": {
+          "description": "The account or quota that is limited, such as claude:<account>. Only with retry_at.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$"
+        }
+      },
+      "dependentRequired": { "scope": ["retry_at"] }
     },
     "needs_owner": {
       "type": "object",

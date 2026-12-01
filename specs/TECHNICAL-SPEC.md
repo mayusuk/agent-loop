@@ -441,6 +441,7 @@ owners   = [{ login = "mayur-github-login", id = 1234567 }]   # matched by id (I
 | `follow_up.ready` | `false` | `true`, `false` | FR-8 AC2 |
 | `limits.daily_agent_runs` | `20` | 1 to 1000. `0` and `off` are rejected | FR-16 AC3, D35 |
 | `limits.daily_spend` | none | an amount in the currency handlers report (INTEGRATION-SPEC §5.1 `usage`) | FR-16 AC3 |
+| `limits.provider_wait` | `7d` | `1h` to `30d`, a Go duration or whole days (`3d`) | PRODUCT-SPEC FR-16 AC5 (v0.2) |
 | `limits.agent_runs` | `2` | 1 to the deployment limit (default 4) | FR-16 AC2 (v0.2) |
 | `timezone` | the server's local time zone | an IANA name | FR-16 AC4 |
 | `intervals.supervisor`, `intervals.poll` | `10m`, `60s` | `1m`–`60m`, `15s`–`10m`, poll not longer than supervisor | FR-12 AC1, §6.2 |

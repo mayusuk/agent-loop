@@ -191,6 +191,43 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 		{name: "failed reason empty", stage: StageImplement, edit: func(in, r doc, _ string) { asOutcome(r, "failed", doc{"reason": ""}) }, want: "failed.reason is empty", shape: true},
 		{name: "failed reason missing", stage: StageImplement, edit: func(in, r doc, _ string) { asOutcome(r, "failed", doc{}) }, want: "failed.reason is empty", shape: true},
 		{name: "failed reason two lines", stage: StageImplement, edit: func(in, r doc, _ string) { asOutcome(r, "failed", doc{"reason": "a\nb"}) }, want: "more than one line", shape: true},
+		// §5.1 failed.retry_at and failed.scope (v0.2 plan D13, work plan #178 D2).
+		{name: "failed with retry_at and scope", stage: StageReview, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "usage limit", "retry_at": "2026-12-01T15:00:00Z", "scope": "claude:me"})
+		}},
+		{name: "failed with retry_at and an offset", stage: StageMint, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "usage limit", "retry_at": "2026-12-01T15:00:00.5-08:00"})
+		}},
+		{name: "failed retry_at malformed", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "tomorrow"})
+		}, want: "not an RFC 3339 time", shape: true},
+		{name: "failed retry_at out of range", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-13-01T15:00:00Z"})
+		}, want: "not an RFC 3339 time"},
+		{name: "failed retry_at not a string", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": 1700000000})
+		}, want: "cannot unmarshal number", shape: true},
+		{name: "failed scope without retry_at", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "scope": "claude:me"})
+		}, want: "without failed.retry_at", shape: true},
+		{name: "failed scope empty", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": ""})
+		}, want: "failed.scope is empty", shape: true},
+		{name: "failed scope two lines", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": "a\nb"})
+		}, want: "failed.scope is more than one line", shape: true},
+		{name: "failed scope of exactly 200 characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("s", 200)})
+		}},
+		{name: "failed scope of 200 multibyte characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("é", 200)})
+		}},
+		{name: "failed scope of 201 multibyte characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("é", 201)})
+		}, want: "longer than 200", shape: true},
+		{name: "failed scope of 201 characters", stage: StageImplement, edit: func(in, r doc, _ string) {
+			asOutcome(r, "failed", doc{"reason": "x", "retry_at": "2026-12-01T15:00:00Z", "scope": strings.Repeat("s", 201)})
+		}, want: "longer than 200", shape: true},
 		{name: "needs_owner valid", stage: StageAddress, edit: func(in, r doc, _ string) { asOutcome(r, "needs_owner", doc{"question_file": "question.md"}) }},
 		{name: "needs_owner without question_file", stage: StageAddress, edit: func(in, r doc, _ string) { asOutcome(r, "needs_owner", doc{}) }, want: "needs_owner.question_file is missing", shape: true},
 

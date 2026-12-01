@@ -545,7 +545,12 @@ func nonNil(s []string) []string {
 func (r *run) post(ctx context.Context, res contract.Result) (StageReport, error) {
 	switch res.Result {
 	case contract.OutcomeFailed:
-		return r.failed(res.Failed.Reason), nil
+		rep := r.failed(res.Failed.Reason)
+		// The run stopped at its AI provider's limit (v0.2 plan D13).
+		if at, ok := res.Failed.RetryTime(); ok {
+			rep.Result.RetryAt, rep.Result.Scope = at, res.Failed.ScopeName()
+		}
+		return rep, nil
 	case contract.OutcomeNeedsOwner:
 		file, err := r.detail(res.NeedsOwner.QuestionFile)
 		if err != nil {

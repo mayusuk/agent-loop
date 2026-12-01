@@ -38,6 +38,7 @@ func TestTechSpec13_Defaults(t *testing.T) {
 		{"limits.daily_agent_runs", p.Limits.DailyAgentRuns, 20},
 		{"limits.daily_spend (none)", p.Limits.DailySpend, 0.0},
 		{"limits.agent_runs", p.Limits.AgentRuns, 2},
+		{"limits.provider_wait", p.Limits.ProviderWait, 7 * 24 * time.Hour},
 		{"timezone (server local)", p.TimezoneName, ""},
 		{"timezone location", p.Location, time.Local},
 		{"intervals.supervisor", p.Intervals.Supervisor, 10 * time.Minute},
@@ -196,6 +197,15 @@ func TestTechSpec13_RangeBoundaries(t *testing.T) {
 		tc{extra: "[limits]\nagent_runs = 4"},
 		tc{extra: "[limits]\nagent_runs = 0", key: "limits.agent_runs"},
 		tc{extra: "[limits]\nagent_runs = 5", key: "limits.agent_runs"},
+		// limits.provider_wait: 1h to 30d, in days or a Go duration (work
+		// plan #178 D5).
+		tc{extra: "[limits]\nprovider_wait = \"1h\""},
+		tc{extra: "[limits]\nprovider_wait = \"30d\""},
+		tc{extra: "[limits]\nprovider_wait = \"36h\""},
+		tc{extra: "[limits]\nprovider_wait = \"59m\"", key: "limits.provider_wait"},
+		tc{extra: "[limits]\nprovider_wait = \"31d\"", key: "limits.provider_wait"},
+		tc{extra: "[limits]\nprovider_wait = \"1w\"", key: "limits.provider_wait"},
+		tc{extra: "[limits]\nprovider_wait = 7", key: "limits.provider_wait"},
 		tc{top: `merge_method = "squash"`},
 		tc{top: `merge_method = "merge"`},
 		tc{top: `merge_method = "rebase"`},
@@ -304,6 +314,7 @@ ready = true
 daily_agent_runs = 50
 daily_spend = 12.5
 agent_runs = 3
+provider_wait = "3d"
 
 [intervals]
 supervisor = "30m"
@@ -338,7 +349,7 @@ attempts = 1
 		{"max_base_updates", p.MaxBaseUpdates, 6},
 		{"merge_method", p.MergeMethod, "rebase"},
 		{"follow_up", p.FollowUp, FollowUp{Type: "chore", Ready: true}},
-		{"limits", p.Limits, Limits{DailyAgentRuns: 50, DailySpend: 12.5, AgentRuns: 3}},
+		{"limits", p.Limits, Limits{DailyAgentRuns: 50, DailySpend: 12.5, AgentRuns: 3, ProviderWait: 72 * time.Hour}},
 		{"timezone", p.TimezoneName, "Asia/Tokyo"},
 		{"location", p.Location.String(), tokyo.String()},
 		{"intervals", p.Intervals, Intervals{Supervisor: 30 * time.Minute, Poll: 2 * time.Minute}},

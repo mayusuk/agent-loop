@@ -108,6 +108,10 @@
         "agent_runs": {
           "type": "integer",
           "minimum": 1
+        },
+        "provider_wait": {
+          "type": "string",
+          "pattern": "^([0-9]+d|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$"
         }
       }
     },
