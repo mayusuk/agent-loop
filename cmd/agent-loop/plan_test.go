@@ -250,13 +250,6 @@ func TestPlanValidateUsage(t *testing.T) {
 	}
 }
 
-func TestPlanAbandonNotImplemented(t *testing.T) {
-	code, out, errOut := runCLI("plan", "abandon", "auth")
-	if code != 1 || out != "" || errOut != "agent-loop plan abandon: not implemented yet (v0.2, FR-17 AC9)\n" {
-		t.Errorf("code %d, stdout %q, stderr %q", code, out, errOut)
-	}
-}
-
 // externalTasks depends on an item outside the plan.
 func externalTasks(ref string) string {
 	return strings.Replace(validTasks, "[login-api]", fmt.Sprintf("[login-api, %q]", ref), 1)

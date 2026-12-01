@@ -181,10 +181,14 @@ func planWait(pl *apiv1.BoardPlan) string {
 	if pl.GetProposal() != "" {
 		detail = append(detail, "proposal "+pl.GetProposal())
 	}
-	if len(detail) == 0 {
-		return pl.GetState()
+	out := pl.GetState()
+	if len(detail) > 0 {
+		out += " (" + strings.Join(detail, ", ") + ")"
 	}
-	return pl.GetState() + " (" + strings.Join(detail, ", ") + ")"
+	if n := pl.GetNextAction(); n != "" {
+		out += " -> " + n
+	}
+	return out
 }
 
 // runMint is `agent-loop mint <project>`: it starts the project's mint, or

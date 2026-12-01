@@ -67,6 +67,21 @@ func (t TemporalWorkflows) Mint(ctx context.Context, project string) (workflows.
 	return r, h.Get(ctx, &r)
 }
 
+// PlanAbandon sends the abandon Update to the plan's workflow and waits for
+// its answer (work plan #160 D1).
+func (t TemporalWorkflows) PlanAbandon(ctx context.Context, project, plan string) (workflows.PlanAbandonReply, error) {
+	var r workflows.PlanAbandonReply
+	h, err := t.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
+		WorkflowID:   workflows.PlanWorkflowID(project, plan),
+		UpdateName:   workflows.UpdatePlanAbandon,
+		WaitForStage: client.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return r, notFound(err)
+	}
+	return r, h.Get(ctx, &r)
+}
+
 // QueryDeployment queries the deployment workflow's state.
 func (t TemporalWorkflows) QueryDeployment(ctx context.Context) (workflows.DeploymentState, error) {
 	var v workflows.DeploymentState

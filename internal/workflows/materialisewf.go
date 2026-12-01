@@ -13,7 +13,9 @@ import (
 
 // SignalPlanState tells the project a plan workflow's state changed: it
 // waits for the owner (materialise_escalated), or it ended (materialised;
-// T7 #160: abandoned, done). Work plan #159 D1.
+// abandoned; a materialised plan is done: it leaves the project's planning
+// state but its workflow stays until its tracking item is closed). Work
+// plans #159 D1, #160 D3.
 const SignalPlanState = "plan_state"
 
 // SignalPlanVersion is the plan's latest version, which the project's poll
@@ -86,10 +88,30 @@ type planWF struct {
 	view       PlanView
 	next       *core.Materialise
 	ended      bool
+	done       bool // the tracking item was closed (FR-17 AC10)
 	events     int
 	detail     string
 	admissions workflow.ReceiveChannel
 	versions   workflow.ReceiveChannel
+	// wake ends the wait for a plan version, for an abandon that arrives
+	// meanwhile; abandons are the Updates it answers (work plan #160 D1).
+	wake     workflow.Channel
+	abandons []*abandonReq
+}
+
+// abandonReq is one abandon Update, decided by the main loop: an Update
+// handler has its own coroutine and can't use the workflow's context.
+type abandonReq struct {
+	reply PlanAbandonReply
+	done  bool
+}
+
+// PlanAbandonReply is the plan workflow's answer to the owner's abandon
+// (UpdatePlanAbandon): whether the plan was abandoned, and the state it is
+// in, which says why not (FR-17 AC9, work plan #160 D1).
+type PlanAbandonReply struct {
+	Abandoned bool
+	State     core.State
 }
 
 // MaterialiseWorkflow is a plan's workflow, plan/<project>/<plan-key>,
@@ -104,7 +126,7 @@ type planWF struct {
 // decisions (work plan #159 D1, D2).
 func MaterialiseWorkflow(ctx workflow.Context, in MaterialiseInput) error {
 	w := &planWF{ctx: ctx, in: in, s: in.Plan.Clone(), seen: in.Seen, admissions: workflow.GetSignalChannel(ctx, SignalAdmission),
-		versions: workflow.GetSignalChannel(ctx, SignalPlanVersion)}
+		versions: workflow.GetSignalChannel(ctx, SignalPlanVersion), wake: workflow.NewBufferedChannel(ctx, 1)}
 	if in.Run != nil {
 		run := *in.Run
 		w.next = &run
@@ -116,10 +138,13 @@ func MaterialiseWorkflow(ctx workflow.Context, in MaterialiseInput) error {
 	}); err != nil {
 		return err
 	}
-	// T7 (#160): the owner's abandon (FR-17 AC9) arrives here as a signal,
-	// decided with w.decide(core.PlanAbandoned{...}); its RecordPlan action
-	// is carried out in planActions.
+	// The owner's abandon (FR-17 AC9) is an Update: it is decided at once,
+	// and only a plan in materialise_escalated accepts it.
+	if err := workflow.SetUpdateHandler(ctx, UpdatePlanAbandon, w.abandon); err != nil {
+		return err
+	}
 	for ctx.Err() == nil {
+		w.serveAbandons()
 		switch {
 		case w.next != nil:
 			a := *w.next
@@ -127,9 +152,13 @@ func MaterialiseWorkflow(ctx workflow.Context, in MaterialiseInput) error {
 			if e := w.run(a); e != nil {
 				w.decide(e)
 			}
+		case w.watchesTasks():
+			if w.events >= w.eventLimit() || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+				return w.continueAsNew()
+			}
+			w.checkTasks()
 		case w.ended || w.s.State != core.StateMaterialiseEscalated:
-			w.end()
-			return nil
+			return w.end()
 		case w.events >= w.eventLimit() || workflow.GetInfo(ctx).GetContinueAsNewSuggested():
 			// Versions already received are decided first; one that
 			// restarts materialise runs before the next run starts.
@@ -140,9 +169,7 @@ func MaterialiseWorkflow(ctx workflow.Context, in MaterialiseInput) error {
 			if w.next != nil || w.s.State != core.StateMaterialiseEscalated {
 				continue
 			}
-			next := w.in
-			next.Plan, next.Run, next.Seen = w.s.Clone(), nil, w.seen
-			return workflow.NewContinueAsNewError(ctx, MaterialiseWorkflow, next)
+			return w.continueAsNew()
 		default:
 			w.wait()
 		}
@@ -157,20 +184,93 @@ func (w *planWF) eventLimit() int {
 	return PlanEventLimit
 }
 
-// end is where the plan workflow ends. A materialised plan ends here for
-// now; T7 (#160) waits here instead until every task item is closed, then
-// closes the tracking item and records the plan done (FR-17 AC10).
-func (w *planWF) end() {}
+// continueAsNew carries the plan state and the version seen to a new run,
+// after any Update in flight is answered.
+func (w *planWF) continueAsNew() error {
+	if err := workflow.Await(w.ctx, func() bool { return workflow.AllHandlersFinished(w.ctx) }); err != nil {
+		return err
+	}
+	next := w.in
+	next.Plan, next.Run, next.Seen = w.s.Clone(), nil, w.seen
+	return workflow.NewContinueAsNewError(w.ctx, MaterialiseWorkflow, next)
+}
+
+// end is where the plan workflow ends, once any Update in flight is
+// answered.
+func (w *planWF) end() error {
+	return workflow.Await(w.ctx, func() bool { return workflow.AllHandlersFinished(w.ctx) })
+}
+
+// watchesTasks reports whether the workflow is a materialised plan still
+// waiting for its task items to close (FR-17 AC10). A plan that ended
+// before this version, in a recorded history, ends as it did (work plan
+// #160 D3).
+func (w *planWF) watchesTasks() bool {
+	if w.s.State != core.StateMaterialised || w.done || w.s.Tracking == "" {
+		return false
+	}
+	return workflow.GetVersion(w.ctx, "plan-tasks-closed", workflow.DefaultVersion, 1) >= 1
+}
+
+// checkTasks waits one supervisor interval, then checks whether every task
+// item is closed. When it is, the tracking item is closed and the plan is
+// done (FR-17 AC10, work plan #160 D3).
+func (w *planWF) checkTasks() {
+	every := orDuration(w.in.Settings.SupervisorInterval, DefaultSupervisorInterval)
+	if workflow.Sleep(w.ctx, every) != nil {
+		return
+	}
+	w.events++
+	var all bool
+	if err := workflow.ExecuteActivity(coreOpts(w.ctx), acts.PlanTasks, PlanTasksRequest{Items: w.s.Items}).Get(w.ctx, &all); err != nil {
+		workflow.GetLogger(w.ctx).Error("plan tasks not read", "plan", w.s.PlanKey, "error", err)
+		return
+	}
+	if all {
+		w.decide(core.PlanTasksClosed{At: core.At{Time: workflow.Now(w.ctx)}})
+	}
+}
+
+// abandon is the UpdatePlanAbandon handler: the owner's abandon of a plan
+// in materialise_escalated (FR-17 AC9). In any other state it changes
+// nothing and the reply names the state. The main loop decides it.
+func (w *planWF) abandon(ctx workflow.Context) (PlanAbandonReply, error) {
+	if w.s.State != core.StateMaterialiseEscalated {
+		return PlanAbandonReply{State: w.s.State}, nil
+	}
+	r := &abandonReq{}
+	w.abandons = append(w.abandons, r)
+	w.wake.SendAsync(struct{}{})
+	if err := workflow.Await(ctx, func() bool { return r.done }); err != nil {
+		return PlanAbandonReply{}, err
+	}
+	return r.reply, nil
+}
+
+// serveAbandons decides the abandons waiting. A plan that left
+// materialise_escalated since the Update checked it ignores the abandon,
+// and the reply says so.
+func (w *planWF) serveAbandons() {
+	for len(w.abandons) > 0 {
+		r := w.abandons[0]
+		w.abandons = w.abandons[1:]
+		w.decide(core.PlanAbandoned{At: core.At{Time: workflow.Now(w.ctx)}})
+		r.reply = PlanAbandonReply{Abandoned: w.s.State == core.StatePlanAbandoned, State: w.s.State}
+		r.done = true
+	}
+}
 
 // wait waits for the plan's next version from the project's poll, or for
-// the owner's abandon (T7 #160).
+// the owner's abandon (FR-17 AC9).
 func (w *planWF) wait() {
 	var v PlanVersionReport
 	sel := workflow.NewSelector(w.ctx)
 	sel.AddReceive(w.versions, func(c workflow.ReceiveChannel, _ bool) { c.Receive(w.ctx, &v) })
+	abandoned := false
+	sel.AddReceive(w.wake, func(c workflow.ReceiveChannel, _ bool) { c.Receive(w.ctx, nil); abandoned = true })
 	sel.AddReceive(w.ctx.Done(), func(workflow.ReceiveChannel, bool) {})
 	sel.Select(w.ctx)
-	if w.ctx.Err() != nil {
+	if w.ctx.Err() != nil || abandoned {
 		return
 	}
 	w.version(v)
@@ -220,6 +320,7 @@ func (w *planWF) decide(e core.Event) {
 			w.next = &a
 		case core.EndPlan:
 			w.ended = true
+			w.done = a.Reason == core.PlanDone
 		case core.Wait:
 			w.view.WaitReason = a.Reason
 		}
@@ -234,8 +335,10 @@ func (w *planWF) decide(e core.Event) {
 }
 
 // planActions carries out a planning decision's writes: the proposal
-// marker, the notification and the decision record (#155 D11). Materialise,
-// EndPlan and Wait are the caller's.
+// marker, the notification, the tracking item's close and the decision
+// record (#155 D11). RecordPlan is the decision record itself: a reject or
+// an abandon is recorded there, and in the plans row (work plan #160 D2).
+// Materialise, EndPlan and Wait are the caller's.
 func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, detail string) {
 	cctx := coreOpts(ctx)
 	for _, a := range actions {
@@ -250,6 +353,8 @@ func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, 
 				req.Merge = s.Escalation.Merge
 			}
 			err = workflow.ExecuteActivity(cctx, acts.Notify, req).Get(ctx, nil)
+		case core.CloseTracking:
+			err = workflow.ExecuteActivity(cctx, acts.CloseTracking, CloseTrackingRequest{Action: a}).Get(ctx, nil)
 		case core.RecordDecision:
 			err = workflow.ExecuteActivity(cctx, acts.RecordPlanDecision, PlanDecisionRequest{Plan: s, Record: a.Record}).Get(ctx, nil)
 		}

@@ -107,3 +107,46 @@ func TestFR11AC1_PlansOrderByMintNumber(t *testing.T) {
 		t.Fatalf("plans order = %v, want mint-1, mint-2, mint-10", ids)
 	}
 }
+
+// FR-17 AC9, AC10, FR-11 AC2, work plan #160 D4: the plans row follows a
+// plan through its escalation to an abandon (the reason is cleared), and a
+// materialised plan through the close of its tracking item; each decision
+// is in the plan's log.
+func TestFR17AC9_PlansRowFollowsAnAbandonAndADone(t *testing.T) {
+	db := openTest(t)
+	ctx := context.Background()
+	rec := func(seq int, mint string, n int, ev string, from, to core.State, row PlanRow) PlanDecision {
+		d := planDecision(seq, t0.Add(time.Duration(seq)*time.Minute), mint, n, to, row)
+		d.Record.Event, d.Record.From, d.Record.Result, d.Record.Actions = ev, from, nil, []string{"record_decision"}
+		return d
+	}
+	for _, d := range []PlanDecision{
+		rec(1, "mint-1", 1, "plan_fix_merged", core.StateMaterialising, core.StateMaterialiseEscalated,
+			PlanRow{State: core.StateMaterialiseEscalated, PlanKey: "003-auth", Proposal: "12", Reason: "invalid_task_list"}),
+		rec(2, "mint-1", 1, "plan_abandoned", core.StateMaterialiseEscalated, core.StatePlanAbandoned,
+			PlanRow{State: core.StatePlanAbandoned, PlanKey: "003-auth", Proposal: "12"}),
+		rec(1, "mint-2", 2, "materialise_result", core.StateMaterialising, core.StateMaterialised,
+			PlanRow{State: core.StateMaterialised, PlanKey: "004-pay", Proposal: "14", Items: []string{"21", "22"}}),
+		rec(2, "mint-2", 2, "plan_tasks_closed", core.StateMaterialised, core.StateMaterialised,
+			PlanRow{State: core.StateMaterialised, PlanKey: "004-pay", Proposal: "14", Items: []string{"21", "22"}}),
+	} {
+		if err := db.RecordPlanDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := db.Plans(ctx, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].State != core.StatePlanAbandoned || got[0].Reason != "" || got[1].State != core.StateMaterialised || len(got[1].Items) != 2 {
+		t.Fatalf("plans = %+v", got)
+	}
+	log, err := db.Decisions(ctx, "p", "mint-1")
+	if err != nil || len(log) != 2 || log[1].Record.Event != "plan_abandoned" || log[1].Record.To != core.StatePlanAbandoned {
+		t.Fatalf("log = %+v, %v", log, err)
+	}
+	log, err = db.Decisions(ctx, "p", "mint-2")
+	if err != nil || len(log) != 2 || log[1].Record.Event != "plan_tasks_closed" {
+		t.Fatalf("log = %+v, %v", log, err)
+	}
+}

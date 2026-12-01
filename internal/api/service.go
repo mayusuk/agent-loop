@@ -35,6 +35,9 @@ type Workflows interface {
 	// Mint sends the owner's mint Update to the project's workflow
 	// (FR-9 AC1, work plan #158 D1).
 	Mint(ctx context.Context, project string) (workflows.MintReply, error)
+	// PlanAbandon sends the owner's abandon Update to the plan's workflow
+	// (FR-17 AC9, work plan #160 D1).
+	PlanAbandon(ctx context.Context, project, plan string) (workflows.PlanAbandonReply, error)
 }
 
 // Projection is the read model the API reads; *projection.DB implements
@@ -156,27 +159,41 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 func boardPlans(st workflows.ProjectState) []*apiv1.BoardPlan {
 	var out []*apiv1.BoardPlan
 	if st.Minting != nil {
-		bp := &apiv1.BoardPlan{State: string(core.StateMinting)}
+		bp := &apiv1.BoardPlan{State: string(core.StateMinting), NextAction: "the minter proposes a plan"}
 		if st.SlotWaiting("", true) {
 			bp.Reason = workflows.SlotWait // work plan #161 D7
 		}
 		out = append(out, bp)
 	}
 	if m := st.LastMint; m != nil && m.State == core.StateMintEscalated {
-		bp := &apiv1.BoardPlan{State: string(m.State), MintId: m.MintID}
+		bp := &apiv1.BoardPlan{State: string(m.State), MintId: m.MintID, NextAction: "run agent-loop mint again"}
 		if m.Escalation != nil {
 			bp.Reason = m.Escalation.Reason
 		}
 		out = append(out, bp)
 	}
 	for _, pl := range st.Plans {
-		bp := &apiv1.BoardPlan{State: string(pl.State), MintId: pl.MintID, PlanKey: pl.PlanKey, Proposal: pl.Proposal}
+		bp := &apiv1.BoardPlan{State: string(pl.State), NextAction: planNext(pl), MintId: pl.MintID, PlanKey: pl.PlanKey, Proposal: pl.Proposal}
 		if pl.Escalation != nil {
 			bp.Reason = pl.Escalation.Reason
 		}
 		out = append(out, bp)
 	}
 	return out
+}
+
+// planNext is what happens next to a plan in the project's planning state,
+// or what the owner can do (FR-11 AC1, work plan #160 D4).
+func planNext(pl core.PlanState) string {
+	switch pl.State {
+	case core.StatePlanProposed:
+		return "merge the proposal to approve it, or close it to reject it"
+	case core.StateMaterialising:
+		return "materialise creates the task items"
+	case core.StateMaterialiseEscalated:
+		return "merge a fix to the plan, or run agent-loop plan abandon " + pl.PlanKey
+	}
+	return ""
 }
 
 // MintRefusal is the plain-language cause of each mint refusal (FR-9 AC1,
@@ -210,6 +227,38 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 		return nil, status.Errorf(codes.FailedPrecondition, "mint refused (%s): %s", r.Refused, why)
 	}
 	return &apiv1.MintReply{WorkflowId: r.WorkflowID}, nil
+}
+
+// PlanAbandon abandons a plan in materialise_escalated (TECHNICAL-SPEC §11,
+// FR-17 AC9). A plan in any other state, or one with no running workflow,
+// is FAILED_PRECONDITION naming why (work plan #160 D1, D5).
+func (s *Service) PlanAbandon(ctx context.Context, req *apiv1.PlanAbandonRequest) (*apiv1.PlanAbandonReply, error) {
+	project := req.GetProject()
+	switch {
+	case req.GetPlan() == "":
+		return nil, status.Error(codes.InvalidArgument, "name the plan to abandon")
+	case project == "" && len(s.Projects) == 1:
+		project = s.Projects[0]
+	case project == "":
+		return nil, status.Errorf(codes.InvalidArgument, "name the plan's project with --project: registered projects are %s", strings.Join(slices.Sorted(slices.Values(s.Projects)), ", "))
+	default:
+		if err := s.known(project); err != nil {
+			return nil, err
+		}
+	}
+	r, err := s.Workflows.PlanAbandon(ctx, project, req.GetPlan())
+	switch {
+	case errors.Is(err, ErrNotRunning):
+		return nil, status.Errorf(codes.FailedPrecondition, "plan %s of project %s isn't waiting for the owner: only a plan in %s can be abandoned",
+			req.GetPlan(), project, core.StateMaterialiseEscalated)
+	case errors.Is(err, ErrStarting):
+		return nil, status.Error(codes.FailedPrecondition, notRunning(err, "plan "+req.GetPlan()))
+	case err != nil:
+		return nil, status.Errorf(codes.Unavailable, "plan abandon: %v", err)
+	case !r.Abandoned:
+		return nil, status.Errorf(codes.FailedPrecondition, "plan %s is in %s: only a plan in %s can be abandoned", req.GetPlan(), r.State, core.StateMaterialiseEscalated)
+	}
+	return &apiv1.PlanAbandonReply{WorkflowId: workflows.PlanWorkflowID(project, req.GetPlan())}, nil
 }
 
 // capableHost reports whether a healthy host has every capability in caps,

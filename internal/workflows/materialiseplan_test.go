@@ -32,11 +32,19 @@ type planEnv struct {
 	runs     []int               // the attempt of each Materialise run
 	notes    []NotifyRequest
 	states   []core.State // plan states sent to the project
+
+	closedAt time.Duration // PlanTasks says every task item is closed from this time on; zero: never
+	started  time.Time
+	checks   int      // PlanTasks calls
+	closes   []string // tracking items closed
+	decided  []string // events of the decision records written
+	items    [][]string
 }
 
 func newPlanEnv(t *testing.T) *planEnv {
 	s := &testsuite.WorkflowTestSuite{}
 	p := &planEnv{t: t, env: s.NewTestWorkflowEnvironment()}
+	p.started = p.env.Now()
 	p.env.SetTestTimeout(10 * time.Second)
 	RegisterWorkflows(p.env)
 	RegisterActivities(p.env, &Activities{})
@@ -76,7 +84,25 @@ func newPlanEnv(t *testing.T) *planEnv {
 		return nil
 	})
 	p.env.OnActivity("SetMarker", mock.Anything, mock.Anything).Return(nil)
-	p.env.OnActivity("RecordPlanDecision", mock.Anything, mock.Anything).Return(nil)
+	p.env.OnActivity("RecordPlanDecision", mock.Anything, mock.Anything).Return(func(_ context.Context, req PlanDecisionRequest) error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.decided = append(p.decided, req.Record.Event)
+		return nil
+	})
+	p.env.OnActivity("PlanTasks", mock.Anything, mock.Anything).Return(func(_ context.Context, req PlanTasksRequest) (bool, error) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.checks++
+		p.items = append(p.items, req.Items)
+		return p.closedAt > 0 && p.env.Now().Sub(p.started) >= p.closedAt, nil
+	})
+	p.env.OnActivity("CloseTracking", mock.Anything, mock.Anything).Return(func(_ context.Context, req CloseTrackingRequest) error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.closes = append(p.closes, req.Action.Tracking)
+		return nil
+	})
 	p.env.OnSignalExternalWorkflow(mock.Anything, ProjectID("p"), "", SignalAdmit, mock.Anything).Return(
 		func(_, _, _, _ string, arg interface{}) error {
 			req := arg.(AdmitRequest)
@@ -180,8 +206,8 @@ func TestFR17AC8_FixAfterMissingPlanRestarts(t *testing.T) {
 	if !slices.Equal(p.states, []core.State{core.StateMaterialiseEscalated, core.StateMaterialising, core.StateMaterialised}) {
 		t.Fatalf("plan states sent = %v", p.states)
 	}
-	if s.State != "" {
-		t.Fatalf("the workflow still answered queries after it ended: %+v", s)
+	if s.State != core.StateMaterialised {
+		t.Fatalf("the workflow ended, or answered %+v: it stays until its task items close (FR-17 AC10)", s)
 	}
 }
 

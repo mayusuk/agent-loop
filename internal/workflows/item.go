@@ -39,6 +39,10 @@ type ItemSettings struct {
 	PollInterval time.Duration
 	// EventLimit overrides ItemEventLimit (tests).
 	EventLimit int `json:",omitempty"`
+	// SupervisorInterval is how often a plan workflow checks whether its
+	// task items are closed (FR-17 AC10, work plan #160 D3). Zero is 10
+	// minutes.
+	SupervisorInterval time.Duration `json:",omitempty"`
 }
 
 // ItemInput starts an ItemWorkflow: the claim, and on continue-as-new the

@@ -22,6 +22,9 @@ service AgentLoop {
   // Mint starts the project's MintWorkflow, or fails with
   // FAILED_PRECONDITION saying why it can't (FR-9 AC1, work plan #158 D7).
   rpc Mint(MintRequest) returns (MintReply);
+  // PlanAbandon abandons a plan in materialise_escalated, or fails with
+  // FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
+  rpc PlanAbandon(PlanAbandonRequest) returns (PlanAbandonReply);
 }
 
 message BoardRequest {
@@ -77,13 +80,17 @@ message ProjectBoard {
 
 // BoardPlan is one planning wait on the board (work plan #158 D8).
 message BoardPlan {
-  // state is a planning state: minting, mint_escalated or plan_proposed.
+  // state is a planning state: minting, mint_escalated, plan_proposed,
+  // materialising or materialise_escalated.
   string state = 1;
   string mint_id = 2;
   string plan_key = 3;
   string proposal = 4;
   // reason is the escalation reason, if any.
   string reason = 5;
+  // next_action is what happens next, or what the owner can do (FR-11 AC1,
+  // work plan #160 D4).
+  string next_action = 6;
 }
 
 message BoardItem {
@@ -139,6 +146,18 @@ message MintRequest {
 
 message MintReply {
   // workflow_id is the MintWorkflow started.
+  string workflow_id = 1;
+}
+
+message PlanAbandonRequest {
+  // project names the plan's project. Empty is the only registered project.
+  string project = 1;
+  // plan is the plan key.
+  string plan = 2;
+}
+
+message PlanAbandonReply {
+  // workflow_id is the plan's workflow.
   string workflow_id = 1;
 }
 

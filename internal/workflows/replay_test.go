@@ -36,14 +36,18 @@ import (
 var histories = []string{
 	"item_claim_to_merge.json", "project_first_run.json",
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
-	planHistories[0], planHistories[1],
+	planHistories[0], planHistories[1], planHistories[2],
 }
 
 // A plan's workflow (work plan #159 D1, TestT16_RecordPlanHistories): a
 // proposal a non-owner merged, a direct push that escalates again and
 // continue-as-new while it waits; then the next run, where the owner's fix
-// materialises the plan.
-var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_materialised.json"}
+// materialises the plan. The second was recorded before the plan workflow
+// watched its task items (work plan #160 D3), and stays as it was: a
+// workflow of that version must still replay. The third is the plan's last
+// run since: it watches the task items, then closes the tracking item and
+// ends.
+var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_materialised.json", "plan_fix_to_done.json"}
 
 // TestT16_ReplayRecordedHistories replays each recorded history against
 // the current workflow code. A workflow change that would break a running
@@ -340,6 +344,7 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second
 	cfg.Item.EventLimit = 2
+	cfg.Item.SupervisorInterval = 2 * time.Second
 	cfg.SupervisorInterval = time.Hour
 	st := &ProjectState{Plans: []core.PlanState{{State: core.StatePlanProposed, WorkflowID: "mint/p", MintID: "mint-1", PlanKey: "003-auth", Proposal: string(prop)}}}
 	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg, State: st}); err != nil {
@@ -398,8 +403,18 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 	if err := w.f.MergeChange(fake.Owner, fix); err != nil {
 		t.Fatal(err)
 	}
+	waitFor("the plan is materialised", func() bool { return view().State.State == core.StateMaterialised })
+	tracking := view().State.Tracking
+	for _, it := range view().State.Items {
+		if err := w.f.CloseItem(fake.Owner, ports.ItemRef(it), ports.CloseCompleted); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := c.GetWorkflow(ctx, planID, second).Get(ctx, nil); err != nil {
 		t.Fatal(err)
+	}
+	if it, err := w.f.Tracker().Item(ctx, ports.ItemRef(tracking)); err != nil || it.CloseReason != ports.CloseCompleted {
+		t.Fatalf("tracking item %s = %+v, %v: want it closed", tracking, it, err)
 	}
 	save := func(runID, name string) {
 		var events []*history.HistoryEvent
@@ -423,6 +438,6 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 		}
 	}
 	save(first, planHistories[0])
-	save(second, planHistories[1])
+	save(runOf(), planHistories[2]) // the run that ended
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }

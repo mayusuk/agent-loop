@@ -333,3 +333,38 @@ func (a *Activities) createTracking(ctx context.Context, wf string, act core.Mat
 	})
 	return ref, err
 }
+
+// PlanTasksRequest is the check of a materialised plan's task items.
+type PlanTasksRequest struct {
+	Items []string
+}
+
+// PlanTasks reports whether every task item the plan's tracking item lists
+// is closed, however it was closed (FR-17 AC10, work plan #160 D3). An item
+// the tracker can't read is an error, so the check is tried again at the
+// next interval and the tracking item stays open.
+func (a *Activities) PlanTasks(ctx context.Context, req PlanTasksRequest) (bool, error) {
+	for _, it := range req.Items {
+		item, err := a.Tracker.Item(ctx, ports.ItemRef(it))
+		if err != nil {
+			return false, err
+		}
+		if !closed(item) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func closed(it ports.Item) bool {
+	return it.CloseReason != ports.CloseOpen && it.CloseReason != ""
+}
+
+// CloseTrackingRequest closes a plan's tracking item.
+type CloseTrackingRequest struct{ Action core.CloseTracking }
+
+// CloseTracking closes the plan's tracking item as completed (FR-17 AC10).
+// A retry carries the same key; closing a closed item changes nothing.
+func (a *Activities) CloseTracking(ctx context.Context, req CloseTrackingRequest) error {
+	return a.Tracker.Close(ctx, ports.ItemRef(req.Action.Tracking), ports.CloseCompleted, ports.IdemKey(req.Action.Key))
+}
