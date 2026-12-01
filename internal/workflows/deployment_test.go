@@ -104,7 +104,7 @@ func TestFR16AC2_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
 		})
 	a := SlotToken{Project: "project/a", Token: "1"}
 	b := SlotToken{Project: "project/b", Token: "1"}
-	state := func(step string, slots, waiting int) {
+	state := func(step string, slots, waiting []SlotToken) {
 		v, err := env.QueryWorkflow(QueryState)
 		if err != nil {
 			t.Error(err)
@@ -115,8 +115,8 @@ func TestFR16AC2_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if len(st.Slots) != slots || len(st.Waiting) != waiting {
-			t.Errorf("%s: slots %v waiting %v, want %d and %d", step, st.Slots, st.Waiting, slots, waiting)
+		if !slices.Equal(st.Slots, slots) || !slices.Equal(st.Waiting, waiting) {
+			t.Errorf("%s: slots %v waiting %v, want %v and %v", step, st.Slots, st.Waiting, slots, waiting)
 		}
 	}
 	at := func(d time.Duration, f func()) { env.RegisterDelayedCallback(f, d) }
@@ -125,12 +125,12 @@ func TestFR16AC2_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
 	at(2*time.Second, send(a))
 	at(3*time.Second, send(b))
 	at(4*time.Second, send(b)) // repeated while queued
-	at(5*time.Second, func() { state("b waiting twice requested", 1, 1) })
+	at(5*time.Second, func() { state("b waiting twice requested", []SlotToken{a}, []SlotToken{b}) })
 	at(6*time.Second, func() { env.SignalWorkflow(SignalSlotRelease, a) })
-	at(7*time.Second, func() { state("b granted", 1, 0) })
+	at(7*time.Second, func() { state("b granted", []SlotToken{b}, nil) })
 	at(8*time.Second, send(b)) // repeated after its grant
 	at(9*time.Second, func() {
-		state("b requested after grant", 1, 0)
+		state("b requested after grant", []SlotToken{b}, nil)
 		env.CancelWorkflow()
 	})
 	env.ExecuteWorkflow(DeploymentWorkflow, DeploymentState{})
@@ -154,8 +154,13 @@ func TestFR16AC2_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
 	if n := count(granted, a); n != 1 {
 		t.Errorf("a granted %d times, want 1", n)
 	}
-	// The queued notice is re-sent to a waiting request; the queue holds it once.
-	if n := count(queued, b); n < 1 {
-		t.Errorf("b never told it waits: %v", queued)
+	// The queued notice is re-sent to a waiting request (the first request
+	// and the repeat while it waited); the queue holds it once. a was granted
+	// at once and is never told it waits.
+	if n := count(queued, b); n != 2 {
+		t.Errorf("b told it waits %d times, want 2: %v", n, queued)
+	}
+	if n := count(queued, a); n != 0 {
+		t.Errorf("a told it waits %d times, want 0: %v", n, queued)
 	}
 }
