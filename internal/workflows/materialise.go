@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
+	"go.temporal.io/sdk/temporal"
 )
 
 // PlanWorkflowID is a plan's MaterialiseWorkflow ID, plan/<project>/<plan
@@ -26,6 +28,11 @@ func PlanWorkflowID(project, plan string) string { return "plan/" + project + "/
 type MaterialiseRequest struct {
 	WorkflowID string
 	Action     core.Materialise
+	// Done are the task items earlier runs of this plan finished (the
+	// plan state's Labelled), set ready included. A rerun leaves them as
+	// they are, so a ready the owner removed to hold one back stays off
+	// (work plan #216 D1).
+	Done []string `json:",omitempty"`
 }
 
 // MaterialiseReport is a materialise run's outcome for the core's
@@ -38,6 +45,10 @@ type MaterialiseReport struct {
 	NotApproved string   `json:",omitempty"`
 	Reason      string   `json:",omitempty"`
 	Commit      string   `json:",omitempty"`
+	// Labelled are the task items this run finished, whatever its outcome:
+	// a failed run that stopped part-way reports the ones it got to (work
+	// plan #216 D1).
+	Labelled []string `json:",omitempty"`
 }
 
 // Materialise is the deterministic materialise stage, run as the loop
@@ -95,19 +106,44 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 	refs := map[string]ports.ItemRef{}
 	for _, t := range dependencyOrder(tl.Tasks) {
 		a.beat(ctx)
-		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since)
+		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since, req.Done)
 		if err != nil {
-			return MaterialiseReport{}, err
+			return MaterialiseReport{}, withLabelled(err, refs)
 		}
 		refs[t.Key] = ref
 	}
 	rep.Items = items(tl.Tasks, refs)
+	rep.Labelled = labelled(refs)
 	tracking, err := a.createTracking(ctx, req.WorkflowID, act, dir, tl.Tasks, refs, since)
 	if err != nil {
-		return MaterialiseReport{}, err
+		return MaterialiseReport{}, withLabelled(err, refs)
 	}
 	rep.Outcome, rep.Tracking = contract.OutcomeDone, string(tracking)
 	return rep, nil
+}
+
+// LabelledErrorType is the type of the error a run that stops part-way
+// returns: the error is returned again, as before, so the run is a crash
+// (D42, work plan #159 D9), and its details are the task items finished
+// (#216 D1).
+const LabelledErrorType = "MaterialiseStopped"
+
+// withLabelled is err with the task items finished as its details. It is
+// still an error, so the run is a crash as before.
+func withLabelled(err error, refs map[string]ports.ItemRef) error {
+	if len(refs) == 0 {
+		return err
+	}
+	return temporal.NewApplicationErrorWithCause(err.Error(), LabelledErrorType, err, labelled(refs))
+}
+
+// labelled are the refs of the task items finished, in key order.
+func labelled(refs map[string]ports.ItemRef) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(refs)) {
+		out = append(out, string(refs[k]))
+	}
+	return out
 }
 
 // items are the task items of tasks, in file order.
@@ -246,7 +282,7 @@ func dependencyOrder(tasks []contract.Task) []contract.Task {
 // again, so a fix or a rerun never changes it and never puts ready back
 // on an item the loop has claimed or closed (D13).
 func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract.Task, body ports.UntrustedText,
-	refs map[string]ports.ItemRef, since time.Time) (ports.ItemRef, error) {
+	refs map[string]ports.ItemRef, since time.Time, done []string) (ports.ItemRef, error) {
 	key := wf + ":task:" + t.Key
 	rec, err := record(contract.Record{Type: contract.RecordTask, Key: key, Plan: plan, Task: t.Key})
 	if err != nil {
@@ -273,7 +309,9 @@ func (a *Activities) createTask(ctx context.Context, wf, plan string, t contract
 	}); err != nil {
 		return "", err
 	}
-	if finished(it) {
+	// An item an earlier completed run labelled ready is finished even if
+	// the owner has since removed ready to hold it back (#216 D1).
+	if finished(it) || slices.Contains(done, string(ref)) {
 		return ref, nil
 	}
 	for _, d := range t.DependsOn {

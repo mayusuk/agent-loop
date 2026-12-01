@@ -79,6 +79,10 @@ func newPlanEnv(t *testing.T) *planEnv {
 		if block {
 			return MaterialiseReport{}, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil)
 		}
+		if r.Outcome == "" && len(r.Labelled) > 0 {
+			// A stopped run: the error again, with the items it finished.
+			return MaterialiseReport{}, temporal.NewApplicationError("tracker down", LabelledErrorType, r.Labelled)
+		}
 		return r, nil
 	})
 	p.env.OnActivity("Notify", mock.Anything, mock.Anything).Return(func(_ context.Context, req NotifyRequest) error {
@@ -312,6 +316,34 @@ func TestFR17AC8_WaitingPlanContinuesAsNew(t *testing.T) {
 	}
 	if got := p.attempts(); !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("materialise attempts = %v, want only the two before the wait", got)
+	}
+}
+
+// work plan #216 D1: the items an escalated run reports are merged into
+// the plan's Labelled across runs, and continue-as-new carries them.
+func TestFR17AC8_LabelledAccumulatesAndContinuesAsNew(t *testing.T) {
+	p := newPlanEnv(t)
+	p.versions = []PlanVersionReport{at("c1", "57", core.RoleOwner)}
+	p.reports = []MaterialiseReport{
+		{Labelled: []string{"10"}},
+		{Labelled: []string{"10", "11"}},
+	}
+	for i := 1; i <= 3; i++ {
+		p.version(time.Duration(i)*time.Hour, at("c1", "57", core.RoleOwner))
+	}
+	in := p.start(core.RoleOwner)
+	in.Settings.EventLimit = 4
+	_, err := p.run(in, 24*time.Hour)
+	var can *workflow.ContinueAsNewError
+	if !errors.As(err, &can) {
+		t.Fatalf("workflow ended with %v, want continue-as-new", err)
+	}
+	var next MaterialiseInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(next.Plan.Labelled, []string{"10", "11"}) {
+		t.Fatalf("carried Labelled = %v, want [10 11]", next.Plan.Labelled)
 	}
 }
 
