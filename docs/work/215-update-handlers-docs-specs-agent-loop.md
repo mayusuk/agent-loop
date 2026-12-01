@@ -40,4 +40,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Refreshed the excerpts at 6761e84 and checked them against specs/ line by line. Round 1 review: added INTEGRATION-SPEC §3.5 (Setup hook), moved the §13 `caches` row to the spec's order, and reworded handlers/README.md about the excerpt. No pushbacks, no follow-up issues.

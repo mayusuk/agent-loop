@@ -74,6 +74,21 @@ Every run is a new process and a new agent session (NFR-8). The input never hold
 
 The loop identity's credentials never reach a handler (product spec §8.8).
 
+### 3.5 Setup hook (optional)
+
+A handler program may also provide repository setup, outside the stage contract. The worker never runs it; only `agent-loop init` does (§12.2 step 6), once for each distinct program (`command[0]`) the profile's stages name:
+
+| Aspect | Contract |
+|---|---|
+| `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: ready. Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: it needs setup, and its output says what is missing |
+| `<program> init` | Sets the repository up. It may write files in the repository, after asking the owner. Exit 0: done. Any other exit: it failed |
+| Working directory | The repository's root |
+| Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`, `AGENT_LOOP_SANDBOX`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
+| stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask |
+| Time limit | 10 minutes for each run. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
+
+The hook runs on the owner's machine, outside the sandbox, like `init` itself. It never writes to the tracker or the code host and never commits: like the profile, the owner reviews and commits what it writes. The starter handler's Claude-specific checks (§12.4) are planned for `agent-loop-claude init` in a later release (plan D12). Today `agent-loop-claude init` and `agent-loop-claude init --check` exit 64 (no setup), and `init` step 6 still checks `claude` itself.
+
 ## 4. Input (`input.json`)
 
 ### 4.1 Common fields
@@ -260,11 +275,11 @@ contract = "1.0"
 | `stages.<stage>.contract` | `MAJOR.MINOR` | required | §2 |
 | `stages.<stage>.capabilities`, `.runner`, `.time_limit`, `.attempts` | | `["agent"]`, `local`, `2h`, `2` | TECHNICAL-SPEC §6–§7 |
 | `stages.<stage>.image` | container image reference (v0.2) | required when `runner = "docker"`, rejected otherwise | TECHNICAL-SPEC T10, §7.2, §13 |
-| `caches` | list of environment variable names | `[]`: the runner's default caches only | TECHNICAL-SPEC §7.2 (each named variable points into the run's temp directory) |
 | `gates` | list of strings | the base branch's required checks | §9.7 |
 | `manual_comment_bots` | list of bot logins | `[]` | §9.6 (I7) |
 | `merge_method` | `squash` \| `merge` \| `rebase` | `squash` | §9.7 |
 | `egress.allow`, `egress.replace` | list of domains, bool | the defaults in TECHNICAL-SPEC §7.2, `false` | TECHNICAL-SPEC §7.2 |
+| `caches` | list of environment variable names | `[]`: the runner's default caches only | TECHNICAL-SPEC §7.2 (each named variable points into the run's temp directory) |
 | `release_apps` | list of app IDs | `[]` | §9.8 step 1 (tag ruleset bypass) |
 
 The other profile keys (limits, rounds, intervals, follow-up policy, time zone, priority) are in TECHNICAL-SPEC §13.
