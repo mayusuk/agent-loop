@@ -91,6 +91,9 @@ func TestT8_DockerSandboxRefusals(t *testing.T) {
 		"unknown value": {check: inDocker, value: "podman", want: `AGENT_LOOP_SANDBOX="podman" is not a sandbox this handler knows`},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.check == nil && claude.InContainer() == nil {
+				t.Skip("these tests are running inside the docker runner's container")
+			}
 			f := newFixture(t, false)
 			f.inContainer = tc.check
 			f.flags = prompt.Flags{Unsandboxed: tc.unsand}
