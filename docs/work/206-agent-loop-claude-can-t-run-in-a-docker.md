@@ -3,7 +3,7 @@
 **Issue:** [#206](https://github.com/mayusuk/agent-loop/issues/206) (feature)
 **Branch:** `issue/206-agent-loop-claude-can-t-run-in-a-docker`
 **Base:** `origin/main @ 4f19f8b` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -28,7 +28,7 @@ The docker runner now tells the handler that the container is its sandbox, with 
 
 - [x] Runner: reserved `AGENT_LOOP_SANDBOX`, set by the docker runner, stripped from the setup hook; specs updated.
 - [x] Handler: container mode in `claude.Sandbox`, `Args`, the stages; README.
-- [ ] Live docker test with the base image and a fake claude.
+- [x] Live docker test with the base image and a fake claude.
 
 ## Acceptance criteria
 
@@ -55,4 +55,8 @@ The docker runner now tells the handler that the container is its sandbox, with 
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The docker runner sets `AGENT_LOOP_SANDBOX=docker` (reserved, refused in a run's env or PassEnv, stripped from the setup hook); `agent-loop-claude` decides its mode with `claude.SandboxMode` and runs claude with `ContainerArgs` in the container. INTEGRATION-SPEC §3.1 and §3.5 and TECHNICAL-SPEC §7.2's reserved list name the variable.
+
+Deviations: the runner constants live in `internal/runners/docker.go`, not `sandbox.go`, because `handlers/e2e` pins `sandbox.go`'s hash. No `handlers/CHANGELOG.md` entry: its newest section must be the current release (docs test), so the next release adds it. The vendored `handlers/docs/specs/agent-loop-excerpts.md` is pinned to an older commit and wasn't refreshed.
+
+Live check: `AGENT_LOOP_LIVE=1 go test -run LiveDocker ./internal/runners/` passed on Docker Desktop 29.5.2 (arm64) with `agent-loop-base:dev`; in the real container the check passed and claude got `-p --output-format json --dangerously-skip-permissions -- <prompt>`. A real Claude call wasn't made.
