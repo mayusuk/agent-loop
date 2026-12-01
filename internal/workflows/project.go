@@ -11,6 +11,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 )
 
@@ -83,6 +84,12 @@ type ProjectState struct {
 	Plans    []core.PlanState `json:",omitempty"`
 	// Slots are the agent-run slots (FR-16 AC2, work plan #161).
 	Slots SlotState `json:",omitzero"`
+	// ProviderHolds are the project's provider-limit holds: each scope
+	// ("" for a limit reported with none) and when it ends. StageScopes is
+	// each stage's handler's last reported scope (v0.2 plan D13, work plan
+	// #178 D8).
+	ProviderHolds map[string]time.Time      `json:",omitempty"`
+	StageScopes   map[contract.Stage]string `json:",omitempty"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -179,6 +186,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	released := workflow.GetSignalChannel(ctx, SignalSlotReleased)
 	granted := workflow.GetSignalChannel(ctx, SignalSlotGrant)
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
+	providerWait := workflow.GetSignalChannel(ctx, SignalProviderWait)
 	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
@@ -186,6 +194,15 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			var r AdmitRequest
 			if !recv(ctx, c, &r, async) {
 				return false
+			}
+			// A provider wait an item reported (or the owner ended)
+			// before asking counts first (work plan #178 D7).
+			for {
+				var s ProviderWaitSignal
+				if !providerWait.ReceiveAsync(&s) {
+					break
+				}
+				p.providerWait(s)
 			}
 			p.admit(r)
 		case spent:
@@ -248,6 +265,12 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.slotQueued(t)
+		case providerWait:
+			var s ProviderWaitSignal
+			if !recv(ctx, c, &s, async) {
+				return false
+			}
+			p.providerWait(s)
 		case p.childEnded:
 			var id string
 			if !recv(ctx, c, &id, async) {
@@ -257,7 +280,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, p.childEnded}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -370,6 +393,9 @@ func (p *projectWF) admit(r AdmitRequest) {
 		}
 		return
 	}
+	if p.refuseHeld(r) {
+		return
+	}
 	if r.Agent && r.Slots && !p.limitReached(workflow.Now(p.ctx)) {
 		p.waitSlot(r)
 		return
@@ -383,6 +409,10 @@ func (p *projectWF) admit(r AdmitRequest) {
 // or spend limit it answers waiting_limit, and the owner is told once a
 // day; a granted request isn't answered here.
 func (p *projectWF) admitUnit(r AdmitRequest) core.Admission {
+	if p.refuseHeld(r) {
+		// A slot waiter granted while a hold began (work plan #178 D9).
+		return core.AdmitWaitingLimit
+	}
 	now := workflow.Now(p.ctx)
 	var adm core.Admission
 	var notify bool
@@ -537,7 +567,7 @@ func (p *projectWF) pick() {
 	now := workflow.Now(p.ctx)
 	view := core.ProjectView{
 		Paused: p.st.Paused, DeploymentPaused: p.st.DeploymentPaused,
-		DailyLimitReached: p.limitReached(now), Claimed: len(p.st.Items),
+		DailyLimitReached: p.limitReached(now), Claimed: len(p.st.Items), ProviderLimited: p.providerLimited(now),
 	}
 	res := core.Pick(p.cfg.Name, cands, view, p.cfg.Pick)
 	p.st.LastPick = res.Verdicts

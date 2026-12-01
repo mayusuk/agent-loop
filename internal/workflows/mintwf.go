@@ -9,6 +9,7 @@ import (
 
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/projection"
 )
@@ -86,7 +87,20 @@ func MintWorkflow(ctx workflow.Context, in MintInput) error {
 		return err
 	}
 	w.decide(core.MintRequested{At: core.At{Time: workflow.Now(ctx)}, WorkflowID: in.WorkflowID, MintID: id})
-	for !w.ended && w.next != nil && ctx.Err() == nil {
+	for !w.ended && ctx.Err() == nil {
+		if w.next == nil {
+			// A provider-limit wait: sleep until its end, then run the
+			// same attempt again (work plan #178 D12).
+			lw := w.s.LimitWait
+			if lw == nil {
+				break
+			}
+			if err := workflow.Sleep(ctx, max(lw.Until.Sub(workflow.Now(ctx)), 0)); err != nil {
+				break
+			}
+			w.decide(core.ProviderLimitEnded{At: core.At{Time: workflow.Now(ctx)}})
+			continue
+		}
 		a := *w.next
 		w.next = nil
 		if e := w.runStage(a); e != nil {
@@ -147,6 +161,9 @@ func (w *mintWF) do(a core.Action) error {
 		return workflow.ExecuteActivity(ctx, acts.RecordPlanDecision, PlanDecisionRequest{Plan: w.s, Record: a.Record}).Get(ctx, nil)
 	case core.EndPlan:
 		w.ended = true
+	case core.ProviderHold:
+		return signalProviderWait(w.ctx, w.in.Settings.Project, ProviderWaitSignal{WorkflowID: w.in.WorkflowID, Item: w.s.MintID,
+			Stage: a.Stage, Scope: a.Scope, Until: a.Until})
 	case core.Wait:
 	default:
 		return fmt.Errorf("workflows: %s is not a mint action", a.Kind())
@@ -157,19 +174,19 @@ func (w *mintWF) do(a core.Action) error {
 // admit asks the project for the mint run's daily-limit unit, as an agent
 // stage that takes no WIP slot (FR-16 AC3, work plan #158 D5). A pause
 // holds the answer. ok is false when the workflow was cancelled.
-func (w *mintWF) admit(ctx workflow.Context, runID string, slots bool) (core.Admission, bool) {
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true, Slots: slots}
+func (w *mintWF) admit(ctx workflow.Context, runID string, slots bool) (AdmissionReply, bool) {
+	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true, Slots: slots, Stage: contract.StageMint}
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
 			break
 		}
 		if ctx.Err() != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 		workflow.GetLogger(ctx).Warn("admission request not delivered; trying again", "error", err)
 		if workflow.Sleep(ctx, orDuration(w.in.Settings.PollInterval, DefaultPollInterval)) != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 	}
 	for {
@@ -179,10 +196,10 @@ func (w *mintWF) admit(ctx workflow.Context, runID string, slots bool) (core.Adm
 		sel.AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) {})
 		sel.Select(ctx)
 		if ctx.Err() != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 		if r.RunID == runID && r.Admission != AdmitWaitSlot {
-			return r.Admission, true
+			return r, true
 		}
 	}
 }
@@ -200,8 +217,8 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 		}
 		return nil
 	}
-	if adm == core.AdmitWaitingLimit {
-		return core.DailyLimitReached{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID}
+	if adm.Admission == core.AdmitWaitingLimit {
+		return adm.event(workflow.Now(ctx))
 	}
 	run := projection.StageRun{RunID: a.RunID, Item: w.s.MintID, Stage: a.Stage, Attempt: a.Attempt, Started: workflow.Now(ctx)}
 	rs := a

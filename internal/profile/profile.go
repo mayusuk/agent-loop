@@ -83,7 +83,14 @@ const (
 	maxPoll       = 10 * time.Minute
 	minTimeLimit  = time.Minute
 	maxTimeLimit  = 24 * time.Hour
+	// limits.provider_wait (work plan #178 D5).
+	minProviderWait = time.Hour
+	maxProviderWait = 30 * 24 * time.Hour
 )
+
+// DefaultProviderWait is limits.provider_wait's default (TECHNICAL-SPEC
+// §13, v0.2 plan D13).
+const DefaultProviderWait = 7 * 24 * time.Hour
 
 // DefaultEgress is the egress allowlist of TECHNICAL-SPEC §7.2 that every
 // project gets, before the code host's own hosts.
@@ -178,6 +185,9 @@ type Limits struct {
 	// DailySpend is 0 when there is no spend limit.
 	DailySpend float64
 	AgentRuns  int
+	// ProviderWait bounds an item's total provider-limit waits (FR-16,
+	// v0.2 plan D13, work plan #178 D5).
+	ProviderWait time.Duration
 }
 
 type Intervals struct {
@@ -268,9 +278,10 @@ type rawFollowUp struct {
 }
 
 type rawLimits struct {
-	DailyAgentRuns *int `toml:"daily_agent_runs"`
-	DailySpend     any  `toml:"daily_spend"` // integer or float
-	AgentRuns      *int `toml:"agent_runs"`
+	DailyAgentRuns *int    `toml:"daily_agent_runs"`
+	DailySpend     any     `toml:"daily_spend"` // integer or float
+	AgentRuns      *int    `toml:"agent_runs"`
+	ProviderWait   *string `toml:"provider_wait"`
 }
 
 type rawIntervals struct {
@@ -450,7 +461,8 @@ func priority(given, types []string, ps *problems) []string {
 }
 
 func limits(r rawLimits, dep *Deployment, ps *problems) Limits {
-	l := Limits{DailyAgentRuns: num(r.DailyAgentRuns, DefaultDailyAgentRuns)}
+	l := Limits{DailyAgentRuns: num(r.DailyAgentRuns, DefaultDailyAgentRuns),
+		ProviderWait: days(r.ProviderWait, DefaultProviderWait, "limits.provider_wait", minProviderWait, maxProviderWait, ps)}
 	switch v := r.DailySpend.(type) {
 	case int64:
 		l.DailySpend = float64(v)
@@ -494,6 +506,24 @@ func intervals(r rawIntervals, ps *problems) Intervals {
 		ps.add("intervals.poll", fmt.Sprintf("%s is longer than intervals.supervisor (%s)", iv.Poll, iv.Supervisor))
 	}
 	return iv
+}
+
+// days is duration that also takes a whole number of days, such as "7d"
+// (work plan #178 D5).
+func days(s *string, def time.Duration, key string, lo, hi time.Duration, ps *problems) time.Duration {
+	if s != nil && strings.HasSuffix(*s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(*s, "d"))
+		if err != nil || n < 0 {
+			ps.add(key, fmt.Sprintf("%q is not a duration such as \"7d\" or \"12h\"", *s))
+			return def
+		}
+		d := time.Duration(n) * 24 * time.Hour
+		if d < lo || d > hi {
+			ps.add(key, fmt.Sprintf("%s is outside the range %s to %s", *s, lo, hi))
+		}
+		return d
+	}
+	return duration(s, def, key, lo, hi, ps)
 }
 
 func duration(s *string, def time.Duration, key string, lo, hi time.Duration, ps *problems) time.Duration {

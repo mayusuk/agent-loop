@@ -44,7 +44,7 @@ A handler that hits its AI provider's rate or usage limit reports `failed` with 
 
 - [x] Contract: `retry_at` and `scope` on `failed`, schema and validation.
 - [x] Core: provider waits for items and mints, daily-limit reason, pick exclusion, policy.
-- [ ] Workflows: item and mint waits, project hold, notification, profile wiring.
+- [x] Workflows: item and mint waits, project hold, notification, profile wiring.
 - [ ] Handler: detect Claude Code's usage limit and report `retry_at`.
 - [ ] Specs.
 
@@ -74,6 +74,7 @@ A handler that hits its AI provider's rate or usage limit reports `failed` with 
 - **D10** [gap] FR-11 AC1: the board's wait text is `provider limit (<scope>) until <RFC 3339 UTC time>`, or `provider limit until <time>` with no scope; the daily-limit wait keeps `daily limit reached`. Why: the issue's text leaves the time format open.
 - **D11** [gap] FR-10 AC1, D13: the project notifies the owner (reason `provider_limit`) when a hold starts for a scope that has no live hold; later waits in the same scope while it is live don't notify. Why: "once per project and scope when the wait starts".
 - **D12** [gap] FR-9, D13: a mint run limited by its provider, or refused by the hold, stays `minting` and waits in the mint workflow, then runs the same attempt again; over the bound it goes to `mint_escalated` with reason `provider_limit`. The board shows nothing new for it. Why: "Mint runs follow the same rule", and plans have no `waiting_limit` state.
+- **D14** [gap] TECHNICAL-SPEC §6.3: the project reads every pending `provider_wait` signal before it answers an admission request, so a hold an item reported, or the owner's release (D7), counts for the request sent right after it. Why: the two signals can arrive in the same workflow task, and the release must win over the resumed stage's admission.
 - **D13** [gap] INTEGRATION-SPEC §12.4: `agent-loop-claude` reads a limit from Claude Code's output in two forms, `Claude AI usage limit reached|<unix seconds>` and a message with `limit` and `resets <h>[:mm]am|pm [(<IANA zone>)]` (the next such time after now, in that zone or local time). Its scope is `claude:<AGENT_LOOP_CLAUDE_ACCOUNT>`, or `claude:default` when that is unset. Why: the starter handler can't see which account Claude Code uses.
 
 ## Verification

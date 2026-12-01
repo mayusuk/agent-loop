@@ -38,6 +38,10 @@ const (
 	SignalSlotReleased = "slot_released"
 	SignalSlotGrant    = "slot_grant"
 	SignalSlotQueued   = "slot_queued"
+	// SignalProviderWait is an item or mint run whose handler reported its
+	// AI provider limited, or the owner ending such a wait (v0.2 plan D13,
+	// work plan #178 D7).
+	SignalProviderWait = "provider_wait"
 
 	// UpdateMint is the owner's mint, an Update on the project: it starts
 	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
@@ -218,6 +222,9 @@ type AdmitRequest struct {
 	Agent      bool
 	Mint       bool `json:",omitempty"`
 	Slots      bool `json:",omitempty"`
+	// Stage is the stage to start; a provider-limit hold covers it by its
+	// handler's last reported scope (work plan #178 D8).
+	Stage contract.Stage `json:",omitempty"`
 }
 
 // AdmitWaitSlot is the project's answer to a stage that waits for an
@@ -228,9 +235,38 @@ const AdmitWaitSlot core.Admission = "wait_slot"
 // AdmissionReply is the project's answer: granted, wait_slot or
 // waiting_limit. A paused project holds the request and answers when the
 // pause ends (work plan D5).
+//
+// A waiting_limit answer with Reason provider_limit is the project's
+// provider-limit hold of Scope, which lasts until Until (v0.2 plan D13,
+// work plan #178 D9).
 type AdmissionReply struct {
 	RunID     string
 	Admission core.Admission
+	Reason    string    `json:",omitempty"`
+	Scope     string    `json:",omitempty"`
+	Until     time.Time `json:",omitzero"`
+}
+
+// event is the core event for a waiting_limit answer: the project's
+// provider-limit hold, or the daily limit.
+func (r AdmissionReply) event(at time.Time) core.Event {
+	if r.Reason == core.WaitProviderLimit {
+		return core.ProviderLimitReached{At: core.At{Time: at}, RunID: r.RunID, Scope: r.Scope, Until: r.Until}
+	}
+	return core.DailyLimitReached{At: core.At{Time: at}, RunID: r.RunID}
+}
+
+// ProviderWaitSignal tells the project that a stage's handler reported its
+// AI provider limited until Until, so the project holds Scope; with Release
+// set, the owner ended such a wait and the hold of Scope ends (v0.2 plan
+// D13, work plan #178 D7).
+type ProviderWaitSignal struct {
+	WorkflowID string
+	Item       string
+	Stage      contract.Stage `json:",omitempty"`
+	Scope      string         `json:",omitempty"`
+	Until      time.Time      `json:",omitzero"`
+	Release    bool           `json:",omitempty"`
 }
 
 // SlotReleased frees the agent-run slot of a stage run that ended, or drops
