@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
+	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -174,7 +175,7 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	acts, err := newActivities(ctx, dep, name, prof, db, gh, setup, store, red)
+	acts, err := newActivities(ctx, dep, name, prof, db, gh, setup, store, red, host)
 	if err != nil {
 		return fail(err)
 	}
@@ -195,8 +196,26 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err := check(ctx); err != nil {
 		return fail(fmt.Errorf("temporal: %w", err))
 	}
+	// A docker worker takes its instance lock now and refuses to start
+	// without it, so no run ever makes a container without the instance
+	// label (work plan #207 D7).
+	if slices.Contains(caps, dockerCapability) {
+		if d, ok := dockerRunner(acts.Runner); ok {
+			if err := d.Open(); err != nil {
+				return fail(err)
+			}
+			defer d.Close()
+		}
+	}
 	if err := claimName(ctx, db, host, caps, time.Now()); err != nil {
 		return fail(err)
+	}
+	if slices.Contains(caps, dockerCapability) {
+		// Containers a crashed run of this worker left go, now and every
+		// SweepInterval (NFR-7 AC1, work plan #207 D2).
+		if d, ok := dockerRunner(acts.Runner); ok {
+			go d.SweepEvery(ctx, runners.SweepInterval, func(m string) { fmt.Fprintf(stderr, "agent-loop worker: %s\n", m) })
+		}
 	}
 	onFatal, fatal := fatalSink()
 	opts := workflows.WorkerOptions(resolvedVersion())
@@ -282,4 +301,14 @@ func heartbeatLoop(ctx context.Context, tick <-chan time.Time, fatal <-chan erro
 			}
 		}
 	}
+}
+
+// dockerRunner is the docker runner of a worker's runner, if it has one.
+func dockerRunner(r ports.Runner) (*runners.Docker, bool) {
+	b, ok := r.(runners.ByRunner)
+	if !ok {
+		return nil, false
+	}
+	d, ok := b.Docker.(*runners.Docker)
+	return d, ok
 }

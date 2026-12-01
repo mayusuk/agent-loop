@@ -40,6 +40,10 @@ const (
 	// RunLabel labels a run's containers with its run ID (work plan #164
 	// D7, D11).
 	RunLabel = "dev.agent-loop.run"
+	// WorkerLabel labels a run's containers with the name of the worker
+	// that made them, for the sweep of what a crashed worker left (work
+	// plan #207 D1).
+	WorkerLabel = "dev.agent-loop.worker"
 	// EgressPort is the egress proxy's port on the proxy container's
 	// loopback, and the tunnel's port on the handler container's loopback
 	// (work plan #164 D5).
@@ -102,6 +106,19 @@ type Docker struct {
 	User string
 	// Getenv reads the worker's environment. Nil means os.LookupEnv.
 	Getenv func(string) (string, bool)
+	// Worker is the worker's name. Every container a run makes carries it
+	// as WorkerLabel, and Sweep removes only those of a dead process (work plan #207 D1, D5).
+	// Empty labels nothing, and Sweep does nothing.
+	Worker string
+	// StateDir holds the instance lock files (work plan #207 D5). Empty
+	// means a per-user state directory.
+	StateDir string
+
+	mu       sync.Mutex
+	instance string         // this process's instance ID, once Worker is set and a run or sweep needs it
+	lockPath string         // the lock file's path, for Close
+	lockFile *os.File       // holds the instance's flock
+	active   map[string]int // run IDs this runner is running now, with a count
 
 	// proxyWait is how long the egress proxy has to start. Zero means
 	// ProxyStartLimit. Tests shorten it.
@@ -138,6 +155,13 @@ type runPaths struct {
 func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
 	if err := d.check(s); err != nil {
 		return ports.RunOutcome{}, err
+	}
+	defer d.track(s.RunID)()
+	if d.Worker != "" {
+		// Open took the lock at worker start (D7); never run without the label.
+		if _, err := d.held(); err != nil {
+			return ports.RunOutcome{}, err
+		}
 	}
 	logf, err := os.OpenFile(s.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -421,11 +445,19 @@ func prepareTree(ctx context.Context, dir string) error {
 
 // commonFlags are the flags of both of a run's containers (D7).
 func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
-	return []string{
-		"--name", name, "--label", RunLabel + "=" + s.RunID,
+	labels := []string{"--label", RunLabel + "=" + s.RunID}
+	if d.Worker != "" {
+		labels = append(labels, "--label", WorkerLabel+"="+d.Worker)
+		d.mu.Lock()
+		if d.instance != "" {
+			labels = append(labels, "--label", InstanceLabel+"="+d.instance)
+		}
+		d.mu.Unlock()
+	}
+	return append([]string{"--name", name}, append(labels, []string{
 		"--user", d.user(), "--init", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--log-driver", "none",
-	}
+	}...)...)
 }
 
 // createProxy creates the run's egress proxy on the default bridge, the
