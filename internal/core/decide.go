@@ -21,6 +21,9 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	d := &decision{s: s.Clone(), p: p, at: e.When(), rule: "ignored"}
 	d.s.Seq++
 	d.route(e)
+	if d.s.State != StateWaitingLimit {
+		d.s.LimitWait = nil
+	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
 		At:     d.at,
@@ -89,6 +92,10 @@ func (d *decision) dispatch(e Event) {
 		d.timedOut(e)
 	case DailyLimitReached:
 		d.dailyLimit(e)
+	case ProviderLimitReached:
+		d.providerLimitReached(e)
+	case ProviderLimitEnded:
+		d.providerLimitEnded()
 	case HeadMoved:
 		d.headMoved(e)
 	case ManualCommentChanged:
@@ -207,6 +214,9 @@ func (d *decision) announce(e Escalation) {
 // On a paused item it settles the escalation and the item stays paused
 // (work plan #12 D5).
 func (d *decision) resumed() {
+	if d.resumeProviderWait() {
+		return
+	}
 	if (d.s.State != StateEscalated && d.s.State != StatePaused) || d.s.Escalation == nil {
 		return
 	}
@@ -217,6 +227,9 @@ func (d *decision) resumed() {
 		d.s.RoundsAdded += added
 	}
 	d.s.Escalation, d.s.PendingEscalation = nil, false
+	// A resume gives the provider-limit waits a new budget, as it gives a
+	// new attempt count (FR-10 AC8, work plan #178 D6).
+	d.s.ProviderWaited = 0
 	d.emit(
 		d.marker(MarkerNeedsOwner, false),
 		PostStatus{Key: d.key("resume"), Event: contract.EventResume, Reason: esc.Reason, RoundsAdded: &added},
@@ -266,8 +279,10 @@ func (d *decision) blockRemoved() {
 	}
 }
 
+// dayBoundary wakes a daily-limit wait; a provider-limit wait ends only at
+// its retry_at (FR-16 AC4, v0.2 plan D13).
 func (d *decision) dayBoundary() {
-	if d.s.State != StateWaitingLimit {
+	if d.s.State != StateWaitingLimit || d.providerWaiting() {
 		return
 	}
 	d.nextStage(false)

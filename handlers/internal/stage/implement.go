@@ -160,13 +160,27 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		Stdout: r.Log(),
 		Stderr: r.Log(),
 	})
+	if err != nil && errors.Is(err, claude.ErrTimeLimit) {
+		return withUsage(run.Failed("time limit reached"), out.Usage)
+	}
+	if l := out.Limit; l != nil && !l.RetryAt.IsZero() && ctx.Err() == nil {
+		// Claude's usage or rate limit: agent-loop waits until it resets
+		// without using an attempt (v0.2 plan D13).
+		return withUsage(limited(l, claude.Scope(env.Getenv)), out.Usage)
+	}
 	if err != nil {
-		if errors.Is(err, claude.ErrTimeLimit) {
-			return withUsage(run.Failed("time limit reached"), out.Usage)
-		}
 		return withUsage(run.Failed(err.Error()), out.Usage)
 	}
 	return withUsage(draft.ConvertWith(in, draftPath, r.Out, fix), out.Usage)
+}
+
+// limited is failed with retry_at and scope for a run Claude's limit
+// stopped (INTEGRATION-SPEC §5.1, agent-loop work plan #178 D13).
+func limited(l *claude.Limit, scope string) contract.Result {
+	at := l.RetryAt.UTC().Format(time.RFC3339)
+	res := run.Failed("Claude's usage limit is reached; it resets at " + at)
+	res.Failed.RetryAt, res.Failed.Scope = &at, &scope
+	return res
 }
 
 func withUsage(res contract.Result, u *contract.Usage) contract.Result {

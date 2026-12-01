@@ -98,11 +98,38 @@ func check(in Input, r Result, outDir string) error {
 			return errors.New("blocked.dependency is empty")
 		}
 	case OutcomeFailed:
-		return checkReason(r.Failed.Reason)
+		if err := checkReason(r.Failed.Reason); err != nil {
+			return err
+		}
+		return checkRetry(r.Failed)
 	case OutcomeNeedsOwner:
 		return checkFile(outDir, "needs_owner.question_file", r.NeedsOwner.QuestionFile)
 	case OutcomeDone:
 		return checkDone(in, r.Done, outDir)
+	}
+	return nil
+}
+
+// checkRetry checks failed.retry_at and failed.scope (work plan #178 D2).
+func checkRetry(f *Failed) error {
+	if f.RetryAt != nil {
+		if _, ok := f.RetryTime(); !ok {
+			return fmt.Errorf("failed.retry_at %q is not an RFC 3339 time", *f.RetryAt)
+		}
+	}
+	if f.Scope == nil {
+		return nil
+	}
+	s := *f.Scope
+	switch {
+	case f.RetryAt == nil:
+		return errors.New("failed.scope is given without failed.retry_at")
+	case strings.TrimSpace(s) == "":
+		return errors.New("failed.scope is empty")
+	case strings.ContainsAny(s, "\r\n"):
+		return errors.New("failed.scope is more than one line")
+	case utf8.RuneCountInString(s) > MaxScope:
+		return fmt.Errorf("failed.scope is longer than %d characters", MaxScope)
 	}
 	return nil
 }

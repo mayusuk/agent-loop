@@ -96,6 +96,25 @@ type itemWF struct {
 	waiting   map[string]workflow.Channel
 	detail    string
 	ended     bool
+	// limit is the timer of the provider-limit wait that ends at
+	// limitUntil (v0.2 plan D13).
+	limit      workflow.Future
+	limitUntil time.Time
+}
+
+// limitTimer returns the timer for the item's provider-limit wait, or nil
+// when it isn't in one. The wait's end is in the state, so a run that
+// continued as new makes the timer again.
+func (w *itemWF) limitTimer() workflow.Future {
+	lw := w.s.LimitWait
+	if w.s.State != core.StateWaitingLimit || lw == nil || lw.Reason != core.WaitProviderLimit {
+		return nil
+	}
+	if w.limit == nil || !w.limitUntil.Equal(lw.Until) {
+		w.limitUntil = lw.Until
+		w.limit = workflow.NewTimer(w.ctx, max(lw.Until.Sub(workflow.Now(w.ctx)), 0))
+	}
+	return w.limit
 }
 
 func (w *itemWF) coreCtx(ctx workflow.Context) workflow.Context { return coreOpts(ctx) }
@@ -139,6 +158,11 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 
 	if in.State != nil {
 		w.s = *in.State
+		// The board keeps a provider-limit wait's text across
+		// continue-as-new (FR-11 AC1).
+		if lw := w.s.LimitWait; w.s.State == core.StateWaitingLimit && lw != nil && lw.Reason == core.WaitProviderLimit {
+			w.view.WaitReason = core.ProviderWaitText(lw.Scope, lw.Until)
+		}
 	} else {
 		var st core.Started
 		req := LoadRequest{WorkflowID: in.WorkflowID, Item: in.Item, Claim: in.Claim}
@@ -178,6 +202,12 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 			w.running = nil
 			next, detail = o.event, o.detail
 		})
+		if t := w.limitTimer(); t != nil {
+			sel.AddFuture(t, func(workflow.Future) {
+				w.limit, w.limitUntil = nil, time.Time{}
+				next = core.ProviderLimitEnded{At: core.At{Time: workflow.Now(ctx)}}
+			})
+		}
 		sel.Select(ctx)
 		if next == nil {
 			continue
@@ -329,9 +359,21 @@ func (w *itemWF) do(a core.Action) error {
 	case core.RecordDecision:
 		req := DecisionRequest{State: w.s, Policy: in.Settings.Policy, Record: a.Record, View: w.view}
 		return workflow.ExecuteActivity(ctx, acts.RecordDecision, req).Get(ctx, nil)
+	case core.ProviderHold:
+		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
+			Stage: a.Stage, Scope: a.Scope, Until: a.Until})
+	case core.BypassProviderHold:
+		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
+			Bypass: true})
 	case core.Wait:
 	}
 	return nil
+}
+
+// signalProviderWait tells the project of a provider-limit wait, or of its
+// end by the owner (v0.2 plan D13).
+func signalProviderWait(ctx workflow.Context, project string, s ProviderWaitSignal) error {
+	return workflow.SignalExternalWorkflow(ctx, ProjectID(project), "", SignalProviderWait, s).Get(ctx, nil)
 }
 
 // end stops any task, tells the project the item left (freeing its WIP
@@ -371,28 +413,29 @@ func (w *itemWF) start(id string, f func(workflow.Context) (core.Event, string))
 // admit asks the project to start a stage (TECHNICAL-SPEC §6.3, work plan
 // D4) and waits for its answer. ok is false when the task was stopped.
 func (w *itemWF) admit(ctx workflow.Context, id string, agent bool) (core.Admission, bool) {
-	return w.admitSlots(ctx, id, agent, false)
+	r, ok := w.admitSlots(ctx, id, "", agent, false)
+	return r.Admission, ok
 }
 
 // admitSlots is admit for an agent stage that, with slots set, takes an
 // agent-run slot: a wait_slot answer keeps it waiting in its state (FR-16
 // AC2, work plan #161).
-func (w *itemWF) admitSlots(ctx workflow.Context, id string, agent, slots bool) (core.Admission, bool) {
+func (w *itemWF) admitSlots(ctx workflow.Context, id string, stage contract.Stage, agent, slots bool) (AdmissionReply, bool) {
 	ch := workflow.NewBufferedChannel(ctx, 4)
 	w.waiting[id] = ch
 	defer delete(w.waiting, id)
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent, Slots: slots}
+	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent, Slots: slots, Stage: stage}
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
 			break
 		}
 		if ctx.Err() != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 		workflow.GetLogger(ctx).Warn("admission request not delivered; trying again", "error", err)
 		if workflow.Sleep(ctx, w.pollInterval()) != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 	}
 	for {
@@ -402,10 +445,10 @@ func (w *itemWF) admitSlots(ctx workflow.Context, id string, agent, slots bool) 
 		sel.AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) {})
 		sel.Select(ctx)
 		if ctx.Err() != nil {
-			return "", false
+			return AdmissionReply{}, false
 		}
 		if r.Admission != AdmitWaitSlot {
-			return r.Admission, true
+			return r, true
 		}
 	}
 }
@@ -457,15 +500,15 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 		}
 	}
 	slots := slotsOn(ctx)
-	adm, ok := w.admitSlots(ctx, a.RunID, true, slots)
+	adm, ok := w.admitSlots(ctx, a.RunID, a.Stage, true, slots)
 	if !ok {
 		if slots {
 			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
 		}
 		return nil, ""
 	}
-	if adm == core.AdmitWaitingLimit {
-		return core.DailyLimitReached{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID}, ""
+	if adm.Admission == core.AdmitWaitingLimit {
+		return adm.event(workflow.Now(ctx)), ""
 	}
 
 	run := projection.StageRun{RunID: a.RunID, Item: w.in.Item, Stage: a.Stage, Attempt: a.Attempt, Started: workflow.Now(ctx)}

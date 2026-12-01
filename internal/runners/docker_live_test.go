@@ -300,3 +300,41 @@ func TestT10_LiveDockerRunsItsOwnCommandWhateverTheImagesEntrypoint(t *testing.T
 		t.Errorf("ran.txt = %q", got)
 	}
 }
+
+// A container left by a crashed worker is removed by the next sweep, and
+// one of another worker is kept (NFR-7 AC1, work plan #207).
+func TestNFR7AC1_LiveSweepRemovesAStrandedContainer(t *testing.T) {
+	d, s := liveDocker(t, "true")
+	d.Worker = "al-live-sweep"
+	d.StateDir = t.TempDir()
+	if err := d.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	// The instance of a process that is gone: its lock file is held by no one.
+	const gone = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(d.StateDir, gone+".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	mk := func(worker string) string {
+		name := "al-live-sweep-" + worker
+		exec.Command("docker", "rm", "--force", name).Run()
+		out, err := exec.Command("docker", "create", "--name", name, "--label", RunLabel+"=gone", "--label", WorkerLabel+"="+worker, "--label", InstanceLabel+"="+gone, s.Image, "true").CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker create: %v %s", err, out)
+		}
+		t.Cleanup(func() { exec.Command("docker", "rm", "--force", name).Run() })
+		return name
+	}
+	mine, other := mk("al-live-sweep"), mk("al-live-other")
+	if _, err := d.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if exec.Command("docker", "inspect", mine).Run() == nil {
+		t.Errorf("the worker's own stranded container was kept")
+	}
+	if exec.Command("docker", "inspect", other).Run() != nil {
+		t.Errorf("another worker's container was removed")
+	}
+}

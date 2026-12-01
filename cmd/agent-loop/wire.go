@@ -166,7 +166,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 		Item: workflows.ItemSettings{
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
-				MaxBaseUpdates: p.MaxBaseUpdates, Stages: stages},
+				MaxBaseUpdates: p.MaxBaseUpdates, Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
 		Pick:      core.PickPolicy{Types: p.Types, Priority: p.Priority, WIP: p.WIP},
@@ -267,7 +267,7 @@ func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo string) 
 // newActivities builds the worker's activities for the project, with the
 // coder-run store shared with the host.
 func newActivities(ctx context.Context, dep *profile.Deployment, name string, p *profile.Profile, db *projection.DB,
-	gh *githubAdapters, g githubSetup, store ports.SecretStore, red *secrets.Redactor) (*workflows.Activities, error) {
+	gh *githubAdapters, g githubSetup, store ports.SecretStore, red *secrets.Redactor, host string) (*workflows.Activities, error) {
 	approvals, err := gh.Host.RequiredApprovals(ctx)
 	if err != nil {
 		return nil, err
@@ -287,7 +287,7 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 	}
 	// A docker stage runs only on a worker that advertises docker, which
 	// it does only when the daemon answers (FR-14 AC2, work plan #164 D9).
-	runner := runners.ByRunner{Local: local, Docker: &runners.Docker{Redactor: red}}
+	runner := runners.ByRunner{Local: local, Docker: &runners.Docker{Redactor: red, Worker: host}}
 	note, warnings, err := notify.New(dep.Notifiers, notify.Options{})
 	if err != nil {
 		return nil, err

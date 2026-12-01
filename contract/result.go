@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Outcome is a stage result (FR-18 AC1).
@@ -97,8 +98,39 @@ type Blocked struct {
 }
 
 // Failed is the failed object. Reason is one line, stored in the log only.
+// RetryAt (RFC 3339) says the run stopped at its AI provider's rate or
+// usage limit and when the provider allows runs again; Scope names the
+// account or quota that is limited, and is allowed only with RetryAt
+// (INTEGRATION-SPEC §5.1, v0.2 plan D13, work plan #178 D2).
 type Failed struct {
-	Reason string `json:"reason"`
+	Reason  string  `json:"reason"`
+	RetryAt *string `json:"retry_at,omitempty"`
+	Scope   *string `json:"scope,omitempty"`
+}
+
+// MaxScope is the most characters failed.scope may hold (work plan #178
+// D2).
+const MaxScope = 200
+
+// RetryTime returns failed.retry_at as a time, and false when it is absent
+// or isn't RFC 3339.
+func (f *Failed) RetryTime() (time.Time, bool) {
+	if f == nil || f.RetryAt == nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, *f.RetryAt)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// ScopeName returns failed.scope, or "" when it is absent.
+func (f *Failed) ScopeName() string {
+	if f == nil || f.Scope == nil {
+		return ""
+	}
+	return *f.Scope
 }
 
 // NeedsOwner is the needs_owner object.

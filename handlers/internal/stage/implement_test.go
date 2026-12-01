@@ -324,6 +324,45 @@ func TestD5_ClaudeFailureIsFailed(t *testing.T) {
 	}
 }
 
+// v0.2 plan D13, agent-loop work plan #178 D13: claude stopping at its
+// usage limit with a reset time is failed with retry_at and the account's
+// scope, a result agent-loop accepts; with no reset time it fails as before.
+func TestD13_UsageLimitReportsRetryAt(t *testing.T) {
+	f := newFixture(t, false)
+	limit := `{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1796140800","total_cost_usd":0}`
+	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_OUTPUT", limit, "FAKECLAUDE_EXIT", "1", claude.EnvAccount, "work")
+	failedReason(t, o)
+	fl := o.res.Failed
+	if fl.RetryAt == nil || *fl.RetryAt != "2026-12-01T16:00:00Z" || fl.Scope == nil || *fl.Scope != "claude:work" {
+		t.Fatalf("failed = %+v", fl)
+	}
+	data, _ := json.Marshal(o.res)
+	if _, err := contract.ValidateResult(o.in, data, o.out); err != nil {
+		t.Fatalf("the limited result is invalid: %v", err)
+	}
+	if h := f.remoteHead(); h != "" {
+		t.Errorf("remote branch = %s, want none", h)
+	}
+
+	g := newFixture(t, false)
+	o = g.implement(commitAndDraft, doneDraft, "FAKECLAUDE_OUTPUT", `{"is_error":true,"result":"API Error: 429 rate_limit_error"}`, "FAKECLAUDE_EXIT", "1")
+	if r := failedReason(t, o); r != "claude exited with code 1" || o.res.Failed.RetryAt != nil {
+		t.Fatalf("no reset time: reason %q, failed %+v", r, o.res.Failed)
+	}
+}
+
+// Work plan #178 D13: only a run that ended in error is read for a limit. A
+// successful run whose final message mentions a limit and a reset time is
+// done, not failed with retry_at.
+func TestD13_SuccessfulRunMentioningALimitIsNotLimited(t *testing.T) {
+	f := newFixture(t, false)
+	ok := `{"type":"result","subtype":"success","is_error":false,"result":"Added the rate limit; the quota resets 3pm (America/Los_Angeles)","total_cost_usd":0}`
+	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_OUTPUT", ok, claude.EnvAccount, "work")
+	if o.res.Result != contract.OutcomeDone || o.res.Failed != nil {
+		t.Fatalf("result = %s, failed %+v\n%s", o.res.Result, o.res.Failed, o.stderr)
+	}
+}
+
 func TestFR18AC3_MissingDraftIsFailed(t *testing.T) {
 	f := newFixture(t, false)
 	o := f.implement("true", "")

@@ -75,6 +75,12 @@ type PlanState struct {
 	// (FR-9 AC1, D5, work plan #155 D10).
 	Refused *PlanRefusal
 
+	// LimitWait is the mint run's provider-limit wait: the plan stays in
+	// minting with its run until Until. ProviderWaited is the time its
+	// provider-limit waits took (work plan #178 D4, D12).
+	LimitWait      *LimitWait    `json:",omitempty"`
+	ProviderWaited time.Duration `json:",omitempty"`
+
 	Escalation *PlanEscalation
 
 	// Items and Tracking are what materialise created (FR-17 AC2, AC7).
@@ -124,6 +130,10 @@ func (s PlanState) Clone() PlanState {
 	if s.Refused != nil {
 		f := *s.Refused
 		c.Refused = &f
+	}
+	if s.LimitWait != nil {
+		w := *s.LimitWait
+		c.LimitWait = &w
 	}
 	c.Items = slices.Clone(s.Items)
 	return c
@@ -252,6 +262,9 @@ func DecidePlan(s PlanState, e Event, p Policy) (PlanState, []Action) {
 	d := &planDecision{s: s.Clone(), p: p, at: e.When(), rule: "ignored"}
 	d.s.Seq++
 	d.route(e)
+	if d.s.State != StateMinting {
+		d.s.LimitWait = nil
+	}
 	b := &PlanBasis{Proposal: s.Proposal, PlanKey: s.PlanKey}
 	if s.Run != nil {
 		b.Attempt = s.Run.Attempt
@@ -297,6 +310,10 @@ func (d *planDecision) route(e Event) {
 		}
 	case DailyLimitReached:
 		d.dailyLimit(e)
+	case ProviderLimitReached:
+		d.providerLimitReached(e)
+	case ProviderLimitEnded:
+		d.providerLimitEnded()
 	case ChangeMerged:
 		d.proposalMerged(e)
 	case ChangeClosed:
@@ -353,7 +370,7 @@ func (d *planDecision) start(st contract.Stage, attempt, crashes int) {
 // current returns the running run when id names it.
 func (d *planDecision) current(id string) *PlanRun {
 	r := d.s.Run
-	if r == nil || r.RunID != id {
+	if r == nil || r.RunID != id || d.s.LimitWait != nil {
 		return nil
 	}
 	if (d.s.State == StateMinting && r.Stage == contract.StageMint) ||
@@ -375,6 +392,10 @@ func (d *planDecision) mintResult(e StageResult) {
 	}
 	switch e.Outcome {
 	case contract.OutcomeFailed:
+		if !e.RetryAt.IsZero() {
+			d.providerLimit(e.Scope, e.RetryAt, true)
+			return
+		}
 		d.failed("FR-18 AC1 failed")
 	case contract.OutcomeNeedsOwner:
 		d.escalateRun(ReasonNeedsOwner, "FR-10 AC4 needs_owner")

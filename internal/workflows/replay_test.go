@@ -37,6 +37,7 @@ var histories = []string{
 	"item_claim_to_merge.json", "project_first_run.json",
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3],
+	providerHistories[0], providerHistories[1],
 }
 
 // A plan's workflow (work plan #159 D1, TestT16_RecordPlanHistories): a

@@ -88,6 +88,9 @@ func (p PickPolicy) priority() []string {
 type ProjectView struct {
 	Paused, DeploymentPaused bool
 	DailyLimitReached        bool
+	// ProviderLimited: the project holds a provider-limit wait, so it
+	// picks nothing until the wait ends (v0.2 plan D13).
+	ProviderLimited bool
 	// Claimed counts claimed items that aren't closed or released, in every
 	// claimed state (FR-2 AC3).
 	Claimed int
@@ -112,6 +115,7 @@ const (
 	ExcludeDeploymentPaused  Exclusion = "deployment_paused"
 	ExcludeProjectPaused     Exclusion = "project_paused"
 	ExcludeDailyLimit        Exclusion = "daily_limit"
+	ExcludeProviderLimit     Exclusion = "provider_limit"
 	ExcludeWIP               Exclusion = "wip_full"
 )
 
@@ -167,6 +171,8 @@ func Pick(project string, cands []Candidate, v ProjectView, p PickPolicy) PickRe
 				vd.Reason = ExcludeProjectPaused
 			case v.DailyLimitReached:
 				vd.Reason = ExcludeDailyLimit
+			case v.ProviderLimited:
+				vd.Reason = ExcludeProviderLimit
 			case len(res.Picks) >= free:
 				vd.Reason = ExcludeWIP
 			default:

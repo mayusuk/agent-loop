@@ -95,8 +95,16 @@ type ItemState struct {
 	Change *Change
 
 	// Run is the current or pending stage run. In waiting_limit it is the
-	// run the daily limit refused (work plan D12).
+	// run the daily limit refused (work plan D12), or the run its provider
+	// limited (work plan #178 D3).
 	Run *Run
+
+	// LimitWait is why the item waits in waiting_limit; nil in any other
+	// state (and in a daily-limit wait decided before #178).
+	LimitWait *LimitWait `json:",omitempty"`
+	// ProviderWaited is the time the claim's provider-limit waits took,
+	// bounded by limits.provider_wait (FR-16, work plan #178 D4, D6).
+	ProviderWaited time.Duration `json:",omitempty"`
 
 	// RoundsUsed counts non-stale round reviews (FR-6 AC5). RoundsAdded is
 	// the allowance added by resumes (FR-10 AC5).
@@ -340,6 +348,10 @@ func (s ItemState) Clone() ItemState {
 			r.Address = &a
 		}
 		c.Run = &r
+	}
+	if s.LimitWait != nil {
+		w := *s.LimitWait
+		c.LimitWait = &w
 	}
 	c.Findings = slices.Clone(s.Findings)
 	if s.LatestReview != nil {

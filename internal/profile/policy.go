@@ -28,6 +28,8 @@ type Policy struct {
 	// DailySpend is 0 when there is no spend limit.
 	DailySpend float64
 	AgentRuns  int
+	// ProviderWait is limits.provider_wait (work plan #178 D5).
+	ProviderWait time.Duration
 
 	Location           *time.Location
 	SupervisorInterval time.Duration
@@ -88,6 +90,7 @@ func (p *Profile) Policy() Policy {
 		DailyAgentRuns:     p.Limits.DailyAgentRuns,
 		DailySpend:         p.Limits.DailySpend,
 		AgentRuns:          p.Limits.AgentRuns,
+		ProviderWait:       p.Limits.ProviderWait,
 		Location:           p.Location,
 		SupervisorInterval: p.Intervals.Supervisor,
 		PollInterval:       p.Intervals.Poll,
