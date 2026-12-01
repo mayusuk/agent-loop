@@ -101,6 +101,12 @@ func mustCompile() *jsonschema.Schema {
 	return c.MustCompile(contract.TasksSchema)
 }
 
+// ItemKey is the tracker item an external depends_on ref names: one
+// leading "#" is removed, so "#17" is item 17 and "PROJ-12" is PROJ-12
+// (work plan #166 D3). plan validate and materialise both look refs up
+// through it.
+func ItemKey(ref string) string { return strings.TrimPrefix(ref, "#") }
+
 // ValidateTasks checks a plan's tasks.yaml against every rule in
 // INTEGRATION-SPEC §7 and returns every problem it finds (FR-17 AC6).
 //

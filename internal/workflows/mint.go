@@ -232,9 +232,9 @@ func (a *Activities) validateTasks(ctx context.Context, plan string, file []byte
 	return tl, probs, nil
 }
 
-// externalRef is the item an external depends_on ref names: one leading
-// "#" removed (#166 D3).
-func externalRef(ref string) ports.ItemRef { return ports.ItemRef(strings.TrimPrefix(ref, "#")) }
+// externalRef is the item an external depends_on ref names
+// (tasklist.ItemKey, #166 D3).
+func externalRef(ref string) ports.ItemRef { return ports.ItemRef(tasklist.ItemKey(ref)) }
 
 // problemText names a task list's problems: their count and the first few.
 func problemText(dir string, probs []tasklist.Problem) string {

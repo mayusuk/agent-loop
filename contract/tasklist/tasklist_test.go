@@ -395,3 +395,13 @@ func TestProblemErrorWithoutPath(t *testing.T) {
 		t.Errorf("Error() = %q", got)
 	}
 }
+
+// work plan #166 D3, #159 review R6: plan validate and materialise map an
+// external ref to its item through one function: one leading "#" goes.
+func TestItemKeyMapsExternalRefs(t *testing.T) {
+	for ref, want := range map[string]string{"#17": "17", "17": "17", "PROJ-12": "PROJ-12", "##3": "#3", "": ""} {
+		if got := ItemKey(ref); got != want {
+			t.Errorf("ItemKey(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
