@@ -39,4 +39,6 @@ None.
 
 ## Outcome
 
-Test added; it passed against existing code, so no code change.- Review round 1: R1 (exact 2 queued notices for b, none for a) and R2 (compare Slots/Waiting lists) fixed in the test; no pushbacks.
+Test added; it passed against existing code, so no code change.
+
+- Review round 1: R1 (exact 2 queued notices for b, none for a) and R2 (compare Slots/Waiting lists) fixed in the test; no pushbacks.
