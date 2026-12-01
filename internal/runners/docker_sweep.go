@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -48,7 +49,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	if d.Worker == "" {
 		return 0, nil
 	}
-	self, err := d.ensureInstance()
+	self, err := d.held()
 	if err != nil {
 		return 0, err
 	}
@@ -105,7 +106,41 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 			errs = append(errs, err)
 		}
 	}
+	if len(errs) == 0 {
+		// Lock files of gone processes that left no containers (R5).
+		if err := d.sweepLockFiles(self, verdict); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return removed, errors.Join(errs...)
+}
+
+// sweepLockFiles deletes every lock file no process holds, other than this
+// process's own and those of instances the sweep just looked at. It runs
+// only after both listings succeeded and the removals did, so no listed
+// resource still names a file it deletes.
+func (d *Docker) sweepLockFiles(self string, seen map[string]bool) error {
+	dir, err := d.stateDir()
+	if err != nil {
+		return err
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.lock"))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range files {
+		id := strings.TrimSuffix(filepath.Base(p), ".lock")
+		if _, ok := seen[id]; ok || id == self {
+			continue
+		}
+		if l, ok := lockFileDead(p); ok {
+			if err := l.release(true); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 type leftover struct{ id, run, instance string }

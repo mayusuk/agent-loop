@@ -307,6 +307,10 @@ func TestNFR7AC1_LiveSweepRemovesAStrandedContainer(t *testing.T) {
 	d, s := liveDocker(t, "true")
 	d.Worker = "al-live-sweep"
 	d.StateDir = t.TempDir()
+	if err := d.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
 	// The instance of a process that is gone: its lock file is held by no one.
 	const gone = "0123456789abcdef0123456789abcdef"
 	if err := os.WriteFile(filepath.Join(d.StateDir, gone+".lock"), nil, 0o600); err != nil {

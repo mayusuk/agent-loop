@@ -116,6 +116,7 @@ type Docker struct {
 
 	mu       sync.Mutex
 	instance string         // this process's instance ID, once Worker is set and a run or sweep needs it
+	lockPath string         // the lock file's path, for Close
 	lockFile *os.File       // holds the instance's flock
 	active   map[string]int // run IDs this runner is running now, with a count
 
@@ -157,7 +158,8 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	}
 	defer d.track(s.RunID)()
 	if d.Worker != "" {
-		if _, err := d.ensureInstance(); err != nil {
+		// Open took the lock at worker start (D7); never run without the label.
+		if _, err := d.held(); err != nil {
 			return ports.RunOutcome{}, err
 		}
 	}

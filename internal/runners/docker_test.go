@@ -770,6 +770,7 @@ func (f *dockerFixture) rmCalls() [][]string {
 func TestNFR7AC1_RunsContainersCarryTheWorkersName(t *testing.T) {
 	f := newDockerFixture(t)
 	f.d.Worker = "box-1"
+	f.ownInstance()
 	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
 		t.Fatal(err)
 	}
@@ -830,6 +831,7 @@ func TestNFR7AC1_SweepRemovesLeftoversOfItsOwnNameWhoseRunsAreNotActive(t *testi
 func TestNFR7AC1_SweepWithNothingLeftRemovesNothing(t *testing.T) {
 	f := newDockerFixture(t)
 	f.d.Worker = "box-1"
+	f.ownInstance()
 	if n, err := f.d.Sweep(context.Background()); n != 0 || err != nil || len(f.rmCalls()) != 0 {
 		t.Errorf("Sweep = %d, %v, rm %q", n, err, f.rmCalls())
 	}
@@ -1046,5 +1048,121 @@ func TestNFR7AC1_ARunNeedingNoInstanceWithoutAWorkerName(t *testing.T) {
 	}
 	if f.d.instance != "" {
 		t.Errorf("an unnamed worker took an instance %q", f.d.instance)
+	}
+}
+
+// blockedState is a state directory that can't be made: its parent is a
+// regular file.
+func blockedState(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(file, nil, 0o600)
+	return filepath.Join(file, "instances")
+}
+
+func TestNFR7AC1_OpenFailsWhenTheInstanceLockCantBeTaken(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	f.d.StateDir = blockedState(t)
+	if err := f.d.Open(); err == nil || !strings.Contains(err.Error(), "instance lock") {
+		t.Fatalf("Open = %v", err)
+	}
+}
+
+func TestNFR7AC1_NoContainerRunsWithoutTheInstanceLock(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	f.d.StateDir = blockedState(t)
+	if _, err := f.d.Run(context.Background(), f.spec); err == nil || !strings.Contains(err.Error(), "instance lock") {
+		t.Fatalf("Run = %v", err)
+	}
+	if n, err := f.d.Sweep(context.Background()); n != 0 || err == nil || !strings.Contains(err.Error(), "instance lock") {
+		t.Fatalf("Sweep = %d, %v", n, err)
+	}
+	for _, c := range f.calls() {
+		if c.Args[0] == "create" || c.Args[0] == "run" || c.Args[0] == "ps" {
+			t.Errorf("docker ran %q without the lock", c.Args)
+		}
+	}
+}
+
+func TestNFR7AC1_OpenWithoutAWorkerNameTakesNoLock(t *testing.T) {
+	f := newDockerFixture(t)
+	if err := f.d.Open(); err != nil || f.d.instance != "" {
+		t.Fatalf("Open = %v, instance %q", err, f.d.instance)
+	}
+}
+
+func TestNFR7AC1_SweepKeepsADeadInstancesLockFileWhenARemovalFails(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	f.ownInstance()
+	o, other := f.otherProcess()
+	o.Close()
+	os.WriteFile(f.lockPath(other), nil, 0o600)
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\t"+other+"\n"), 0o600)
+	os.WriteFile(filepath.Join(f.fake, "fail"), []byte("rm --force"), 0o600)
+	if _, err := f.d.Sweep(context.Background()); err == nil {
+		t.Fatal("Sweep hid the failed removal")
+	}
+	if _, err := os.Stat(f.lockPath(other)); err != nil {
+		t.Errorf("the lock file went with its containers still there: %v", err)
+	}
+}
+
+func TestNFR7AC1_CloseRemovesTheOwnLockFile(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	id := f.ownInstance()
+	if _, err := os.Stat(f.lockPath(id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.lockPath(id)); !os.IsNotExist(err) {
+		t.Errorf("Close left its lock file: %v", err)
+	}
+}
+
+func TestNFR7AC1_SweepDeletesUnheldLockFilesWithNoContainersAndKeepsHeldOnes(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	me := f.ownInstance()
+	_, alive := f.otherProcess()
+	gone := "0123456789abcdef0123456789abcdef"
+	os.WriteFile(f.lockPath(gone), nil, 0o600)
+	if _, err := f.d.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.lockPath(gone)); !os.IsNotExist(err) {
+		t.Errorf("a gone process's lock file stayed: %v", err)
+	}
+	for _, id := range []string{me, alive} {
+		if _, err := os.Stat(f.lockPath(id)); err != nil {
+			t.Errorf("a live lock file went: %v", err)
+		}
+	}
+}
+
+func TestNFR7AC1_ALockFileReplacedUnderASweeperIsNotDead(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "x.lock")
+	os.WriteFile(p, nil, 0o600)
+	if l, ok := lockFileDead(p); !ok {
+		t.Fatal("an unheld file was not dead")
+	} else {
+		l.f.Close()
+	}
+	// The path now names a different file than the one held.
+	f, _ := os.Open(p)
+	defer f.Close()
+	os.Remove(p)
+	os.WriteFile(p, nil, 0o600)
+	if sameFile(p, f) {
+		t.Errorf("a replaced file counted as the same")
+	}
+	if sameFile(filepath.Join(dir, "none"), f) {
+		t.Errorf("a missing path counted as the same")
 	}
 }

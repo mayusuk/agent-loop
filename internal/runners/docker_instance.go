@@ -33,9 +33,29 @@ func (d *Docker) stateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "agent-loop", "instances"), nil
 }
 
-// ensureInstance gives this process its instance ID and takes its lock
-// file for the rest of the process (work plan #207 D5). The lock is what
-// tells another sweep that this process is alive.
+// Open gives this process its instance ID and takes its lock file for the
+// rest of the process (work plan #207 D5, D7). The worker calls it once at
+// start when docker is configured; if it fails the worker does not start.
+// The lock is what tells another sweep that this process is alive.
+func (d *Docker) Open() error {
+	if d.Worker == "" {
+		return nil
+	}
+	_, err := d.ensureInstance()
+	return err
+}
+
+// held returns the instance ID Open took. A run or sweep before Open is an
+// error: a container is never made without the instance label (D7).
+func (d *Docker) held() (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.instance == "" {
+		return "", errors.New("instance lock: not taken at worker start")
+	}
+	return d.instance, nil
+}
+
 func (d *Docker) ensureInstance() (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -49,33 +69,60 @@ func (d *Docker) ensureInstance() (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("instance lock: %w", err)
 	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
+	// A sweep may delete a lock file between its creation and our flock;
+	// the lock is ours only if the path still names the file we hold.
+	for try := 0; try < 5; try++ {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		id := hex.EncodeToString(b[:])
+		p := filepath.Join(dir, id+".lock")
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return "", fmt.Errorf("instance lock: %w", err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			f.Close()
+			os.Remove(p)
+			return "", fmt.Errorf("instance lock: %w", err)
+		}
+		if !sameFile(p, f) {
+			f.Close()
+			continue
+		}
+		d.instance, d.lockFile, d.lockPath = id, f, p
+		return id, nil
 	}
-	id := hex.EncodeToString(b[:])
-	f, err := os.OpenFile(filepath.Join(dir, id+".lock"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("instance lock: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		return "", fmt.Errorf("instance lock: %w", err)
-	}
-	d.instance, d.lockFile = id, f
-	return id, nil
+	return "", errors.New("instance lock: lock file kept disappearing")
 }
 
-// Close releases this process's instance lock. A process that exits does
-// it implicitly.
+// sameFile reports whether path still names the open file f.
+func sameFile(path string, f *os.File) bool {
+	a, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	b, err := f.Stat()
+	return err == nil && os.SameFile(a, b)
+}
+
+// Close removes this process's lock file and releases the lock. A process
+// that exits without it leaves the file for a later sweep to delete.
 func (d *Docker) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.lockFile == nil {
 		return nil
 	}
-	err := d.lockFile.Close()
-	d.lockFile, d.instance = nil, ""
+	var err error
+	if e := os.Remove(d.lockPath); e != nil && !errors.Is(e, os.ErrNotExist) {
+		err = e
+	}
+	if e := d.lockFile.Close(); err == nil {
+		err = e
+	}
+	d.lockFile, d.instance, d.lockPath = nil, "", ""
 	return err
 }
 
@@ -97,12 +144,22 @@ func (d *Docker) lockDead(instance string) (*deadLock, bool) {
 	if err != nil {
 		return nil, false
 	}
-	p := filepath.Join(dir, instance+".lock")
+	return lockFileDead(filepath.Join(dir, instance+".lock"))
+}
+
+// lockFileDead locks the file at p if it exists, no process holds it and
+// the path still names the file we locked (another sweeper may have
+// removed and replaced it meanwhile).
+func lockFileDead(p string) (*deadLock, bool) {
 	f, err := os.OpenFile(p, os.O_RDWR, 0)
 	if err != nil {
 		return nil, false
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, false
+	}
+	if !sameFile(p, f) {
 		f.Close()
 		return nil, false
 	}

@@ -196,6 +196,17 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err := check(ctx); err != nil {
 		return fail(fmt.Errorf("temporal: %w", err))
 	}
+	// A docker worker takes its instance lock now and refuses to start
+	// without it, so no run ever makes a container without the instance
+	// label (work plan #207 D7).
+	if slices.Contains(caps, dockerCapability) {
+		if d, ok := dockerRunner(acts.Runner); ok {
+			if err := d.Open(); err != nil {
+				return fail(err)
+			}
+			defer d.Close()
+		}
+	}
 	if err := claimName(ctx, db, host, caps, time.Now()); err != nil {
 		return fail(err)
 	}
