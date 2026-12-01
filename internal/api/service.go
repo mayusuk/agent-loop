@@ -108,7 +108,8 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 	}
 	for _, p := range projects {
 		pb := &apiv1.ProjectBoard{Name: p}
-		if v, err := s.Workflows.QueryProject(ctx, p); err != nil {
+		v, err := s.Workflows.QueryProject(ctx, p)
+		if err != nil {
 			pb.Unknown = true
 			pb.Error = notRunning(err, "project "+p)
 		} else {
@@ -129,7 +130,11 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 			return nil, status.Errorf(codes.Internal, "board: %v", err)
 		}
 		for _, r := range rows {
-			if r.QueuedStage != "" {
+			if !pb.Unknown && v.State.SlotWaiting(r.Item, false) {
+				// The stage waits for an agent-run slot (NFR-6 AC1,
+				// work plan #161 D7).
+				r.WaitReason = workflows.SlotWait
+			} else if r.QueuedStage != "" {
 				if caps := s.StageCaps[p][r.QueuedStage]; !capableHost(hosts, caps, now) {
 					r.WaitReason = CapableHostWait(caps)
 				}
@@ -151,7 +156,11 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 func boardPlans(st workflows.ProjectState) []*apiv1.BoardPlan {
 	var out []*apiv1.BoardPlan
 	if st.Minting != nil {
-		out = append(out, &apiv1.BoardPlan{State: string(core.StateMinting)})
+		bp := &apiv1.BoardPlan{State: string(core.StateMinting)}
+		if st.SlotWaiting("", true) {
+			bp.Reason = workflows.SlotWait // work plan #161 D7
+		}
+		out = append(out, bp)
 	}
 	if m := st.LastMint; m != nil && m.State == core.StateMintEscalated {
 		bp := &apiv1.BoardPlan{State: string(m.State), MintId: m.MintID}

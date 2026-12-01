@@ -367,10 +367,17 @@ func (w *itemWF) start(id string, f func(workflow.Context) (core.Event, string))
 // admit asks the project to start a stage (TECHNICAL-SPEC §6.3, work plan
 // D4) and waits for its answer. ok is false when the task was stopped.
 func (w *itemWF) admit(ctx workflow.Context, id string, agent bool) (core.Admission, bool) {
-	ch := workflow.NewBufferedChannel(ctx, 1)
+	return w.admitSlots(ctx, id, agent, false)
+}
+
+// admitSlots is admit for an agent stage that, with slots set, takes an
+// agent-run slot: a wait_slot answer keeps it waiting in its state (FR-16
+// AC2, work plan #161).
+func (w *itemWF) admitSlots(ctx workflow.Context, id string, agent, slots bool) (core.Admission, bool) {
+	ch := workflow.NewBufferedChannel(ctx, 4)
 	w.waiting[id] = ch
 	defer delete(w.waiting, id)
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent}
+	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent, Slots: slots}
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
@@ -384,15 +391,36 @@ func (w *itemWF) admit(ctx workflow.Context, id string, agent bool) (core.Admiss
 			return "", false
 		}
 	}
-	var r AdmissionReply
-	sel := workflow.NewSelector(ctx)
-	sel.AddReceive(ch, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, &r) })
-	sel.AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) {})
-	sel.Select(ctx)
-	if ctx.Err() != nil {
-		return "", false
+	for {
+		var r AdmissionReply
+		sel := workflow.NewSelector(ctx)
+		sel.AddReceive(ch, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, &r) })
+		sel.AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) {})
+		sel.Select(ctx)
+		if ctx.Err() != nil {
+			return "", false
+		}
+		if r.Admission != AdmitWaitSlot {
+			return r.Admission, true
+		}
 	}
-	return r.Admission, true
+}
+
+// slotsOn reports whether this run takes agent-run slots: runs that started
+// on code before them don't (work plan #161 D10).
+func slotsOn(ctx workflow.Context) bool {
+	return workflow.GetVersion(ctx, slotsVersion, workflow.DefaultVersion, 1) >= 1
+}
+
+// releaseSlot tells the project a stage run's agent-run slot is free, or
+// that it no longer waits for one, even when the run was stopped (FR-16
+// AC2, TECHNICAL-SPEC §6.3).
+func releaseSlot(ctx workflow.Context, project, workflowID, runID string) {
+	dctx, _ := workflow.NewDisconnectedContext(ctx)
+	r := SlotReleased{WorkflowID: workflowID, RunID: runID}
+	if err := workflow.SignalExternalWorkflow(dctx, ProjectID(project), "", SignalSlotReleased, r).Get(dctx, nil); err != nil {
+		workflow.GetLogger(ctx).Warn("project not told the agent-run slot is free", "run", runID, "error", err)
+	}
 }
 
 func (w *itemWF) pollInterval() time.Duration {
@@ -424,8 +452,12 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
 		}
 	}
-	adm, ok := w.admit(ctx, a.RunID, true)
+	slots := slotsOn(ctx)
+	adm, ok := w.admitSlots(ctx, a.RunID, true, slots)
 	if !ok {
+		if slots {
+			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
+		}
 		return nil, ""
 	}
 	if adm == core.AdmitWaitingLimit {
@@ -445,6 +477,9 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs}
 	e, rep, ok := stageRun(ctx, w.in.Settings, run, req)
+	if slots {
+		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
+	}
 	// The resolves come after the run's end is recorded, so their retries
 	// don't count as run time. They still come before the core's next
 	// decision, so the next stage sees the threads as the review record

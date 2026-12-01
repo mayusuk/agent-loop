@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -25,8 +26,16 @@ import (
 
 // The recorded histories (TECHNICAL-SPEC §14): an item from claim to the
 // loop's merge, and the project run that claimed it, up to its first
+// continue-as-new; and the agent-run slot runs (work plan #161,
+// TestT8_RecordSlotHistories): a project run that is granted one slot,
+// queues for a second and continues as new with both, the next run, which
+// grants the carried waiter when the first slot is released, and the
+// deployment run that grants and queues them up to its event-limit
 // continue-as-new.
-var histories = []string{"item_claim_to_merge.json", "project_first_run.json"}
+var histories = []string{
+	"item_claim_to_merge.json", "project_first_run.json",
+	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
+}
 
 // TestT16_ReplayRecordedHistories replays each recorded history against
 // the current workflow code. A workflow change that would break a running
@@ -36,11 +45,32 @@ func TestT16_ReplayRecordedHistories(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := worker.NewWorkflowReplayer()
 			RegisterWorkflows(r)
-			if err := r.ReplayWorkflowHistoryFromJSONFile(nil, filepath.Join("testdata", "histories", name)); err != nil {
+			f, err := os.Open(filepath.Join("testdata", "histories", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			h, err := client.HistoryFromJSON(f, client.HistoryJSONOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := worker.ReplayWorkflowHistoryOptions{}
+			if id, ok := replayIDs[name]; ok {
+				opts.OriginalExecution = workflow.Execution{ID: id}
+			}
+			if err := r.ReplayWorkflowHistoryWithOptions(nil, h, opts); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
+}
+
+// replayIDs are the workflow IDs the slot histories ran under: their slot
+// tokens name the project's workflow ID, so the replay runs under it.
+var replayIDs = map[string]string{
+	"project_slots_run.json":      ProjectID("p"),
+	"project_slots_next_run.json": ProjectID("p"),
+	"deployment_slots_run.json":   DeploymentID,
 }
 
 // historyIdentity is the client and worker identity in the recorded histories, in
@@ -228,32 +258,37 @@ func TestT16_RecordHistories(t *testing.T) {
 	// The project's first run ends with continue-as-new at its first
 	// reconcile.
 	time.Sleep(25 * time.Second)
-	save := func(id, runID, name string) {
-		var events []*history.HistoryEvent
-		it := c.GetWorkflowHistory(ctx, id, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-		for it.HasNext() {
-			e, err := it.Next()
-			if err != nil {
-				t.Fatal(err)
-			}
-			events = append(events, e)
-		}
-		h := &history.History{Events: events}
-		host, _ := os.Hostname()
-		scrub(h.ProtoReflect(), w.a.RunsDir, host)
-		b, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
+	saveHistory(t, c, itemID, "", w.a.RunsDir, histories[0])
+	saveHistory(t, c, ProjectID("p"), run.GetRunID(), w.a.RunsDir, histories[1])
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// saveHistory writes the history of a workflow run to testdata/histories,
+// with the recording machine's details scrubbed.
+func saveHistory(t *testing.T, c client.Client, id, runID, runsDir, name string) {
+	t.Helper()
+	ctx := context.Background()
+	var events []*history.HistoryEvent
+	it := c.GetWorkflowHistory(ctx, id, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for it.HasNext() {
+		e, err := it.Next()
 		if err != nil {
 			t.Fatal(err)
 		}
-		dir := filepath.Join("testdata", "histories")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		events = append(events, e)
 	}
-	save(itemID, "", histories[0])
-	save(ProjectID("p"), run.GetRunID(), histories[1])
-	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+	h := &history.History{Events: events}
+	host, _ := os.Hostname()
+	scrub(h.ProtoReflect(), runsDir, host)
+	b, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join("testdata", "histories")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -129,7 +129,7 @@ func TestD14_DeploymentProblems(t *testing.T) {
 		{"unknown secrets backend", "[secrets]\nbackend = \"vault\"", "secrets.backend", "one of"},
 		{"secrets path with keychain", "[secrets]\nbackend = \"keychain\"\npath = \"/x\"", "secrets.path", "only used by the \"envfile\" backend"},
 		{"agent_runs 0", "[limits]\nagent_runs = 0", "limits.agent_runs", "minimum"},
-		{"agent_runs 101", "[limits]\nagent_runs = 101", "limits.agent_runs", "maximum"},
+		{"agent_runs 33", "[limits]\nagent_runs = 33", "limits.agent_runs", "maximum"},
 		{"project without profile", "[projects.web]", "projects.web.profile", "required"},
 		{"project unknown key", "[projects.web]\nprofile = \"p\"\nrepo = \"x\"", "projects.web.repo", "unknown key"},
 		{"bad project name", "[projects.\"-web\"]\nprofile = \"p\"", "projects.-web", "unknown key"},
@@ -142,7 +142,7 @@ func TestD14_DeploymentProblems(t *testing.T) {
 			wantProblem(t, err, path, c.key, c.msg)
 		})
 	}
-	for _, ok := range []string{"[api.gateway]\naddress = \"localhost:1\"", "[limits]\nagent_runs = 1", "[limits]\nagent_runs = 100"} {
+	for _, ok := range []string{"[api.gateway]\naddress = \"localhost:1\"", "[limits]\nagent_runs = 1", "[limits]\nagent_runs = 32"} {
 		if _, err := LoadDeployment(writeDeployment(t, ok+"\n")); err != nil {
 			t.Errorf("%q rejected: %v", ok, err)
 		}
