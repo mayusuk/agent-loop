@@ -281,7 +281,7 @@ func TestProjectConfigFromProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := projectConfig(name, prof)
-	if c.Name != "widgets" || c.Item.Project != "widgets" || c.Pick.WIP != 3 || c.DailyRuns != 20 ||
+	if c.Name != "widgets" || c.Item.Project != "widgets" || c.Pick.WIP != 3 || c.DailyRuns != 20 || c.AgentRuns != 2 ||
 		c.PollInterval != 60*time.Second || c.Item.Policy.MaxRounds != 3 || c.Item.Policy.Stages["implement"].Attempts != 2 {
 		t.Fatalf("project config %+v", c)
 	}
