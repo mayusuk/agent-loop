@@ -11,7 +11,7 @@ Fix a data race in `Activities.redactor()` that the race detector reports when t
 
 ## Context
 
-The clock is not the cause: the fake clock starts at a fixed 09:00 UTC and the test env follows it. The test runs in about 0.6 s, far below its 2 minute env timeout. Under CPU load (24 parallel processes, GOMAXPROCS=2) `go test -race` reproduced one failure: `redactor()` lazily set `a.Redactor` with no lock, so concurrent activities raced on it. In a worse interleaving two activities could hold different redactors, so a token added to one is not masked by the other. Production wiring always sets Redactor, so only workers built without one are affected. I could not reproduce a literal timeout locally, so the macOS timeout may be a different symptom of the same slow, contended runner; this is the only defect found.
+The reported macOS failure was this race, not a timeout: PR #220 first macOS CI attempt (job 142510775378) logged "race detected" in `redactor()`. The clock is not the cause: the fake clock starts at a fixed 09:00 UTC and the test env follows it, and the test runs in about 0.6 s, far below its 2 minute env timeout. `redactor()` lazily set `a.Redactor` with no lock, so concurrent activities raced on it (reproduced locally under CPU load with `go test -race`). In a worse interleaving two activities could hold different redactors, so a token added to one is not masked by the other. Production wiring always sets Redactor, so only workers built without one are affected.
 
 ## Approach
 
@@ -41,4 +41,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Fixed the race and added a regression test. Not reproduced as a timeout; see Context.
+Fixed the race and added a regression test. The macOS failure was this race (PR #220, job 142510775378), not a timeout. Review round 1: R1 renamed the test to TestFR13AC3_; R2 corrected the Context and Outcome.

@@ -7,10 +7,10 @@ import (
 	"github.com/mayusuk/agent-loop/internal/secrets"
 )
 
-// TestNFR2_RedactorIsMadeOnceUnderConcurrentActivities: activities run
+// TestFR13AC3_RedactorIsSharedAcrossConcurrentActivities: activities run
 // concurrently, so the lazy redactor must be one shared value, not a race
 // (#230: -race failed TestScenario11_1_Step9 when two RunStage ran at once).
-func TestNFR2_RedactorIsMadeOnceUnderConcurrentActivities(t *testing.T) {
+func TestFR13AC3_RedactorIsSharedAcrossConcurrentActivities(t *testing.T) {
 	a := &Activities{}
 	got := make([]*secrets.Redactor, 16)
 	var wg sync.WaitGroup
