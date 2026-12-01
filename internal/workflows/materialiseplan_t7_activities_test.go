@@ -268,13 +268,22 @@ func TestFR17AC9_AbandonWithNoTrackingItemFoundCommentsOnProposalOnly(t *testing
 	}
 }
 
-// FR-17 AC9, review R11: a tracking item the tracker no longer has (deleted)
-// is nothing left to record on: the call succeeds, and the proposal still
-// gets its comment, so the abandon is recorded and the workflow isn't held
-// by an endless retry.
+// notFoundCommentTracker finds the item, then reports it gone when the loop
+// comments on it: deleted or moved between the lookup and the comment.
+type notFoundCommentTracker struct{ ports.WorkTracker }
+
+func (n notFoundCommentTracker) Comment(context.Context, ports.ItemRef, ports.Record, ports.UntrustedText, ports.IdemKey) (ports.CommentRef, error) {
+	return "", ports.ErrNotFound
+}
+
+// FR-17 AC9, review R11, #236 R2: a tracking item the lost-run lookup finds
+// but the tracker then no longer has (deleted or moved) is nothing left to
+// record on: the call succeeds, and the proposal still gets its comment, so
+// the abandon is recorded and the workflow isn't held by an endless retry.
 func TestFR17AC9_AbandonSkipsADeletedTrackingItem(t *testing.T) {
 	h := mintHarness(t)
-	prop := h.propose("003-auth", threeTaskPlan("plans/003-auth", "003-auth", string(h.newItem("ext"))))
+	prop, _ := h.lostRun()
+	h.a.Tracker = notFoundCommentTracker{h.a.Tracker}
 	act := core.RecordPlan{Key: "k", Event: core.PlanRecordAbandoned, Proposal: string(prop)}
 	req := PlanCommentRequest{Plan: core.PlanState{PlanKey: "003-auth"}, Action: act, WorkflowID: PlanWorkflowID("p", "003-auth")}
 	if err := h.a.CommentPlan(context.Background(), req); err != nil {

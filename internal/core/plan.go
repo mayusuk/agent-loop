@@ -225,7 +225,6 @@ type RecordPlan struct {
 	Key      string
 	Event    string
 	Proposal string
-	Tracking string
 }
 
 // CloseTracking closes the plan's tracking item as completed, because every
@@ -595,7 +594,7 @@ func (d *planDecision) abandoned() {
 	if d.s.Proposal != "" {
 		d.emit(d.mark(false))
 	}
-	d.emit(RecordPlan{Key: d.key("record:" + PlanRecordAbandoned), Event: PlanRecordAbandoned, Proposal: d.s.Proposal, Tracking: d.s.Tracking},
+	d.emit(RecordPlan{Key: d.key("record:" + PlanRecordAbandoned), Event: PlanRecordAbandoned, Proposal: d.s.Proposal},
 		EndPlan{Reason: string(StatePlanAbandoned)})
 	d.rule = "FR-17 AC9 owner abandoned the plan"
 }

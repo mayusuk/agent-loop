@@ -44,3 +44,4 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 Done as planned. Also fixed an unlocked read in TestFR17AC10_OpenTaskItemKeepsTheTrackingItemOpen that raced under -race.
+Review round 1 (R1-R4): R2 rewrote TestFR17AC9_AbandonSkipsADeletedTrackingItem to find a lost run's tracking item and get not-found on the comment (fails without the skip). R3 added a timeout case to TestFR17AC8_CrashWithoutDetailsLeavesLabelledUnchanged. R4 removed the unread RecordPlan.Tracking (recorded as part of #160 D6). R1 updated spec issue #223 with the D6 wording. No pushbacks.
