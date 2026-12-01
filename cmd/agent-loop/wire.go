@@ -170,7 +170,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 			StageCaps: caps, PollInterval: p.Intervals.Poll,
 		},
 		Pick:      core.PickPolicy{Types: p.Types, Priority: p.Priority, WIP: p.WIP},
-		DailyRuns: p.Limits.DailyAgentRuns, DailySpend: p.Limits.DailySpend, Timezone: p.TimezoneName,
+		DailyRuns: p.Limits.DailyAgentRuns, DailySpend: p.Limits.DailySpend, Timezone: p.TimezoneName, AgentRuns: p.Limits.AgentRuns,
 		PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		MintEnabled: mintEnabled(p),
 	}

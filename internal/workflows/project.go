@@ -31,6 +31,9 @@ type ProjectConfig struct {
 	// MintEnabled: the profile names a source_of_truth and a mint stage
 	// command (TECHNICAL-SPEC §13, work plan #158 D3).
 	MintEnabled bool `json:",omitempty"`
+	// AgentRuns is limits.agent_runs, the project's agent-run slots
+	// (FR-16 AC2); zero is the default, 2.
+	AgentRuns int `json:",omitempty"`
 }
 
 // RunningMint is the project's running MintWorkflow. RunID is empty while
@@ -41,9 +44,13 @@ type RunningMint struct {
 }
 
 // RunningItem is an item with a running ItemWorkflow.
+// Types and Created are its pick-priority fields when it was picked, which
+// order its agent-run slot waits (work plan #161 D2).
 type RunningItem struct {
 	WorkflowID string
 	Claim      int
+	Types      []string  `json:",omitempty"`
+	Created    time.Time `json:",omitzero"`
 }
 
 // Spend is the day's reported handler spend (FR-16 AC3).
@@ -74,6 +81,8 @@ type ProjectState struct {
 	Minting  *RunningMint     `json:",omitempty"`
 	LastMint *core.PlanState  `json:",omitempty"`
 	Plans    []core.PlanState `json:",omitempty"`
+	// Slots are the agent-run slots (FR-16 AC2, work plan #161).
+	Slots SlotState `json:",omitzero"`
 }
 
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
@@ -98,6 +107,10 @@ type projectWF struct {
 	// planSent is the plan version last sent to each waiting plan
 	// workflow, so a plan that doesn't change isn't signalled every poll.
 	planSent map[string]PlanVersionReport
+	// childEnded carries the ID of an item or mint workflow this run saw
+	// end, from the coroutine that waits on it to the main loop, which
+	// frees its slots (work plan #161 D12).
+	childEnded workflow.Channel
 }
 
 func (p *projectWF) coreCtx() workflow.Context {
@@ -114,7 +127,7 @@ func (p *projectWF) coreCtx() workflow.Context {
 // WIP, the daily agent-run count and spend, the day-boundary timer, the
 // project pause, and the admission of every stage start.
 func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
-	p := &projectWF{ctx: ctx, cfg: in.Config}
+	p := &projectWF{ctx: ctx, cfg: in.Config, childEnded: workflow.NewChannel(ctx)}
 	loc, err := location(in.Config.Timezone)
 	if err != nil {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
@@ -163,6 +176,9 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	dpause := workflow.GetSignalChannel(ctx, SignalDeploymentPause)
 	mintEnded := workflow.GetSignalChannel(ctx, SignalMintEnded)
 	planState := workflow.GetSignalChannel(ctx, SignalPlanState)
+	released := workflow.GetSignalChannel(ctx, SignalSlotReleased)
+	granted := workflow.GetSignalChannel(ctx, SignalSlotGrant)
+	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
 	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
@@ -187,6 +203,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				delete(p.st.Items, e.Item)
 			}
 			delete(p.st.Waiting, e.Item)
+			p.workflowEnded(e.WorkflowID)
 		case pause, dpause:
 			var s PauseSignal
 			if !recv(ctx, c, &s, async) {
@@ -213,10 +230,34 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.planState(e)
+		case released:
+			var r SlotReleased
+			if !recv(ctx, c, &r, async) {
+				return false
+			}
+			p.slotReleased(r)
+		case granted:
+			var t SlotToken
+			if !recv(ctx, c, &t, async) {
+				return false
+			}
+			p.slotGranted(t)
+		case queued:
+			var t SlotToken
+			if !recv(ctx, c, &t, async) {
+				return false
+			}
+			p.slotQueued(t)
+		case p.childEnded:
+			var id string
+			if !recv(ctx, c, &id, async) {
+				return false
+			}
+			p.workflowEnded(id)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, p.childEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -288,7 +329,7 @@ func dayOf(t time.Time, loc *time.Location) string { return t.In(loc).Format(tim
 // plan D6). A deployment that isn't running leaves the project unpaused.
 func (p *projectWF) register() {
 	ctx := p.ctx
-	err := workflow.SignalExternalWorkflow(ctx, DeploymentID, "", SignalRegister, RegisterSignal{WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID}).Get(ctx, nil)
+	err := workflow.SignalExternalWorkflow(ctx, DeploymentID, "", SignalRegister, RegisterSignal{WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID, Fresh: true}).Get(ctx, nil)
 	if err != nil {
 		workflow.GetLogger(ctx).Warn("deployment workflow not reached", "error", err)
 	}
@@ -318,17 +359,31 @@ func (p *projectWF) limitReached(now time.Time) bool {
 	return p.st.Daily.Reached(now, p.loc, p.cfg.DailyRuns) || p.spendReached(now)
 }
 
-// admit answers an admission request (TECHNICAL-SPEC §6.3, FR-16 AC3). A
-// pause holds it; an agent stage at the run or spend limit waits, and the
-// owner is told once a day.
+// admit answers an admission request (TECHNICAL-SPEC §6.3, FR-16 AC2, AC3).
+// A pause holds it; an agent stage at the run or spend limit waits, and the
+// owner is told once a day. An agent stage within the limit that releases
+// its slot waits for an agent-run slot (work plan #161).
 func (p *projectWF) admit(r AdmitRequest) {
-	now := workflow.Now(p.ctx)
 	if p.paused() {
 		if !slices.ContainsFunc(p.st.Held, func(h AdmitRequest) bool { return h.RunID == r.RunID }) {
 			p.st.Held = append(p.st.Held, r)
 		}
 		return
 	}
+	if r.Agent && r.Slots && !p.limitReached(workflow.Now(p.ctx)) {
+		p.waitSlot(r)
+		return
+	}
+	if p.admitUnit(r) == core.AdmitGranted {
+		p.reply(r, core.AdmitGranted)
+	}
+}
+
+// admitUnit takes an agent stage's daily-limit unit (FR-16 AC3). At the run
+// or spend limit it answers waiting_limit, and the owner is told once a
+// day; a granted request isn't answered here.
+func (p *projectWF) admitUnit(r AdmitRequest) core.Admission {
+	now := workflow.Now(p.ctx)
 	var adm core.Admission
 	var notify bool
 	if r.Agent && p.spendReached(now) {
@@ -344,6 +399,14 @@ func (p *projectWF) admit(r AdmitRequest) {
 		p.notify(fmt.Sprintf("%s:daily_limit:%s", ProjectID(p.cfg.Name), p.st.Daily.Day), "daily_limit",
 			"The daily limit is reached: no new agent stage starts until 00:00.")
 	}
+	if adm != core.AdmitGranted {
+		p.reply(r, adm)
+	}
+	return adm
+}
+
+// reply answers an admission request.
+func (p *projectWF) reply(r AdmitRequest, adm core.Admission) {
 	ctx := p.ctx
 	if err := workflow.SignalExternalWorkflow(ctx, r.WorkflowID, "", SignalAdmission, AdmissionReply{RunID: r.RunID, Admission: adm}).Get(ctx, nil); err != nil {
 		workflow.GetLogger(ctx).Warn("admission not delivered", "item", r.Item, "error", err)
@@ -365,6 +428,7 @@ func (p *projectWF) resumed() {
 	for _, r := range held {
 		p.admit(r)
 	}
+	p.askSlot()
 	p.broadcast(MustSignal(core.ProjectResumed{At: core.At{Time: workflow.Now(p.ctx)}}), p.itemIDs())
 }
 
@@ -450,6 +514,7 @@ func (p *projectWF) pass(full bool) {
 		p.planVersions(rep.PlanVersions)
 	}
 	if full {
+		p.resyncSlots()
 		var closed []Routed
 		if err := workflow.ExecuteActivity(ctx, acts.Reconcile, p.itemIDs()).Get(ctx, &closed); err == nil {
 			for _, r := range closed {
@@ -495,7 +560,12 @@ func (p *projectWF) pick() {
 		}
 		if err := p.startItem(plan); err != nil {
 			p.logErr(err)
+			continue
 		}
+		// Its pick-priority fields order its slot waits (work plan #161 D2).
+		ri := p.st.Items[item]
+		ri.Types, ri.Created = pickedAt(cands, item)
+		p.st.Items[item] = ri
 	}
 }
 
@@ -535,10 +605,24 @@ func (p *projectWF) startItem(plan ClaimPlanReport) error {
 		return err
 	}
 	p.st.Items[plan.Plan.Item] = RunningItem{WorkflowID: plan.Plan.WorkflowID, Claim: plan.Plan.Claim}
+	// An item workflow that ends without item_ended (it failed or was
+	// terminated) frees its agent-run slots when this run sees it end
+	// (work plan #161 D12).
 	workflow.Go(p.ctx, func(ctx workflow.Context) {
 		if err := f.Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Error("item workflow failed", "item", plan.Plan.Item, "error", err)
 		}
+		p.childEnded.Send(ctx, plan.Plan.WorkflowID)
 	})
 	return nil
+}
+
+// pickedAt is a picked candidate's pick-priority fields (work plan #161 D2).
+func pickedAt(cands []core.Candidate, item string) ([]string, time.Time) {
+	for _, c := range cands {
+		if c.Key == item {
+			return slices.Clone(c.Types), c.Created
+		}
+	}
+	return nil, time.Time{}
 }

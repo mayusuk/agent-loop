@@ -157,8 +157,8 @@ func (w *mintWF) do(a core.Action) error {
 // admit asks the project for the mint run's daily-limit unit, as an agent
 // stage that takes no WIP slot (FR-16 AC3, work plan #158 D5). A pause
 // holds the answer. ok is false when the workflow was cancelled.
-func (w *mintWF) admit(ctx workflow.Context, runID string) (core.Admission, bool) {
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true}
+func (w *mintWF) admit(ctx workflow.Context, runID string, slots bool) (core.Admission, bool) {
+	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true, Slots: slots}
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
@@ -181,7 +181,7 @@ func (w *mintWF) admit(ctx workflow.Context, runID string) (core.Admission, bool
 		if ctx.Err() != nil {
 			return "", false
 		}
-		if r.RunID == runID {
+		if r.RunID == runID && r.Admission != AdmitWaitSlot {
 			return r.Admission, true
 		}
 	}
@@ -191,8 +191,13 @@ func (w *mintWF) admit(ctx workflow.Context, runID string) (core.Admission, bool
 // activity with the mint ID (TECHNICAL-SPEC §6.3, §6.5, #157 D2).
 func (w *mintWF) runStage(a core.RunStage) core.Event {
 	ctx := w.ctx
-	adm, ok := w.admit(ctx, a.RunID)
+	// The mint run takes an agent-run slot and no WIP slot (FR-16 AC2).
+	slots := slotsOn(ctx)
+	adm, ok := w.admit(ctx, a.RunID, slots)
 	if !ok {
+		if slots {
+			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
+		}
 		return nil
 	}
 	if adm == core.AdmitWaitingLimit {
@@ -203,6 +208,9 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, MintID: w.s.MintID, Run: rs}
 	e, _, _ := stageRun(ctx, w.in.Settings, run, req)
+	if slots {
+		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
+	}
 	return e
 }
 

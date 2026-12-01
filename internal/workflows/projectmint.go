@@ -77,6 +77,7 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 		}
 		if m := p.st.Minting; m != nil && m.RunID == exec.RunID {
 			p.st.Minting = nil
+			p.childEnded.Send(gctx, id)
 		}
 	})
 	return MintReply{WorkflowID: id}, nil
@@ -94,6 +95,8 @@ func (p *projectWF) mintEnded(e MintEnded) {
 		}
 		p.st.Minting = nil
 	}
+	// The ended mint's slot and wait are free (work plan #161).
+	p.workflowEnded(e.WorkflowID)
 	pl := e.Plan.Clone()
 	if pl.State != core.StatePlanProposed {
 		p.st.LastMint = &pl

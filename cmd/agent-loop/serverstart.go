@@ -134,19 +134,8 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		l.Close()
 		return fail(err)
 	}
-	start := func(id string, wf string, arg any) error {
-		_, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-			ID: id, TaskQueue: workflows.CoreQueue,
-			WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		}, wf, arg)
-		return err
-	}
-	if err := start(workflows.DeploymentID, "DeploymentWorkflow", workflows.DeploymentState{}); err != nil {
-		l.Close()
-		return fail(err)
-	}
 	pcfg := projectConfig(name, prof)
-	if err := start(workflows.ProjectID(name), "ProjectWorkflow", workflows.ProjectInput{Config: pcfg}); err != nil {
+	if err := startServerWorkflows(ctx, c, dep, name, pcfg); err != nil {
 		l.Close()
 		return fail(err)
 	}
@@ -176,6 +165,25 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		}
 		return fail(err)
 	}
+}
+
+// startServerWorkflows starts the deployment and project workflows, or
+// leaves the running ones be. The deployment gets [limits] agent_runs as a
+// signal with its start, which also reaches a deployment workflow that is
+// already running (work plan #161 D4).
+func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Deployment, name string, pcfg workflows.ProjectConfig) error {
+	_, err := c.SignalWithStartWorkflow(ctx, workflows.DeploymentID, workflows.SignalLimits,
+		workflows.LimitsSignal{AgentRuns: dep.Limits.AgentRuns},
+		client.StartWorkflowOptions{ID: workflows.DeploymentID, TaskQueue: workflows.CoreQueue},
+		"DeploymentWorkflow", workflows.DeploymentState{})
+	if err != nil {
+		return err
+	}
+	_, err = c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID: workflows.ProjectID(name), TaskQueue: workflows.CoreQueue,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+	}, "ProjectWorkflow", workflows.ProjectInput{Config: pcfg})
+	return err
 }
 
 // readSecret reads the secret a reference names from the deployment's
