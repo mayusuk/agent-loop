@@ -437,11 +437,10 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 	if d.Worker != "" {
 		labels = append(labels, "--label", WorkerLabel+"="+d.Worker)
 	}
-	return append(labels, []string{
-		"--name", name,
+	return append([]string{"--name", name}, append(labels, []string{
 		"--user", d.user(), "--init", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--log-driver", "none",
-	}...)
+	}...)...)
 }
 
 // createProxy creates the run's egress proxy on the default bridge, the
