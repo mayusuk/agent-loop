@@ -26,12 +26,16 @@ import (
 
 // fakeDeployment stands in for DeploymentWorkflow in the project tests: it
 // grants slot requests up to limit (zero is no limit) and queues the rest.
+// Like the deployment, it grants a held token again and queues a token
+// once. released records the tokens given back.
 type fakeDeployment struct {
 	mu       sync.Mutex
+	w        *wfHarness
 	limit    int
 	held     []SlotToken
 	waiting  []SlotToken
 	requests int
+	released []SlotToken
 }
 
 // deployment registers the stand-in deployment's slot signals.
@@ -39,40 +43,61 @@ func (w *wfHarness) deployment() *fakeDeployment {
 	if w.dep != nil {
 		return w.dep
 	}
-	d := &fakeDeployment{}
+	d := &fakeDeployment{w: w}
 	w.dep = d
-	grant := func(t SlotToken) { w.env.SignalWorkflow(SignalSlotGrant, t) }
 	w.env.OnSignalExternalWorkflow(mock.Anything, DeploymentID, "", SignalSlotRequest, mock.Anything).Return(
 		func(_, _, _, _ string, arg any) error {
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			t := arg.(SlotToken)
 			d.requests++
-			if d.limit > 0 && len(d.held) >= d.limit {
+			switch {
+			case slices.Contains(d.held, t):
+				d.grant(t)
+			case slices.Contains(d.waiting, t):
+				w.env.SignalWorkflow(SignalSlotQueued, t)
+			case d.limit > 0 && len(d.held) >= d.limit:
 				d.waiting = append(d.waiting, t)
 				w.env.SignalWorkflow(SignalSlotQueued, t)
-				return nil
+			default:
+				d.held = append(d.held, t)
+				d.grant(t)
 			}
-			d.held = append(d.held, t)
-			grant(t)
 			return nil
 		}).Maybe()
 	w.env.OnSignalExternalWorkflow(mock.Anything, DeploymentID, "", SignalSlotRelease, mock.Anything).Return(
 		func(_, _, _, _ string, arg any) error {
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			t := arg.(SlotToken)
-			d.held = slices.DeleteFunc(d.held, func(x SlotToken) bool { return x == t })
-			d.waiting = slices.DeleteFunc(d.waiting, func(x SlotToken) bool { return x == t })
-			for len(d.waiting) > 0 && (d.limit == 0 || len(d.held) < d.limit) {
-				n := d.waiting[0]
-				d.waiting = d.waiting[1:]
-				d.held = append(d.held, n)
-				grant(n)
-			}
+			d.released = append(d.released, arg.(SlotToken))
+			d.free(arg.(SlotToken))
 			return nil
 		}).Maybe()
 	return d
+}
+
+func (d *fakeDeployment) grant(t SlotToken) { d.w.env.SignalWorkflow(SignalSlotGrant, t) }
+
+// free gives t back and grants the waiting requests the limit allows;
+// d.mu is held.
+func (d *fakeDeployment) free(t SlotToken) {
+	d.held = slices.DeleteFunc(d.held, func(x SlotToken) bool { return x == t })
+	d.waiting = slices.DeleteFunc(d.waiting, func(x SlotToken) bool { return x == t })
+	for len(d.waiting) > 0 && (d.limit == 0 || len(d.held) < d.limit) {
+		n := d.waiting[0]
+		d.waiting = d.waiting[1:]
+		d.held = append(d.held, n)
+		d.grant(n)
+	}
+}
+
+// freeAt gives t back at d into the run, as another project would.
+func (d *fakeDeployment) freeAt(at time.Duration, t SlotToken) {
+	d.w.env.RegisterDelayedCallback(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.free(t)
+	}, at)
 }
 
 func (d *fakeDeployment) idle(t *testing.T) {

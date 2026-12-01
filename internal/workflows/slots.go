@@ -239,3 +239,35 @@ func (p *projectWF) freeSlots(match func(wf, run string) bool) {
 	p.askSlot()
 	p.tellWaiters()
 }
+
+// resyncSlots asks the deployment again, on a full supervisor pass, for
+// the slot request in flight and every slot the project holds. A
+// deployment workflow that was replaced (terminated, or failed and started
+// again by server start) has lost them; one that still has them answers a
+// repeat without taking a second slot (work plan #161 D13).
+func (p *projectWF) resyncSlots() {
+	s := &p.st.Slots
+	var tokens []string
+	for _, h := range s.Held {
+		if h.Token != "" {
+			tokens = append(tokens, h.Token)
+		}
+	}
+	if s.Asking != "" {
+		tokens = append(tokens, s.Asking)
+	}
+	for _, t := range tokens {
+		err := workflow.SignalExternalWorkflow(p.ctx, DeploymentID, "", SignalSlotRequest, p.token(t)).Get(p.ctx, nil)
+		if err == nil {
+			continue
+		}
+		workflow.GetLogger(p.ctx).Warn("deployment not asked again for a slot", "error", err)
+		if t == s.Asking {
+			// No deployment to wait for: ask again, which grants on
+			// the project limit (work plan #161 D5).
+			s.Asking, s.Queued = "", false
+			p.askSlot()
+			p.tellWaiters()
+		}
+	}
+}

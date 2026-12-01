@@ -104,6 +104,10 @@ type projectWF struct {
 	loc *time.Location
 	// ready: the state is built, so the mint Update may read it.
 	ready bool
+	// childEnded carries the ID of an item or mint workflow this run saw
+	// end, from the coroutine that waits on it to the main loop, which
+	// frees its slots (work plan #161 D12).
+	childEnded workflow.Channel
 }
 
 func (p *projectWF) coreCtx() workflow.Context {
@@ -120,7 +124,7 @@ func (p *projectWF) coreCtx() workflow.Context {
 // WIP, the daily agent-run count and spend, the day-boundary timer, the
 // project pause, and the admission of every stage start.
 func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
-	p := &projectWF{ctx: ctx, cfg: in.Config}
+	p := &projectWF{ctx: ctx, cfg: in.Config, childEnded: workflow.NewChannel(ctx)}
 	loc, err := location(in.Config.Timezone)
 	if err != nil {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
@@ -234,10 +238,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.slotQueued(t)
+		case p.childEnded:
+			var id string
+			if !recv(ctx, c, &id, async) {
+				return false
+			}
+			p.workflowEnded(id)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, released, granted, queued}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, released, granted, queued, p.childEnded}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -490,6 +500,7 @@ func (p *projectWF) pass(full bool) {
 		}
 	}
 	if full {
+		p.resyncSlots()
 		var closed []Routed
 		if err := workflow.ExecuteActivity(ctx, acts.Reconcile, p.itemIDs()).Get(ctx, &closed); err == nil {
 			for _, r := range closed {
@@ -580,10 +591,14 @@ func (p *projectWF) startItem(plan ClaimPlanReport) error {
 		return err
 	}
 	p.st.Items[plan.Plan.Item] = RunningItem{WorkflowID: plan.Plan.WorkflowID, Claim: plan.Plan.Claim}
+	// An item workflow that ends without item_ended (it failed or was
+	// terminated) frees its agent-run slots when this run sees it end
+	// (work plan #161 D12).
 	workflow.Go(p.ctx, func(ctx workflow.Context) {
 		if err := f.Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Error("item workflow failed", "item", plan.Plan.Item, "error", err)
 		}
+		p.childEnded.Send(ctx, plan.Plan.WorkflowID)
 	})
 	return nil
 }

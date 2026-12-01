@@ -77,7 +77,7 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 		}
 		if m := p.st.Minting; m != nil && m.RunID == exec.RunID {
 			p.st.Minting = nil
-			p.workflowEnded(id)
+			p.childEnded.Send(gctx, id)
 		}
 	})
 	return MintReply{WorkflowID: id}, nil
