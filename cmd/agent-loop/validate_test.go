@@ -159,6 +159,40 @@ func fakeDockerCLI(t *testing.T, up, imagePresent bool) {
 	t.Cleanup(func() { dockerCommand = old })
 }
 
+// TestFR1AC2_ValidateProbesDockerDaemonOnce: two docker stages make one
+// `docker version` call, not one each (work plan #241 R8).
+func TestFR1AC2_ValidateProbesDockerDaemonOnce(t *testing.T) {
+	for _, up := range []bool{true, false} {
+		fakeDockerCLI(t, up, true)
+		logPath := filepath.Join(t.TempDir(), "calls")
+		real := dockerCommand[0]
+		wrapper := filepath.Join(t.TempDir(), "docker")
+		body := "#!/bin/sh\necho \"$1\" >> " + logPath + "\nexec " + real + " \"$@\"\n"
+		if err := os.WriteFile(wrapper, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dockerCommand = []string{wrapper}
+		prof := strings.Replace(dockerStageProfile(), `command  = ["agent-loop-claude", "implement"]`,
+			`command  = ["only-in-the-image", "implement"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)
+		tp := newTestProject(t, prof)
+		code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+		wantCode, wantErrs := 0, 0
+		if !up {
+			wantCode, wantErrs = 1, 2
+		}
+		if code != wantCode || strings.Count(out, "error   docker_unreachable:") != wantErrs ||
+			(!up && (!strings.Contains(out, "docker_unreachable: stages.implement runs in docker") ||
+				!strings.Contains(out, "docker_unreachable: stages.review runs in docker"))) ||
+			!strings.Contains(out, "widgets: "+strconv.Itoa(wantErrs)+" error(s), 0 warning(s)") {
+			t.Errorf("up=%v: code %d, want %d with %d docker_unreachable\n%s", up, code, wantCode, wantErrs, out)
+		}
+		data, _ := os.ReadFile(logPath)
+		if n := strings.Count(string(data), "version\n"); n != 1 {
+			t.Errorf("up=%v: %d docker version calls, want 1\n%s", up, n, data)
+		}
+	}
+}
+
 func dockerStageProfile() string {
 	return strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
 		`command  = ["only-in-the-image", "review"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"", 1)

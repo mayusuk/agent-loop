@@ -242,7 +242,13 @@ image    = "widgets-agent:1"
 ```
 
 `agent-loop project validate` rejects a docker stage with no `image`, and an `image` on a stage
-that doesn't use `runner = "docker"`.
+that doesn't use `runner = "docker"`. It also checks Docker on the host, asking the daemon once per
+run however many stages use docker:
+
+- `docker_unreachable` (error): the Docker daemon doesn't answer. Start Docker, or run the stage
+  on a host where it is available.
+- `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
+  it. Run `docker pull <image>` to fetch it ahead of time.
 
 What a docker run needs and refuses:
 
