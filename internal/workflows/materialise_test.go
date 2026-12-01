@@ -12,6 +12,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"go.temporal.io/sdk/temporal"
 )
 
 // threeTaskPlan is a plan whose tasks are listed out of dependency order:
@@ -478,8 +479,9 @@ func TestFR17AC8_PlanVersionNamesTheMerge(t *testing.T) {
 	}
 }
 
-// FR-17 AC7, work plan #216 D1: a run that stops part-way reports the task
-// items it finished, so the plan can leave them as they are on a rerun.
+// FR-17 AC7, work plan #216 D1: a run that stops part-way returns its error
+// again, with the task items it finished in the details, so the plan can
+// leave them as they are on a rerun.
 func TestFR17AC7_StoppedRunReportsTheItemsItFinished(t *testing.T) {
 	h := mintHarness(t)
 	prop := h.propose("003-auth", twoTaskPlan("plans/003-auth", "003-auth"))
@@ -488,16 +490,18 @@ func TestFR17AC7_StoppedRunReportsTheItemsItFinished(t *testing.T) {
 	}
 	down := true
 	h.a.Tracker = failTask{WorkTracker: h.a.Tracker, key: "login-ui", on: &down}
-	rep, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
+	_, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
 		Action: core.Materialise{Key: "k", RunID: "r1", PlanKey: "003-auth", Proposal: string(prop), Attempt: 1}})
-	if err != nil || rep.Outcome != contract.OutcomeFailed || len(rep.Labelled) != 1 || len(rep.Items) != 0 {
-		t.Fatalf("report = %+v, %v; want failed with one labelled item", rep, err)
+	var ae *temporal.ApplicationError
+	var done []string
+	if !errors.As(err, &ae) || ae.Type() != LabelledErrorType || ae.Details(&done) != nil || len(done) != 1 {
+		t.Fatalf("err = %v, want the error again, with one finished item in its details", err)
 	}
-	if it := h.created(ports.ItemRef(rep.Labelled[0])); !slices.Contains(it.Markers, ports.MarkerReady) {
+	if it := h.created(ports.ItemRef(done[0])); !slices.Contains(it.Markers, ports.MarkerReady) {
 		t.Fatalf("reported item %v has no ready", it.Markers)
 	}
 	down = false
-	rep, err = h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
+	rep, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
 		Action: core.Materialise{Key: "k", RunID: "r2", PlanKey: "003-auth", Proposal: string(prop), Attempt: 2}})
 	if err != nil || rep.Outcome != contract.OutcomeDone || len(rep.Labelled) != 2 {
 		t.Fatalf("rerun = %+v, %v", rep, err)

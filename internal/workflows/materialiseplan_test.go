@@ -79,6 +79,10 @@ func newPlanEnv(t *testing.T) *planEnv {
 		if block {
 			return MaterialiseReport{}, temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil)
 		}
+		if r.Outcome == "" && len(r.Labelled) > 0 {
+			// A stopped run: the error again, with the items it finished.
+			return MaterialiseReport{}, temporal.NewApplicationError("tracker down", LabelledErrorType, r.Labelled)
+		}
 		return r, nil
 	})
 	p.env.OnActivity("Notify", mock.Anything, mock.Anything).Return(func(_ context.Context, req NotifyRequest) error {
@@ -321,8 +325,8 @@ func TestFR17AC8_LabelledAccumulatesAndContinuesAsNew(t *testing.T) {
 	p := newPlanEnv(t)
 	p.versions = []PlanVersionReport{at("c1", "57", core.RoleOwner)}
 	p.reports = []MaterialiseReport{
-		{Outcome: contract.OutcomeFailed, Reason: "down", Labelled: []string{"10"}},
-		{Outcome: contract.OutcomeFailed, Reason: "down", Labelled: []string{"10", "11"}},
+		{Labelled: []string{"10"}},
+		{Labelled: []string{"10", "11"}},
 	}
 	for i := 1; i <= 3; i++ {
 		p.version(time.Duration(i)*time.Hour, at("c1", "57", core.RoleOwner))

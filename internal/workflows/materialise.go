@@ -16,6 +16,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
+	"go.temporal.io/sdk/temporal"
 )
 
 // PlanWorkflowID is a plan's MaterialiseWorkflow ID, plan/<project>/<plan
@@ -107,14 +108,7 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 		a.beat(ctx)
 		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since, req.Done)
 		if err != nil {
-			if len(refs) == 0 || ctx.Err() != nil {
-				return MaterialiseReport{}, err
-			}
-			// Stopped part-way: report what is finished, so the next
-			// run, after an owner's fix, leaves it as it is (#216 D1).
-			rep.Outcome, rep.Reason = contract.OutcomeFailed, fmt.Sprintf("task %s: %v", t.Key, err)
-			rep.Labelled = labelled(refs)
-			return rep, nil
+			return MaterialiseReport{}, withLabelled(err, refs)
 		}
 		refs[t.Key] = ref
 	}
@@ -122,10 +116,25 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 	rep.Labelled = labelled(refs)
 	tracking, err := a.createTracking(ctx, req.WorkflowID, act, dir, tl.Tasks, refs, since)
 	if err != nil {
-		return MaterialiseReport{}, err
+		return MaterialiseReport{}, withLabelled(err, refs)
 	}
 	rep.Outcome, rep.Tracking = contract.OutcomeDone, string(tracking)
 	return rep, nil
+}
+
+// LabelledErrorType is the type of the error a run that stops part-way
+// returns: the error is returned again, as before, so the run is a crash
+// (D42, work plan #159 D9), and its details are the task items finished
+// (#216 D1).
+const LabelledErrorType = "MaterialiseStopped"
+
+// withLabelled is err with the task items finished as its details. It is
+// still an error, so the run is a crash as before.
+func withLabelled(err error, refs map[string]ports.ItemRef) error {
+	if len(refs) == 0 {
+		return err
+	}
+	return temporal.NewApplicationErrorWithCause(err.Error(), LabelledErrorType, err, labelled(refs))
 }
 
 // labelled are the refs of the task items finished, in key order.

@@ -453,6 +453,15 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		return nil
 	}
 	if err != nil {
+		if track {
+			// A run that stopped part-way returns its error with the
+			// items it finished as details (#216 D1).
+			var ae *temporal.ApplicationError
+			var done []string
+			if errors.As(err, &ae) && ae.Type() == LabelledErrorType && ae.Details(&done) == nil {
+				w.mergeLabelled(done)
+			}
+		}
 		var te *temporal.TimeoutError
 		if errors.As(err, &te) && te.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE {
 			return core.StageTimedOut{At: at, RunID: a.RunID}
@@ -461,11 +470,7 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		return core.StageCrashed{At: at, RunID: a.RunID}
 	}
 	if track {
-		for _, it := range rep.Labelled {
-			if !slices.Contains(w.s.Labelled, it) {
-				w.s.Labelled = append(w.s.Labelled, it)
-			}
-		}
+		w.mergeLabelled(rep.Labelled)
 	}
 	if rep.Commit != "" {
 		w.seen = PlanSeen{Commit: rep.Commit}
@@ -473,6 +478,15 @@ func (w *planWF) run(a core.Materialise) core.Event {
 	w.detail = rep.Reason
 	return core.MaterialiseResult{At: at, RunID: a.RunID, Outcome: rep.Outcome, Items: rep.Items, Tracking: rep.Tracking,
 		Invalid: rep.Invalid, NotApproved: rep.NotApproved, Reason: rep.Reason}
+}
+
+// mergeLabelled adds the task items a run finished to the plan's Labelled.
+func (w *planWF) mergeLabelled(items []string) {
+	for _, it := range items {
+		if !slices.Contains(w.s.Labelled, it) {
+			w.s.Labelled = append(w.s.Labelled, it)
+		}
+	}
 }
 
 // planText is a plan notification's message (work plan #159 D5).

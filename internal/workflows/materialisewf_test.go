@@ -492,3 +492,39 @@ func TestFR17AC8_FixAfterEscalationKeepsAnOwnersHold(t *testing.T) {
 		t.Fatalf("labelled items = %d, want B and C", n)
 	}
 }
+
+// FR-17 AC7, FR-16 AC1, work plan #159 D9, #216 D1 (review R5 of #238): a
+// port error after the first task item is a crash, as before: the plan
+// reruns with the same attempt and escalates retries_exhausted, the same
+// as when the first task fails.
+func TestFR17AC7_PortErrorAfterFirstTaskIsACrash(t *testing.T) {
+	run := func(key string) ([]int, []string, core.PlanState) {
+		w := newMaterialiseWF(t)
+		w.handle(contract.StageMint, minter("003-auth", twoTaskPlan("plans/003-auth", "003-auth")))
+		down := true
+		w.a.Tracker = failTask{WorkTracker: w.a.Tracker, key: key, on: &down}
+		runs := w.recordMaterialise(nil)
+		w.mintAt(time.Minute)
+		w.at(20*time.Minute, func() { w.merge(fake.Owner, w.proposal()) })
+		st := w.runProject()
+		w.rec.mu.Lock()
+		var rules []string
+		for _, d := range w.rec.plans {
+			rules = append(rules, d.Record.Rule)
+		}
+		w.rec.mu.Unlock()
+		if len(st.Plans) != 1 {
+			t.Fatalf("plans = %+v", st.Plans)
+		}
+		return runs.list(), rules, st.Plans[0]
+	}
+	// login-api is the first task, login-ui the second (after it).
+	firstRuns, firstRules, first := run("login-api")
+	laterRuns, laterRules, later := run("login-ui")
+	if !slices.Equal(firstRuns, laterRuns) || !slices.Equal(firstRules, laterRules) {
+		t.Fatalf("attempts %v vs %v, rules %q vs %q: want the same", firstRuns, laterRuns, firstRules, laterRules)
+	}
+	if later.State != core.StateMaterialiseEscalated || later.Escalation.Reason != core.ReasonWorkerLost || first.State != later.State || first.Escalation.Reason != later.Escalation.Reason || first.Starts != later.Starts {
+		t.Fatalf("plan = %+v, want escalated worker_lost like %+v", later, first)
+	}
+}
