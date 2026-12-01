@@ -409,7 +409,7 @@ func TestFR17AC8_FixFinishesAnUnfinishedItem(t *testing.T) {
 
 // FR-17 AC5, AC8, work plan #216 D1 (review R7 of #209): the owner removes
 // ready from an unclaimed task item to hold it back; a rerun after the
-// owner's fix, given the items the first completed run finished, leaves
+// owner's fix, given the items the first run finished (its Labelled), leaves
 // ready off it and sets ready on the task the fix added.
 func TestFR17AC8_FixKeepsAnOwnersHoldOnAnUnclaimedItem(t *testing.T) {
 	h := mintHarness(t)
@@ -427,7 +427,7 @@ func TestFR17AC8_FixKeepsAnOwnersHoldOnAnUnclaimedItem(t *testing.T) {
 	}
 	h.mergeFix(fake.Owner, "fix-1", twoTasks("logout"))
 	rep, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
-		Action: core.Materialise{Key: "k", RunID: "r2", PlanKey: "003-auth", Proposal: string(prop), Attempt: 1}, Done: first.Items})
+		Action: core.Materialise{Key: "k", RunID: "r2", PlanKey: "003-auth", Proposal: string(prop), Attempt: 1}, Done: first.Labelled})
 	if err != nil || rep.Outcome != contract.OutcomeDone {
 		t.Fatalf("rerun = %+v, %v", rep, err)
 	}
@@ -475,5 +475,31 @@ func TestFR17AC8_PlanVersionNamesTheMerge(t *testing.T) {
 	v, err = h.a.PlanVersion(context.Background(), "003-auth")
 	if err != nil || v.Commit != string(c) || v.Change != "" || v.Fix.By != core.RoleOther || v.Fix.Change != string(c) {
 		t.Fatalf("after a direct push: %+v, %v", v, err)
+	}
+}
+
+// FR-17 AC7, work plan #216 D1: a run that stops part-way reports the task
+// items it finished, so the plan can leave them as they are on a rerun.
+func TestFR17AC7_StoppedRunReportsTheItemsItFinished(t *testing.T) {
+	h := mintHarness(t)
+	prop := h.propose("003-auth", twoTaskPlan("plans/003-auth", "003-auth"))
+	if err := h.f.MergeChange(fake.Owner, prop); err != nil {
+		t.Fatal(err)
+	}
+	down := true
+	h.a.Tracker = failTask{WorkTracker: h.a.Tracker, key: "login-ui", on: &down}
+	rep, err := h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
+		Action: core.Materialise{Key: "k", RunID: "r1", PlanKey: "003-auth", Proposal: string(prop), Attempt: 1}})
+	if err != nil || rep.Outcome != contract.OutcomeFailed || len(rep.Labelled) != 1 || len(rep.Items) != 0 {
+		t.Fatalf("report = %+v, %v; want failed with one labelled item", rep, err)
+	}
+	if it := h.created(ports.ItemRef(rep.Labelled[0])); !slices.Contains(it.Markers, ports.MarkerReady) {
+		t.Fatalf("reported item %v has no ready", it.Markers)
+	}
+	down = false
+	rep, err = h.a.Materialise(context.Background(), MaterialiseRequest{WorkflowID: PlanWorkflowID("p", "003-auth"),
+		Action: core.Materialise{Key: "k", RunID: "r2", PlanKey: "003-auth", Proposal: string(prop), Attempt: 2}})
+	if err != nil || rep.Outcome != contract.OutcomeDone || len(rep.Labelled) != 2 {
+		t.Fatalf("rerun = %+v, %v", rep, err)
 	}
 }

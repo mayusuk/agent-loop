@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
@@ -440,7 +441,13 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
 	})
 	var rep MaterialiseReport
-	err := workflow.ExecuteActivity(actx, acts.Materialise, MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a, Done: w.s.Items}).Get(ctx, &rep)
+	// Before this version a run was told nothing of earlier runs' items.
+	track := workflow.GetVersion(ctx, "plan-labelled", workflow.DefaultVersion, 1) >= 1
+	req := MaterialiseRequest{WorkflowID: w.in.WorkflowID, Action: a}
+	if track {
+		req.Done = slices.Clone(w.s.Labelled)
+	}
+	err := workflow.ExecuteActivity(actx, acts.Materialise, req).Get(ctx, &rep)
 	at := core.At{Time: workflow.Now(ctx)}
 	if ctx.Err() != nil {
 		return nil
@@ -452,6 +459,13 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		}
 		workflow.GetLogger(ctx).Warn("materialise run lost", "error", err)
 		return core.StageCrashed{At: at, RunID: a.RunID}
+	}
+	if track {
+		for _, it := range rep.Labelled {
+			if !slices.Contains(w.s.Labelled, it) {
+				w.s.Labelled = append(w.s.Labelled, it)
+			}
+		}
 	}
 	if rep.Commit != "" {
 		w.seen = PlanSeen{Commit: rep.Commit}

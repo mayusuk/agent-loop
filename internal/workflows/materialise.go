@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -26,9 +27,10 @@ func PlanWorkflowID(project, plan string) string { return "plan/" + project + "/
 type MaterialiseRequest struct {
 	WorkflowID string
 	Action     core.Materialise
-	// Done are the task items an earlier completed run of this plan
-	// finished, set ready included. A rerun leaves them as they are, so a
-	// ready the owner removed to hold one back stays off (work plan #216 D1).
+	// Done are the task items earlier runs of this plan finished (the
+	// plan state's Labelled), set ready included. A rerun leaves them as
+	// they are, so a ready the owner removed to hold one back stays off
+	// (work plan #216 D1).
 	Done []string `json:",omitempty"`
 }
 
@@ -42,6 +44,10 @@ type MaterialiseReport struct {
 	NotApproved string   `json:",omitempty"`
 	Reason      string   `json:",omitempty"`
 	Commit      string   `json:",omitempty"`
+	// Labelled are the task items this run finished, whatever its outcome:
+	// a failed run that stopped part-way reports the ones it got to (work
+	// plan #216 D1).
+	Labelled []string `json:",omitempty"`
 }
 
 // Materialise is the deterministic materialise stage, run as the loop
@@ -101,17 +107,34 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 		a.beat(ctx)
 		ref, err := a.createTask(ctx, req.WorkflowID, act.PlanKey, t, bodies[path.Clean(t.Body)], refs, since, req.Done)
 		if err != nil {
-			return MaterialiseReport{}, err
+			if len(refs) == 0 || ctx.Err() != nil {
+				return MaterialiseReport{}, err
+			}
+			// Stopped part-way: report what is finished, so the next
+			// run, after an owner's fix, leaves it as it is (#216 D1).
+			rep.Outcome, rep.Reason = contract.OutcomeFailed, fmt.Sprintf("task %s: %v", t.Key, err)
+			rep.Labelled = labelled(refs)
+			return rep, nil
 		}
 		refs[t.Key] = ref
 	}
 	rep.Items = items(tl.Tasks, refs)
+	rep.Labelled = labelled(refs)
 	tracking, err := a.createTracking(ctx, req.WorkflowID, act, dir, tl.Tasks, refs, since)
 	if err != nil {
 		return MaterialiseReport{}, err
 	}
 	rep.Outcome, rep.Tracking = contract.OutcomeDone, string(tracking)
 	return rep, nil
+}
+
+// labelled are the refs of the task items finished, in key order.
+func labelled(refs map[string]ports.ItemRef) []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(refs)) {
+		out = append(out, string(refs[k]))
+	}
+	return out
 }
 
 // items are the task items of tasks, in file order.

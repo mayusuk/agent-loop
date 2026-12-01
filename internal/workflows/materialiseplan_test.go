@@ -315,6 +315,34 @@ func TestFR17AC8_WaitingPlanContinuesAsNew(t *testing.T) {
 	}
 }
 
+// work plan #216 D1: the items an escalated run reports are merged into
+// the plan's Labelled across runs, and continue-as-new carries them.
+func TestFR17AC8_LabelledAccumulatesAndContinuesAsNew(t *testing.T) {
+	p := newPlanEnv(t)
+	p.versions = []PlanVersionReport{at("c1", "57", core.RoleOwner)}
+	p.reports = []MaterialiseReport{
+		{Outcome: contract.OutcomeFailed, Reason: "down", Labelled: []string{"10"}},
+		{Outcome: contract.OutcomeFailed, Reason: "down", Labelled: []string{"10", "11"}},
+	}
+	for i := 1; i <= 3; i++ {
+		p.version(time.Duration(i)*time.Hour, at("c1", "57", core.RoleOwner))
+	}
+	in := p.start(core.RoleOwner)
+	in.Settings.EventLimit = 4
+	_, err := p.run(in, 24*time.Hour)
+	var can *workflow.ContinueAsNewError
+	if !errors.As(err, &can) {
+		t.Fatalf("workflow ended with %v, want continue-as-new", err)
+	}
+	var next MaterialiseInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(next.Plan.Labelled, []string{"10", "11"}) {
+		t.Fatalf("carried Labelled = %v, want [10 11]", next.Plan.Labelled)
+	}
+}
+
 // work plan #159 D2: which plan versions count as a fix.
 func TestFR17AC8_PlanSeenFix(t *testing.T) {
 	v := at("c2", "60", core.RoleOwner)

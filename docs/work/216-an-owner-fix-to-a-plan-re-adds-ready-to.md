@@ -11,16 +11,17 @@ A materialise rerun after an owner's fix no longer sets `ready` on a task item a
 
 ## Context
 
-Root cause: `finished` (#159 D13) treats an open item with only its type marker as unfinished, which is also what an owner-held item looks like. The plan state already records `Items`, set only by a completed run (FR-17 AC2).
+Root cause: `finished` (#159 D13) treats an open item with only its type marker as unfinished, which is also what an owner-held item looks like. A rerun after a fix starts only from `materialise_escalated`, where `Items` is empty (it is set only by a done run, FR-17 AC2), so the plan state needs its own record of the items materialise finished.
 
 ## Approach
 
-`MaterialiseRequest.Done` carries the plan state's `Items` from `planWF.run`; `createTask` treats an item in `Done` as finished. The new field is activity input only, so no command changes and no `GetVersion`; all recorded histories replay.
+`PlanState.Labelled` holds the task items materialise finished, across runs. `MaterialiseReport.Labelled` carries the ones a run finished, for a done run and for one that stops part-way and returns a failed report. `planWF.run` merges them into `Labelled` and passes `Labelled` as `MaterialiseRequest.Done`; `createTask` treats an item in `Done` as finished. The workflow change is behind `GetVersion("plan-labelled")`. Continue-as-new carries `Labelled` with the plan state.
 
 ## Steps
 
 - [x] Test: owner removes ready, fix reruns materialise, label stays off, new item gets ready.
-- [x] Pass `Items` to the activity and skip finished items.
+- [x] Report finished items from the activity, merge them in the workflow, pass them as `Done`.
+- [x] Workflow-level test (escalate, unlabel, fix, rerun) and a recorded history of it.
 
 ## Acceptance criteria
 
@@ -29,7 +30,7 @@ Root cause: `finished` (#159 D13) treats an open item with only its type marker 
 
 ## Decisions
 
-- **D1** [ambiguity] FR-17 AC3, AC8, #159 D13: an item listed in the plan's `Items` (set by a completed run) counts as finished even with only its type marker, so a rerun never sets `ready` on it again. Reading: AC5 (materialise changes no task content) and the owner's hold take priority over a rerun's `ready`; chosen over recording the behaviour as intended. Why: the issue offered both; telling the cases apart keeps the owner's control. Consequence: an owner who unlabels an item must add `ready` by hand to release it, which is the normal flow. An item removed and later re-added by a fix is not in `Items` of that run only if the earlier run didn't list it.
+- **D1** [ambiguity] FR-17 AC3, AC5, AC7, AC8, #159 D13 (Owner ruling on review R1/R2 of #238): a fix reruns materialise only from `materialise_escalated`, where `Items` is empty, so the plan state keeps `Labelled`: the task items materialise finished (created, marked `ready`, with dependencies). It accumulates across runs. The activity reports the items it finished in its result whatever the outcome (a done run, or a run that stops part-way and returns a failed report), the workflow merges them into `Labelled`, and the next run gets `Labelled` as `Done`; an item in `Done` is left as it is, so a `ready` the owner removed to hold it stays off, while an item not in `Done` that has only its type marker is still finished by the rerun. Residual case: a run lost with no result (retries exhausted on a crash or time limit) reports nothing, so the next run treats only the items in `Labelled` as finished; an item that run labelled and the owner then unlabelled is labelled again. Reading: AC5 and the owner's hold take priority over a rerun's `ready`. Why: this is the only case where a fix reruns materialise. Consequence: an owner who unlabels an item adds `ready` by hand to release it. The workflow change is behind GetVersion `plan-labelled`; recorded histories replay, and `plan_unlabel_fix_rerun.json` records the new path.
 
 ## Verification
 
@@ -41,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as in Approach. No deviations. No follow-ups.
+Done as in Approach. Review round 1 of #238: R1 led to the `Labelled` design (owner ruling), R2 rewrote D1 and #237, R3 added `TestFR17AC8_FixAfterEscalationKeepsAnOwnersHold` (fails without the change), R4 was a cancelled macOS job, re-run. No pushbacks.
