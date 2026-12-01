@@ -68,6 +68,9 @@ type fixture struct {
 	// input's hour-away deadline.
 	flags    prompt.Flags
 	deadline time.Time
+	// inContainer stands in for the docker container check; nil checks
+	// the test's own host, which is never the docker runner's container.
+	inContainer func() error
 }
 
 // newFixture makes a bare remote with main, and a workspace cloned from it
@@ -189,7 +192,7 @@ func (f *fixture) runStage(in contract.Input, body stageFunc, shell, draft strin
 	getenv := func(k string) string { return vars[k] }
 	var stderr bytes.Buffer
 	code := run.Main(in.Stage, nil, getenv, &stderr, func(r *run.Run) contract.Result {
-		return body(context.Background(), r, f.flags, Env{Getenv: getenv, Environ: os.Environ()})
+		return body(context.Background(), r, f.flags, Env{Getenv: getenv, Environ: os.Environ(), InContainer: f.inContainer})
 	})
 	if code != run.ExitResultWritten {
 		t.Fatalf("exit = %d\n%s", code, stderr.String())

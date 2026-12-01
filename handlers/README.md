@@ -112,6 +112,18 @@ To run without the sandbox, set `runner = "local-unsandboxed"` and add `--unsand
 command. Claude then has your full user access: your files, any network address and agent-loop's
 local API socket. `agent-loop project validate` warns about it.
 
+With `runner = "docker"`, the run's container is the sandbox: it has no network but loopback and
+reaches only the egress allowlist, through a proxy. agent-loop then passes no settings and sets
+`AGENT_LOOP_SANDBOX=docker` instead (INTEGRATION-SPEC §3.1), and `agent-loop-claude` runs `claude`
+with `--dangerously-skip-permissions` and no `--settings`, which TECHNICAL-SPEC §7.2 allows only
+there. It logs `running claude with --dangerously-skip-permissions: the docker runner's container is
+the sandbox (AGENT_LOOP_SANDBOX=docker)`, and `--unsandboxed` changes nothing. Since the variable
+could be set by hand, it first checks, as far as it can, that it really runs in the docker runner's
+container: on Linux, with Docker's `/.dockerenv`, and with no network interface but loopback up or
+with an address. Otherwise the run is `failed` (`AGENT_LOOP_SANDBOX=docker, but this is not the
+docker runner's container: <reason>`). It is also `failed` when `AGENT_LOOP_CLAUDE_SETTINGS` is set
+too, or for any other value of `AGENT_LOOP_SANDBOX`.
+
 ### Flags
 
 Every stage subcommand takes the same flags, after the subcommand name in `command`:

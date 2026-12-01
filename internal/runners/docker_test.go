@@ -352,6 +352,7 @@ func TestDockerRunContainerSettings(t *testing.T) {
 	for _, kv := range []string{
 		"FOO=bar", "GOCACHE=/cache/go", "GOMODCACHE=/tmp/agent-loop/tmp/go-mod", "MY_CACHE=/tmp/agent-loop/tmp/caches/MY_CACHE",
 		"HOME=/tmp/agent-loop/home", "TMPDIR=/tmp/agent-loop/tmp", "GIT_TERMINAL_PROMPT=0", "AGENT_LOOP_CONTRACT=1.0",
+		"AGENT_LOOP_SANDBOX=docker",
 		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128",
 		"http_proxy=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
 		"GIT_AUTHOR_NAME=coder[bot]", "GIT_COMMITTER_EMAIL=1+coder[bot]@users.noreply.github.com",
@@ -649,6 +650,8 @@ func TestDockerRunRefusals(t *testing.T) {
 		"no image":         func(f *dockerFixture) { f.spec.Image = "" },
 		"no egress":        func(f *dockerFixture) { f.spec.Egress = []string{"localhost"} },
 		"reserved env":     func(f *dockerFixture) { f.spec.Env = map[string]string{"GH_TOKEN": "x"} },
+		"sandbox env":      func(f *dockerFixture) { f.spec.Env = map[string]string{SandboxEnv: "none"} },
+		"sandbox pass-env": func(f *dockerFixture) { f.d.PassEnv = []string{SandboxEnv} },
 		"secret pass-env":  func(f *dockerFixture) { f.d.PassEnv = []string{"AGENT_LOOP_SECRET_X"} },
 		"reserved cache":   func(f *dockerFixture) { f.spec.Caches = []string{"TMPDIR"} },
 		"unmountable tree": func(f *dockerFixture) { f.spec.Dir.Path = "/tmp/a,b" },
