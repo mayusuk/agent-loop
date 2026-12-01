@@ -3,7 +3,7 @@
 **Issue:** [#178](https://github.com/mayusuk/agent-loop/issues/178) (feature)
 **Branch:** `issue/178-t15-wait-for-ai-provider-limits-and`
 **Base:** `origin/main @ 16fd62e` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -46,7 +46,7 @@ A handler that hits its AI provider's rate or usage limit reports `failed` with 
 - [x] Core: provider waits for items and mints, daily-limit reason, pick exclusion, policy.
 - [x] Workflows: item and mint waits, project hold, notification, profile wiring.
 - [x] Handler: detect Claude Code's usage limit and report `retry_at`.
-- [ ] Specs.
+- [x] Specs.
 
 ## Acceptance criteria
 
@@ -87,4 +87,4 @@ Core table tests for each transition; Temporal testsuite (time skipping) for the
 
 ## Outcome
 
-_Filled in before shipping._
+Built as planned. Deviations: D14 (the project reads pending provider-wait signals before it answers an admission) came up in testing; the per-project test checks a second project with no hold, not two projects in one test environment; no new replay history was recorded (the existing ones replay). Claude Code's limit message text is not a stable interface, so ParseLimit may need updating when it changes; a limit with no readable reset time fails as before.
