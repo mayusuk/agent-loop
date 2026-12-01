@@ -7,7 +7,7 @@
 
 ## Summary
 
-The Docker runner labels every container with its worker's name. A worker with docker removes the containers (and networks) of its own name whose run is not running in it, at start and every 5 minutes, so a crash no longer strands them.
+The Docker runner labels every container with its worker's name. A worker with docker removes the containers (and networks) left by a process that is gone (D5), at start and every 5 minutes, so a crash no longer strands them.
 
 ## Context
 
@@ -31,10 +31,12 @@ Add `WorkerLabel` and `Docker.Worker`; `Docker` tracks its active run IDs; `Dock
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC §7.2: label `dev.agent-loop.worker=<worker name>` (the `--name`, default the OS host name) on both containers of a run, beside `dev.agent-loop.run`. The issue's `agent-loop.run` example is not used: #164 D7 already fixed `dev.agent-loop.run`. Why: the sweep must touch only its own worker's resources. Two workers sharing a name is already refused (#185).
+- **D1** [gap] TECHNICAL-SPEC §7.2: label `dev.agent-loop.worker=<worker name>` (the `--name`, default the OS host name) on both containers of a run, beside `dev.agent-loop.run`. The issue's `agent-loop.run` example is not used: #164 D7 already fixed `dev.agent-loop.run`. Why: the sweep must touch only its own worker's resources. Two workers may share a name (#162 D7 refuses a shared name only when the capabilities differ), so the name alone doesn't say whose a container is: see D5.
 - **D2** [gap] TECHNICAL-SPEC §7.2, NFR-7 AC1: the sweep runs when the worker starts and every 5 minutes (`SweepInterval`), only on a worker that advertises docker. A failure is logged to stderr and does not stop the worker. Why: the issue says "when a worker starts, and periodically" with no period.
-- **D3** [ambiguity] NFR-7 AC1: "runs no longer active" means a run ID the worker's own Docker runner is not running now (tracked in memory, from the start of `Run` to its return). It does not ask Temporal. Why: one worker name means one process, so its own memory is the truth after a restart, where nothing is active.
+- **D3** [ambiguity] NFR-7 AC1: "runs no longer active" means a run ID the worker's own Docker runner is not running now (tracked in memory, from the start of `Run` to its return). It does not ask Temporal. Why: a process knows its own runs; after a restart nothing of its own is active. Another process's containers are decided by D5, not by this memory.
 - **D4** [gap] TECHNICAL-SPEC §7.2: the runner creates no per-run network (the handler has `--network none`, the proxy uses the default bridge), so there is nothing of that kind to remove today. The sweep still removes labelled networks, for a runner that adds one. Why: the issue names networks.
+- **D5** [gap] NFR-7 AC1, #162 D7 (Owner: ruled in review R1): ownership of a container is per worker process, not per name. At start a docker worker process makes a random instance ID and labels every container it creates with `dev.agent-loop.instance=<id>` (the worker label stays). It holds an exclusive `flock` on `<state dir>/<id>.lock` for its lifetime (`$XDG_STATE_HOME` or `~/.local/state`, then `agent-loop/instances`; `flock` needs no cgo and builds on darwin and linux). The sweep, among the containers with its worker name, removes one only if its instance's lock file exists and can be locked (that process is gone), or the instance is this process's own and the run isn't active here. A container with no instance label, a missing lock file (another user's state directory) or a lock held by a live process is left alone. After removing a dead instance's containers the sweep deletes its lock file. #162 D7 is unchanged and same-named workers are not refused. Why: with a shared name one worker's sweep removed the other's live containers (review R1).
+- **D6** [gap] NFR-7 AC1: the sweep is fail safe. A listing line that isn't exactly `id<TAB>run<TAB>instance` with all three set is skipped, never removed. Why: removing on a half-read line could remove a live container (review R3).
 
 ## Verification
 
@@ -47,3 +49,5 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 Done as planned. No deviations. No follow-up issues.
+
+Review round 1: R1 led to D5 (per-process instance ID and flock; tests with two live instances sharing a name, a dead instance and unlabelled containers). R2 fixed the wording of D1, D3 and GETTING-STARTED. R3 led to D6 and a malformed-line test. R4 added a test of SweepEvery's failure report. No pushbacks.

@@ -35,23 +35,54 @@ func (d *Docker) isActive(runID string) bool {
 	return d.active[runID] > 0
 }
 
-// Sweep removes the containers and networks left by an earlier life of this
-// worker: those labelled with this worker's name whose run isn't running
-// here now. A worker that crashed mid-run leaves its containers behind,
-// holding the run's tree and the proxy (TECHNICAL-SPEC §7.2, NFR-7 AC1, work
-// plan #164 D11, #207). It returns how many it removed. Resources of other
-// workers, and unlabelled ones, are never touched.
+// Sweep removes the containers and networks left by a process that has
+// gone: those labelled with this worker's name and an instance whose lock
+// file no process holds, and those of this process's own instance whose run
+// isn't running here now. Two workers may share a name (work plan #162 D7),
+// so the name alone proves nothing; the instance lock does (work plan #207
+// D5). A worker that crashed mid-run leaves its containers behind, holding
+// the run's tree and the proxy (TECHNICAL-SPEC §7.2, NFR-7 AC1, work plan
+// #164 D11, #207). It returns how many it removed. Resources of other live
+// processes, unlabelled ones and ones it can't read are never touched.
 func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	if d.Worker == "" {
 		return 0, nil
 	}
+	self, err := d.ensureInstance()
+	if err != nil {
+		return 0, err
+	}
 	var errs []error
 	removed := 0
+	dead := map[string]*deadLock{} // instance -> held lock
+	verdict := map[string]bool{}   // instance -> is dead
+	failed := map[string]bool{}    // instance -> a removal failed
 	for _, kind := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
-		ids, err := d.leftovers(ctx, kind)
+		found, err := d.leftovers(ctx, kind)
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		var ids, owners []string
+		for _, r := range found {
+			if r.instance == self {
+				if d.isActive(r.run) {
+					continue
+				}
+			} else {
+				v, seen := verdict[r.instance]
+				if !seen {
+					l, ok := d.lockDead(r.instance)
+					verdict[r.instance], v = ok, ok
+					if ok {
+						dead[r.instance] = l
+					}
+				}
+				if !v {
+					continue
+				}
+			}
+			ids, owners = append(ids, r.id), append(owners, r.instance)
 		}
 		if len(ids) == 0 {
 			continue
@@ -62,30 +93,42 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 		}
 		if _, err := d.docker(ctx, nil, append(rm, ids...)...); err != nil {
 			errs = append(errs, err)
+			for _, o := range owners {
+				failed[o] = true
+			}
 			continue
 		}
 		removed += len(ids)
 	}
+	for inst, l := range dead {
+		if err := l.release(!failed[inst] && len(errs) == 0); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return removed, errors.Join(errs...)
 }
 
-// leftovers lists the IDs of one kind of resource labelled with this
-// worker whose run isn't active.
-func (d *Docker) leftovers(ctx context.Context, list []string) ([]string, error) {
+type leftover struct{ id, run, instance string }
+
+// leftovers lists one kind of resource labelled with this worker's name. A
+// line that isn't "id, run, instance" with all three set is skipped: when
+// in doubt, keep it.
+func (d *Docker) leftovers(ctx context.Context, list []string) ([]leftover, error) {
 	args := append(append([]string{}, list...), "--filter", "label="+WorkerLabel+"="+d.Worker,
-		"--format", `{{.ID}}	{{.Label "`+RunLabel+`"}}`)
+		"--format", `{{.ID}}	{{.Label "`+RunLabel+`"}}	{{.Label "`+InstanceLabel+`"}}`)
 	out, err := d.docker(ctx, nil, args...)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var res []leftover
 	for _, line := range strings.Split(out, "\n") {
-		id, run, _ := strings.Cut(strings.TrimSpace(line), "\t")
-		if id != "" && !d.isActive(run) {
-			ids = append(ids, id)
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) != 3 || f[0] == "" || f[1] == "" || f[2] == "" {
+			continue
 		}
+		res = append(res, leftover{f[0], f[1], f[2]})
 	}
-	return ids, nil
+	return res, nil
 }
 
 // SweepEvery sweeps now and then every interval until ctx ends, and calls

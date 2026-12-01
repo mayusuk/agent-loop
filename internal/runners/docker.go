@@ -107,12 +107,17 @@ type Docker struct {
 	// Getenv reads the worker's environment. Nil means os.LookupEnv.
 	Getenv func(string) (string, bool)
 	// Worker is the worker's name. Every container a run makes carries it
-	// as WorkerLabel, and Sweep removes only those (work plan #207 D1).
+	// as WorkerLabel, and Sweep removes only those of a dead process (work plan #207 D1, D5).
 	// Empty labels nothing, and Sweep does nothing.
 	Worker string
+	// StateDir holds the instance lock files (work plan #207 D5). Empty
+	// means a per-user state directory.
+	StateDir string
 
-	mu     sync.Mutex
-	active map[string]int // run IDs this runner is running now, with a count
+	mu       sync.Mutex
+	instance string         // this process's instance ID, once Worker is set and a run or sweep needs it
+	lockFile *os.File       // holds the instance's flock
+	active   map[string]int // run IDs this runner is running now, with a count
 
 	// proxyWait is how long the egress proxy has to start. Zero means
 	// ProxyStartLimit. Tests shorten it.
@@ -151,6 +156,11 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 		return ports.RunOutcome{}, err
 	}
 	defer d.track(s.RunID)()
+	if d.Worker != "" {
+		if _, err := d.ensureInstance(); err != nil {
+			return ports.RunOutcome{}, err
+		}
+	}
 	logf, err := os.OpenFile(s.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return ports.RunOutcome{}, fmt.Errorf("run log: %w", err)
@@ -436,6 +446,11 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 	labels := []string{"--label", RunLabel + "=" + s.RunID}
 	if d.Worker != "" {
 		labels = append(labels, "--label", WorkerLabel+"="+d.Worker)
+		d.mu.Lock()
+		if d.instance != "" {
+			labels = append(labels, "--label", InstanceLabel+"="+d.instance)
+		}
+		d.mu.Unlock()
 	}
 	return append([]string{"--name", name}, append(labels, []string{
 		"--user", d.user(), "--init", "--cap-drop", "ALL",

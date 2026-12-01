@@ -306,10 +306,17 @@ func TestT10_LiveDockerRunsItsOwnCommandWhateverTheImagesEntrypoint(t *testing.T
 func TestNFR7AC1_LiveSweepRemovesAStrandedContainer(t *testing.T) {
 	d, s := liveDocker(t, "true")
 	d.Worker = "al-live-sweep"
+	d.StateDir = t.TempDir()
+	// The instance of a process that is gone: its lock file is held by no one.
+	const gone = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(d.StateDir, gone+".lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
 	mk := func(worker string) string {
 		name := "al-live-sweep-" + worker
 		exec.Command("docker", "rm", "--force", name).Run()
-		out, err := exec.Command("docker", "create", "--name", name, "--label", RunLabel+"=gone", "--label", WorkerLabel+"="+worker, s.Image, "true").CombinedOutput()
+		out, err := exec.Command("docker", "create", "--name", name, "--label", RunLabel+"=gone", "--label", WorkerLabel+"="+worker, "--label", InstanceLabel+"="+gone, s.Image, "true").CombinedOutput()
 		if err != nil {
 			t.Fatalf("docker create: %v %s", err, out)
 		}
