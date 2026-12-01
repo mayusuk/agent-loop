@@ -77,11 +77,11 @@ func TestFR14AC1_TaskQueues(t *testing.T) {
 	}
 }
 
-// FR-9 (agent-run slots), #161 D13: a slot request repeated while it waits
+// FR-16 AC2 (agent-run limit), work plan #161 D13: a slot request repeated while it waits
 // is queued once, and one repeated after its grant is granted again without
 // taking a second slot. A full supervisor pass can therefore re-send every
 // pending request safely.
-func TestFR9_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
+func TestFR16AC2_RepeatedSlotRequestQueuedAndGrantedOnce(t *testing.T) {
 	var s testsuite.WorkflowTestSuite
 	env := s.NewTestWorkflowEnvironment()
 	env.RegisterWorkflow(DeploymentWorkflow)
