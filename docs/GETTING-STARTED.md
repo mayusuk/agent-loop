@@ -219,6 +219,10 @@ What a docker run needs and refuses:
 - A host whose name resolves to a loopback, private or link-local address is refused, so a
   server on your own network can't be used from a docker stage. Pulling a missing image
   counts against the stage's time limit.
+- If the worker crashes mid-run, its containers stay behind. Each is labelled with the run
+  (`dev.agent-loop.run`) and the worker's name (`dev.agent-loop.worker`). When the worker
+  starts, and every 5 minutes, it removes the containers of its own name whose run isn't
+  running in it. Give each worker a name of its own (`--name`), as it must anyway.
 
 For maintainers: GHCR creates a package private on its first publish. After the first release
 that publishes the base image, the repository owner makes `agent-loop-base` public once (the

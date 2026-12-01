@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -38,5 +39,15 @@ func TestFR14AC2_WorkerAdvertisesDockerOnlyWhenTheDaemonAnswers(t *testing.T) {
 	}
 	if caps, err := withDocker([]string{"agent", "docker"}, up); err != nil || !slices.Equal(caps, []string{"agent", "docker"}) {
 		t.Errorf("listed and up: %q, %v", caps, err)
+	}
+}
+
+func TestNFR7AC1_DockerRunnerIsFoundOnlyOnAWorkerThatHasOne(t *testing.T) {
+	d := &runners.Docker{Worker: "w"}
+	if got, ok := dockerRunner(runners.ByRunner{Docker: d}); !ok || got != d {
+		t.Errorf("dockerRunner = %v, %v", got, ok)
+	}
+	if _, ok := dockerRunner(runners.ByRunner{}); ok {
+		t.Errorf("a worker with no docker runner has one")
 	}
 }

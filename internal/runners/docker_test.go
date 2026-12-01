@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -51,7 +52,20 @@ func fakeDocker(args []string) int {
 			return 1
 		}
 		fmt.Println("29.0.0")
-	case "network", "create":
+	case "ps", "network", "create":
+		// `ps -a` and `network ls` list the file ps-out or net-out.
+		if args[0] == "ps" || (args[0] == "network" && len(args) > 1 && args[1] == "ls") {
+			n := "ps-out"
+			if args[0] == "network" {
+				n = "net-out"
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, n))
+			fmt.Print(string(b))
+			return 0
+		}
+		if args[0] == "network" {
+			return 0
+		}
 		if args[0] == "create" {
 			name := args[slices.Index(args, "--name")+1]
 			b, _ := json.Marshal(args)
@@ -738,5 +752,150 @@ func TestFR14AC2_ByRunnerRunsDockerStagesWithTheDockerRunner(t *testing.T) {
 	}
 	if _, err := (ByRunner{Local: recordingRunner{&local}}).Run(context.Background(), ports.RunSpec{Runner: profile.RunnerDocker}); err == nil {
 		t.Errorf("a docker stage ran on a worker with no docker runner")
+	}
+}
+
+func (f *dockerFixture) rmCalls() [][]string {
+	var out [][]string
+	for _, c := range f.calls() {
+		if c.Args[0] == "network" && c.Args[1] == "rm" || c.Args[0] == "rm" && c.Args[1] == "--force" && len(c.Args) > 2 {
+			out = append(out, c.Args)
+		}
+	}
+	return out
+}
+
+func TestNFR7AC1_RunsContainersCarryTheWorkersName(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{fakeContainer, fakeContainer + "-egress"} {
+		args := f.createArgs(name)
+		if !slices.Contains(args, WorkerLabel+"=box-1") || !slices.Contains(args, RunLabel+"="+f.spec.RunID) {
+			t.Errorf("%s: labels missing: %q", name, args)
+		}
+	}
+}
+
+func TestNFR7AC1_NoWorkerNameNoWorkerLabel(t *testing.T) {
+	f := newDockerFixture(t)
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range f.createArgs(fakeContainer) {
+		if strings.HasPrefix(a, WorkerLabel) {
+			t.Errorf("label %q with no worker name", a)
+		}
+	}
+	if n, err := f.d.Sweep(context.Background()); n != 0 || err != nil || f.index("ps") >= 0 {
+		t.Errorf("a worker with no name swept: %d %v", n, err)
+	}
+}
+
+func TestNFR7AC1_SweepRemovesLeftoversOfItsOwnNameWhoseRunsAreNotActive(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-a\nc2\trun-live\nc3\trun-b\n"), 0o600)
+	os.WriteFile(filepath.Join(f.fake, "net-out"), []byte("n1\trun-a\nn2\trun-live\n"), 0o600)
+	done := f.d.track("run-live")
+	n, err := f.d.Sweep(context.Background())
+	if err != nil || n != 3 {
+		t.Fatalf("Sweep = %d, %v", n, err)
+	}
+	if got := f.rmCalls(); len(got) != 2 ||
+		!slices.Equal(got[0], []string{"rm", "--force", "c1", "c3"}) ||
+		!slices.Equal(got[1], []string{"network", "rm", "n1"}) {
+		t.Errorf("removed %q", got)
+	}
+	// Only this worker's resources are asked for.
+	i := f.index("ps")
+	if want := "label=" + WorkerLabel + "=box-1"; !slices.Contains(f.calls()[i].Args, want) {
+		t.Errorf("ps wasn't filtered by %q: %q", want, f.calls()[i].Args)
+	}
+	// A run that ended is no longer protected.
+	done()
+	if n, _ := f.d.Sweep(context.Background()); n != 5 {
+		t.Errorf("after the run ended, Sweep = %d, want 5", n)
+	}
+}
+
+func TestNFR7AC1_SweepWithNothingLeftRemovesNothing(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	if n, err := f.d.Sweep(context.Background()); n != 0 || err != nil || len(f.rmCalls()) != 0 {
+		t.Errorf("Sweep = %d, %v, rm %q", n, err, f.rmCalls())
+	}
+}
+
+func TestNFR7AC1_SweepReportsADaemonFailureAndStillTriesTheNetworks(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	os.WriteFile(filepath.Join(f.fake, "net-out"), []byte("n1\trun-a\n"), 0o600)
+	os.WriteFile(filepath.Join(f.fake, "fail"), []byte("ps"), 0o600)
+	n, err := f.d.Sweep(context.Background())
+	if err == nil || n != 1 {
+		t.Errorf("Sweep = %d, %v; want 1 and an error", n, err)
+	}
+}
+
+func TestNFR7AC1_ARunInProgressIsNotSwept(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	f.mode("hang")
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() { f.d.Run(ctx, f.spec); close(ended) }()
+	for i := 0; i < 500; i++ {
+		if _, err := os.Stat(filepath.Join(f.fake, "start.pid")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\t"+f.spec.RunID+"\nc2\tother\n"), 0o600)
+	n, err := f.d.Sweep(context.Background())
+	cancel()
+	<-ended
+	if err != nil || n != 1 {
+		t.Errorf("Sweep = %d, %v, want 1", n, err)
+	}
+	for _, c := range f.rmCalls() {
+		if slices.Contains(c, "c1") {
+			t.Errorf("the running run's container was removed: %q", c)
+		}
+	}
+	if len(f.d.active) != 0 {
+		t.Errorf("active runs after the run ended: %v", f.d.active)
+	}
+}
+
+func TestNFR7AC1_SweepEverySweepsAtOnceAndReports(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-a\n"), 0o600)
+	ctx, cancel := context.WithCancel(context.Background())
+	var msgs []string
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		f.d.SweepEvery(ctx, 10*time.Millisecond, func(m string) { mu.Lock(); msgs = append(msgs, m); mu.Unlock() })
+		close(done)
+	}()
+	for i := 0; i < 500; i++ {
+		mu.Lock()
+		n := len(msgs)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(msgs) == 0 || !strings.Contains(msgs[0], "removed 1") {
+		t.Errorf("reports = %q", msgs)
 	}
 }
