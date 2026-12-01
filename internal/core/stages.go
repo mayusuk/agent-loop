@@ -189,6 +189,11 @@ func (d *decision) stageResult(e StageResult) {
 	}
 	switch e.Outcome {
 	case contract.OutcomeFailed:
+		if !e.RetryAt.IsZero() {
+			// Its provider limited the run: no attempt is used (D13).
+			d.providerLimit(e.Scope, e.RetryAt, true)
+			return
+		}
 		d.failed("FR-18 AC1 failed")
 	case contract.OutcomeNeedsOwner:
 		d.escalate(Escalation{Reason: ReasonNeedsOwner, Stage: r.Stage}, "FR-10 AC4 needs_owner")
@@ -250,6 +255,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 		return
 	}
 	d.s.State = StateWaitingLimit
+	d.s.LimitWait = &LimitWait{Reason: WaitDailyLimit}
 	d.emit(Wait{Reason: "daily limit reached"})
 	d.rule = "FR-16 AC3 daily limit reached before an agent stage"
 }

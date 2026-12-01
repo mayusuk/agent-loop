@@ -60,7 +60,11 @@ type StageResult struct {
 	Stage   contract.Stage
 	Outcome contract.Outcome
 	// Reason is the failed reason, for the log only.
-	Reason    string
+	Reason string
+	// RetryAt and Scope are a failed result's retry_at and scope: the run
+	// stopped at its AI provider's limit (v0.2 plan D13).
+	RetryAt   time.Time `json:",omitzero"`
+	Scope     string    `json:",omitempty"`
 	Implement *ImplementOutcome
 	Review    *ReviewOutcome
 	Address   *AddressOutcome
