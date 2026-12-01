@@ -704,3 +704,23 @@ func TestFR17AC10_TasksClosedOutsideMaterialisedDoesNothing(t *testing.T) {
 		}
 	}
 }
+
+// FR-17 AC9, work plan #160 D6: a materialise run that ends in an escalation
+// after it created the tracking item reports it, and an abandon then
+// records on it. A later run that reports none doesn't forget it.
+func TestFR17AC9_EscalatedRunKeepsItsTrackingItemForTheAbandon(t *testing.T) {
+	h := newPlan(t).materialising().matResult(MaterialiseResult{Invalid: true, Tracking: "100", Items: []string{"101"}})
+	h.state(StateMaterialiseEscalated)
+	if h.s.Tracking != "100" {
+		t.Fatalf("tracking after an escalated run = %q, want 100", h.s.Tracking)
+	}
+	h.do(PlanFixMerged{At: h.at(), By: RoleOwner, Change: "95"}).state(StateMaterialising)
+	h.matResult(MaterialiseResult{Invalid: true}).state(StateMaterialiseEscalated)
+	if h.s.Tracking != "100" {
+		t.Fatalf("tracking after a second run that reported none = %q, want 100", h.s.Tracking)
+	}
+	h.do(PlanAbandoned{At: h.at()}).state(StatePlanAbandoned)
+	if r := h.find("record_plan").(RecordPlan); r.Event != PlanRecordAbandoned || r.Tracking != "100" || r.Proposal != "90" {
+		t.Fatalf("record = %+v", r)
+	}
+}

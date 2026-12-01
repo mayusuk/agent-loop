@@ -200,7 +200,7 @@ var ErrKilled = fmt.Errorf("fake: killed at kill point: %w", ports.ErrTransient)
 // writeMethods are the port methods that write, and so can be killed.
 var writeMethods = map[string]bool{
 	"Claim": true, "SetMarker": true, "Comment": true, "CreateItem": true, "AddDependency": true, "Close": true,
-	"OpenChange": true, "SetLabel": true, "PostReview": true, "ResolveFinding": true, "PostReply": true, "Merge": true,
+	"OpenChange": true, "SetLabel": true, "PostReview": true, "ResolveFinding": true, "PostReply": true, "CommentOnChange": true, "Merge": true,
 }
 
 // KillAt arms a one-shot crash in the port write method named method (for

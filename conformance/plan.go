@@ -225,3 +225,38 @@ func c22(s *suite) {
 		s.t.Errorf("Proposals' last = %+v, want the closed proposal %s with plan %q", got, prop, plan)
 	}
 }
+
+// c23: CommentOnChange posts one loop comment per key, carrying the record,
+// and an unknown change is ErrNotFound (FR-17 AC9, work plan #160 D2).
+func c23(s *suite) {
+	e := s.env()
+	ctx := s.ctx()
+	plan := planKey("c23")
+	prop, _ := s.proposal(plan, map[string]string{"plans/" + plan + "/plan.md": "p\n"})
+	count := func(k ports.IdemKey) int {
+		recs, err := e.Driver.Replies(prop, ports.ThreadRef(prop))
+		s.must(err)
+		n := 0
+		for _, r := range recs {
+			if r.Key == k && r.Author.ID == e.Loop.ID {
+				n++
+			}
+		}
+		return n
+	}
+	body := untrusted.New("Plan " + plan + " abandoned by the owner.")
+	k := s.key("abandon")
+	s.must(e.Host.CommentOnChange(ctx, prop, rec(ports.RecordStatus, k), body, k))
+	s.must(e.Host.CommentOnChange(ctx, prop, rec(ports.RecordStatus, k), body, k))
+	if n := count(k); n != 1 {
+		s.t.Errorf("CommentOnChange repeated: %d loop comments with the key, want 1", n)
+	}
+	k2 := s.key("abandon-again")
+	s.must(e.Host.CommentOnChange(ctx, prop, rec(ports.RecordStatus, k2), body, k2))
+	if n := count(k2); n != 1 || count(k) != 1 {
+		s.t.Errorf("CommentOnChange with another key: %d and %d comments, want 1 each", n, count(k))
+	}
+	if err := e.Host.CommentOnChange(ctx, "99999999", rec(ports.RecordStatus, k), body, k); !errors.Is(err, ports.ErrNotFound) {
+		s.t.Errorf("CommentOnChange on an unknown change: %v, want ErrNotFound", err)
+	}
+}

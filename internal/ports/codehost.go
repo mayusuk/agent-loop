@@ -26,6 +26,7 @@ type CodeHost interface {
 	ResolveFinding(ctx context.Context, ref ChangeRef, f FindingID, key IdemKey) error
 	ManualComments(ctx context.Context, ref ChangeRef) ([]ManualComment, error)
 	PostReply(ctx context.Context, ref ChangeRef, to ThreadRef, rec Record, body UntrustedText, key IdemKey) error
+	CommentOnChange(ctx context.Context, ref ChangeRef, rec Record, body UntrustedText, key IdemKey) error // a loop comment on the change
 
 	Merge(ctx context.Context, ref ChangeRef, pinned Commit, m MergeMethod, key IdemKey) (MergeOutcome, error)
 

@@ -101,15 +101,30 @@ func (a *Activities) Materialise(ctx context.Context, req MaterialiseRequest) (M
 		}
 		refs[t.Key] = ref
 	}
-	for _, t := range tl.Tasks {
-		rep.Items = append(rep.Items, string(refs[t.Key]))
-	}
+	rep.Items = items(tl.Tasks, refs)
 	tracking, err := a.createTracking(ctx, req.WorkflowID, act, dir, tl.Tasks, refs, since)
 	if err != nil {
-		return MaterialiseReport{}, err
+		if tracking == "" {
+			return MaterialiseReport{}, err
+		}
+		// The tracking item exists though the run didn't finish: it
+		// reports it, so a later abandon can record on it (work plan #160
+		// D6).
+		rep.Outcome, rep.Items, rep.Tracking = contract.OutcomeFailed, items(tl.Tasks, refs), string(tracking)
+		rep.Reason = "the tracking item " + string(tracking) + " was created but its run failed: " + err.Error()
+		return rep, nil
 	}
 	rep.Outcome, rep.Tracking = contract.OutcomeDone, string(tracking)
 	return rep, nil
+}
+
+// items are the task items of tasks, in file order.
+func items(tasks []contract.Task, refs map[string]ports.ItemRef) []string {
+	var out []string
+	for _, t := range tasks {
+		out = append(out, string(refs[t.Key]))
+	}
+	return out
 }
 
 // PlanVersionReport is a plan's latest version on the base branch for the
@@ -341,11 +356,16 @@ type PlanTasksRequest struct {
 
 // PlanTasks reports whether every task item the plan's tracking item lists
 // is closed, however it was closed (FR-17 AC10, work plan #160 D3). An item
-// the tracker can't read is an error, so the check is tried again at the
-// next interval and the tracking item stays open.
+// the tracker can't read is an error, so the check is tried again by the
+// activity's retries and the tracking item stays open. An item the tracker
+// no longer has (deleted or moved) counts as closed: nothing is left to
+// wait for (work plan #160 D7).
 func (a *Activities) PlanTasks(ctx context.Context, req PlanTasksRequest) (bool, error) {
 	for _, it := range req.Items {
 		item, err := a.Tracker.Item(ctx, ports.ItemRef(it))
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return false, err
 		}
@@ -367,4 +387,46 @@ type CloseTrackingRequest struct{ Action core.CloseTracking }
 // A retry carries the same key; closing a closed item changes nothing.
 func (a *Activities) CloseTracking(ctx context.Context, req CloseTrackingRequest) error {
 	return a.Tracker.Close(ctx, ports.ItemRef(req.Action.Tracking), ports.CloseCompleted, ports.IdemKey(req.Action.Key))
+}
+
+// PlanCommentRequest is the loop's record of a plan's end on the tracker.
+type PlanCommentRequest struct {
+	Plan   core.PlanState
+	Action core.RecordPlan
+}
+
+// CommentPlan records an abandoned plan visibly: a loop comment on its
+// proposal and, when materialise created one before it escalated, on its
+// tracking item, which stays open with the items already created (FR-17
+// AC9, work plan #160 D2, D6). Each write has its own key. A reject writes
+// nothing: the close that rejected the plan is already on the proposal.
+func (a *Activities) CommentPlan(ctx context.Context, req PlanCommentRequest) error {
+	act := req.Action
+	if act.Event != core.PlanRecordAbandoned {
+		return nil
+	}
+	text := fmt.Sprintf("Plan %s abandoned by the owner; no more items will be created from it.", req.Plan.PlanKey)
+	var errs []error
+	if act.Proposal != "" {
+		key := act.Key + ":proposal"
+		rec, err := record(contract.Record{Type: contract.RecordStatus, Key: key, Event: contract.EventAbort, Plan: req.Plan.PlanKey})
+		if err == nil {
+			err = a.retry(ctx, func() error {
+				return a.Host.CommentOnChange(ctx, ports.ChangeRef(act.Proposal), rec, a.text(text), ports.IdemKey(key))
+			})
+		}
+		errs = append(errs, err)
+	}
+	if act.Tracking != "" {
+		key := act.Key + ":tracking"
+		rec, err := record(contract.Record{Type: contract.RecordStatus, Key: key, Event: contract.EventAbort, Plan: req.Plan.PlanKey})
+		if err == nil {
+			err = a.retry(ctx, func() error {
+				_, err := a.Tracker.Comment(ctx, ports.ItemRef(act.Tracking), rec, a.text(text+" Its task items stay as they are."), ports.IdemKey(key))
+				return err
+			})
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

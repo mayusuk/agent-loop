@@ -139,6 +139,11 @@ func (h Host) PostReply(_ context.Context, ref ports.ChangeRef, to ports.ThreadR
 	return nil
 }
 
+func (h Host) CommentOnChange(_ context.Context, ref ports.ChangeRef, rec ports.Record, _ ports.UntrustedText, key ports.IdemKey) error {
+	h.rec("CommentOnChange", ref, key, "%s record", rec.Type)
+	return nil
+}
+
 // Merge records the merge and reports it as not merged.
 func (h Host) Merge(_ context.Context, ref ports.ChangeRef, pinned ports.Commit, m ports.MergeMethod, key ports.IdemKey) (ports.MergeOutcome, error) {
 	h.rec("Merge", ref, key, "%s at %s", m, pinned)

@@ -433,6 +433,7 @@ type CodeHost interface {
     ResolveFinding(ctx context.Context, ref ChangeRef, f FindingID, key IdemKey) error
     ManualComments(ctx context.Context, ref ChangeRef) ([]ManualComment, error)
     PostReply(ctx context.Context, ref ChangeRef, to ThreadRef, rec Record, body UntrustedText, key IdemKey) error
+    CommentOnChange(ctx context.Context, ref ChangeRef, rec Record, body UntrustedText, key IdemKey) error // a loop comment on the change
 
     Merge(ctx context.Context, ref ChangeRef, pinned Commit, m MergeMethod, key IdemKey) (MergeOutcome, error)
 
@@ -443,6 +444,7 @@ type CodeHost interface {
 
 - `Change` also carries `Plan`. On a plan proposal (a change whose branch is under `<branch_prefix>plan/` and that has the coder's `proposal` record, §6.1) it is the record's plan key. A proposal has no `Item`.
 - `OpenChange` opens a plan proposal when `NewChange.Record` is a `proposal` record. The proposal has no `Item`, its branch must be under `<branch_prefix>plan/`, and the record must carry `plan`. Otherwise the call returns `ErrConflict`. A repeat with the same key finds the proposal as §6.1 says.
+- `CommentOnChange` posts a comment on the change itself (on GitHub: a conversation comment on the pull request) as the loop identity, with `rec` as its record. The loop uses it to record on a plan proposal that the plan was abandoned (FR-17 AC9). Its idempotency key is the plan decision's key (TECHNICAL-SPEC §9), for example `plan/<project>/<plan>:record:abandoned`. A repeat with the same key from the loop identity posts nothing more. An unknown change is `ErrNotFound`.
 - `Proposals` returns every plan proposal on the code host, open, closed or merged, oldest first, each with `Plan` set. A change without the coder's `proposal` record, or off a plan branch, is not one. The mint ID `mint-<n>` is numbered past them and past the remote's `mint-*` plan branches (§5.2). On GitHub: `GET /pulls?state=all`, kept to plan branches whose body has the coder's `proposal` record.
 
 - `ChangeEvent` is one of `HeadMoved{Commit, Pusher}`, `Merged{Actor}`, `Closed{Actor}`, `Reopened`, `Opened{Actor, Item}`, `ReviewSubmitted{Actor}`, `ThreadResolved{Actor}`, `ThreadUnresolved{Actor}`, `ReviewDismissed{Actor}` or `GateChanged{Commit}`.
@@ -619,6 +621,7 @@ Every `WorkTracker` and `CodeHost` adapter must pass `conformance/` (TECHNICAL-S
 | C20 | `OpenChange` with a `proposal` record on a plan branch, called twice with the same key, opens one proposal. `Change` reports its plan key, and no plan key on other changes. A proposal off a plan branch, or one with an item, is `ErrConflict` |
 | C21 | `CreateItem` with a `task` or a `plan` record, repeated with the same key and `Since` right after the write, returns the first item. Another key creates a new item (FR-17 AC3) |
 | C22 | `Proposals` lists a proposal the coder opened on a plan branch, still after it is closed without merging, with its plan key. A change linked to an item, and a change a human opened on a plan branch with no `proposal` record, are not listed |
+| C23 | `CommentOnChange` called twice with the same key leaves one comment on the change, authored by the loop identity and carrying the record. Another key adds a second comment. An unknown change is `ErrNotFound` |
 
 The `fake` adapter passes the same suite, so scenario tests against it mean the same as they would against GitHub.
 
