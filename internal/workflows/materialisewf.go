@@ -187,8 +187,12 @@ func (w *planWF) eventLimit() int {
 // continueAsNew carries the plan state and the version seen to a new run,
 // after any Update in flight is answered.
 func (w *planWF) continueAsNew() error {
-	if err := workflow.Await(w.ctx, func() bool { return workflow.AllHandlersFinished(w.ctx) }); err != nil {
+	if err := w.awaitHandlers(); err != nil {
 		return err
+	}
+	if w.s.State == core.StatePlanAbandoned {
+		// An abandon was decided while the handlers were awaited.
+		return nil
 	}
 	next := w.in
 	next.Plan, next.Run, next.Seen = w.s.Clone(), nil, w.seen
@@ -197,8 +201,23 @@ func (w *planWF) continueAsNew() error {
 
 // end is where the plan workflow ends, once any Update in flight is
 // answered.
-func (w *planWF) end() error {
-	return workflow.Await(w.ctx, func() bool { return workflow.AllHandlersFinished(w.ctx) })
+func (w *planWF) end() error { return w.awaitHandlers() }
+
+// awaitHandlers waits for the Updates in flight, serving the abandons they
+// wait on: an abandon handler waits for the main loop, so the loop can't
+// just wait for the handler (work plan #160 D8).
+func (w *planWF) awaitHandlers() error {
+	for {
+		w.serveAbandons()
+		if workflow.AllHandlersFinished(w.ctx) {
+			return nil
+		}
+		if err := workflow.Await(w.ctx, func() bool {
+			return len(w.abandons) > 0 || workflow.AllHandlersFinished(w.ctx)
+		}); err != nil {
+			return err
+		}
+	}
 }
 
 // watchesTasks reports whether the workflow is a materialised plan still
@@ -335,9 +354,9 @@ func (w *planWF) decide(e core.Event) {
 }
 
 // planActions carries out a planning decision's writes: the proposal
-// marker, the notification, the tracking item's close and the decision
-// record (#155 D11). RecordPlan is the decision record itself: a reject or
-// an abandon is recorded there, and in the plans row (work plan #160 D2).
+// marker, the notification, the tracking item's close, the abandon's
+// comment on the proposal and the tracking item, and the decision record
+// (#155 D11, work plan #160 D2).
 // Materialise, EndPlan and Wait are the caller's.
 func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, detail string) {
 	cctx := coreOpts(ctx)
@@ -355,6 +374,8 @@ func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, 
 			err = workflow.ExecuteActivity(cctx, acts.Notify, req).Get(ctx, nil)
 		case core.CloseTracking:
 			err = workflow.ExecuteActivity(cctx, acts.CloseTracking, CloseTrackingRequest{Action: a}).Get(ctx, nil)
+		case core.RecordPlan:
+			err = workflow.ExecuteActivity(cctx, acts.CommentPlan, PlanCommentRequest{Plan: s, Action: a}).Get(ctx, nil)
 		case core.RecordDecision:
 			err = workflow.ExecuteActivity(cctx, acts.RecordPlanDecision, PlanDecisionRequest{Plan: s, Record: a.Record}).Get(ctx, nil)
 		}
