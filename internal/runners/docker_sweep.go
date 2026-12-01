@@ -59,7 +59,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	verdict := map[string]bool{}   // instance -> is dead
 	failed := map[string]bool{}    // instance -> a removal failed
 	for _, kind := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
-		found, err := d.leftovers(ctx, kind)
+		found, err := d.leftovers(ctx, kind, WorkerLabel+"="+d.Worker)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -108,7 +108,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	}
 	if len(errs) == 0 {
 		// Lock files of gone processes that left no containers (R5).
-		if err := d.sweepLockFiles(self, verdict); err != nil {
+		if err := d.sweepLockFiles(ctx, self, verdict); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -118,8 +118,11 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 // sweepLockFiles deletes every lock file no process holds, other than this
 // process's own and those of instances the sweep just looked at. It runs
 // only after both listings succeeded and the removals did, so no listed
-// resource still names a file it deletes.
-func (d *Docker) sweepLockFiles(self string, seen map[string]bool) error {
+// resource still names a file it deletes. A file whose instance still has
+// a container or network under any worker name is kept: another worker with
+// a different name made them, and without the file nothing would ever
+// remove them (work plan #227 D1).
+func (d *Docker) sweepLockFiles(ctx context.Context, self string, seen map[string]bool) error {
 	dir, err := d.stateDir()
 	if err != nil {
 		return err
@@ -135,8 +138,13 @@ func (d *Docker) sweepLockFiles(self string, seen map[string]bool) error {
 			continue
 		}
 		if l, ok := lockFileDead(p); ok {
-			if err := l.release(true); err != nil {
+			has, err := d.instanceHasResources(ctx, id)
+			if err != nil {
 				errs = append(errs, err)
+			}
+			// On a listing error keep the file: when in doubt, keep.
+			if rerr := l.release(err == nil && !has); rerr != nil {
+				errs = append(errs, rerr)
 			}
 		}
 	}
@@ -145,11 +153,28 @@ func (d *Docker) sweepLockFiles(self string, seen map[string]bool) error {
 
 type leftover struct{ id, run, instance string }
 
-// leftovers lists one kind of resource labelled with this worker's name. A
+// instanceHasResources reports whether any container or network carries the
+// instance label id, whatever its worker name. Any line at all counts, even
+// a malformed one: when in doubt, keep the lock file (work plan #227 D1).
+func (d *Docker) instanceHasResources(ctx context.Context, id string) (bool, error) {
+	for _, kind := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
+		args := append(append([]string{}, kind...), "--filter", "label="+InstanceLabel+"="+id, "--format", "{{.ID}}")
+		out, err := d.docker(ctx, nil, args...)
+		if err != nil {
+			return true, err
+		}
+		if strings.TrimSpace(out) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// leftovers lists one kind of resource carrying a label. A
 // line that isn't "id, run, instance" with all three set is skipped: when
 // in doubt, keep it.
-func (d *Docker) leftovers(ctx context.Context, list []string) ([]leftover, error) {
-	args := append(append([]string{}, list...), "--filter", "label="+WorkerLabel+"="+d.Worker,
+func (d *Docker) leftovers(ctx context.Context, list []string, label string) ([]leftover, error) {
+	args := append(append([]string{}, list...), "--filter", "label="+label,
 		"--format", `{{.ID}}	{{.Label "`+RunLabel+`"}}	{{.Label "`+InstanceLabel+`"}}`)
 	out, err := d.docker(ctx, nil, args...)
 	if err != nil {

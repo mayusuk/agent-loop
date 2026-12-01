@@ -3,6 +3,7 @@
 package runners
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // InstanceLabel labels a run's containers with the ID of the worker
@@ -69,8 +71,11 @@ func (d *Docker) ensureInstance() (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("instance lock: %w", err)
 	}
-	// A sweep may delete a lock file between its creation and our flock;
-	// the lock is ours only if the path still names the file we hold.
+	// The file is created and locked under a name the sweep doesn't look at
+	// (*.lock), then renamed, so a sweep never probes a lock file that
+	// isn't locked yet (work plan #227 D2). The rename keeps the lock: it
+	// follows the open file. A sweep may still delete the final name
+	// before we look, so check that it names the file we hold.
 	for try := 0; try < 5; try++ {
 		var b [16]byte
 		if _, err := rand.Read(b[:]); err != nil {
@@ -78,13 +83,22 @@ func (d *Docker) ensureInstance() (string, error) {
 		}
 		id := hex.EncodeToString(b[:])
 		p := filepath.Join(dir, id+".lock")
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		tmp := filepath.Join(dir, id+".starting")
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err != nil {
 			return "", fmt.Errorf("instance lock: %w", err)
 		}
+		if d.afterCreate != nil {
+			d.afterCreate(tmp)
+		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			f.Close()
-			os.Remove(p)
+			os.Remove(tmp)
+			return "", fmt.Errorf("instance lock: %w", err)
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			f.Close()
+			os.Remove(tmp)
 			return "", fmt.Errorf("instance lock: %w", err)
 		}
 		if !sameFile(p, f) {
@@ -107,8 +121,14 @@ func sameFile(path string, f *os.File) bool {
 	return err == nil && os.SameFile(a, b)
 }
 
-// Close removes this process's lock file and releases the lock. A process
-// that exits without it leaves the file for a later sweep to delete.
+// closeCheckTimeout bounds Close's look for leftover containers.
+const closeCheckTimeout = 30 * time.Second
+
+// Close releases this process's lock and removes its lock file, but only
+// when no container or network still carries its instance label (work plan
+// #227 D3). Otherwise, or when that can't be checked, the file stays and a
+// later sweep removes the leftovers and then the file. A process that exits
+// without Close leaves the file for a later sweep too.
 func (d *Docker) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -116,8 +136,13 @@ func (d *Docker) Close() error {
 		return nil
 	}
 	var err error
-	if e := os.Remove(d.lockPath); e != nil && !errors.Is(e, os.ErrNotExist) {
-		err = e
+	ctx, cancel := context.WithTimeout(context.Background(), closeCheckTimeout)
+	has, cerr := d.instanceHasResources(ctx, d.instance)
+	cancel()
+	if cerr == nil && !has {
+		if e := os.Remove(d.lockPath); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = e
+		}
 	}
 	if e := d.lockFile.Close(); err == nil {
 		err = e
