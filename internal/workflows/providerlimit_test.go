@@ -38,6 +38,32 @@ func limitedThen(n int, after time.Duration, scope string, next handler) handler
 	}
 }
 
+// together makes a handler's first n runs start before any of them
+// returns, so n items that start together all run before the first one's
+// limit reaches the project. Without it, an item that asks for admission
+// after the first limit is refused by the hold and runs only after it,
+// where the limited-run count can start a second hold, a second notice
+// (issue #244). A run that waits more than 5 s goes on, and the test's own
+// assertions then fail.
+func together(n int, next handler) handler {
+	var mu sync.Mutex
+	started := 0
+	all := make(chan struct{})
+	return func(h *harness, in contract.Input, out string) string {
+		mu.Lock()
+		started++
+		if started == n {
+			close(all)
+		}
+		mu.Unlock()
+		select {
+		case <-all:
+		case <-time.After(5 * time.Second):
+		}
+		return next(h, in, out)
+	}
+}
+
 // asking is a handler that escalates with a question.
 func asking(h *harness, in contract.Input, out string) string {
 	write(h.t, out, "q.md", "Which API?")
@@ -149,7 +175,7 @@ func TestFR16AC1_ProviderLimitWaitThenSameAttempt(t *testing.T) {
 			t.Fatalf("board waits %q", rs)
 		}
 		if n := count(w.notes.reasons(), core.ReasonProviderLimit); n != 1 {
-			t.Fatalf("provider_limit notified %d times: %v", n, w.notes.reasons())
+			t.Fatalf("provider_limit notified %d times: %v %+v", n, w.notes.reasons(), w.notes.got)
 		}
 	}
 }
@@ -166,7 +192,7 @@ func TestD13_HoldStopsPickingAndNotifiesOnce(t *testing.T) {
 	impl := func(h *harness, in contract.Input, out string) string {
 		return passing("agent/"+in.Item.Ref)(h, in, out)
 	}
-	w.handle(contract.StageImplement, limitedThen(2, 2*time.Hour, "claude:me", impl))
+	w.handle(contract.StageImplement, together(2, limitedThen(2, 2*time.Hour, "claude:me", impl)))
 	w.handle(contract.StageReview, asking)
 	start := w.env.Now()
 	var c ports.ItemRef
@@ -183,7 +209,7 @@ func TestD13_HoldStopsPickingAndNotifiesOnce(t *testing.T) {
 		t.Fatalf("stage scopes %v", mid.StageScopes)
 	}
 	if n := count(w.notes.reasons(), core.ReasonProviderLimit); n != 1 {
-		t.Fatalf("provider_limit notified %d times: %v", n, w.notes.reasons())
+		t.Fatalf("provider_limit notified %d times: %v %+v", n, w.notes.reasons(), w.notes.got)
 	}
 	for _, it := range []ports.ItemRef{a, b} {
 		if ts := w.rec.implementStarts(t, it); len(ts) != 2 {
