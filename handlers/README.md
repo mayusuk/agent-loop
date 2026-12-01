@@ -166,6 +166,11 @@ agent-loop's worker sets these for each run (INTEGRATION-SPEC §3.1): `AGENT_LOO
 |---|---|
 | `AGENT_LOOP_CLAUDE_SETTINGS` | Path of the Claude Code settings file for the run. Set by agent-loop's `local` runner. Required unless `--unsandboxed` is given |
 | `AGENT_LOOP_CLAUDE_BIN` | The `claude` binary to run when `--claude` is not given. Otherwise `claude` on `PATH` (plan D13) |
+| `AGENT_LOOP_CLAUDE_ACCOUNT` | The Claude account's name, for the scope of a usage limit: `claude:<account>`. Otherwise `claude:default` |
+
+When Claude Code stops at its usage or rate limit and says when the limit resets, the stage writes
+`failed` with `retry_at` (the reset time) and `scope`, and agent-loop waits until then without using
+an attempt (INTEGRATION-SPEC §5.1). A limit with no reset time is a plain `failed`.
 
 ## Contract versions
 

@@ -45,7 +45,7 @@ A handler that hits its AI provider's rate or usage limit reports `failed` with 
 - [x] Contract: `retry_at` and `scope` on `failed`, schema and validation.
 - [x] Core: provider waits for items and mints, daily-limit reason, pick exclusion, policy.
 - [x] Workflows: item and mint waits, project hold, notification, profile wiring.
-- [ ] Handler: detect Claude Code's usage limit and report `retry_at`.
+- [x] Handler: detect Claude Code's usage limit and report `retry_at`.
 - [ ] Specs.
 
 ## Acceptance criteria
