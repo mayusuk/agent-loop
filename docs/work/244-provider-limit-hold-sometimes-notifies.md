@@ -42,3 +42,5 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 Fixed in the test harness only. The workflow logic is unchanged.
+
+Review round 1: R1 added TestFR16AC5_SecondHoldAfterFirstEndsNotifiesAgain; R2 tightened the D13 test to assert both first runs start before the hold. No pushbacks.
