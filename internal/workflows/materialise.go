@@ -474,14 +474,11 @@ func (a *Activities) CommentPlan(ctx context.Context, req PlanCommentRequest) er
 	return errors.Join(errs...)
 }
 
-// trackingItem is the plan's tracking item: the one the plan state lists,
-// or else the one a materialise run created and was lost before it
-// reported, found by the key createTracking used (work plan #160 D6). It is
-// empty when there is none.
+// trackingItem is the plan's tracking item: the one a materialise run
+// created, found by the key createTracking used (work plan #160 D6). A plan
+// that materialised can't be abandoned, so the plan state never lists one
+// here. It is empty when there is none.
 func (a *Activities) trackingItem(ctx context.Context, req PlanCommentRequest) (string, error) {
-	if req.Action.Tracking != "" {
-		return req.Action.Tracking, nil
-	}
 	if req.WorkflowID == "" {
 		return "", nil
 	}

@@ -2,8 +2,10 @@ package recording_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/adapters/recording"
@@ -129,5 +131,29 @@ func TestFR1AC6_RecordingAdaptersPassReadsThrough(t *testing.T) {
 	cs, err := tr.Candidates(context.Background())
 	if err != nil || len(cs) != 1 {
 		t.Errorf("Candidates = %v, %v", cs, err)
+	}
+}
+
+// TestFR1AC6_RecordingFindItemIsARead: FindItem asks the real tracker and
+// records nothing (INTEGRATION-SPEC §12.3).
+func TestFR1AC6_RecordingFindItemIsARead(t *testing.T) {
+	ctx := context.Background()
+	f := fake.New(fake.DefaultConfig())
+	real, err := f.Tracker().CreateItem(ctx, ports.NewItem{Markers: []ports.Marker{ports.MarkerPlan},
+		Record: ports.Record{Type: ports.RecordPlan, Key: "pk"}}, "pk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &recording.Log{}
+	tr := recording.Tracker{WorkTracker: f.Tracker(), Log: log}
+	got, err := tr.FindItem(ctx, ports.RecordPlan, "pk", time.Time{})
+	if err != nil || got != real {
+		t.Errorf("FindItem = %q, %v, want the real item %q", got, err, real)
+	}
+	if _, err := tr.FindItem(ctx, ports.RecordPlan, "none", time.Time{}); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("FindItem of a missing key = %v, want ErrNotFound", err)
+	}
+	if w := log.Writes(); len(w) != 0 {
+		t.Errorf("FindItem recorded %v, want nothing", w)
 	}
 }
