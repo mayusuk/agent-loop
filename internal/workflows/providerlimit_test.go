@@ -212,8 +212,9 @@ func TestD13_HoldStopsPickingAndNotifiesOnce(t *testing.T) {
 		t.Fatalf("provider_limit notified %d times: %v %+v", n, w.notes.reasons(), w.notes.got)
 	}
 	for _, it := range []ports.ItemRef{a, b} {
-		if ts := w.rec.implementStarts(t, it); len(ts) != 2 {
-			t.Fatalf("item %s implement starts %v", it, ts)
+		ts := w.rec.implementStarts(t, it)
+		if len(ts) != 2 || !ts[0].Equal(start) || ts[1].Before(start.Add(2*time.Hour)) {
+			t.Fatalf("item %s implement starts %v; want the first at %v, before the hold, and the second after it", it, ts, start)
 		}
 	}
 	ts := w.rec.implementStarts(t, c)
@@ -223,6 +224,44 @@ func TestD13_HoldStopsPickingAndNotifiesOnce(t *testing.T) {
 	for _, v := range mid.LastPick {
 		if v.Key == string(c) && v.Reason != core.ExcludeProviderLimit {
 			t.Fatalf("item %s verdict during the hold %+v", c, v)
+		}
+	}
+}
+
+// FR-16 AC5, work plan #178 D11: a hold that starts after an earlier hold of
+// the same scope ended notifies again: one notice per hold, each keyed by
+// its own end. The item is limited, waits, runs again, is limited again
+// after the first hold ended, and then passes.
+func TestFR16AC5_SecondHoldAfterFirstEndsNotifiesAgain(t *testing.T) {
+	w := newWF(t)
+	w.cfg.SupervisorInterval = 8 * time.Hour
+	item := w.item()
+	w.handle(contract.StageImplement, limitedThen(2, 2*time.Hour, "claude:me", passing("agent/"+string(item))))
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+
+	ts := w.rec.implementStarts(t, item)
+	if len(ts) != 3 {
+		t.Fatalf("implement starts %v; want 3", ts)
+	}
+	end1, end2 := ts[0].Add(2*time.Hour), ts[1].Add(2*time.Hour)
+	if ts[1].Before(end1) || ts[2].Before(end2) {
+		t.Fatalf("implement starts %v; each run must follow the end of the hold before it", ts)
+	}
+	var keys, msgs []string
+	for _, n := range w.notes.got {
+		if n.Reason == core.ReasonProviderLimit {
+			keys = append(keys, string(n.Key))
+			msgs = append(msgs, n.Message)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("provider_limit notices %v; want one per hold", keys)
+	}
+	for i, end := range []time.Time{end1, end2} {
+		suffix := ":claude:me:" + end.UTC().Format(time.RFC3339)
+		if !strings.HasSuffix(keys[i], suffix) || !strings.Contains(msgs[i], end.UTC().Format(time.RFC3339)) {
+			t.Fatalf("notice %d key %q message %q; want the hold ending %v", i, keys[i], msgs[i], end)
 		}
 	}
 }
