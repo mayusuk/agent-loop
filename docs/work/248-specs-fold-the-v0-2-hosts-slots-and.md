@@ -41,7 +41,7 @@ Follows #170 / PR #171. Each decision was read against the specs and spot-checke
 | #221 | D5 | already in specs (§13 `limits.provider_wait`) |
 | #221 | D10 | TECHNICAL-SPEC §6.3 |
 | #221 | D13 | INTEGRATION-SPEC §12.4 |
-| #177 | the gap | settled by T15 (#168 D13, #221); closed with a link |
+| #177 | the gap | settled by T15 (#168 D13, #221); closed by this PR's "closes #177" |
 | #175 | D1 | TECHNICAL-SPEC §11 |
 
 Open question: #184 D8, the mint workflow's board rule for a capable-host wait. Mint runs are already recorded as stage runs, but the board does not apply the rule to the mint's planning row. That gap against FR-14 AC2 is bug #254; the spec says so.
@@ -55,7 +55,7 @@ Open question: #184 D8, the mint workflow's board rule for a capable-host wait. 
 ## Acceptance criteria
 
 - Every decision in the eight issues is in the section it cites, was already there, or is listed above as skipped or open.
-- #177 is closed with a link to the settling spec text.
+- #177 is closed by the PR body's closing keyword once merged.
 - No product behaviour changes.
 
 ## Decisions
