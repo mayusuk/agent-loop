@@ -352,6 +352,11 @@ func TestFR10AC3_PauseHoldsAMintRun(t *testing.T) {
 		if m := w.projectView(t).State.Minting; m == nil || m.MintID == "" {
 			t.Errorf("minting while held %+v, want the mint's ID", m)
 		}
+		// No run is admitted while held, so the board must not look one
+		// up (a stale row of a terminated mint with this ID is not it).
+		if m := w.projectView(t).State.Minting; m != nil && m.StageRunID != "" {
+			t.Errorf("held mint records run %q, want none (work plan #262 D1)", m.StageRunID)
+		}
 		w.env.SignalWorkflow(SignalPause, PauseSignal{Paused: false})
 	}, 30*time.Minute)
 	st := w.runProject()
