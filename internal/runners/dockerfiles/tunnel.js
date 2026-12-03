@@ -27,6 +27,7 @@ const DATA = 2;
 const END = 3;
 const CLOSE = 4;
 const maxPayload = 64 << 10;
+const flushMs = Number(process.env.AGENT_LOOP_TUNNEL_FLUSH_MS) || 30000;
 
 if ((mode !== 'listen' && mode !== 'dial') || !(port > 0 && port < 65536) || (mode === 'listen' && !ready)) {
   process.stderr.write('usage: tunnel.js listen <port> <ready> | dial <port>\n');
@@ -70,6 +71,7 @@ function attach(id, s) {
   socks.set(id, s);
   if (full) s.pause();
   s.on('data', (d) => {
+    if (s.closing) return;
     for (let i = 0; i < d.length; i += maxPayload) send(DATA, id, d.subarray(i, i + maxPayload));
   });
   s.on('end', () => { if (socks.has(id)) send(END, id); });
@@ -99,7 +101,19 @@ function handle(type, id, data) {
       if (s) s.end();
       return;
     case CLOSE:
-      if (s && socks.delete(id)) s.destroy();
+      // The peer is gone, but data it sent before closing may still be
+      // queued on this socket: let it flush, then close. Nothing more is
+      // read from the socket (it is paused, so its peer feels backpressure,
+      // and send() never queues its data), and a peer that never reads
+      // can't hold the socket past flushMs.
+      if (s && socks.delete(id)) {
+        s.closing = true;
+        s.pause();
+        const t = setTimeout(() => s.destroy(), flushMs);
+        t.unref();
+        s.once('close', () => clearTimeout(t));
+        s.destroySoon();
+      }
       return;
     default:
       fail('a frame of unknown type ' + type);
