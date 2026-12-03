@@ -199,11 +199,12 @@ stateDiagram-v2
     plan_proposed --> plan_rejected : owner closes it without merging
     plan_proposed --> materialise_escalated : merged by a human who is not an owner account (FR-13 AC7)
     materialising --> materialising : failed, attempts left
-    materialising --> ready : items created
+    materialising --> materialised : items created, each ready (FR-17 AC2)
     materialising --> materialise_escalated : invalid task list, plan not approved, retries used up (FR-17 AC6, AC8)
     mint_escalated --> minting : owner runs mint again
     materialise_escalated --> materialising : owner merges a fix to the plan (FR-17 AC8)
     materialise_escalated --> plan_abandoned : owner abandons the plan (FR-17 AC9)
+    materialised --> [*]
     plan_rejected --> [*]
     plan_abandoned --> [*]
     complete --> minting : owner runs mint again
@@ -222,7 +223,7 @@ Owner actions on any claimed state. "Claimed states" are `implementing`, `in_rev
 | Closes the item | Any claimed state | `closed` |
 | Merges the change | Any claimed state | `merged`, with no follow-up (FR-8 AC4) |
 
-States in the diagram: `ready`, `implementing`, `in_review`, `addressing`, `merging`, `merged`, `blocked`, `escalated`, `waiting_limit`, `closed` (items), and `minting`, `plan_proposed`, `plan_rejected`, `materialising`, `mint_escalated`, `materialise_escalated`, `plan_abandoned`, `complete` (planning). `paused` and `aborted` are item states entered and left only by the owner actions in the table. `next_stage` is a decision, not a state.
+States in the diagram: `ready`, `implementing`, `in_review`, `addressing`, `merging`, `merged`, `blocked`, `escalated`, `waiting_limit`, `closed` (items), and `minting`, `plan_proposed`, `plan_rejected`, `materialising`, `materialised`, `mint_escalated`, `materialise_escalated`, `plan_abandoned`, `complete` (planning). `materialised` is a plan whose items were all created: the items move on to `ready`, and a later merged change to the plan starts nothing (D33). `paused` and `aborted` are item states entered and left only by the owner actions in the table. `next_stage` is a decision, not a state.
 
 Every claimed item holds a WIP slot in every claimed state until it is `merged` or `closed`, or its claim is released (FR-2 AC3).
 
@@ -324,17 +325,17 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 
 ### FR-9 Minting new work
 
-- **AC1:** The minter runs only when the owner asks for it (`agent-loop mint <project>`). It may run while other items are in any state, including blocked, escalated or in review. It doesn't run while the project has an open plan proposal, a materialise run that hasn't finished (including one in `materialise_escalated` that the owner hasn't abandoned, FR-17 AC9), or another minter running, or while the project is paused or its daily limit is reached. The command then says why. Minting never starts automatically (D5).
+- **AC1:** The minter runs only when the owner asks for it (`agent-loop mint <project>`). It may run while other items are in any state, including blocked, escalated or in review. It doesn't run while the project has an open plan proposal, a materialise run that hasn't finished (including one in `materialise_escalated` that the owner hasn't abandoned, FR-17 AC9), or another minter running, or while the project is paused or its daily limit is reached. The command then says why. It checks these in order and gives the first that holds: `minter_disabled` (the profile has no `source_of_truth` or no `mint` stage command), `project_paused`, `minter_running`, `open_proposal`, `materialise_unfinished`, `daily_limit` (which includes the daily spend limit). A plan in `mint_escalated`, `complete`, `plan_rejected`, `plan_abandoned` or `materialised` never refuses a mint. A mint refused at admission for the daily limit ends refused: it never waits or restarts on its own, and the owner runs mint again. Minting never starts automatically (D5).
 - **AC2:** It plans the next unplanned part of the source of truth, in the order the profile defines.
 - **AC3:** Its output is a plan proposal (a plan change, for example a plan PR) that the owner reviews. The mint handler never creates work items. Items are created only by materialise (FR-17), after the owner approves the proposal by merging it.
 - **AC4:** Reserved. Milestone gates are not in v0.1 to v0.3. They are planned for a later release and will be defined then (§12).
 - **AC5:** When the owner starts minting and nothing is left to plan, the mint handler returns `complete`, and the loop reports that the project is complete. Completion refuses no later mint: the owner can run mint again at any time (AC1).
 - **AC6:** At most one minter runs per project.
-- **AC7:** The mint handler returns one of the results in FR-18. `done` carries the plan proposal reference. `complete` means nothing is left to plan (AC5).
+- **AC7:** The mint handler returns one of the results in FR-18. `done` carries the plan proposal reference. `complete` means nothing is left to plan (AC5). A `done` without a plan proposal reference or plan key is `failed` (FR-18 AC3). `complete` notifies the owner and ends the mint.
 
 ### FR-10 Escalation and owner control
 
-- **AC1:** An escalated item carries a visible marker in the tracker (default label `needs-owner`) and a comment saying why, and what the owner needs to do. A mint or materialise escalation marks the plan proposal when there is one (the marker is informational there, §5.1), and is always shown on the board and notified.
+- **AC1:** An escalated item carries a visible marker in the tracker (default label `needs-owner`) and a comment saying why, and what the owner needs to do. A mint or materialise escalation marks the plan proposal when there is one (the marker is informational there, §5.1), and is always shown on the board and notified. It posts no status comment there: the marker and the notification are the whole signal. The loop removes the marker when the owner's fix restarts materialise or the owner abandons the plan.
 - **AC2:** The owner resumes an item with a single action (a command, or removing the marker), and the item continues from the stage after the last completed one. Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the loop chooses that **next stage** (§6 `next_stage`). A resume after a round-limit escalation with a blocking finding (FR-6 AC3) starts with an address run (AC5), even if the head moved. Otherwise an item with no change is implemented. A head, or replies to manual review comments (FR-4 AC8), that no review has covered yet get a review, whose kind follows FR-6 AC6. A latest review that left a blocking finding gets an address run. Anything else goes to merge, which checks every merge condition (FR-7). The evaluation order is defined in `TECHNICAL-SPEC.md` §8.2.
 - **AC3:** The owner can pause or resume one item, one project, or the whole deployment, and abort an item. Pausing lets the running handler finish and records its result, then stops. Resuming chooses the next stage as in AC2, so no completed stage runs again.
 - **AC4:** A handler that needs the owner (an unattended question) never waits silently. It returns `needs_owner` with the question, and the item is escalated.
@@ -388,7 +389,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 | Owner opens a change for an unclaimed item | Change authored by the owner | Adopted when the item is picked (FR-3 AC3) |
 | Owner merges a plan proposal, or a change to a plan in `materialise_escalated` | Plan proposal or plan change merged | Starts materialise (FR-17 AC1, AC8) |
 | A human who is not an owner account merges a plan proposal, or a change to a plan in `materialise_escalated` | Plan proposal or plan change merged by another account | Recorded. Starts no materialise. The plan goes to, or stays in, `materialise_escalated`, naming the merge, so the owner can merge a fix or abandon the plan (FR-17 AC8, AC9) |
-| Owner closes a plan proposal without merging | Plan proposal closed | Records the plan as rejected and creates no items. The owner can run mint again |
+| Owner closes a plan proposal without merging | Plan proposal closed | Records the plan as rejected and creates no items. The owner can run mint again. A close by the coder, reviewer or loop identity isn't a human's and is ignored |
 | Owner removes `needs-owner` from a plan proposal | Label removed | Ignored. A plan resumes when the owner merges a fix (FR-17 AC8), and minting when the owner runs mint again |
 
 ### FR-13 Identities
@@ -430,9 +431,10 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 - **AC5:** It is deterministic (no LLM) and runs as the loop identity. It creates only the tasks in the plan and doesn't change their content.
 - **AC6:** It validates the whole task list before creating anything. If the list is invalid, it creates nothing and escalates the plan to the owner, naming the problem.
 - **AC7:** It ends with `done` (the created item references) or `failed`. `failed` is retried under FR-16 AC1, then escalated.
-- **AC8:** Materialise reads the plan as of the latest commit on the base branch that changed the plan, and only if that commit is a change the owner merged (the plan proposal, or a later fix the owner merged). After a materialise escalation, the owner fixes the plan through a change they merge, and that merge restarts materialise on its own. Any such change restarts it, even one that leaves the task list as it was (for example after retries ran out). Each restart gives materialise a new attempt count and time limit, as FR-10 AC8 does for items. A merged change to a plan that isn't in `materialise_escalated` starts nothing (D33). If the latest change to the plan wasn't merged by the owner, materialise creates nothing and escalates again. Items already created keep their task keys, so a restart never duplicates them (AC3).
-- **AC9:** The owner can abandon a plan in `materialise_escalated` (`agent-loop plan abandon <plan>`). The loop records the plan as abandoned on its tracking item or proposal, creates no more items from it, and leaves items already created as they are. Minting is then allowed again (FR-9 AC1).
-- **AC10:** The loop closes the tracking item when every task item it lists is closed.
+- **AC8:** Materialise reads the plan as of the latest commit on the base branch that changed the plan, and only if that commit is a change the owner merged (the plan proposal, or a later fix the owner merged). After a materialise escalation, the owner fixes the plan through a change they merge, and that merge restarts materialise on its own. Any such change restarts it, even one that leaves the task list as it was (for example after retries ran out). Each restart gives materialise a new attempt count and time limit, as FR-10 AC8 does for items. A merged change to a plan that isn't in `materialise_escalated` starts nothing (D33). If the latest change to the plan wasn't merged by the owner, materialise creates nothing and escalates again. Items already created keep their task keys, so a restart never duplicates them (AC3). A restart leaves an item an earlier run finished as it is: its title, body, type, dependencies and markers. An item counts as finished when it is closed or has any marker besides its type. An item a lost run created but didn't finish (open, with only its type marker) is finished from the list the restart reads. A restart after a fix keeps the items materialise had marked `ready`, so a `ready` the owner removed to hold an item stays off, and the owner adds `ready` by hand to release it. A change pushed straight to the base branch, with no merged change, isn't owner-merged: it escalates again, naming the commit. A change to the plan is found by the supervisor's poll, which reads the latest version of each plan in `materialise_escalated`, so a fix merged between polls isn't missed.
+- **AC9:** The owner can abandon a plan in `materialise_escalated` (`agent-loop plan abandon <plan>`). The loop records the plan as abandoned on its tracking item (when a run created one) and on its proposal, in a comment as the loop identity, removes `needs-owner` from the proposal, creates no more items from it, and leaves items already created as they are. Minting is then allowed again (FR-9 AC1).
+- **AC10:** The loop closes the tracking item when every task item it lists is closed. The plan's own workflow checks this once every supervisor interval. A task item the tracker no longer has counts as closed. The plan stays `materialised`, and its decision log records `plan_tasks_closed`.
+- **AC11:** A task item is created without `ready`, then its native dependencies are added, then `ready` is set, so it can't be picked before its dependencies exist. A plan directory that isn't on the base branch makes the run `failed`. A pause holds a materialise run, which takes no daily-limit unit and no WIP slot.
 
 ### FR-18 Stage results
 
@@ -526,7 +528,7 @@ On a test repository with a valid profile, project-supplied handlers that meet t
 
 With two hosts, one of which has a capability `x` the other lacks:
 
-10. A new item E is picked, and the owner adds `needs-owner` to it. While E is escalated, the owner runs `agent-loop mint`. The minter proposes the next plan. Nothing is created until the owner merges the proposal. Then materialise creates its items as ready. The worker is killed during materialise and restarted, and no item is created twice. The items run. The owner then mints and merges a second proposal after editing its task list by hand so it is invalid. Materialise creates nothing and escalates. The owner merges a fix to the plan, materialise restarts on its own, and the items are created once.
+10. A new item E is picked, and the owner adds `needs-owner` to it. While E is escalated, the owner runs `agent-loop mint`. The minter proposes the next plan. Nothing is created until the owner merges the proposal. Then materialise creates its items as ready. The worker is killed during materialise (on `fake`, a tracker wrapper fails after the first loop-created item is written), restarted, and no item is created twice. The items run. The owner then mints and merges a second proposal after editing its task list by hand so it is invalid (the owner pushes an invalid `tasks.yaml` to the proposal's branch before merging it, and the fix is a separate merged change). The live run skips this step while the starter handler's `mint` reports "not supported". Materialise creates nothing and escalates. The owner merges a fix to the plan, materialise restarts on its own, and the items are created once.
 11. The profile says one stage (for example review) needs capability `x`. Only the host with `x` runs that stage, and the other host runs the rest. While the host with `x` is down, that stage waits and the board shows why.
 ### 11.3 v0.3 additions
 
