@@ -15,7 +15,7 @@ Reproduced with `go test -race -count=60 -run TestT9_EgressTunnel ./internal/run
 
 ## Approach
 
-In `internal/runners/dockerfiles/tunnel.js`, CLOSE uses `destroySoon()` (flush, then close) instead of `destroy()`. The existing test is the regression test; it is unchanged.
+In `internal/runners/dockerfiles/tunnel.js`, CLOSE uses `destroySoon()` (flush, then close) instead of `destroy()`. After CLOSE the socket is paused and dropped from `socks`, so its peer feels backpressure and nothing it writes is framed (`s.closing` also makes the data handler ignore reads). A flush deadline (D1) destroys a socket that can't flush. Tests (`internal/runners/tunnel_test.go`) preload a stub with `node -r`: `TestT9_EgressTunnelCloseFlushesQueuedData` corks the socket so the data is certainly queued at CLOSE; `TestT9_EgressTunnelCloseBoundsAHalfOpenSocket` makes writes never finish and checks the deadline, the pause and that nothing is framed. Each waits on an OPEN(2) barrier, so there is no retry and no skip.
 
 ## Steps
 
@@ -29,7 +29,7 @@ In `internal/runners/dockerfiles/tunnel.js`, CLOSE uses `destroySoon()` (flush, 
 
 ## Decisions
 
-None.
+- **D1 (spec gap, TECHNICAL-SPEC T9 "Limits and refusals"):** after a CLOSE frame, a socket that hasn't flushed within 30 s (`flushMs`) is destroyed, and any data it still queued is dropped. 30 s matches the other limits in that list. `AGENT_LOOP_TUNNEL_FLUSH_MS` overrides the value, for tests: a non-number or 0 falls back to 30000, a negative value fires after about 1 ms. Both sides read it, and the listen side runs through `docker exec` in the handler's container, so a run environment that sets it changes the listen side's limit. The worker never sets it. Spec follow-up: add this limit to T9 "Limits and refusals".
 
 ## Verification
 
@@ -41,5 +41,6 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-CLOSE now flushes queued data before closing. No follow-ups.
-Review round 1: R1 added TestT9_EgressTunnelCloseFlushesQueuedData (fails on the old destroy()). R2 fixed: after CLOSE the socket is paused and its reads are not forwarded, and a flush deadline (30 s, `AGENT_LOOP_TUNNEL_FLUSH_MS` for tests) destroys a socket whose peer never reads; TestT9_EgressTunnelCloseBoundsAHalfOpenSocket.
+CLOSE now flushes queued data before closing, pauses the socket, and bounds the flush at 30 s (D1). No other follow-ups.
+Review round 1: R1 added TestT9_EgressTunnelCloseFlushesQueuedData. R2 fixed: after CLOSE the socket is paused and its reads are not forwarded, with the flush deadline; TestT9_EgressTunnelCloseBoundsAHalfOpenSocket.
+Review round 2: R1 fixed: the flush test corks the socket through a `node -r` stub, with an OPEN(2) barrier; on the old `destroy()` it failed 20 of 20 runs. R3 fixed: the half-open test uses a stub whose writes never finish, and checks the deadline (closes at about 1.5 s, not before 1 s), backpressure and that the peer's marker is not framed, with no retry and no skip. Measured: deadline removed 3 of 3 fail (10 s timeout); pause removed 3 of 3 fail; pause and guard both removed 3 of 3 fail; the `s.closing` guard alone is redundant while the pause is in (reads stop), so removing only it passes; kept as a second line. R4 fixed: D1. R5 fixed: this plan.
