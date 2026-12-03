@@ -43,3 +43,5 @@ None.
 ## Outcome
 
 Done as planned. Run start and decision share one transaction behind a GetVersion gate; recorded histories replay. No follow-ups.
+
+Review round 1: R1 added `TestFR11AC1_RunStartMovesTheBoardRowWithItsDecision`; R2 added tests for the already-recorded, invalid-run and rollback paths; R3 recorded `item_claim_to_merge_run_start.json` for the new GetVersion path (the old history stays for workflows from before it). No pushbacks.
