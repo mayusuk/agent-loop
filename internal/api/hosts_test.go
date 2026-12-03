@@ -176,7 +176,7 @@ func TestFR14AC2_BoardShowsTheMintsCapableHostWait(t *testing.T) {
 	ctx := context.Background()
 	s.StageCaps["p"][contract.StageMint] = []string{"agent", "x"}
 	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
-		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r"},
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"},
 	}}}
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
 	reason := func() string {
@@ -220,7 +220,7 @@ func mintBoardService(t *testing.T, caps []string, waiters bool) (*Service, *pro
 	if caps != nil {
 		s.StageCaps["p"][contract.StageMint] = caps
 	}
-	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r"}}
+	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"}}
 	if waiters {
 		st.Slots.Waiting = []workflows.SlotWaiter{{AdmitRequest: workflows.AdmitRequest{WorkflowID: "mint/p", Item: "mint-1", RunID: "m", Agent: true, Mint: true, Slots: true}}}
 	}
@@ -259,7 +259,10 @@ func TestFR14AC2_MintSlotWaitTakesPrecedence(t *testing.T) {
 // plan #254 D2).
 func TestFR14AC2_MintWaitIgnoresFinishedStaleAndOtherRuns(t *testing.T) {
 	ctx := context.Background()
-	_, db, reason := mintBoardService(t, []string{"agent", "x"}, false)
+	s, db, reason := mintBoardService(t, []string{"agent", "x"}, false)
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-2"},
+	}}}
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
 
 	startMintRun(t, db, "q1", "q", "mint-9", -time.Minute) // another project
@@ -267,7 +270,15 @@ func TestFR14AC2_MintWaitIgnoresFinishedStaleAndOtherRuns(t *testing.T) {
 		t.Errorf("another project's run: reason %q", got)
 	}
 	startMintRun(t, db, "old", "p", "mint-1", -10*time.Minute) // a terminated mint's run, never ended
+	// mint-2 was paused or held before its run started: only mint-1's
+	// stale run is queued, and it is not the board's mint.
+	if got := reason(); got != "" {
+		t.Errorf("mint-2 has no run, mint-1's is stale: reason %q", got)
+	}
 	startMintRun(t, db, "new", "p", "mint-2", -time.Minute)
+	if got := reason(); got != "capable_host agent,x" {
+		t.Errorf("mint-2's own run is queued: reason %q", got)
+	}
 	if err := db.SetRunHost(ctx, "new", "h2"); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +306,7 @@ func TestFR14AC2_MintWaitDefaultCaps(t *testing.T) {
 
 type failingQueued struct{ Projection }
 
-func (failingQueued) StageQueued(context.Context, string, contract.Stage) (bool, error) {
+func (failingQueued) StageQueued(context.Context, string, string, contract.Stage) (bool, error) {
 	return false, errors.New("boom")
 }
 

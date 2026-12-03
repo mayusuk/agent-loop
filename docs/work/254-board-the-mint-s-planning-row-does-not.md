@@ -28,7 +28,7 @@ Add `projection.DB.StageQueued(project, stage)` (the newest run of the stage is 
 ## Decisions
 
 - **D1** [gap] FR-14 AC2: The slot wait takes precedence over the capable_host wait on the planning row, as on item rows. Why: the slot is taken before the stage queues for a host.
-- **D2** [gap] FR-14 AC2, #162 D3: the mint's planning row finds the queued mint run as the newest run of stage `mint` in the project (a mint has no items row), as item rows use the item's newest run. Why: a run left unended by a terminated mint must not show a wait for a later mint.
+- **D2** [gap] FR-14 AC2, #162 D3: the mint's planning row finds the queued mint run by the mint ID the board shows as `minting`: the project records it in `RunningMint.MintID` when the mint's admission request arrives (before RunStarted, so also while paused or held), and the board reads the newest run recorded under that ID. A mint has no items row. Why: a run left unended by a terminated mint (mint run rows are never marked ended when a mint is terminated: only a worker's RunFinished does that) must not show a wait for a later mint, even when the current mint has no run yet. The row shows no wait until the mint's ID is known.
 
 ## Verification
 
@@ -40,4 +40,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done. Review round 1: R1 fixed (StageQueued looks at the newest mint run only), R2 recorded as D2, R3 and R4 tests added, R5 fixed. No pushbacks. Decisions D1 and D2 are filed in spec issue #256.
+Done. Review round 1: R1 fixed (StageQueued reads the newest run of the board's mint ID), R2 recorded as D2, R3 and R4 tests added, R5 fixed. No pushbacks. Decisions D1 and D2 are filed in spec issue #256.Review round 2: R1 fixed again (the board reads the newest run of the minting mint's ID, recorded from its admission), D2 corrected; R6 is CI pending only.
