@@ -40,14 +40,14 @@ One commit of spec edits. Edited: PRODUCT-SPEC §6 diagram and state list, FR-9 
 | #208 | D1-D3 TECH §6.1, FR-17 AC8; D4 FR-17 AC8; D5 FR-10 AC1 and TECH §11 (notification content); D6-D8, D13, D14 INT §7, TECH §9; D9, D10 FR-17 AC11, TECH §6.3; D11 INT §7 | D12 settled by #223 D2: a reject's RecordPlan writes nothing on the tracker (TECH §4) |
 | #223 | D1, D3, D8 TECH §6.1; D2, D6, D10 FR-17 AC9, TECH §9 (the port is already in INT §8); D4 TECH §11 board; D5, D9 TECH §11; D7 FR-17 AC10 | none |
 | #237 | D1 INT §7 (Labelled, MaterialiseStopped), FR-17 AC8 | `plan-labelled` GetVersion and replay file: implementation detail |
-| #190 | D1-D5 TECH §11 (summary line and exit 2 added) and INT §7; D9 TECH §14; D8 TECH §14 | D6, D7 profile and README contents, not spec behaviour; D10 open; D11 already applied (CLAUDE.md lists `validate-plans.sh`) |
-| #239 | D1 TECH §11 (project validate); D3, D6 PRODUCT §11.2 step 10; D4 already in TECH §15 (the live run skips step 10's mint) | D2 test import detail; D5 open |
+| #190 | D1-D5 TECH §11 (summary line and exit 2 added) and INT §7; D9 TECH §14; D8 TECH §14 | D6, D7 profile and README contents, not spec behaviour; D10 settled by the owner (FR-9 AC2); D11 already applied (CLAUDE.md lists `validate-plans.sh`) |
+| #239 | D1 TECH §11 (project validate); D3, D6 PRODUCT §11.2 step 10; D4 already in TECH §15 (the live run skips step 10's mint) | D2 test import detail; D5 is bug #255 (owner chose to fix it; FR-11 unchanged) |
 
 ## Decisions
 
 - **D1** [gap] FR-9 AC1, TECHNICAL-SPEC §6.1 (#186 D15): already applied in TECH §4, §6.3 and FR-17 AC11; the deployment pause refusing a mint is now in FR-9 AC1.
-- **D2** [open] FR-9 (#190 D10): how the minter treats a hand-written plan directory such as `plans/example/` when it reads the plans directory as context isn't specified.
-- **D3** [open] PRODUCT-SPEC FR-11 AC1 (#239 D5): the board row can briefly read `implementing` while the review's run is queued, because the decision record and the run start are separate writes. Not specified.
+- **D2** [gap] FR-9 (#190 D10): settled by the owner on #190: no special case. The minter reads every directory under `plans_dir` as context, `plans/example/` included. Written into FR-9 AC2.
+- **D3** [gap] PRODUCT-SPEC FR-11 AC1 (#239 D5): the board row can briefly read `implementing` while the review's run is queued. The owner chose to fix it, as bug #255 (decision record and run start in one transaction). FR-11 is unchanged.
 - **D4** [gap] CLAUDE.md (#188 D10): the conformance range is now C1–C24. #190 D11 was already applied.
 - **D5** [gap] FR-17 AC9 (#208 D12): settled by #223 D2. A reject writes nothing on the tracker; the decision log and `plans` row hold `plan_rejected` (TECH §4).
 - **D6** [gap] FR-17 AC11: the creation order and pause rules from #208 D6, D9, D10 are given their own acceptance criterion, since no AC held them. Why: the existing ACs name neither.
@@ -65,3 +65,4 @@ Parallel edits by #247 and #248 may conflict textually in the same files; merge 
 All ten issues folded as in the mapping table. Open items are listed under Decisions.
 
 Review round 1: R1-R9 all fixed in the specs, CLAUDE.md (C1–C24) and this plan; D1, D4 and D5 are settled. #190 D10 and #239 D5 stay open for the owner. No pushbacks.
+Owner rulings applied: #190 D10 in FR-9 AC2; #239 D5 tracked as #255.
