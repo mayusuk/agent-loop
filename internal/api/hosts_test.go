@@ -176,7 +176,7 @@ func TestFR14AC2_BoardShowsTheMintsCapableHostWait(t *testing.T) {
 	ctx := context.Background()
 	s.StageCaps["p"][contract.StageMint] = []string{"agent", "x"}
 	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
-		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"},
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1", StageRunID: "m1"},
 	}}}
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
 	reason := func() string {
@@ -220,7 +220,7 @@ func mintBoardService(t *testing.T, caps []string, waiters bool) (*Service, *pro
 	if caps != nil {
 		s.StageCaps["p"][contract.StageMint] = caps
 	}
-	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"}}
+	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1", StageRunID: "m1"}}
 	if waiters {
 		st.Slots.Waiting = []workflows.SlotWaiter{{AdmitRequest: workflows.AdmitRequest{WorkflowID: "mint/p", Item: "mint-1", RunID: "m", Agent: true, Mint: true, Slots: true}}}
 	}
@@ -261,7 +261,7 @@ func TestFR14AC2_MintWaitIgnoresFinishedStaleAndOtherRuns(t *testing.T) {
 	ctx := context.Background()
 	s, db, reason := mintBoardService(t, []string{"agent", "x"}, false)
 	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
-		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-2"},
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-2", StageRunID: "new"},
 	}}}
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
 
@@ -306,7 +306,7 @@ func TestFR14AC2_MintWaitDefaultCaps(t *testing.T) {
 
 type failingQueued struct{ Projection }
 
-func (failingQueued) StageQueued(context.Context, string, string, contract.Stage) (bool, error) {
+func (failingQueued) RunQueued(context.Context, string, string) (bool, error) {
 	return false, errors.New("boom")
 }
 
@@ -318,5 +318,22 @@ func TestFR14AC2_BoardMintQueuedErrorIsInternal(t *testing.T) {
 	_, err := s.Board(context.Background(), &apiv1.BoardRequest{})
 	if status.Code(err) != codes.Internal {
 		t.Errorf("err %v, want codes.Internal", err)
+	}
+}
+
+// TestFR14AC2_HeldMintReusingATerminatedMintsIDShowsNoWait: mint-1 queued
+// its run and was terminated before a worker took it. The next mint is
+// given mint-1 again and is held, so no run is admitted yet: the stale
+// host-less row is not its run (issue #262).
+func TestFR14AC2_HeldMintReusingATerminatedMintsIDShowsNoWait(t *testing.T) {
+	s, db, reason := mintBoardService(t, []string{"agent", "x"}, false)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	startMintRun(t, db, "old", "p", "mint-1", -10*time.Minute)
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+		Paused:  true,
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r2", MintID: "mint-1"},
+	}}}
+	if got := reason(); got != "" {
+		t.Errorf("held mint with no admitted run: reason %q", got)
 	}
 }

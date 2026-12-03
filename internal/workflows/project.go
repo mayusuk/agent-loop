@@ -46,6 +46,11 @@ type RunningMint struct {
 	// admission request names. It is empty until the mint asks to run, and
 	// the board finds the mint's runs by it (work plan #254 D2).
 	MintID string `json:",omitempty"`
+	// StageRunID is the run ID of the mint's admitted run
+	// (AdmitRequest.RunID), recorded when the project grants it. It is empty
+	// while the mint is held or waits for a slot or the limit, and the board
+	// finds the queued run by it (work plan #262 D1).
+	StageRunID string `json:",omitempty"`
 }
 
 // RunningItem is an item with a running ItemWorkflow.
@@ -454,6 +459,9 @@ func (p *projectWF) admitUnit(r AdmitRequest) core.Admission {
 // reply answers an admission request.
 func (p *projectWF) reply(r AdmitRequest, adm core.Admission) {
 	ctx := p.ctx
+	if m := p.st.Minting; adm == core.AdmitGranted && r.Mint && r.Stage == contract.StageMint && m != nil && m.WorkflowID == r.WorkflowID {
+		m.StageRunID = r.RunID
+	}
 	if err := workflow.SignalExternalWorkflow(ctx, r.WorkflowID, "", SignalAdmission, AdmissionReply{RunID: r.RunID, Admission: adm}).Get(ctx, nil); err != nil {
 		workflow.GetLogger(ctx).Warn("admission not delivered", "item", r.Item, "error", err)
 	}

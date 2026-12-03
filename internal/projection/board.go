@@ -133,22 +133,21 @@ func (p *DB) FindOnBoard(ctx context.Context, project, item string) ([]BoardItem
 	return out, nil
 }
 
-// StageQueued reports whether the newest run of item (a mint's ID, under
-// which its runs are recorded) at stage in project has started without
+// RunQueued reports whether the run runID in project has started without
 // ending and no worker has taken it (no host recorded): it waits on its
-// capability queue. The board names the current mint, so a run a terminated
-// earlier mint left unended is ignored, as item rows use the item's own
-// newest run (issue #254 D2, #162 D3).
-func (p *DB) StageQueued(ctx context.Context, project, item string, stage contract.Stage) (bool, error) {
+// capability queue. The board names the running mint's admitted run, so a
+// run a terminated earlier mint left unended is ignored (issue #262 D1,
+// #254 D2).
+func (p *DB) RunQueued(ctx context.Context, project, runID string) (bool, error) {
 	var ended int64
 	var host string
 	err := p.db.QueryRowContext(ctx, `SELECT ended_at, host FROM stage_runs
-		WHERE project = ? AND item = ? AND stage = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`, project, item, string(stage)).Scan(&ended, &host)
+		WHERE project = ? AND run_id = ?`, project, runID).Scan(&ended, &host)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("projection: stage queued: %w", err)
+		return false, fmt.Errorf("projection: run queued: %w", err)
 	}
 	return ended == 0 && host == "", nil
 }
