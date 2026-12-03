@@ -42,6 +42,10 @@ type ProjectConfig struct {
 type RunningMint struct {
 	WorkflowID string
 	RunID      string
+	// MintID is the running mint's provisional mint-<n>, which its
+	// admission request names. It is empty until the mint asks to run, and
+	// the board finds the mint's runs by it (work plan #254 D2).
+	MintID string `json:",omitempty"`
 }
 
 // RunningItem is an item with a running ItemWorkflow.
@@ -391,6 +395,9 @@ func (p *projectWF) limitReached(now time.Time) bool {
 // owner is told once a day. An agent stage within the limit that releases
 // its slot waits for an agent-run slot (work plan #161).
 func (p *projectWF) admit(r AdmitRequest) {
+	if m := p.st.Minting; r.Mint && m != nil && m.WorkflowID == r.WorkflowID {
+		m.MintID = r.Item
+	}
 	if p.paused() {
 		if !slices.ContainsFunc(p.st.Held, func(h AdmitRequest) bool { return h.RunID == r.RunID }) {
 			p.st.Held = append(p.st.Held, r)
