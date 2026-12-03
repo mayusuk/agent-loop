@@ -99,7 +99,9 @@ function handle(type, id, data) {
       if (s) s.end();
       return;
     case CLOSE:
-      if (s && socks.delete(id)) s.destroy();
+      // The peer is gone, but data it sent before closing may still be
+      // queued on this socket: let it flush, then close.
+      if (s && socks.delete(id)) s.destroySoon();
       return;
     default:
       fail('a frame of unknown type ' + type);
