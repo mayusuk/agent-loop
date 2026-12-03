@@ -2,6 +2,7 @@ package projection
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,13 +34,27 @@ type StageRun struct {
 // StartRun records a run's start. A retry with the same run ID changes
 // nothing.
 func (p *DB) StartRun(ctx context.Context, r StageRun) error {
+	if err := r.validate(); err != nil {
+		return err
+	}
+	return insertRun(ctx, p.db, r)
+}
+
+func (r StageRun) validate() error {
 	switch {
 	case r.RunID == "" || r.Project == "" || r.Item == "" || r.Stage == "":
 		return errors.New("projection: start run: needs a run ID, project, item and stage")
 	case r.Started.IsZero():
 		return errors.New("projection: start run: no start time")
 	}
-	_, err := p.db.ExecContext(ctx, `INSERT INTO stage_runs
+	return nil
+}
+
+// insertRun writes a run's start on db, a connection or a transaction.
+func insertRun(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, r StageRun) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO stage_runs
 		(run_id, project, item, stage, kind, attempt, host, started_at, ended_at, result, log_path)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
 		ON CONFLICT (run_id) DO NOTHING`,

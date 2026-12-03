@@ -40,7 +40,7 @@ func TestFR16AC2_StoppedStageReleasesItsSlot(t *testing.T) {
 				tctx, cancel := workflow.WithCancel(ctx)
 				done := false
 				workflow.Go(tctx, func(ctx workflow.Context) {
-					iw.runStage(ctx, core.RunStage{RunID: "r1", Stage: contract.StageImplement, Attempt: 1})
+					iw.runStage(ctx, core.RunStage{RunID: "r1", Stage: contract.StageImplement, Attempt: 1}, nil)
 					done = true
 				})
 				workflow.GetSignalChannel(ctx, "stop").Receive(ctx, nil)

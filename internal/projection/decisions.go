@@ -2,6 +2,7 @@ package projection
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +102,25 @@ func (d Decision) validate() error {
 // is updated only by a decision of a later claim, or a later decision of
 // the same claim, so a late retry never moves the board back.
 func (p *DB) RecordDecision(ctx context.Context, d Decision) error {
+	return p.recordDecision(ctx, d, nil)
+}
+
+// StartRunWithDecision writes a stage run's start and the decision that
+// scheduled it in one transaction, so the board never shows the run queued
+// while the item's row still holds the stage before it (FR-11 AC1, work plan
+// #255). The decision is written exactly as RecordDecision writes it: one
+// already recorded changes nothing, and the run's start is recorded either
+// way. A retry with the same run ID changes nothing.
+func (p *DB) StartRunWithDecision(ctx context.Context, d Decision, r StageRun) error {
+	if err := r.validate(); err != nil {
+		return err
+	}
+	return p.recordDecision(ctx, d, &r)
+}
+
+// recordDecision is RecordDecision, with the start of run, if any, in the
+// same transaction.
+func (p *DB) recordDecision(ctx context.Context, d Decision, run *StageRun) error {
 	if err := d.validate(); err != nil {
 		return fmt.Errorf("projection: record decision: %w", err)
 	}
@@ -139,7 +159,8 @@ func (p *DB) RecordDecision(ctx context.Context, d Decision) error {
 		return fmt.Errorf("projection: record decision: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil // already recorded
+		// Already recorded: the item's row is already as this decision left it.
+		return p.commitRun(ctx, tx, run)
 	}
 	it := d.Item
 	_, err = tx.ExecContext(ctx, `INSERT INTO items
@@ -159,7 +180,20 @@ func (p *DB) RecordDecision(ctx context.Context, d Decision) error {
 	if err != nil {
 		return fmt.Errorf("projection: record decision: %w", err)
 	}
-	return tx.Commit()
+	return p.commitRun(ctx, tx, run)
+}
+
+// commitRun adds the start of run, if there is one, to tx and commits it.
+func (p *DB) commitRun(ctx context.Context, tx *sql.Tx, run *StageRun) error {
+	if run != nil {
+		if err := insertRun(ctx, tx, *run); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("projection: record decision: %w", err)
+	}
+	return nil
 }
 
 // DecisionRow is a recorded decision as the log shows it.

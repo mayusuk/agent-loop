@@ -276,3 +276,31 @@ func TestT16_ItemContinuesAsNew(t *testing.T) {
 		t.Fatalf("%d handler runs, want 2", n)
 	}
 }
+
+// TestFR11AC1_RunStartComesWithItsDecision: each stage run's start is
+// written with the decision that scheduled it, in one transaction, so the
+// board never shows the next stage queued under the previous stage (work plan
+// #255).
+func TestFR11AC1_RunStartComesWithItsDecision(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+
+	want := map[contract.Stage]core.State{contract.StageImplement: core.StateImplementing, contract.StageReview: core.StateInReview}
+	w.rec.mu.Lock()
+	defer w.rec.mu.Unlock()
+	if len(w.rec.starts) != 2 {
+		t.Fatalf("%d runs started, want 2", len(w.rec.starts))
+	}
+	for _, s := range w.rec.starts {
+		d, ok := w.rec.joint[s.RunID]
+		if !ok {
+			t.Fatalf("run %s (%s) started apart from its decision", s.RunID, s.Stage)
+		}
+		if d.Item.State != want[s.Stage] || !slices.Contains(d.Record.Actions, "run_stage") {
+			t.Errorf("run %s came with %s %v, want a run_stage decision into %s", s.RunID, d.Item.State, d.Record.Actions, want[s.Stage])
+		}
+	}
+}

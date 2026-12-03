@@ -32,13 +32,37 @@ type recorder struct {
 	ends      []RunEnd
 	hosts     [][2]string
 	releases  []projection.Release
+	joint     map[string]projection.Decision // run ID -> the decision its start came with
 	daily     int
 }
 
 func (r *recorder) RecordDecision(_ context.Context, d projection.Decision) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.addDecision(d)
+	return nil
+}
+
+// addDecision keeps a decision once, as the projection does: a run's start
+// carries the decision that scheduled it, and RecordDecision writes it too.
+func (r *recorder) addDecision(d projection.Decision) {
+	for _, o := range r.decisions {
+		if o.WorkflowID == d.WorkflowID && o.Claim == d.Claim && o.Record.Seq == d.Record.Seq {
+			return
+		}
+	}
 	r.decisions = append(r.decisions, d)
+}
+
+func (r *recorder) StartRunWithDecision(_ context.Context, d projection.Decision, s projection.StageRun) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.addDecision(d)
+	if r.joint == nil {
+		r.joint = map[string]projection.Decision{}
+	}
+	r.joint[s.RunID] = d
+	r.starts = append(r.starts, s)
 	return nil
 }
 

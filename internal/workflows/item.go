@@ -17,6 +17,10 @@ import (
 // acts is a nil Activities used only to name activities in workflow code.
 var acts *Activities
 
+// runStartWithDecisionVersion guards the run start that carries its
+// decision, so histories recorded before it replay (work plan #255).
+const runStartWithDecisionVersion = "run-start-with-decision"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -90,12 +94,14 @@ type itemWF struct {
 	s         core.ItemState
 	decisions int
 	view      projection.View
-	running   *task
-	seq       int
-	results   workflow.Channel
-	waiting   map[string]workflow.Channel
-	detail    string
-	ended     bool
+	// deciding is the projection input of the decision being carried out.
+	deciding *DecisionRequest
+	running  *task
+	seq      int
+	results  workflow.Channel
+	waiting  map[string]workflow.Channel
+	detail   string
+	ended    bool
 	// limit is the timer of the provider-limit wait that ends at
 	// limitUntil (v0.2 plan D13).
 	limit      workflow.Future
@@ -258,6 +264,7 @@ func (w *itemWF) decide(e core.Event) {
 	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
 	changed := s.State != w.s.State
 	w.s = s
+	w.deciding = nil
 	w.decisions++
 	// A decision that only records (an event with no effect) leaves the
 	// next action and the wait as they were, so the board keeps showing
@@ -276,6 +283,11 @@ func (w *itemWF) decide(e core.Event) {
 			if wt, ok := a.(core.Wait); ok {
 				w.view.WaitReason = wt.Reason
 			}
+		}
+	}
+	for _, a := range actions {
+		if rd, ok := a.(core.RecordDecision); ok {
+			w.deciding = &DecisionRequest{State: w.s, Policy: w.in.Settings.Policy, Record: rd.Record, View: w.view}
 		}
 	}
 	for _, a := range actions {
@@ -321,7 +333,8 @@ func (w *itemWF) do(a core.Action) error {
 	in := w.in
 	switch a := a.(type) {
 	case core.RunStage:
-		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a) })
+		dec := w.deciding
+		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec) })
 	case core.UpdateBase:
 		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.updateBase(ctx, a), "" })
 	case core.CheckMerge:
@@ -488,7 +501,10 @@ func stageLimit(p core.Policy, st contract.Stage) time.Duration {
 
 // runStage is one agent stage: the pre-stage trust check, the project's
 // admission, then the RunStage activity (TECHNICAL-SPEC §6.3, §6.5, §8.3).
-func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, string) {
+//
+// dec is the decision that scheduled the stage. The run's start is recorded
+// with it in one transaction (work plan #255).
+func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest) (core.Event, string) {
 	cctx := w.coreCtx(ctx)
 	if a.Trust != nil && a.Change != "" {
 		var tr core.TrustReport
@@ -523,7 +539,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 	rs := a
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs}
-	e, rep, ok := stageRun(ctx, w.in.Settings, run, req)
+	e, rep, ok := stageRun(ctx, w.in.Settings, run, req, dec)
 	if slots {
 		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
 	}
@@ -543,14 +559,18 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage) (core.Event, st
 // be made to StageCrashed (same attempt, D42), reports the run's cost to the
 // project and records the run's end. ok is false when the run errored or was
 // stopped.
-func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest) (core.Event, StageReport, bool) {
+func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest) (core.Event, StageReport, bool) {
 	cctx := coreOpts(ctx)
 	logErr := func(err error) {
 		if err != nil {
 			workflow.GetLogger(ctx).Error("activity failed", "error", err)
 		}
 	}
-	logErr(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
+	if dec != nil && workflow.GetVersion(ctx, runStartWithDecisionVersion, workflow.DefaultVersion, 1) >= 1 {
+		logErr(workflow.ExecuteActivity(cctx, acts.RunStartedWithDecision, RunStartRequest{Run: run, Decision: *dec}).Get(ctx, nil))
+	} else {
+		logErr(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
+	}
 	a := req.Run
 	sctx := workflow.WithActivityOptions(ctx, stageOptions(s, a.Stage))
 	var rep StageReport
