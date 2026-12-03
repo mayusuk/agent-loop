@@ -15,7 +15,7 @@ Cause: the capable-host check ran only over item rows. The mint run is recorded 
 
 ## Approach
 
-Add `projection.DB.StageQueued(project, stage)` (an unended run with no host) and use it in `api.Board`: when a mint is running, not waiting for a slot, its run is queued and no healthy host has the `mint` stage caps, set the minting plan row reason to `CapableHostWait`. The slot wait keeps precedence (#161 D7).
+Add `projection.DB.StageQueued(project, stage)` (the newest run of the stage is unended with no host) and use it in `api.Board`: when a mint is running, not waiting for a slot, its run is queued and no healthy host has the `mint` stage caps, set the minting plan row reason to `CapableHostWait`. The slot wait keeps precedence (#161 D7).
 
 ## Steps
 
@@ -28,6 +28,7 @@ Add `projection.DB.StageQueued(project, stage)` (an unended run with no host) an
 ## Decisions
 
 - **D1** [gap] FR-14 AC2: The slot wait takes precedence over the capable_host wait on the planning row, as on item rows. Why: the slot is taken before the stage queues for a host.
+- **D2** [gap] FR-14 AC2, #162 D3: the mint's planning row finds the queued mint run as the newest run of stage `mint` in the project (a mint has no items row), as item rows use the item's newest run. Why: a run left unended by a terminated mint must not show a wait for a later mint.
 
 ## Verification
 
@@ -39,4 +40,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as planned. No follow-ups.
+Done. Review round 1: R1 fixed (StageQueued looks at the newest mint run only), R2 recorded as D2, R3 and R4 tests added, R5 fixed. No pushbacks. Decisions D1 and D2 are filed in spec issue #256.
