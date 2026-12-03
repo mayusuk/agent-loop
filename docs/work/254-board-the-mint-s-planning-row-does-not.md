@@ -1,0 +1,42 @@
+# Work plan: Board: the mint's planning row does not show the capable_host wait (FR-14 AC2)
+
+**Issue:** [#254](https://github.com/mayusuk/agent-loop/issues/254) (bug)
+**Branch:** `issue/254-board-the-mint-s-planning-row-does-not`
+**Base:** `origin/main @ db20aa6` (checked before branching)
+**Status:** Done
+
+## Summary
+
+The board's planning row for a running mint now shows `capable_host <caps>` while the mint run waits for a capable host, as item rows do (FR-14 AC2, FR-11 AC4).
+
+## Context
+
+Cause: the capable-host check ran only over item rows. The mint run is recorded as a stage run under the mint ID, not in `items`, and `boardPlans` set only the slot wait.
+
+## Approach
+
+Add `projection.DB.StageQueued(project, stage)` (an unended run with no host) and use it in `api.Board`: when a mint is running, not waiting for a slot, its run is queued and no healthy host has the `mint` stage caps, set the minting plan row reason to `CapableHostWait`. The slot wait keeps precedence (#161 D7).
+
+## Steps
+
+- [x] Failing test `TestFR14AC2_BoardShowsTheMintsCapableHostWait`, then the fix.
+
+## Acceptance criteria
+
+- Planning row reason is `capable_host agent,x` for a queued mint run with no capable healthy host; empty otherwise.
+
+## Decisions
+
+- **D1** [gap] FR-14 AC2: The slot wait takes precedence over the capable_host wait on the planning row, as on item rows. Why: the slot is taken before the stage queues for a host.
+
+## Verification
+
+_Anything beyond the repository's standard checks._
+
+## Risks and open questions
+
+_If a question needs the owner, block the issue instead of guessing._
+
+## Outcome
+
+Done as planned. No follow-ups.

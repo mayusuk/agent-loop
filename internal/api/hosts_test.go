@@ -11,6 +11,7 @@ import (
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
 var hostsNow = time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
@@ -160,5 +161,51 @@ func TestFR14AC2_CapableHostWaitText(t *testing.T) {
 		if got := CapableHostWait(c.caps); got != c.want {
 			t.Errorf("CapableHostWait(%v) = %q, want %q", c.caps, got, c.want)
 		}
+	}
+}
+
+// TestFR14AC2_BoardShowsTheMintsCapableHostWait: the planning row of a
+// running mint whose run no worker has started names the capabilities the
+// mint stage waits for, as an item row does, and drops the reason once a
+// capable host is healthy or the run has a host (FR-11 AC4, issue #254).
+func TestFR14AC2_BoardShowsTheMintsCapableHostWait(t *testing.T) {
+	s, db := hostsService(t)
+	ctx := context.Background()
+	s.StageCaps["p"][contract.StageMint] = []string{"agent", "x"}
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r"},
+	}}}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	reason := func() string {
+		t.Helper()
+		b, err := s.Board(ctx, &apiv1.BoardRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans := b.GetProjects()[0].GetPlans()
+		if len(plans) != 1 || plans[0].GetState() != string(core.StateMinting) {
+			t.Fatalf("plans %v", plans)
+		}
+		return plans[0].GetReason()
+	}
+	if got := reason(); got != "" {
+		t.Errorf("no mint run yet: reason %q", got)
+	}
+	if err := db.StartRun(ctx, projection.StageRun{RunID: "m1", Project: "p", Item: "mint-1", Stage: contract.StageMint, Attempt: 1, Started: hostsNow.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "capable_host agent,x" {
+		t.Errorf("only mac (agent) is healthy: reason %q", got)
+	}
+	upsertHost(t, db, projection.Host{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: hostsNow})
+	if got := reason(); got != "" {
+		t.Errorf("h2 is healthy: reason %q", got)
+	}
+	upsertHost(t, db, projection.Host{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: hostsNow.Add(-2 * time.Minute)})
+	if err := db.SetRunHost(ctx, "m1", "h2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("a worker started the run: reason %q", got)
 	}
 }

@@ -131,3 +131,17 @@ func (p *DB) FindOnBoard(ctx context.Context, project, item string) ([]BoardItem
 	}
 	return out, nil
 }
+
+// StageQueued reports whether a run of stage in project has started
+// without ending and no worker has taken it (no host recorded): it waits on
+// its capability queue. The mint's runs are recorded under the mint ID, not
+// an item, so the board finds them by stage (issue #254).
+func (p *DB) StageQueued(ctx context.Context, project string, stage contract.Stage) (bool, error) {
+	var n int
+	err := p.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM stage_runs
+		WHERE project = ? AND stage = ? AND ended_at = 0 AND host = ''`, project, string(stage)).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("projection: stage queued: %w", err)
+	}
+	return n > 0, nil
+}

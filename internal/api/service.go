@@ -47,6 +47,7 @@ type Projection interface {
 	FindOnBoard(ctx context.Context, project, item string) ([]projection.BoardItem, error)
 	ItemLog(ctx context.Context, project, item string) ([]projection.LogEntry, error)
 	Hosts(ctx context.Context) ([]projection.Host, error)
+	StageQueued(ctx context.Context, project string, stage contract.Stage) (bool, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -123,6 +124,16 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 			}
 			slices.Sort(pb.RunningItems)
 			pb.Plans = boardPlans(v.State)
+			if v.State.Minting != nil && !v.State.SlotWaiting("", true) {
+				// The mint run waits for a capable host (FR-14 AC2, issue #254).
+				queued, err := s.Projection.StageQueued(ctx, p, contract.StageMint)
+				if err != nil {
+					return nil, status.Errorf(codes.Internal, "board: %v", err)
+				}
+				if caps := s.StageCaps[p][contract.StageMint]; queued && !capableHost(hosts, caps, now) {
+					pb.Plans[0].Reason = CapableHostWait(caps)
+				}
+			}
 			pb.DailyRuns, pb.Day = int64(v.State.Daily.Runs), v.State.Daily.Day
 			if v.State.Spend.Day == v.State.Daily.Day {
 				pb.DailySpend = v.State.Spend.Amount
