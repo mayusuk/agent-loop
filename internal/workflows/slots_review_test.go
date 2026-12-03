@@ -116,6 +116,9 @@ func TestFR16AC2_MintEndingWithoutMintEndedFreesItsSlot(t *testing.T) {
 	if len(mid.State.Slots.Held) != 1 || !mid.State.Slots.Held[0].Mint {
 		t.Fatalf("slots mid-stage %+v, want the mint's slot held", mid.State.Slots)
 	}
+	if m := mid.State.Minting; m == nil || m.MintID != "mint-1" {
+		t.Fatalf("minting mid-stage %+v, want the mint's ID from its admission (work plan #254 D2)", m)
+	}
 	if st.Minting != nil {
 		t.Fatalf("minting = %+v after the mint ended", st.Minting)
 	}

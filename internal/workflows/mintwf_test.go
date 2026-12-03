@@ -347,6 +347,11 @@ func TestFR10AC3_PauseHoldsAMintRun(t *testing.T) {
 		if w.runs(contract.StageMint) != 0 {
 			t.Errorf("the mint ran while the project was paused")
 		}
+		// The held request already names the mint, so the board can tell
+		// its (not yet started) run from a stale one (work plan #254 D2).
+		if m := w.projectView(t).State.Minting; m == nil || m.MintID == "" {
+			t.Errorf("minting while held %+v, want the mint's ID", m)
+		}
 		w.env.SignalWorkflow(SignalPause, PauseSignal{Paused: false})
 	}, 30*time.Minute)
 	st := w.runProject()

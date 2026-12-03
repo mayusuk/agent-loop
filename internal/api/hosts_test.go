@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -11,6 +12,9 @@ import (
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/workflows"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var hostsNow = time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
@@ -160,5 +164,159 @@ func TestFR14AC2_CapableHostWaitText(t *testing.T) {
 		if got := CapableHostWait(c.caps); got != c.want {
 			t.Errorf("CapableHostWait(%v) = %q, want %q", c.caps, got, c.want)
 		}
+	}
+}
+
+// TestFR14AC2_BoardShowsTheMintsCapableHostWait: the planning row of a
+// running mint whose run no worker has started names the capabilities the
+// mint stage waits for, as an item row does, and drops the reason once a
+// capable host is healthy or the run has a host (FR-11 AC4, issue #254).
+func TestFR14AC2_BoardShowsTheMintsCapableHostWait(t *testing.T) {
+	s, db := hostsService(t)
+	ctx := context.Background()
+	s.StageCaps["p"][contract.StageMint] = []string{"agent", "x"}
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"},
+	}}}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	reason := func() string {
+		t.Helper()
+		b, err := s.Board(ctx, &apiv1.BoardRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans := b.GetProjects()[0].GetPlans()
+		if len(plans) != 1 || plans[0].GetState() != string(core.StateMinting) {
+			t.Fatalf("plans %v", plans)
+		}
+		return plans[0].GetReason()
+	}
+	if got := reason(); got != "" {
+		t.Errorf("no mint run yet: reason %q", got)
+	}
+	if err := db.StartRun(ctx, projection.StageRun{RunID: "m1", Project: "p", Item: "mint-1", Stage: contract.StageMint, Attempt: 1, Started: hostsNow.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "capable_host agent,x" {
+		t.Errorf("only mac (agent) is healthy: reason %q", got)
+	}
+	upsertHost(t, db, projection.Host{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: hostsNow})
+	if got := reason(); got != "" {
+		t.Errorf("h2 is healthy: reason %q", got)
+	}
+	upsertHost(t, db, projection.Host{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: hostsNow.Add(-2 * time.Minute)})
+	if err := db.SetRunHost(ctx, "m1", "h2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("a worker started the run: reason %q", got)
+	}
+}
+
+// mintBoardService is hostsService with a running mint and mint caps.
+func mintBoardService(t *testing.T, caps []string, waiters bool) (*Service, *projection.DB, func() string) {
+	t.Helper()
+	s, db := hostsService(t)
+	if caps != nil {
+		s.StageCaps["p"][contract.StageMint] = caps
+	}
+	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1"}}
+	if waiters {
+		st.Slots.Waiting = []workflows.SlotWaiter{{AdmitRequest: workflows.AdmitRequest{WorkflowID: "mint/p", Item: "mint-1", RunID: "m", Agent: true, Mint: true, Slots: true}}}
+	}
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: st}}
+	reason := func() string {
+		t.Helper()
+		b, err := s.Board(context.Background(), &apiv1.BoardRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.GetProjects()[0].GetPlans()[0].GetReason()
+	}
+	return s, db, reason
+}
+
+func startMintRun(t *testing.T, db *projection.DB, id, project, item string, at time.Duration) {
+	t.Helper()
+	if err := db.StartRun(context.Background(), projection.StageRun{RunID: id, Project: project, Item: item, Stage: contract.StageMint, Attempt: 1, Started: hostsNow.Add(at)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFR14AC2_MintSlotWaitTakesPrecedence: a mint that waits for a slot
+// and for a capable host shows the slot wait (work plan #254 D1).
+func TestFR14AC2_MintSlotWaitTakesPrecedence(t *testing.T) {
+	_, db, reason := mintBoardService(t, []string{"agent", "x"}, true)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	startMintRun(t, db, "m1", "p", "mint-1", -time.Minute)
+	if got := reason(); got != workflows.SlotWait {
+		t.Errorf("reason %q, want %q", got, workflows.SlotWait)
+	}
+}
+
+// TestFR14AC2_MintWaitIgnoresFinishedStaleAndOtherRuns: only the current
+// mint's newest unended host-less run makes the planning row wait (work
+// plan #254 D2).
+func TestFR14AC2_MintWaitIgnoresFinishedStaleAndOtherRuns(t *testing.T) {
+	ctx := context.Background()
+	s, db, reason := mintBoardService(t, []string{"agent", "x"}, false)
+	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-2"},
+	}}}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+
+	startMintRun(t, db, "q1", "q", "mint-9", -time.Minute) // another project
+	if got := reason(); got != "" {
+		t.Errorf("another project's run: reason %q", got)
+	}
+	startMintRun(t, db, "old", "p", "mint-1", -10*time.Minute) // a terminated mint's run, never ended
+	// mint-2 was paused or held before its run started: only mint-1's
+	// stale run is queued, and it is not the board's mint.
+	if got := reason(); got != "" {
+		t.Errorf("mint-2 has no run, mint-1's is stale: reason %q", got)
+	}
+	startMintRun(t, db, "new", "p", "mint-2", -time.Minute)
+	if got := reason(); got != "capable_host agent,x" {
+		t.Errorf("mint-2's own run is queued: reason %q", got)
+	}
+	if err := db.SetRunHost(ctx, "new", "h2"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("stale unended run of an earlier mint: reason %q", got)
+	}
+	if err := db.FinishRun(ctx, "new", hostsNow, "success", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("finished run: reason %q", got)
+	}
+}
+
+// TestFR14AC2_MintWaitDefaultCaps: a mint stage with no declared caps
+// waits for an agent host (work plan #162 D4).
+func TestFR14AC2_MintWaitDefaultCaps(t *testing.T) {
+	_, db, reason := mintBoardService(t, nil, false)
+	upsertHost(t, db, projection.Host{Name: "h", Capabilities: []string{"x"}, LastSeen: hostsNow})
+	startMintRun(t, db, "m1", "p", "mint-1", -time.Minute)
+	if got := reason(); got != "capable_host agent" {
+		t.Errorf("reason %q", got)
+	}
+}
+
+type failingQueued struct{ Projection }
+
+func (failingQueued) StageQueued(context.Context, string, string, contract.Stage) (bool, error) {
+	return false, errors.New("boom")
+}
+
+// TestFR14AC2_BoardMintQueuedErrorIsInternal: a projection error reading
+// the mint's run fails the board with codes.Internal.
+func TestFR14AC2_BoardMintQueuedErrorIsInternal(t *testing.T) {
+	s, _, _ := mintBoardService(t, nil, false)
+	s.Projection = failingQueued{s.Projection}
+	_, err := s.Board(context.Background(), &apiv1.BoardRequest{})
+	if status.Code(err) != codes.Internal {
+		t.Errorf("err %v, want codes.Internal", err)
 	}
 }
