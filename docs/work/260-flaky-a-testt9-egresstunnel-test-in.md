@@ -42,3 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 CLOSE now flushes queued data before closing. No follow-ups.
+Review round 1: R1 added TestT9_EgressTunnelCloseFlushesQueuedData (fails on the old destroy()). R2 fixed: after CLOSE the socket is paused and its reads are not forwarded, and a flush deadline (30 s, `AGENT_LOOP_TUNNEL_FLUSH_MS` for tests) destroys a socket whose peer never reads; TestT9_EgressTunnelCloseBoundsAHalfOpenSocket.
