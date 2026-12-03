@@ -225,6 +225,11 @@ func (p teeProjection) StartRun(ctx context.Context, s projection.StageRun) erro
 	return p.db.StartRun(ctx, s)
 }
 
+func (p teeProjection) StartRunWithDecision(ctx context.Context, d projection.Decision, s projection.StageRun) error {
+	p.rec.StartRunWithDecision(ctx, d, s)
+	return p.db.StartRunWithDecision(ctx, d, s)
+}
+
 func (p teeProjection) SetRunHost(ctx context.Context, id, host string) error {
 	p.rec.SetRunHost(ctx, id, host)
 	return p.db.SetRunHost(ctx, id, host)
