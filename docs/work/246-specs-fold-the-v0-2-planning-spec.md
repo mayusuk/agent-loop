@@ -64,5 +64,5 @@ Parallel edits by #247 and #248 may conflict textually in the same files; merge 
 
 All ten issues folded as in the mapping table. Open items are listed under Decisions.
 
-Review round 1: R1-R9 all fixed in the specs, CLAUDE.md (C1–C24) and this plan; D1, D4 and D5 are settled. #190 D10 and #239 D5 stay open for the owner. No pushbacks.
+Review round 1: R1-R9 all fixed in the specs, CLAUDE.md (C1–C24) and this plan; D1, D4 and D5 are settled. #190 D10 and #239 D5 were left for the owner, who has since ruled on both (below). No pushbacks.
 Owner rulings applied: #190 D10 in FR-9 AC2; #239 D5 tracked as #255.
