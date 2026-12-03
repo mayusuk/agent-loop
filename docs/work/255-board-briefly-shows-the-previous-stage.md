@@ -42,4 +42,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. Run start and decision share one transaction behind a GetVersion gate; recorded histories replay. No follow-ups.
