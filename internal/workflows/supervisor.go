@@ -21,6 +21,7 @@ type Projection interface {
 	RecordDecision(ctx context.Context, d projection.Decision) error
 	RecordPlanDecision(ctx context.Context, d projection.PlanDecision) error
 	StartRun(ctx context.Context, r projection.StageRun) error
+	StartRunWithDecision(ctx context.Context, d projection.Decision, r projection.StageRun) error
 	SetRunHost(ctx context.Context, runID, host string) error
 	FinishRun(ctx context.Context, runID string, ended time.Time, result, logPath string) error
 	RecordRelease(ctx context.Context, r projection.Release) error
@@ -569,6 +570,26 @@ func (a *Activities) RunStarted(ctx context.Context, r projection.StageRun) erro
 	}
 	r.Project = a.Project
 	return a.Projection.StartRun(ctx, r)
+}
+
+// RunStartRequest is a stage run's start with the decision that scheduled
+// it.
+type RunStartRequest struct {
+	Run      projection.StageRun
+	Decision DecisionRequest
+}
+
+// RunStartedWithDecision records a stage run's start and the decision that
+// scheduled it in one transaction, so the board never shows the run queued
+// while the item still shows the stage before it (FR-11 AC1, work plan #255).
+func (a *Activities) RunStartedWithDecision(ctx context.Context, req RunStartRequest) error {
+	if a.Projection == nil {
+		return nil
+	}
+	req.Run.Project = a.Project
+	d := req.Decision
+	return a.Projection.StartRunWithDecision(ctx,
+		projection.NewDecision(a.Project, d.State, d.Policy, d.Record, d.View), req.Run)
 }
 
 // RunEnd is how a stage run ended.

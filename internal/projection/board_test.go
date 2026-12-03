@@ -580,3 +580,79 @@ func TestFR11AC4_HostHealthAndCapabilities(t *testing.T) {
 		t.Error("a host without agent covers the default set")
 	}
 }
+
+// TestFR11AC1_RunStartMovesTheBoardRowWithItsDecision: StartRunWithDecision
+// writes the decision's item row and the run's start together, so the first
+// board read after it shows the next stage with its queued run, never the
+// previous stage with the run queued (work plan #255).
+func TestFR11AC1_RunStartMovesTheBoardRowWithItsDecision(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	record(t, p, itemDecision("p", "42", 1, 1, t0, ItemRow{State: core.StateInReview, RoundsAllowed: 3, NextAction: "run_stage"}))
+	next := itemDecision("p", "42", 1, 2, t0.Add(time.Minute), ItemRow{State: core.StateAddressing, RoundsAllowed: 3, NextAction: "run_stage"})
+	run := StageRun{RunID: "r1", Project: "p", Item: "42", Stage: contract.StageAddress, Attempt: 1, Started: t0.Add(time.Minute)}
+	if err := p.StartRunWithDecision(ctx, next, run); err != nil {
+		t.Fatal(err)
+	}
+	b := board(t, p, t0.Add(time.Hour))
+	if len(b) != 1 || b[0].State != core.StateAddressing || b[0].QueuedStage != contract.StageAddress {
+		t.Fatalf("board %+v, want addressing with the address run queued", b)
+	}
+	if got, _ := p.Decisions(ctx, "p", "42"); len(got) != 2 {
+		t.Fatalf("%d decisions, want 2", len(got))
+	}
+	// A retry changes nothing.
+	if err := p.StartRunWithDecision(ctx, next, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Decisions(ctx, "p", "42"); len(got) != 2 {
+		t.Fatalf("retry: %d decisions, want 2", len(got))
+	}
+}
+
+// TestFR11AC1_RunStartAfterTheDecisionWasRecorded: the separate
+// RecordDecision usually lands first; the run's start is still recorded and
+// the decision is not written twice.
+func TestFR11AC1_RunStartAfterTheDecisionWasRecorded(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	d := itemDecision("p", "42", 1, 1, t0, ItemRow{State: core.StateImplementing, RoundsAllowed: 3, NextAction: "run_stage"})
+	record(t, p, d)
+	run := StageRun{RunID: "r1", Project: "p", Item: "42", Stage: contract.StageImplement, Attempt: 1, Started: t0}
+	if err := p.StartRunWithDecision(ctx, d, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := p.Decisions(ctx, "p", "42"); len(got) != 1 {
+		t.Fatalf("%d decisions, want 1", len(got))
+	}
+	if b := board(t, p, t0.Add(time.Hour)); len(b) != 1 || b[0].QueuedStage != contract.StageImplement {
+		t.Fatalf("board %+v, want the implement run queued", b)
+	}
+}
+
+// TestFR11AC1_RunStartRefusedWritesNothing: an invalid run is refused before
+// anything is written, and a run insert that fails rolls the decision and the
+// item row back with it.
+func TestFR11AC1_RunStartRefusedWritesNothing(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	d := itemDecision("p", "42", 1, 1, t0, ItemRow{State: core.StateImplementing, RoundsAllowed: 3, NextAction: "run_stage"})
+	bad := StageRun{Project: "p", Item: "42", Stage: contract.StageImplement, Started: t0} // no run ID
+	if err := p.StartRunWithDecision(ctx, d, bad); err == nil {
+		t.Fatal("an invalid run was accepted")
+	}
+	run := StageRun{RunID: "r1", Project: "p", Item: "42", Stage: contract.StageImplement, Attempt: 1, Started: t0}
+	// Make the run insert fail inside the transaction.
+	if _, err := p.db.ExecContext(ctx, `CREATE TRIGGER fail_run BEFORE INSERT ON stage_runs BEGIN SELECT RAISE(ABORT, 'no'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.StartRunWithDecision(ctx, d, run); err == nil {
+		t.Fatal("the failing run insert was not reported")
+	}
+	if got, _ := p.Decisions(ctx, "p", "42"); len(got) != 0 {
+		t.Fatalf("decision survived the rollback: %v", got)
+	}
+	if b := board(t, p, t0); len(b) != 0 {
+		t.Fatalf("board row survived the rollback: %+v", b)
+	}
+}

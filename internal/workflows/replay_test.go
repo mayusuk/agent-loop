@@ -39,7 +39,14 @@ var histories = []string{
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
 	providerHistories[0], providerHistories[1],
+	itemRunStartHistory,
 }
+
+// itemRunStartHistory is an item from claim to merge recorded after a stage
+// run's start came with the decision that scheduled it (work plan #255): it
+// covers the GetVersion("run-start-with-decision") path. item_claim_to_merge
+// stays as it was, the history of a workflow from before that change.
+const itemRunStartHistory = "item_claim_to_merge_run_start.json"
 
 // A plan's workflow (work plan #159 D1, TestT16_RecordPlanHistories): a
 // proposal a non-owner merged, a direct push that escalates again and
@@ -276,7 +283,7 @@ func TestT16_RecordHistories(t *testing.T) {
 	// The project's first run ends with continue-as-new at its first
 	// reconcile.
 	time.Sleep(25 * time.Second)
-	saveHistory(t, c, itemID, "", w.a.RunsDir, histories[0])
+	saveHistory(t, c, itemID, "", w.a.RunsDir, itemRunStartHistory)
 	saveHistory(t, c, ProjectID("p"), run.GetRunID(), w.a.RunsDir, histories[1])
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }

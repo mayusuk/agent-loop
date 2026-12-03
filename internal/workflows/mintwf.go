@@ -224,7 +224,7 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 	rs := a
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, MintID: w.s.MintID, Run: rs}
-	e, _, _ := stageRun(ctx, w.in.Settings, run, req)
+	e, _, _ := stageRun(ctx, w.in.Settings, run, req, nil)
 	if slots {
 		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
 	}
