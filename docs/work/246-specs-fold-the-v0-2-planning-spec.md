@@ -45,11 +45,11 @@ One commit of spec edits. Edited: PRODUCT-SPEC §6 diagram and state list, FR-9 
 
 ## Decisions
 
-- **D1** [settled] FR-9 AC1, TECHNICAL-SPEC §6.1 (#186 D15): already applied in TECH §4, §6.3 and FR-17 AC11; the deployment pause refusing a mint is now in FR-9 AC1.
+- **D1** [gap] FR-9 AC1, TECHNICAL-SPEC §6.1 (#186 D15): already applied in TECH §4, §6.3 and FR-17 AC11; the deployment pause refusing a mint is now in FR-9 AC1.
 - **D2** [open] FR-9 (#190 D10): how the minter treats a hand-written plan directory such as `plans/example/` when it reads the plans directory as context isn't specified.
 - **D3** [open] PRODUCT-SPEC FR-11 AC1 (#239 D5): the board row can briefly read `implementing` while the review's run is queued, because the decision record and the run start are separate writes. Not specified.
-- **D4** [settled] CLAUDE.md (#188 D10): the conformance range is now C1–C24. #190 D11 was already applied.
-- **D5** [settled] FR-17 AC9 (#208 D12): settled by #223 D2. A reject writes nothing on the tracker; the decision log and `plans` row hold `plan_rejected` (TECH §4).
+- **D4** [gap] CLAUDE.md (#188 D10): the conformance range is now C1–C24. #190 D11 was already applied.
+- **D5** [gap] FR-17 AC9 (#208 D12): settled by #223 D2. A reject writes nothing on the tracker; the decision log and `plans` row hold `plan_rejected` (TECH §4).
 - **D6** [gap] FR-17 AC11: the creation order and pause rules from #208 D6, D9, D10 are given their own acceptance criterion, since no AC held them. Why: the existing ACs name neither.
 
 ## Verification
