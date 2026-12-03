@@ -105,14 +105,14 @@ A handler program may also provide repository setup, outside the stage contract.
 
 | Aspect | Contract |
 |---|---|
-| `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: ready. Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: it needs setup, and its output says what is missing |
+| `<program> init --check` | Reports whether the repository is set up for the handler, and changes nothing. Exit 0: reported "ready". Exit 64 (`EX_USAGE`): the handler has no setup hook, which a program that doesn't know the `init` subcommand should answer. Any other exit: reported "needs setup" (with `--check` it counts as one drift), and its output, shown indented and redacted, says what is missing |
 | `<program> init` | Sets the repository up. It may write files in the repository, after asking the owner. Exit 0: done. Any other exit: it failed |
 | Working directory | The repository's root |
 | Environment | The owner's environment, without agent-loop's secrets (every `AGENT_LOOP_SECRET_*` variable) and without the stage-contract variables (`AGENT_LOOP_INPUT`, `AGENT_LOOP_RESULT`, `AGENT_LOOP_OUT`, `AGENT_LOOP_CONTRACT`, `AGENT_LOOP_CLAUDE_SETTINGS`, `AGENT_LOOP_SANDBOX`). Everything else is kept, including agent-loop's non-secret settings such as `AGENT_LOOP_CLAUDE_BIN` and the owner's own `GH_TOKEN`. No stage tokens or credential helper (§3.1) are given |
-| stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask |
-| Time limit | 10 minutes for each run. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
+| stdin, stdout, stderr | `init --check`: no stdin, output captured and shown by `init` when setup is needed. `init`: the owner's terminal, which the hook may use to ask. When stdin is a terminal, the hook's process group (it runs in its own, to be stoppable) is made the terminal's foreground group for the run, and `init`'s group is restored after; `init` ignores SIGTTOU only around that restore, so the hook starts with it at its default |
+| Time limit | 10 minutes for each run, not configurable in this release. When it is reached the hook's process group gets SIGTERM, then SIGKILL 5 seconds later |
 
-The hook runs on the owner's machine, outside the sandbox, like `init` itself. It never writes to the tracker or the code host and never commits: like the profile, the owner reviews and commits what it writes. The starter handler's Claude-specific checks (§12.4) are planned for `agent-loop-claude init` in a later release (plan D12). Today `agent-loop-claude init` and `agent-loop-claude init --check` exit 64 (no setup), and `init` step 6 still checks `claude` itself.
+The hook runs on the owner's machine, outside the sandbox, like `init` itself. It never writes to the tracker or the code host and never commits: like the profile, the owner reviews and commits what it writes. The programs are the stages' `command[0]` strings compared as written, in the order implement, review, address, then any other configured stage by name; the hook is `<command[0]> init [--check]` and the stage's other arguments aren't passed. A program that can't be started, or runs past the limit, is a warning naming it and counts as a failed step. The starter handler's Claude-specific checks (§12.4) are planned for `agent-loop-claude init` in a later release (plan D12). Today `agent-loop-claude init` and `agent-loop-claude init --check` exit 64 (no setup), and `init` step 6 still checks `claude` itself.
 
 ## 4. Input (`input.json`)
 
