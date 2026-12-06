@@ -29,7 +29,7 @@ In `internal/runners/dockerfiles/tunnel.js`, CLOSE uses `destroySoon()` (flush, 
 
 ## Decisions
 
-- **D1 (spec gap, TECHNICAL-SPEC T9 "Limits and refusals"):** after a CLOSE frame, a socket that hasn't flushed within 30 s (`flushMs`) is destroyed, and any data it still queued is dropped. 30 s matches the other limits in that list. `AGENT_LOOP_TUNNEL_FLUSH_MS` overrides the value, for tests: a non-number or 0 falls back to 30000, a negative value fires after about 1 ms. Both sides read it, and the listen side runs through `docker exec` in the handler's container, so a run environment that sets it changes the listen side's limit. The worker never sets it. Spec follow-up: add this limit to T9 "Limits and refusals".
+- **D1** [gap] TECHNICAL-SPEC T9 "Limits and refusals": after a CLOSE frame, a socket that hasn't flushed within 30 s (`flushMs`) is destroyed, and any data it still queued is dropped. 30 s matches the other limits in that list. `AGENT_LOOP_TUNNEL_FLUSH_MS` overrides the value, for tests: a non-number or 0 falls back to 30000, a negative value fires after about 1 ms. Both sides read it, and the listen side runs through `docker exec` in the handler's container, so a run environment that sets it changes the listen side's limit. The worker never sets it. Spec follow-up: add this limit to T9 "Limits and refusals".
 
 ## Verification
 
