@@ -25,6 +25,13 @@ type tunnelSide struct {
 // stdout. It skips the test when node isn't installed.
 func startTunnelSide(t *testing.T, stdin io.Reader, stdout io.Writer, args ...string) *tunnelSide {
 	t.Helper()
+	return startTunnelSideWith(t, "", stdin, stdout, args...)
+}
+
+// startTunnelSideWith is startTunnelSide with a script that node preloads
+// (`node -r preload`), or none if preload is empty.
+func startTunnelSideWith(t *testing.T, preload string, stdin io.Reader, stdout io.Writer, args ...string) *tunnelSide {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -32,7 +39,11 @@ func startTunnelSide(t *testing.T, stdin io.Reader, stdout io.Writer, args ...st
 	src, _ := dockerFiles.ReadFile("dockerfiles/tunnel.js")
 	path := filepath.Join(t.TempDir(), "tunnel.js")
 	os.WriteFile(path, src, 0o600)
-	cmd := exec.Command(node, append([]string{path}, args...)...)
+	nodeArgs := []string{path}
+	if preload != "" {
+		nodeArgs = []string{"-r", preload, path}
+	}
+	cmd := exec.Command(node, append(nodeArgs, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -266,5 +277,159 @@ func TestT9_EgressTunnelEndsWithTheRun(t *testing.T) {
 	if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
 		c.Close()
 		t.Error("the handler's port still answers")
+	}
+}
+
+// stubbedDial runs the dial side with a preload script that changes the
+// sockets it opens (net.connect returns the socket after wrap runs on it, a
+// JavaScript function body over `s`). It returns a server that accepts the
+// connections the tunnel makes, in order, the tunnel's stdin and the bytes it
+// wrote to stdout.
+func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, inW *os.File, out func() []byte) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	c := make(chan net.Conn, 4)
+	go func() {
+		for {
+			cn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { cn.Close() })
+			c <- cn
+		}
+	}()
+	stub := filepath.Join(t.TempDir(), "stub.js")
+	js := "const net = require('net');\nconst connect = net.connect;\n" +
+		"net.connect = function (...a) { const s = connect.apply(this, a); " + wrap + " return s; };\n"
+	if err := os.WriteFile(stub, []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inR, inW, _ := os.Pipe()
+	outR, outW, _ := os.Pipe()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, err := outR.Read(b)
+			mu.Lock()
+			buf.Write(b[:n])
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	startTunnelSideWith(t, stub, inR, outW, "dial", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	inR.Close()
+	outW.Close()
+	t.Cleanup(func() { inW.Close() })
+	return c, inW, func() []byte { mu.Lock(); defer mu.Unlock(); return append([]byte(nil), buf.Bytes()...) }
+}
+
+func nextConn(t *testing.T, conns <-chan net.Conn, what string) net.Conn {
+	t.Helper()
+	select {
+	case cn := <-conns:
+		return cn
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the tunnel never opened %s", what)
+		return nil
+	}
+}
+
+// TestT9_EgressTunnelCloseFlushesQueuedData: a close frame handled while the
+// socket still holds data the peer sent doesn't drop that data. The stub
+// corks the tunnel's socket, so the data is certainly queued in Node when
+// the close frame arrives (a socket's end() uncorks it, so no end frame is
+// sent first). Connection 2's open frame comes after the close frame on the
+// same stream: once the server accepts connection 2, the close was handled.
+func TestT9_EgressTunnelCloseFlushesQueuedData(t *testing.T) {
+	conns, inW, _ := stubbedDial(t, "s.cork();")
+	tail := make([]byte, 10000) // under the 16 KiB mark: stdin is never paused
+	rand.Read(tail)
+	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
+		t.Fatal(err)
+	}
+	c1 := nextConn(t, conns, "connection 1")
+	if _, err := inW.Write(append(append(frame(2, 1, tail), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
+		t.Fatal(err)
+	}
+	nextConn(t, conns, "connection 2")
+	c1.SetReadDeadline(time.Now().Add(10 * time.Second))
+	got, err := io.ReadAll(c1)
+	if err != nil {
+		t.Fatalf("reading connection 1: %v (got %d bytes)", err, len(got))
+	}
+	if !bytes.Equal(got, tail) {
+		t.Fatalf("connection 1 got %d bytes, want the %d the peer sent before closing", len(got), len(tail))
+	}
+}
+
+// TestT9_EgressTunnelCloseBoundsAHalfOpenSocket: after a close frame, a
+// socket that can't flush is destroyed at the flush deadline and not before;
+// meanwhile the tunnel does not read from it (its peer feels backpressure)
+// and does not frame what the peer writes. The stub's socket never finishes
+// a write, so destroySoon() can't close it: only the deadline can.
+func TestT9_EgressTunnelCloseBoundsAHalfOpenSocket(t *testing.T) {
+	const flush = 1500 * time.Millisecond
+	t.Setenv("AGENT_LOOP_TUNNEL_FLUSH_MS", strconv.Itoa(int(flush.Milliseconds())))
+	conns, inW, out := stubbedDial(t, "s._write = function () {}; s._writev = function () {};")
+	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
+		t.Fatal(err)
+	}
+	c1 := nextConn(t, conns, "connection 1")
+	if _, err := inW.Write(append(append(frame(2, 1, []byte("held")), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
+		t.Fatal(err)
+	}
+	nextConn(t, conns, "connection 2")
+	start := time.Now() // the close frame was handled just before this
+
+	// The peer's own writes: the marker must never be framed, and a peer that
+	// keeps writing must be stopped by backpressure, because the tunnel has
+	// paused its side.
+	closed := make(chan time.Time, 1)
+	go func() {
+		b := make([]byte, 1024)
+		for {
+			if _, err := c1.Read(b); err != nil {
+				closed <- time.Now()
+				return
+			}
+		}
+	}()
+	marker := []byte("late-bytes-from-the-peer")
+	c1.SetWriteDeadline(time.Now().Add(time.Second))
+	if _, err := c1.Write(marker); err != nil {
+		t.Fatalf("writing the marker: %v", err)
+	}
+	flood := make([]byte, 1<<20)
+	blocked := false
+	for time.Since(start) < flush*2/3 && !blocked {
+		c1.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := c1.Write(flood); err != nil {
+			blocked = true
+		}
+	}
+	if !blocked {
+		t.Fatal("the peer wrote freely after the close frame: the tunnel still reads from the socket")
+	}
+
+	var at time.Time
+	select {
+	case at = <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the socket was still open 10 s after the close frame, with a flush deadline of 1.5 s")
+	}
+	if d := at.Sub(start); d < flush*2/3 {
+		t.Fatalf("the socket closed %v after the close frame, before the %v flush deadline", d, flush)
+	}
+	if bytes.Contains(out(), marker) {
+		t.Fatal("what the peer wrote after the close frame was framed to the other side")
 	}
 }
