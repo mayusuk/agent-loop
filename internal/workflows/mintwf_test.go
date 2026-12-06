@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -351,6 +352,11 @@ func TestFR10AC3_PauseHoldsAMintRun(t *testing.T) {
 		// its (not yet started) run from a stale one (work plan #254 D2).
 		if m := w.projectView(t).State.Minting; m == nil || m.MintID == "" {
 			t.Errorf("minting while held %+v, want the mint's ID", m)
+		}
+		// No run is admitted while held, so the board must not look one
+		// up (a stale row of a terminated mint with this ID is not it).
+		if m := w.projectView(t).State.Minting; m != nil && m.StageRunID != "" {
+			t.Errorf("held mint records run %q, want none (work plan #262 D1)", m.StageRunID)
 		}
 		w.env.SignalWorkflow(SignalPause, PauseSignal{Paused: false})
 	}, 30*time.Minute)
@@ -711,5 +717,20 @@ func TestFR9AC1_MintAsTheProjectStarts(t *testing.T) {
 	r.want(t, "")
 	if w.runs(contract.StageMint) != 1 || len(st.Plans) != 1 {
 		t.Fatalf("mint runs %d, plans %+v", w.runs(contract.StageMint), st.Plans)
+	}
+}
+
+// FR-14 AC2, work plan #262 D2: a started mint's run ID names its
+// MintWorkflow execution (the core test shows two executions differ), so a
+// reused mint ID does not give the run a terminated mint's ID.
+func TestFR14AC2_MintRunIDNamesTheWorkflowExecution(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	r := w.mintAt(time.Minute)
+	w.runProject()
+	r.want(t, "")
+	runs := w.mintRuns()
+	if len(runs) != 1 || !strings.HasPrefix(runs[0].ID, "mint/p#mint-1:mint:1:1@") || strings.HasSuffix(runs[0].ID, "@") {
+		t.Fatalf("mint runs = %+v, want a run ID that ends in the execution's run ID", runs)
 	}
 }

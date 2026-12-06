@@ -39,8 +39,14 @@ var histories = []string{
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
 	providerHistories[0], providerHistories[1],
-	itemRunStartHistory,
+	itemRunStartHistory, mintRunIDHistory,
 }
+
+// mintRunIDHistory is a mint run from the owner's mint to the proposal,
+// recorded after the mint stage's run ID named the mint's execution (work
+// plan #262 D2): it covers the GetVersion("mint-run-id-per-execution") path.
+// Before this change no recorded history covered a MintWorkflow.
+const mintRunIDHistory = "mint_run_id_per_execution.json"
 
 // itemRunStartHistory is an item from claim to merge recorded after a stage
 // run's start came with the decision that scheduled it (work plan #255): it
@@ -667,5 +673,55 @@ func TestT16_RecordPlanUnlabelFixHistory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join("testdata", "histories", planHistories[4]), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// TestT16_RecordMintHistory writes the mint workflow's history of one mint
+// run from a run on a local Temporal dev server, like TestT16_RecordHistories.
+func TestT16_RecordMintHistory(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newMintWF(t)
+	w.a.Now = time.Now
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
+		if q == CoreQueue {
+			RegisterWorkflows(wk)
+		}
+		RegisterActivities(wk, w.a)
+		if err := wk.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer wk.Stop()
+	}
+	cfg := w.cfg
+	cfg.PollInterval = time.Second
+	cfg.SupervisorInterval = time.Hour
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	h, err := c.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{WorkflowID: ProjectID("p"), UpdateName: UpdateMint, WaitForStage: client.WorkflowUpdateStageCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply MintReply
+	if err := h.Get(ctx, &reply); err != nil || reply.Refused != "" {
+		t.Fatalf("mint = %+v, %v", reply, err)
+	}
+	if err := c.GetWorkflow(ctx, MintWorkflowID("p"), "").Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	saveHistory(t, c, MintWorkflowID("p"), "", w.a.RunsDir, mintRunIDHistory)
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }

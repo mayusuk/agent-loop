@@ -47,7 +47,7 @@ type Projection interface {
 	FindOnBoard(ctx context.Context, project, item string) ([]projection.BoardItem, error)
 	ItemLog(ctx context.Context, project, item string) ([]projection.LogEntry, error)
 	Hosts(ctx context.Context) ([]projection.Host, error)
-	StageQueued(ctx context.Context, project, item string, stage contract.Stage) (bool, error)
+	RunQueued(ctx context.Context, project, runID string) (bool, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -124,9 +124,9 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 			}
 			slices.Sort(pb.RunningItems)
 			pb.Plans = boardPlans(v.State)
-			if m := v.State.Minting; m != nil && m.MintID != "" && !v.State.SlotWaiting("", true) {
+			if m := v.State.Minting; m != nil && m.StageRunID != "" && !v.State.SlotWaiting("", true) {
 				// The mint run waits for a capable host (FR-14 AC2, issue #254).
-				queued, err := s.Projection.StageQueued(ctx, p, m.MintID, contract.StageMint)
+				queued, err := s.Projection.RunQueued(ctx, p, m.StageRunID)
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "board: %v", err)
 				}
