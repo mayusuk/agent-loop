@@ -63,6 +63,12 @@ type PlanState struct {
 	// the provisional mint-<n> (INTEGRATION-SPEC §5.2, work plan #155 D14).
 	WorkflowID string
 	MintID     string
+	// Exec is the MintWorkflow execution that asked to mint. It is part of
+	// the mint stage's run IDs, so a reused mint ID, after a terminated
+	// mint, never gives a run the ID of the terminated mint's row. It is
+	// empty for a mint that started before it was added, whose run IDs
+	// stay as they were.
+	Exec string `json:",omitempty"`
 
 	// PlanKey and Proposal come from mint's done result (FR-9 AC7).
 	PlanKey  string
@@ -152,6 +158,9 @@ type MintRequested struct {
 	At
 	WorkflowID string
 	MintID     string
+	// Exec is the MintWorkflow's Temporal run ID, empty on a workflow
+	// that started before it was recorded.
+	Exec string `json:",omitempty"`
 }
 
 // MintOutcome is a done mint: the proposal the worker opened and the plan
@@ -350,6 +359,7 @@ func (d *planDecision) mintRequested(e MintRequested) {
 	if e.MintID != "" {
 		d.s.MintID = e.MintID
 	}
+	d.s.Exec = e.Exec
 	d.s.Escalation, d.s.Refused = nil, nil
 	d.start(contract.StageMint, 1, 0)
 	d.rule = "FR-9 AC1 owner runs mint"
@@ -358,8 +368,11 @@ func (d *planDecision) mintRequested(e MintRequested) {
 // start starts a mint or materialise run with a new run ID and time limit.
 func (d *planDecision) start(st contract.Stage, attempt, crashes int) {
 	d.s.Starts++
-	r := PlanRun{Stage: st, Attempt: attempt, Crashes: crashes,
-		RunID:    fmt.Sprintf("%s#%s:%s:%d:%d", d.s.WorkflowID, d.s.MintID, st, attempt, d.s.Starts),
+	id := fmt.Sprintf("%s#%s:%s:%d:%d", d.s.WorkflowID, d.s.MintID, st, attempt, d.s.Starts)
+	if st == contract.StageMint && d.s.Exec != "" {
+		id += "@" + d.s.Exec
+	}
+	r := PlanRun{Stage: st, Attempt: attempt, Crashes: crashes, RunID: id,
 		Deadline: d.at.Add(d.p.limits(st).TimeLimit)}
 	d.s.Run = &r
 	if st == contract.StageMint {
