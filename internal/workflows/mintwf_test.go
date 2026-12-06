@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -716,5 +717,20 @@ func TestFR9AC1_MintAsTheProjectStarts(t *testing.T) {
 	r.want(t, "")
 	if w.runs(contract.StageMint) != 1 || len(st.Plans) != 1 {
 		t.Fatalf("mint runs %d, plans %+v", w.runs(contract.StageMint), st.Plans)
+	}
+}
+
+// FR-14 AC2, work plan #262 D2: a started mint's run ID names its
+// MintWorkflow execution (the core test shows two executions differ), so a
+// reused mint ID does not give the run a terminated mint's ID.
+func TestFR14AC2_MintRunIDNamesTheWorkflowExecution(t *testing.T) {
+	w := newMintWF(t)
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	r := w.mintAt(time.Minute)
+	w.runProject()
+	r.want(t, "")
+	runs := w.mintRuns()
+	if len(runs) != 1 || !strings.HasPrefix(runs[0].ID, "mint/p#mint-1:mint:1:1@") || strings.HasSuffix(runs[0].ID, "@") {
+		t.Fatalf("mint runs = %+v, want a run ID that ends in the execution's run ID", runs)
 	}
 }

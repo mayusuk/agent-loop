@@ -15,7 +15,7 @@ Root cause: `StageQueued` read the newest `stage_runs` row for the mint ID. A te
 
 ## Approach
 
-`RunningMint.StageRunID` set in `projectWF.reply` on a granted mint admission; `projection.RunQueued(project, runID)` replaces `StageQueued`; the board uses both. New fields are `omitempty`, and no commands or activities change, so histories replay.
+`RunningMint.StageRunID` set in `projectWF.reply` on a granted mint admission; `projection.RunQueued(project, runID)` replaces `StageQueued`; the board uses both. New fields are `omitempty`; the mint run ID's execution part is behind a `GetVersion` (D2), so histories replay.
 
 ## Steps
 
@@ -30,11 +30,11 @@ Root cause: `StageQueued` read the newest `stage_runs` row for the mint ID. A te
 ## Decisions
 
 - **D1** [gap] FR-14 AC2, #254 D2 (spec issue #256): the mint's planning row finds the queued mint run by the admitted run ID, `AdmitRequest.RunID`, which the project records in `RunningMint.StageRunID` when it grants the run (not at the request). The row shows no wait until then, so also while held, waiting for a slot or at the daily limit. Why: mint IDs are provisional and a terminated mint's ID is reused, so a lookup by mint ID could find the terminated mint's unended host-less row. This replaces #254 D2's lookup by mint ID.
-- **D2** [open] FR-14 AC2: the run ID is built from the workflow ID, mint ID, stage, attempt and start count, so a reused mint ID gives the new mint's first run the same run ID as the terminated one's. Its start is then a no-op on the existing row. Why: making run IDs unique would change workflow histories; left as is, since after the grant the existing row stands for the same run.
+- **D2** [gap] FR-14 AC2: a mint stage's run ID names the mint's MintWorkflow execution: `<workflow>#<mint ID>:mint:<attempt>:<starts>@<Temporal run ID>`, set by `MintRequested.Exec` (`PlanState.Exec`) behind `workflow.GetVersion("mint-run-id-per-execution")`. Why: a terminated mint sends no MintEnded, so the next mint reuses its mint ID and, without the execution, its first run's ID. Its RunStarted would then be a no-op on the terminated run's row, which can keep a host, started_at and ended_at, so the board and a DailyCount rebuild would read the wrong row (review R1). A mint that started before the change keeps its recorded run IDs, so it still matches its admission replies on replay. Nothing else parses the run ID: idempotency keys use `<workflow>#<mint ID>:<verb>:<seq>`, and stage_runs and the API look runs up by the whole ID. Materialise run IDs are unchanged. Recorded in `mint_run_id_per_execution.json`.
 
 ## Verification
 
-Full local checks; replay of internal/workflows/testdata/histories (part of go test).
+Full local checks; replay of internal/workflows/testdata/histories (part of go test), including `mint_run_id_per_execution.json`.
 
 ## Risks and open questions
 
@@ -42,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as planned.
+Done as planned. Review round 1: R1 fixed (D2, version-guarded execution in the mint run ID, new replay history), R2 fixed (`TestFR14AC2_GrantingTheMintRunRecordsItsRunID`), R3 fixed (spec issue #256 D2 and the #254 work plan note), R4 fixed (comments).

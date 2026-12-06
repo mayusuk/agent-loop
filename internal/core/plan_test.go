@@ -704,3 +704,21 @@ func TestFR17AC10_TasksClosedOutsideMaterialisedDoesNothing(t *testing.T) {
 		}
 	}
 }
+
+// FR-14 AC2, work plan #262 D2: a mint that names its execution gets run
+// IDs of its own, so a reused mint ID never gives it a terminated mint's run
+// ID; one that names none keeps the old format.
+func TestFR14AC2_MintRunIDNamesTheMintExecution(t *testing.T) {
+	id := func(exec string) string {
+		h := newPlan(t)
+		h.do(MintRequested{At: h.at(), WorkflowID: "mint/p", MintID: "mint-1", Exec: exec})
+		return h.find("run_stage").(RunStage).RunID
+	}
+	a, b := id("exec-a"), id("exec-b")
+	if a == b || a != "mint/p#mint-1:mint:1:1@exec-a" {
+		t.Fatalf("run IDs %q and %q, want one per execution", a, b)
+	}
+	if got := id(""); got != "mint/p#mint-1:mint:1:1" {
+		t.Fatalf("run ID without an execution = %q, want the old format", got)
+	}
+}

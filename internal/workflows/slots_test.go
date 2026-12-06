@@ -564,3 +564,77 @@ func TestFR16AC2_DeploymentSlotsSurviveContinueAsNew(t *testing.T) {
 		t.Fatalf("grants after the fresh register %v, want b's waiting request", got)
 	}
 }
+
+// FR-14 AC2, work plan #262 D1: the project records the mint's run ID in
+// RunningMint.StageRunID when it grants the mint run, on each of the three
+// ways a grant is made, and not before or when the run waits at the limit.
+func TestFR14AC2_GrantingTheMintRunRecordsItsRunID(t *testing.T) {
+	mint := func(slots bool) AdmitRequest {
+		return AdmitRequest{WorkflowID: "fake/mint", Item: "mint-1", RunID: "mint/p#mint-1:mint:1:1@x", Agent: true, Mint: true, Slots: slots, Stage: contract.StageMint}
+	}
+	// run sends the mint's request at a minute, reads StageRunID at each of
+	// the minutes in at and returns what it read and the replies.
+	run := func(t *testing.T, w *wfHarness, st *ProjectState, at ...time.Duration) ([]string, []string) {
+		var a admissions
+		a.watch(w)
+		var got []string
+		for _, d := range at {
+			w.env.RegisterDelayedCallback(func() {
+				m := w.projectView(t).State.Minting
+				if m == nil {
+					t.Errorf("no running mint")
+					got = append(got, "<none>")
+					return
+				}
+				got = append(got, m.StageRunID)
+			}, d)
+		}
+		st.Minting = &RunningMint{WorkflowID: "fake/mint"}
+		w.runProjectFrom(st)
+		return got, a.list()
+	}
+	const id = "mint/p#mint-1:mint:1:1@x"
+	t.Run("granted at once", func(t *testing.T) {
+		w := newWF(t)
+		w.signalAt(time.Minute, SignalAdmit, mint(false))
+		got, adm := run(t, w, &ProjectState{Daily: today(w)}, 30*time.Second, 2*time.Minute)
+		if !slices.Equal(got, []string{"", id}) || !slices.Equal(adm, []string{"fake/mint " + id + " granted"}) {
+			t.Fatalf("StageRunID before and after %q, admissions %v", got, adm)
+		}
+	})
+	t.Run("granted again while it holds its slot", func(t *testing.T) {
+		w := newWF(t)
+		w.cfg.AgentRuns = 1
+		w.signalAt(time.Minute, SignalAdmit, mint(true))
+		st := &ProjectState{Daily: today(w), Slots: SlotState{Held: []Slot{{WorkflowID: "fake/mint", Item: "mint-1", RunID: id, Mint: true, Token: "project/p#1"}}}}
+		got, adm := run(t, w, st, 30*time.Second, 2*time.Minute)
+		if !slices.Equal(got, []string{"", id}) || !slices.Equal(adm, []string{"fake/mint " + id + " granted"}) {
+			t.Fatalf("StageRunID before and after %q, admissions %v", got, adm)
+		}
+	})
+	t.Run("granted when a slot is given", func(t *testing.T) {
+		w := newWF(t)
+		w.cfg.AgentRuns = 1
+		w.signalAt(time.Minute, SignalAdmit, agentReq("a", "a1"))
+		w.signalAt(2*time.Minute, SignalAdmit, mint(true))
+		w.signalAt(4*time.Minute, SignalSlotReleased, SlotReleased{"fake/a", "a1"})
+		got, adm := run(t, w, &ProjectState{Daily: today(w)}, 3*time.Minute, 5*time.Minute)
+		if !slices.Equal(got, []string{"", id}) {
+			t.Fatalf("StageRunID while waiting and after the slot was given %q, want empty then the run ID", got)
+		}
+		if want := []string{"fake/a a1 granted", "fake/mint " + id + " wait_slot", "fake/mint " + id + " granted"}; !slices.Equal(adm, want) {
+			t.Fatalf("admissions %v, want %v", adm, want)
+		}
+	})
+	t.Run("not recorded at the daily limit", func(t *testing.T) {
+		w := newWF(t)
+		w.cfg.DailyRuns = 1
+		w.signalAt(time.Minute, SignalAdmit, mint(false))
+		d := today(w)
+		d.Runs = 1
+		got, adm := run(t, w, &ProjectState{Daily: d}, 2*time.Minute)
+		if !slices.Equal(got, []string{""}) || !slices.Equal(adm, []string{"fake/mint " + id + " waiting_limit"}) {
+			t.Fatalf("StageRunID %q, admissions %v; want none and waiting_limit", got, adm)
+		}
+	})
+}

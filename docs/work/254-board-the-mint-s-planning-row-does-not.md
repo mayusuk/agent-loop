@@ -28,7 +28,7 @@ Add `projection.DB.StageQueued(project, stage)` (the newest run of the stage is 
 ## Decisions
 
 - **D1** [gap] FR-14 AC2: The slot wait takes precedence over the capable_host wait on the planning row, as on item rows. Why: the slot is taken before the stage queues for a host.
-- **D2** [gap] FR-14 AC2, #162 D3: the mint's planning row finds the queued mint run by the mint ID the board shows as `minting`: the project records it in `RunningMint.MintID` when the mint's admission request arrives (before RunStarted, so also while paused or held), and the board reads the newest run recorded under that ID. A mint has no items row. Why: a run left unended by a terminated mint (mint run rows are never marked ended when a mint is terminated: only a worker's RunFinished does that) must not show a wait for a later mint, even when the current mint has no run yet. The row shows no wait until the mint's ID is known.
+- **D2** [gap] FR-14 AC2, #162 D3: the mint's planning row finds the queued mint run by the mint ID the board shows as `minting`: the project records it in `RunningMint.MintID` when the mint's admission request arrives (before RunStarted, so also while paused or held), and the board reads the newest run recorded under that ID. A mint has no items row. Why: a run left unended by a terminated mint (mint run rows are never marked ended when a mint is terminated: only a worker's RunFinished does that) must not show a wait for a later mint, even when the current mint has no run yet. The row shows no wait until the mint's ID is known. Superseded by #262 D1 and D2: the board finds the run by the admitted run ID in `RunningMint.StageRunID`, not by mint ID.
 
 ## Verification
 

@@ -56,6 +56,10 @@ type MintEnded struct {
 	Plan       core.PlanState
 }
 
+// mintRunIDPerExecVersion guards the mint execution's run ID in the mint
+// stage's run IDs, so a mint started before it replays (work plan #262).
+const mintRunIDPerExecVersion = "mint-run-id-per-execution"
+
 type mintWF struct {
 	ctx        workflow.Context
 	in         MintInput
@@ -86,7 +90,14 @@ func MintWorkflow(ctx workflow.Context, in MintInput) error {
 	if err := workflow.ExecuteActivity(coreOpts(ctx), acts.NextMintID).Get(ctx, &id); err != nil {
 		return err
 	}
-	w.decide(core.MintRequested{At: core.At{Time: workflow.Now(ctx)}, WorkflowID: in.WorkflowID, MintID: id})
+	// The run ID names this execution, so a reused mint ID gives a new
+	// mint's run an ID of its own (work plan #262 D2). A mint that started
+	// before keeps the run IDs it recorded.
+	exec := ""
+	if workflow.GetVersion(ctx, mintRunIDPerExecVersion, workflow.DefaultVersion, 1) >= 1 {
+		exec = workflow.GetInfo(ctx).WorkflowExecution.RunID
+	}
+	w.decide(core.MintRequested{At: core.At{Time: workflow.Now(ctx)}, WorkflowID: in.WorkflowID, MintID: id, Exec: exec})
 	for !w.ended && ctx.Err() == nil {
 		if w.next == nil {
 			// A provider-limit wait: sleep until its end, then run the

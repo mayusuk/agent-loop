@@ -43,13 +43,13 @@ type RunningMint struct {
 	WorkflowID string
 	RunID      string
 	// MintID is the running mint's provisional mint-<n>, which its
-	// admission request names. It is empty until the mint asks to run, and
-	// the board finds the mint's runs by it (work plan #254 D2).
+	// admission request names. It is empty until the mint asks to run.
 	MintID string `json:",omitempty"`
-	// StageRunID is the run ID of the mint's admitted run
+	// StageRunID is the run ID of the mint's most recently granted run
 	// (AdmitRequest.RunID), recorded when the project grants it. It is empty
-	// while the mint is held or waits for a slot or the limit, and the board
-	// finds the queued run by it (work plan #262 D1).
+	// before the first grant. After a retry's run ended it still names that
+	// run until the next grant, which the board reads as not queued. The
+	// board finds the queued run by it (work plan #262 D1).
 	StageRunID string `json:",omitempty"`
 }
 
