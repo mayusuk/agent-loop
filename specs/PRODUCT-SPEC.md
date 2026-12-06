@@ -405,7 +405,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 ### FR-14 Hosts and capabilities
 
 - **AC1:** A host joins by running a worker with its capability list. No workflow change is needed.
-- **AC2:** A stage runs only on a host that has every capability it requires. Stages wait, and the board shows why, while no such host is healthy.
+- **AC2:** A stage runs only on a host that has every capability it requires. Stages wait, and the board shows why, while no such host is healthy. This holds for the mint's planning row too. A slot wait (FR-16 AC2) shows before a capable-host wait, because the slot is taken before the stage queues for a host. The planning row shows no host wait until the loop has granted the mint's run, so not while the mint is held, waiting for a slot or at the daily limit.
 - **AC3:** Moving a project from one host to another needs no state migration.
 - **AC4:** A bootstrap procedure prepares a new host (tools, handlers, credentials, caches) and checks it with `agent-loop host check`.
 
@@ -501,6 +501,7 @@ The details are in `INTEGRATION-SPEC.md`. At product level, a project provides t
 - **NFR-7 Cost control:** limits in FR-16 hold even when handlers misbehave (for example a handler that never exits).
   - **AC1:** A handler that never exits is stopped at its FR-16 time limit, with every process it started, and the item is escalated.
   - **AC2:** A handler that keeps returning `failed` runs no more than the retry limit.
+  - **AC3:** Containers (and networks) that a crashed worker left behind are removed by a later sweep of a worker that advertises docker, so a dead run's container doesn't keep running past its limit (TECHNICAL-SPEC §7.2).
 - **NFR-8 Stateless handlers:** every stage run starts a new agent session. Anything a later stage needs (reasons, decisions, open questions) must be written to the repository (for example a file on the change's branch, or a tracker comment) or to the tracker. The loop never passes session references between stages. This keeps stages portable across hosts (FR-14 AC3) and gives each one a fresh judgement.
   - **AC1:** Every handler start receives only item, change and plan references and the repository, never a session reference from another stage.
 
