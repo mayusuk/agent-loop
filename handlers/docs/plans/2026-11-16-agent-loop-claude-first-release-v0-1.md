@@ -12,7 +12,7 @@ Ship the first release of `agent-loop-claude`, the starter handlers that agent-l
 
 The repository holds the bootstrap only: README, the Go module, CI (gofmt, vet, build, race tests on Linux and macOS), `.wf.toml`, and `internal/compat`, which imports `github.com/mayusuk/agent-loop/contract` to prove the dependency. agent-loop is public, so the dependency resolves through the module proxy with no `GOPRIVATE` setup. It is pinned to a pseudo-version of agent-loop `main` (9e4f006).
 
-Sources read (agent-loop specs win; vendored in `docs/specs/agent-loop-excerpts.md`):
+Sources read (agent-loop specs win; they are in `specs/` at the repository root):
 
 - INTEGRATION-SPEC §2 (versioning), §3 (invocation: env, workspace, credentials by stage), §4 (input), §5 (result shapes, `*_file` rules, per-stage `done` rules), §12.1, §12.4, §13.
 - PRODUCT-SPEC FR-18 (allowed results per stage; an invalid result is `failed`), D34, D38.

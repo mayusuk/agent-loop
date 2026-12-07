@@ -213,9 +213,8 @@ in agent-loop (work plan #58 D5).
 ## Specs
 
 agent-loop's specs, in `specs/` at the repository root, are the source of truth, and they win
-over anything in `handlers/`. `docs/specs/agent-loop-excerpts.md` is a copy of the
-sections these handlers implement, taken from the commit it cites; if it disagrees with
-`specs/`, `specs/` is right.
+over anything in `handlers/`. The sections these handlers implement are INTEGRATION-SPEC §2–§5,
+§12.1, §12.4 and §13, PRODUCT-SPEC FR-18, and TECHNICAL-SPEC T7 and §7.1–§7.3.
 
 ## Development
 
