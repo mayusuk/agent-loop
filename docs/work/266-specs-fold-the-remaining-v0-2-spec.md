@@ -28,11 +28,12 @@ Every decision is reflected in the specs or marked as already covered.
 
 ## Decisions
 
-- **D1** [gap] PRODUCT-SPEC NFR-7 AC3 (#249 D1):
+- **D1** [gap] PRODUCT-SPEC NFR-7 AC3 (#249 D1): the NFR-7 AC3 added by the fold stays. Why: the owner decided it.
   Owner: keep the new NFR-7 AC3 (ruled 2026-12-07).
-- **D2** [gap] PRODUCT-SPEC D38 (#249 D2):
+- **D2** [gap] PRODUCT-SPEC D38 (#249 D2): the vendored excerpts file is redundant now that specs and handlers share one repository. Why: the owner decided it.
   Owner: delete `handlers/docs/specs/agent-loop-excerpts.md`; references now point to the matching sections in `specs/` (ruled 2026-12-07). Done in this PR: `handlers/README.md` and the v0.1 handlers plan. Older work plans (#179, #206, #215, #247) keep the filename as history.
-- #249 D3 needs no change, because it is history.
+- **D3** [gap] PRODUCT-SPEC D38 (#249 D3): needs no change, because it is history. Why: the owner decided it.
+  Owner: no change (ruled 2026-12-07).
 
 ## Verification
 
