@@ -382,8 +382,13 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 		if err := allowedName(k); err != nil {
 			return nil, nil, fmt.Errorf("runner: agent secret: %w", err)
 		}
+		if _, dup := s.Env[k]; dup || slices.Contains(d.PassEnv, k) {
+			return nil, nil, agentSecretConflict(k)
+		}
+		if strings.TrimSpace(v) == "" {
+			return nil, nil, errBlankAgentSecret(k)
+		}
 		red.Add(v, time.Time{})
-		delete(vars, k) // a value in the configured env would show in docker inspect
 		passed[k] = v
 	}
 	set := func(k string) bool {

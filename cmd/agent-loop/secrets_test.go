@@ -146,3 +146,76 @@ func TestD283_ValidateNamesAMissingAgentSecretNotItsValue(t *testing.T) {
 		t.Fatalf("after set: code %d\n%s\n%s", code, out, errOut)
 	}
 }
+
+// failingBackend is a secrets backend whose Get fails with err.
+type failingBackend struct{ err error }
+
+func (f failingBackend) Get(context.Context, string) (string, error) { return "", f.err }
+
+// TestD283_ValidateReportsEmptyAndUnreadableAgentSecrets: an empty or blank
+// value is agent_secret_missing, a backend that can't be opened or read is
+// agent_secret_unreadable, and no output shows a value (TECHNICAL-SPEC §13,
+// work plan #283 D4).
+func TestD283_ValidateReportsEmptyAndUnreadableAgentSecrets(t *testing.T) {
+	prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "implement"]`,
+		`command  = ["agent-loop-claude", "implement"]`+"\nagent_secrets = [\"ANTHROPIC_API_KEY\"]", 1)
+	for name, tc := range map[string]struct {
+		open func(profile.Secrets) (secrets.Backend, error)
+		want string
+	}{
+		"empty": {func(profile.Secrets) (secrets.Backend, error) {
+			return &memKeychain{m: map[string]string{"anthropic_api_key": ""}}, nil
+		}, "error   agent_secret_missing: stages.implement.agent_secrets: the secret anthropic_api_key (variable ANTHROPIC_API_KEY) is empty"},
+		"blank": {func(profile.Secrets) (secrets.Backend, error) {
+			return &memKeychain{m: map[string]string{"anthropic_api_key": "  \t"}}, nil
+		}, "agent_secret_missing: stages.implement.agent_secrets: the secret anthropic_api_key (variable ANTHROPIC_API_KEY) is empty"},
+		"read error": {func(profile.Secrets) (secrets.Backend, error) {
+			return failingBackend{fmt.Errorf("keychain exploded with " + testKey)}, nil
+		}, "error   agent_secret_unreadable: stages.implement.agent_secrets: can't read the secret anthropic_api_key (variable ANTHROPIC_API_KEY)"},
+		"open error": {func(profile.Secrets) (secrets.Backend, error) {
+			return nil, fmt.Errorf("no such keychain")
+		}, "error   agent_secret_unreadable: can't open the "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tp := newTestProject(t, prof)
+			old := openBackend
+			t.Cleanup(func() { openBackend = old })
+			openBackend = tc.open
+			code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+			if code != 1 || !strings.Contains(out, tc.want) || strings.Contains(out+errOut, testKey) {
+				t.Fatalf("code %d, want %q\n%s\n%s", code, tc.want, out, errOut)
+			}
+		})
+	}
+}
+
+// TestD283_SecretsSetRefusesATerminalItCannotHide: on a terminal, when echo
+// can't be turned off the command refuses and stores nothing; when it can,
+// echo is turned back on afterwards (review R5).
+func TestD283_SecretsSetRefusesATerminalItCannotHide(t *testing.T) {
+	devnull, err := os.Open(os.DevNull) // a character device, like a terminal
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	old, oldStty := stdin, sttyEcho
+	t.Cleanup(func() { stdin, sttyEcho = old, oldStty })
+	stdin = devnull
+	var calls []bool
+	sttyEcho = func(_ *os.File, on bool) error { calls = append(calls, on); return fmt.Errorf("stty: not a tty") }
+	if _, err := readSecretValue(stdin); err == nil || !strings.Contains(err.Error(), "can't turn off echo") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(calls) != 1 || calls[0] {
+		t.Errorf("stty calls = %v", calls)
+	}
+	// With echo off working, an (empty) read still ends with echo restored.
+	calls = nil
+	sttyEcho = func(_ *os.File, on bool) error { calls = append(calls, on); return nil }
+	if _, err := readSecretValue(stdin); err == nil {
+		t.Fatal("empty value accepted")
+	}
+	if len(calls) != 2 || calls[0] || !calls[1] {
+		t.Errorf("stty calls = %v, want off then on", calls)
+	}
+}

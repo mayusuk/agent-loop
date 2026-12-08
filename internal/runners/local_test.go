@@ -1168,3 +1168,35 @@ func TestD13_ProfileReservedListCoversTheRunners(t *testing.T) {
 		}
 	}
 }
+
+// TestD13_LocalRefusesAnAgentSecretAlsoInEnvOrPassEnv: a name in both
+// agent_secrets and the run's Env or PassEnv is refused (work plan #283 D6).
+func TestD13_LocalRefusesAnAgentSecretAlsoInEnvOrPassEnv(t *testing.T) {
+	const key = "sk-ant-LOCALCONFLICT0123456789"
+	f := newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.spec.Env = map[string]string{"ANTHROPIC_API_KEY": "other"}
+	_, err := newLocal().Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY is an agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("Env conflict: %v", err)
+	}
+	f = newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	l := newLocal()
+	l.PassEnv = []string{"ANTHROPIC_API_KEY"}
+	_, err = l.Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("PassEnv conflict: %v", err)
+	}
+}
+
+func TestD13_LocalRefusesABlankAgentSecret(t *testing.T) {
+	f := newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": "  "}
+	if _, err := newLocal().Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a blank agent secret was accepted")
+	}
+}

@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -64,6 +66,22 @@ func runSecrets(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// Seams the tests replace.
+var (
+	// sttyEcho turns echo on or off on the terminal f.
+	sttyEcho = func(f *os.File, on bool) error {
+		arg := "-echo"
+		if on {
+			arg = "echo"
+		}
+		c := exec.Command("stty", arg)
+		c.Stdin = f
+		return c.Run()
+	}
+	// exitProcess ends the process after an interrupt.
+	exitProcess = os.Exit
+)
+
 // secretsInTerminal reports whether stdin is the real terminal, where input
 // is read with echo off.
 func secretsInTerminal() bool {
@@ -80,15 +98,29 @@ func secretsInTerminal() bool {
 // value is refused.
 func readSecretValue(r io.Reader) (string, error) {
 	if secretsInTerminal() {
-		off := exec.Command("stty", "-echo")
-		off.Stdin = r.(*os.File)
-		if off.Run() == nil {
-			defer func() {
-				on := exec.Command("stty", "echo")
-				on.Stdin = r.(*os.File)
-				on.Run()
-			}()
+		f := r.(*os.File)
+		if err := sttyEcho(f, false); err != nil {
+			return "", fmt.Errorf("can't turn off echo on the terminal (%v): pipe the value in on stdin instead, for example: pbpaste | agent-loop secrets set NAME", err)
 		}
+		// Restore echo however the read ends, Ctrl-C and SIGTERM included:
+		// the signal would otherwise kill the process with echo still off.
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-sig:
+				sttyEcho(f, true)
+				fmt.Fprintln(os.Stderr)
+				exitProcess(130)
+			case <-done:
+			}
+		}()
+		defer func() {
+			signal.Stop(sig)
+			close(done)
+			sttyEcho(f, true)
+		}()
 	}
 	line, err := bufio.NewReader(r).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {

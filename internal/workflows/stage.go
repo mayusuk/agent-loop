@@ -721,7 +721,7 @@ func (a *Activities) agentEnv(ctx context.Context, names []string) (map[string]s
 		if err != nil {
 			return nil, fmt.Errorf("workflows: agent secret %s (variable %s): %w; set it with agent-loop secrets set %s", secret, n, err, n)
 		}
-		if v == "" {
+		if strings.TrimSpace(v) == "" {
 			return nil, fmt.Errorf("workflows: agent secret %s (variable %s) is empty; set it with agent-loop secrets set %s", secret, n, n)
 		}
 		a.redactor().Add(v, time.Time{})

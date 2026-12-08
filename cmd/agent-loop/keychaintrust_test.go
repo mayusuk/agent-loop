@@ -312,3 +312,40 @@ func TestT12_SignCommand(t *testing.T) {
 		t.Errorf("a failure: code %d %s", code, errOut)
 	}
 }
+
+// TECHNICAL-SPEC §7.2/§7.3, #283 review R1: a stale Keychain item for an
+// agent secret stops server start and the worker, like an identity item.
+func TestD283_ServerStartAndWorkerStopOnAStaleAgentSecretItem(t *testing.T) {
+	prof := strings.Replace(testProfile, `command  = ["agent-loop-claude", "implement"]`,
+		`command  = ["agent-loop-claude", "implement"]`+"\nagent_secrets = [\"ANTHROPIC_API_KEY\"]", 1)
+	cfg := writeDeployment(t, map[string]string{"widgets": prof})
+	for _, args := range [][]string{{"server", "start", "--config", cfg}, {"worker", "--capabilities", "agent", "--config", cfg}} {
+		t.Run(args[0], func(t *testing.T) {
+			s := useTrustStore(t, stableSig, "anthropic_api_key")
+			code, _, errOut := runCLI(args...)
+			if code != 1 || !strings.Contains(errOut, "the Keychain items trust a different agent-loop build") ||
+				!strings.Contains(errOut, "anthropic_api_key") || strings.Contains(errOut, "github-app/") {
+				t.Fatalf("code %d, stderr %s", code, errOut)
+			}
+			if !slices.Contains(s.checked, "anthropic_api_key") {
+				t.Errorf("checked %q", s.checked)
+			}
+		})
+	}
+}
+
+// The init check uses the same names: agentSecretNames maps variables to
+// backend names, once each, across the handler stages, and a nil profile
+// has none.
+func TestD283_AgentSecretNames(t *testing.T) {
+	if got := agentSecretNames(nil); got != nil {
+		t.Errorf("nil profile: %q", got)
+	}
+	p := &profile.Profile{Stages: map[string]profile.Stage{
+		profile.StageImplement: {AgentSecrets: []string{"ANTHROPIC_API_KEY", "OTHER_KEY"}},
+		profile.StageReview:    {AgentSecrets: []string{"ANTHROPIC_API_KEY"}},
+	}}
+	if got := agentSecretNames(p); !slices.Equal(got, []string{"anthropic_api_key", "other_key"}) {
+		t.Errorf("names = %q", got)
+	}
+}

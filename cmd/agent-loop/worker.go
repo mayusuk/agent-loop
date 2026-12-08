@@ -156,7 +156,7 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := checkKeychainTrust(ctx, backend, identitySecretNames(prof.Identities), func(w string) {
+	if err := checkKeychainTrust(ctx, backend, append(identitySecretNames(prof.Identities), agentSecretNames(prof)...), func(w string) {
 		fmt.Fprintf(stderr, "agent-loop worker: warning: %s\n", w)
 	}); err != nil {
 		return fail(err)

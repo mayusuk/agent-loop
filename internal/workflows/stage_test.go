@@ -890,8 +890,9 @@ func TestD13_StageAgentSecretsReachTheRunnerAndTheRedactor(t *testing.T) {
 
 func TestD13_MissingOrEmptyAgentSecretNamesTheSecretNotAValue(t *testing.T) {
 	h := newHarness(t)
-	h.a.AgentSecrets = mapBackend{"empty_one": ""}
+	h.a.AgentSecrets = mapBackend{"empty_one": "", "blank_one": " \t "}
 	for _, tc := range []struct{ name, want string }{
+		{"BLANK_ONE", "blank_one"},
 		{"ANTHROPIC_API_KEY", "anthropic_api_key"},
 		{"EMPTY_ONE", "empty_one"},
 	} {
@@ -899,6 +900,10 @@ func TestD13_MissingOrEmptyAgentSecretNamesTheSecretNotAValue(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "secrets set "+tc.name) {
 			t.Errorf("%s: err = %v", tc.name, err)
 		}
+	}
+	// A blank value never reaches the redactor, which would mask every space.
+	if got := h.a.redactor().Redact("LGTM, merging now"); got != "LGTM, merging now" {
+		t.Errorf("redactor mangled text: %q", got)
 	}
 	h.a.AgentSecrets = nil
 	if _, err := h.a.agentEnv(context.Background(), []string{"A_KEY"}); err == nil {

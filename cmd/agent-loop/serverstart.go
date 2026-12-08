@@ -83,7 +83,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	// The server checks every item the deployment's processes read, the
 	// workers' included, so a stale one shows up here, not as a stalled
 	// run (work plan #95 D5).
-	names := identitySecretNames(prof.Identities)
+	names := append(identitySecretNames(prof.Identities), agentSecretNames(prof)...)
 	if dep.API.Gateway.Enabled {
 		if gw, err := secrets.ParseRef(dep.API.Gateway.Token); err == nil {
 			names = append(names, gw)
