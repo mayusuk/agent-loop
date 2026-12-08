@@ -1,5 +1,7 @@
 # Live checks
 
+These live tiers are also the release gate: TECHNICAL-SPEC §14 runs them, with a real-delivery tier added, before every `vX.Y.0` release, and §15 says how `release.yml` enforces it.
+
 PRODUCT-SPEC §11.1 runs twice: against the fakes in CI (`TestScenario11_1_Step1_...` to `Step9_...` in `internal/workflows`), and on a real GitHub test repository. This page is the setup for the real runs. Every live test is skipped unless `AGENT_LOOP_LIVE=1`, so CI never needs credentials. None of them may point at a repository anyone uses.
 
 There are three live tiers. Run them in this order, since each needs what the one before proves.
