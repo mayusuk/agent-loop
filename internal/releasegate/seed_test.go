@@ -37,15 +37,30 @@ func TestT2_EmbeddedIssuesMatchSeedCopy(t *testing.T) {
 }
 
 func TestT2_MalformedIssues(t *testing.T) {
-	for name, in := range map[string]string{
-		"not yaml":      "issues: [",
-		"unknown key":   "issues: []\nextra: 1\n",
-		"wrong count":   "issues:\n  - {title: a, body: b, check: c}\n",
-		"missing check": "issues:\n  - {title: a, body: b, check: c}\n  - {title: a, body: b, check: c}\n  - {title: a, body: b}\n",
+	three := "  - {title: a, body: b, check: c}\n"
+	for _, tc := range []struct{ name, in, want string }{
+		{"not yaml", "issues: [", "issues.yaml:"},
+		{"unknown key", "issues: []\nextra: 1\n", "field extra not found"},
+		{"wrong count", "issues:\n" + three, "want 3 issues, got 1"},
+		{"missing check", "issues:\n" + three + three + "  - {title: a, body: b}\n", "issue 3 has no check"},
+		{"blank title", "issues:\n" + three + three + "  - {title: ' ', body: b, check: c}\n", "issue 3 has no title"},
+		{"blank body", "issues:\n" + three + three + "  - {title: a, body: '', check: c}\n", "issue 3 has no body"},
 	} {
-		if _, err := ParseIssues([]byte(in)); err == nil {
-			t.Errorf("%s: want an error", name)
+		_, err := ParseIssues([]byte(tc.in))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want error containing %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestT2_MalformedIssuesOrderDeterministic(t *testing.T) {
+	_, err := ParseIssues([]byte("issues:\n  - {title: '', body: '', check: ''}\n  - {}\n  - {}\n"))
+	if err == nil {
+		t.Fatal("want error")
+	}
+	want := "issues.yaml: issue 1 has no title\nissues.yaml: issue 1 has no body\nissues.yaml: issue 1 has no check"
+	if !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("got:\n%v", err)
 	}
 }
 
@@ -59,7 +74,7 @@ func goCmd(t *testing.T, args ...string) (string, error) {
 }
 
 func TestT2_SeedBuilds(t *testing.T) {
-	if out, err := goCmd(t, "build", "./..."); err != nil {
+	if out, err := goCmd(t, "build", "-o", filepath.Join(t.TempDir(), "e2e-project"), "."); err != nil {
 		t.Fatalf("seed does not build: %v\n%s", err, out)
 	}
 }
@@ -89,5 +104,15 @@ func TestT2_RootModuleSkipsSeed(t *testing.T) {
 	}
 	if strings.Contains(string(out), "e2e-project") {
 		t.Errorf("root ./... includes the seed:\n%s", out)
+	}
+}
+
+func TestT2_SeedIgnoresBuiltBinary(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(seedDir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "/e2e-project") {
+		t.Errorf("seed .gitignore does not ignore the built binary:\n%s", b)
 	}
 }

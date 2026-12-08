@@ -48,3 +48,5 @@ The seed tests need a `go` binary on PATH, which the repository's tests already 
 ## Outcome
 
 Done as planned. No follow-up issues.
+
+Review round 1: R1 removed the committed binary, TestT2_SeedBuilds builds to t.TempDir(), seed .gitignore guards it; R2 malformed-issue tests assert the specific error; R3 ParseIssues checks fields in a fixed order. No pushbacks.

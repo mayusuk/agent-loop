@@ -46,9 +46,10 @@ func ParseIssues(data []byte) ([]SeedIssue, error) {
 		errs = append(errs, fmt.Errorf("issues.yaml: want 3 issues, got %d", len(f.Issues)))
 	}
 	for i, is := range f.Issues {
-		for name, v := range map[string]string{"title": is.Title, "body": is.Body, "check": is.Check} {
-			if strings.TrimSpace(v) == "" {
-				errs = append(errs, fmt.Errorf("issues.yaml: issue %d has no %s", i+1, name))
+		// A slice, not a map: errors come out in the same order every run.
+		for _, fld := range []struct{ name, v string }{{"title", is.Title}, {"body", is.Body}, {"check", is.Check}} {
+			if strings.TrimSpace(fld.v) == "" {
+				errs = append(errs, fmt.Errorf("issues.yaml: issue %d has no %s", i+1, fld.name))
 			}
 		}
 	}
