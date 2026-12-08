@@ -1,0 +1,29 @@
+# The seed issues of the release gate's tier 4, easiest first.
+issues:
+  - title: Add a --version flag
+    body: |
+      Add a `--version` flag to the CLI.
+
+      Acceptance criteria:
+      - `e2e-project --version` prints `e2e-project 0.1.0` and exits 0.
+      - Other commands behave as before.
+      - A test covers the flag.
+    check: "go test ./... passes and `--version` prints the version string"
+  - title: Fix the wordcount off-by-one
+    body: |
+      `wordcount` reports one word too few.
+
+      Acceptance criteria:
+      - `WordCount` returns the true number of whitespace-separated words.
+      - `TestWordCount` passes without being weakened.
+    check: "TestWordCount passes on the merged head"
+  - title: Add a stats subcommand
+    body: |
+      Add `stats`, which reads stdin and prints the line, word and byte
+      counts as `lines=<n> words=<n> bytes=<n>`.
+
+      Acceptance criteria:
+      - `stats` on empty input prints `lines=0 words=0 bytes=0`.
+      - It reuses `WordCount` for the word count.
+      - Tests cover empty input, one line and several lines.
+    check: "go test ./... passes and the tests cover the stats subcommand"
