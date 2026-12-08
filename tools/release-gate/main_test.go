@@ -10,6 +10,62 @@ import (
 	"github.com/mayusuk/agent-loop/internal/releasegate"
 )
 
+// accounts replaces the two account lookups: the token's and gh's login.
+func accounts(t *testing.T, tokenLogin, ghLogin string) {
+	t.Helper()
+	oldT, oldG := tokenAccount, ownerAccount
+	tokenAccount = func(context.Context, string, string) (string, error) { return tokenLogin, nil }
+	ownerAccount = func(context.Context) (string, string, error) { return ghLogin, "1", nil }
+	t.Cleanup(func() { tokenAccount, ownerAccount = oldT, oldG })
+}
+
+func TestR10_CLIRefusesWhenTokenGhAndOwnerDiffer(t *testing.T) {
+	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
+	t.Setenv("AGENT_LOOP_GITHUB_API", "http://127.0.0.1:1") // a write or read would show as a connection error
+	for _, c := range []struct{ token, gh string }{{"me", "other"}, {"other", "me"}, {"x", "y"}} {
+		accounts(t, c.token, c.gh)
+		for _, args := range [][]string{
+			{"setup", "--owner", "me", "--human", "h", "--bot", "b"},
+			{"reset", "--owner", "me"},
+		} {
+			var out, errb bytes.Buffer
+			code := run(args, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "all three must be the same account") || strings.Contains(errb.String(), "127.0.0.1") {
+				t.Fatalf("%v with token %q, gh %q: code %d, stderr %q", args, c.token, c.gh, code, errb.String())
+			}
+		}
+	}
+}
+
+func TestR10_CLIAccountsMatchIgnoringCase(t *testing.T) {
+	accounts(t, "Me", "me")
+	if err := checkAccounts(context.Background(), releasegate.Config{Owner: "ME", API: "http://127.0.0.1:1"}, "t"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestR11_CLIRefusesANonHTTPSNonLoopbackAPI(t *testing.T) {
+	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
+	for _, args := range [][]string{
+		{"reset", "--owner", "me", "--api", "http://api.github.com"},
+		{"setup", "--owner", "me", "--human", "h", "--bot", "b", "--api", "http://example.com"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "must be https") {
+			t.Fatalf("%v: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}
+
+func TestR9_CLIAdoptMustNameAGateRepository(t *testing.T) {
+	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
+	var out, errb bytes.Buffer
+	args := []string{"setup", "--owner", "me", "--human", "h", "--bot", "b", "--adopt", "me/agent-loop"}
+	if code := run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "--adopt") {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+}
+
 func TestT3_CLIResetRefusesARepositoryNotInTheConfig(t *testing.T) {
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
 	t.Setenv("AGENT_LOOP_GITHUB_API", "http://127.0.0.1:1") // nothing may be called
@@ -33,9 +89,7 @@ func TestT3_CLIResetChecksEveryArgumentBeforeResettingAny(t *testing.T) {
 func TestT3_CLIResetWithoutArgumentsResetsBothRepositories(t *testing.T) {
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
 	t.Setenv("AGENT_LOOP_GITHUB_API", "http://127.0.0.1:1")
-	old := ownerAccount
-	ownerAccount = func(context.Context) (string, string, error) { return "me", "1", nil }
-	defer func() { ownerAccount = old }()
+	accounts(t, "me", "me")
 	var out, errb bytes.Buffer
 	code := run([]string{"reset", "--owner", "me"}, &out, &errb)
 	// The dead API fails each repository's first call, naming it.

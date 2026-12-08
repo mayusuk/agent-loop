@@ -8,14 +8,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -46,6 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.Owner, "owner", os.Getenv("AGENT_LOOP_GATE_OWNER"), "the owner account that holds both repositories")
 	fs.StringVar(&cfg.Human, "human", os.Getenv("AGENT_LOOP_GATE_HUMAN"), "the HUMAN account's login")
 	fs.StringVar(&cfg.Bot, "bot", os.Getenv("AGENT_LOOP_GATE_BOT"), "the BOT account's login")
+	fs.StringVar(&cfg.Adopt, "adopt", "", "setup only: an existing repository (owner/name) without the gate topic that setup may tag anyway")
 	fs.StringVar(&cfg.Sandbox, "sandbox", "", "the sandbox repository's name (default agent-loop-sandbox)")
 	fs.StringVar(&cfg.E2E, "e2e", "", "the e2e project's name (default agent-loop-e2e-project)")
 	if err := fs.Parse(args); err != nil {
@@ -77,6 +81,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "release-gate: %v\n", err)
 		return 1
+	}
+	if cmd == "setup" {
+		if err := checkAccounts(ctx, cfg, token); err != nil {
+			fmt.Fprintf(stderr, "release-gate: %v\n", err)
+			return 1
+		}
 	}
 	g := &releasegate.Gate{
 		Cfg:  cfg,
@@ -116,6 +126,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := errors.Join(refused...); err != nil {
 		return report(stderr, err)
+	}
+	if err := checkAccounts(ctx, cfg, token); err != nil {
+		fmt.Fprintf(stderr, "release-gate: %v\n", err)
+		return 1
 	}
 	// Reset re-pushes a changed seed, whose profile names the owner account.
 	if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
@@ -176,6 +190,49 @@ var ownerAccount = func(ctx context.Context) (login, id string, err error) {
 		return "", "", errors.New("unexpected output from gh api user")
 	}
 	return login, id, nil
+}
+
+// tokenAccount (a variable, so tests replace it) is the login the token
+// belongs to, read from the API the gate will write to.
+var tokenAccount = func(ctx context.Context, api, token string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(api, "/")+"/user", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("reading the token's account: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("reading the token's account: %s", resp.Status)
+	}
+	var u struct {
+		Login string `json:"login"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&u); err != nil || u.Login == "" {
+		return "", errors.New("reading the token's account: unexpected response")
+	}
+	return u.Login, nil
+}
+
+// checkAccounts refuses to go on unless the token's account, gh's account
+// and --owner are one account, so no write lands under another identity.
+func checkAccounts(ctx context.Context, cfg releasegate.Config, token string) error {
+	tokenLogin, err := tokenAccount(ctx, cfg.API, token)
+	if err != nil {
+		return err
+	}
+	ghLogin, _, err := ownerAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(tokenLogin, cfg.Owner) || !strings.EqualFold(ghLogin, cfg.Owner) {
+		return fmt.Errorf("the owner token is for %q and gh is logged in as %q, but --owner is %q; all three must be the same account", tokenLogin, ghLogin, cfg.Owner)
+	}
+	return nil
 }
 
 func openApps(backend, envFile, api string) (*secrets.GitHubApps, error) {

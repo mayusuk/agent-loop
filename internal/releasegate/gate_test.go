@@ -74,7 +74,21 @@ func newRig(t *testing.T, seed fs.FS) *rig {
 		Seed:       seed,
 		OwnerLogin: "owner", OwnerID: "1",
 	}
+	// The repositories are ones setup (or a past setup) already marked.
+	for full, s := range servers {
+		if err := (&Repo{API: s.URL, Full: full, Token: ownerToken(s)}).AddTopic(context.Background(), Topic); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return r
+}
+
+// untag removes every topic from a repository, as one setup never marked.
+func (r *rig) untag(full string, s *githubtest.Server) {
+	r.t.Helper()
+	if err := (&Repo{API: s.URL, Full: full, Token: ownerToken(s)}).call(context.Background(), "PUT", "/topics", map[string]any{"names": []string{}}, nil); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func ownerToken(s *githubtest.Server) string {
@@ -368,14 +382,79 @@ func TestT3_ResetRefusesARepositoryWithoutTheTopicAndWritesNothing(t *testing.T)
 	}
 }
 
-func TestT3_SetupMarksBothRepositoriesWithTheTopic(t *testing.T) {
+func TestT3_SetupMarksARepositoryItCreatesWithTheTopic(t *testing.T) {
 	r := newRig(t, testSeed)
+	r.untag("owner/agent-loop-sandbox", r.sandbox)
+	r.untag("owner/agent-loop-e2e-project", r.e2e)
+	r.sandbox.Fail("GET", `^/repos/owner/agent-loop-sandbox$`, 404, nil, `{"message":"Not Found"}`, 1)
+	r.e2e.Fail("GET", `^/repos/owner/agent-loop-e2e-project$`, 404, nil, `{"message":"Not Found"}`, 1)
 	if err := r.g.Setup(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if len(r.created) != 2 {
+		t.Fatalf("created %v", r.created)
 	}
 	for _, s := range []*githubtest.Server{r.sandbox, r.e2e} {
 		if got := s.Topics(); len(got) != 1 || got[0] != Topic {
 			t.Fatalf("topics %v", got)
+		}
+	}
+}
+
+func TestR9_SetupRefusesAnExistingUntaggedRepositoryAndWritesNothing(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.untag("owner/agent-loop-e2e-project", r.e2e)
+	err := r.g.Setup(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refusing to set up owner/agent-loop-e2e-project") || !strings.Contains(err.Error(), "--adopt") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := r.e2e.Topics(); len(got) != 0 {
+		t.Fatalf("setup tagged the repository: %v", got)
+	}
+	if r.e2e.Tag(SeedTag) != "" || r.sandbox.Tag(SeedTag) != "" || len(r.inits) != 0 || len(r.created) != 0 {
+		t.Fatal("a refused setup wrote to a repository")
+	}
+}
+
+func TestR9_AdoptTagsExactlyTheNamedRepository(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.untag("owner/agent-loop-e2e-project", r.e2e)
+	r.g.Cfg.Adopt = "owner/agent-loop-e2e-project"
+	if err := r.g.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.e2e.Topics(); len(got) != 1 || got[0] != Topic {
+		t.Fatalf("topics %v", got)
+	}
+}
+
+func TestR9_AdoptNamingAnotherRepositoryIsRefused(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.untag("owner/agent-loop-e2e-project", r.e2e)
+	// Adopting the sandbox (already tagged) does not cover the e2e project.
+	r.g.Cfg.Adopt = "owner/agent-loop-sandbox"
+	err := r.g.Setup(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refusing to set up owner/agent-loop-e2e-project") || len(r.e2e.Topics()) != 0 {
+		t.Fatalf("err = %v, topics %v", err, r.e2e.Topics())
+	}
+	// A name that is no gate repository is a config error.
+	r.g.Cfg.Adopt = "owner/agent-loop"
+	if err := r.g.Cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--adopt") {
+		t.Fatalf("Validate = %v", err)
+	}
+	if err := r.g.Setup(context.Background()); err == nil || len(r.e2e.Topics()) != 0 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestR11_ConfigRefusesANonHTTPSAPIUnlessLoopback(t *testing.T) {
+	for api, ok := range map[string]bool{
+		"https://api.github.com": true, "http://127.0.0.1:8080": true, "http://localhost:9": true, "http://[::1]:9": true,
+		"http://api.github.com": false, "http://10.0.0.1": false, "http://127.0.0.1.evil.com": false, "ftp://127.0.0.1": false, "api.github.com": false,
+	} {
+		c := Config{API: api, Owner: "o", Human: "h", Bot: "b"}.WithDefaults()
+		if err := c.Validate(); (err == nil) != ok {
+			t.Errorf("%s: Validate = %v, want ok=%v", api, err, ok)
 		}
 	}
 }
@@ -529,7 +608,7 @@ func TestT3_SetupAppLacksAPermission(t *testing.T) {
 		!strings.Contains(err.Error(), "contents:write") {
 		t.Fatalf("err = %v", err)
 	}
-	if r.e2e.Tag(SeedTag) != "" || r.sandbox.Tag(SeedTag) != "" || len(r.inits) != 0 || len(r.e2e.Topics()) != 0 {
+	if r.e2e.Tag(SeedTag) != "" || r.sandbox.Tag(SeedTag) != "" || len(r.inits) != 0 {
 		t.Fatal("setup changed a repository after a failed permission check")
 	}
 	if !covers("write", "read") || covers("read", "write") || !covers("admin", "admin") || covers("", "read") {

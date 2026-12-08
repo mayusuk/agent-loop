@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -47,6 +49,27 @@ type Config struct {
 	E2E     string // repository name, default agent-loop-e2e-project
 	Human   string // login of the HUMAN account
 	Bot     string // login of the BOT account
+	// Adopt names one existing repository without the topic that setup may
+	// tag anyway (--adopt owner/name). Empty means setup tags only what it
+	// creates.
+	Adopt string
+}
+
+// loopbackAPI reports whether the API base is https, or http on a loopback
+// host, so the owner's token never travels in the clear.
+func loopbackAPI(api string) error {
+	u, err := url.Parse(api)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("the GitHub API base %q is not a URL", api)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	h := u.Hostname()
+	if ip := net.ParseIP(h); u.Scheme == "http" && (h == "localhost" || (ip != nil && ip.IsLoopback())) {
+		return nil
+	}
+	return fmt.Errorf("the GitHub API base %q must be https (http only on a loopback address), or the owner's token would travel unprotected", api)
 }
 
 // WithDefaults fills the repository names.
@@ -76,6 +99,14 @@ func (c Config) Validate() error {
 		if f.v == "" {
 			errs = append(errs, fmt.Errorf("the gate config has no %s", f.name))
 		}
+	}
+	if c.API != "" {
+		if err := loopbackAPI(c.API); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.Adopt != "" && !slices.Contains(c.Repos(), c.Adopt) {
+		errs = append(errs, fmt.Errorf("--adopt %q is not one of the gate's repositories (%s)", c.Adopt, strings.Join(c.Repos(), ", ")))
 	}
 	if c.Sandbox == c.E2E {
 		errs = append(errs, errors.New("the sandbox and the e2e project must be different repositories"))
@@ -182,6 +213,10 @@ func (g *Gate) Setup(ctx context.Context) error {
 	if err := g.Cfg.Validate(); err != nil {
 		return err
 	}
+	// Read first, write later: an existing repository without the topic is
+	// not ours, so setup tags it only when --adopt names exactly it.
+	missing := map[string]bool{}
+	var refused []error
 	for _, full := range g.Cfg.Repos() {
 		r := g.Open(full)
 		ok, err := r.Exists(ctx)
@@ -189,6 +224,22 @@ func (g *Gate) Setup(ctx context.Context) error {
 			return err
 		}
 		if !ok {
+			missing[full] = true
+			continue
+		}
+		topics, err := r.Topics(ctx)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(topics, Topic) && g.Cfg.Adopt != full {
+			refused = append(refused, fmt.Errorf("refusing to set up %s: it exists and does not carry the topic %s, so setup did not create it; pass --adopt %s to tag it, only if it is a gate repository whose contents may be reset", full, Topic, full))
+		}
+	}
+	if err := errors.Join(refused...); err != nil {
+		return err
+	}
+	for _, full := range g.Cfg.Repos() {
+		if missing[full] {
 			g.say("creating %s", full)
 			if err := g.Create(ctx, full); err != nil {
 				return fmt.Errorf("creating %s: %w", full, err)
@@ -205,6 +256,8 @@ func (g *Gate) Setup(ctx context.Context) error {
 		return err
 	}
 	for _, full := range g.Cfg.Repos() {
+		// Every repository here is one setup created, one that already
+		// carries the topic, or the one --adopt names.
 		if err := g.Open(full).AddTopic(ctx, Topic); err != nil {
 			return fmt.Errorf("marking %s with the topic %s: %w", full, Topic, err)
 		}

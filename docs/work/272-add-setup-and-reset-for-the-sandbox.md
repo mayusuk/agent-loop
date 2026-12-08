@@ -53,6 +53,9 @@ Release-gate plan T3, D4, D9, D12, D13; `docs/LIVE-SCENARIO.md` §2; INTEGRATION
 - **D12** [gap] review R4, release-gate plan T3 (amends D1): setup on the e2e project moves main back to an existing `seed` tag before comparing files, so the tag never moves over merged work and files agents added are dropped. Why: D9 says later runs must start from the same code.
 - **D13** [gap] review R7, release-gate plan T3: reset on the e2e project reads the seed tag before it closes or deletes anything and fails with "run setup first" if it is missing.
 - **D14** [gap] review R2, release-gate plan D9: setup's classic protection sends `enforce_admins: false` and `allow_force_pushes: false`; the owner's force move of main relies on the admin bypass. The stand-in models that rule and a test shows an admin passes, a non-admin and an admin under `enforce_admins` don't. `TestLiveSetup` now runs a reset after a commit on main to prove it on GitHub.
+- **D15** [gap] review R9, release-gate plan T3: setup adds the topic only to a repository it creates, or one that already carries it. An existing repository without the topic is refused, before any write, unless the owner passes `--adopt <owner/name>` naming exactly that repository (which must be one of the two gate repositories). Why: otherwise a flag naming any `agent-loop-*` repository would make setup tag it and let reset wipe it.
+- **D16** [gap] review R10, release-gate plan T3: before any write, setup and reset check that the owner token's account (`GET /user` on the API), gh's account and `--owner` are the same login (case-insensitive) and refuse otherwise. Why: the apps, reset and the seed profile assume one owner account.
+- **D17** [gap] review R11, release-gate plan T3: `--api` must be https, or http on a loopback address (`localhost`, `127.0.0.0/8`, `::1`), so the owner's token never goes out in the clear; tests use loopback.
 
 ## Verification
 
@@ -67,3 +70,4 @@ None beyond the decisions.
 Built as planned. The stand-in is single-repository, so tests use two `githubtest` servers, one per repository. Not run live.
 
 Review round 1: R1 (D10), R3 (D11), R4 (D12), R7 (D13), R2 (D14), R5 (app permission and error tests), R6 (arguments checked first) and R8 (D4 and the guide reworded) led to changes. No pushbacks.
+Review round 2: R9 (D15, `--adopt`), R10 (D16) and R11 (D17) led to changes. No pushbacks.
