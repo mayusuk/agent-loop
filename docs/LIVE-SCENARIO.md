@@ -1,5 +1,7 @@
 # Live checks
 
+The release gate (TECHNICAL-SPEC §14, §15) runs these checks before every `vX.Y.0` release. The tiers below are its tiers 1 (Temporal), 2 (GitHub adapter) and 3 (Scenario). The gate adds tier 0 (preflight) before them and tier 4 (real delivery with `agent-loop-claude`) after them, and `release.yml` enforces the result.
+
 PRODUCT-SPEC §11.1 runs twice: against the fakes in CI (`TestScenario11_1_Step1_...` to `Step9_...` in `internal/workflows`), and on a real GitHub test repository. This page is the setup for the real runs. Every live test is skipped unless `AGENT_LOOP_LIVE=1`, so CI never needs credentials. None of them may point at a repository anyone uses.
 
 There are three live tiers. Run them in this order, since each needs what the one before proves.
@@ -7,7 +9,7 @@ There are three live tiers. Run them in this order, since each needs what the on
 | Tier | Test | Needs |
 | --- | --- | --- |
 | Temporal | `TestLiveTemporal_DevServer`, `TestLiveTemporal_ComposeStack` (`internal/workflows`) | Network for the dev server download, or Docker for Compose |
-| GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C23 | A sandbox repository, three apps, three accounts |
+| GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C24 | A sandbox repository, three apps, three accounts |
 | Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
 
 ## 0. One-time setup for the release gate
