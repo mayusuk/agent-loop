@@ -158,3 +158,26 @@ func TestLiveSetup(t *testing.T) {
 		t.Fatalf("after reset main is %s (err %v), want the seed %s", head, err, seed)
 	}
 }
+
+func TestR20_CLIParsesTheTierSubset(t *testing.T) {
+	got, err := parseTiers("0, 2")
+	if err != nil || len(got) != 2 || got[0] != 0 || got[1] != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, err := parseTiers(""); err != nil || got != nil {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	for _, bad := range []string{"5", "x", "-1"} {
+		if _, err := parseTiers(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestR20_CLIRunRefusesAnUnknownSecretsBackend(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--owner", "me", "--human", "h", "--bot", "b", "--secrets", "vault"}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "keychain or env-file") {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+}

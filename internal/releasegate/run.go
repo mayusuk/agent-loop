@@ -1,0 +1,619 @@
+package releasegate
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
+)
+
+// The tier definitions and the runner behind `release-gate run`
+// (TECHNICAL-SPEC §14, release-gate plan T4). Every process and service is
+// behind a hook, so the tests use fake `go test -json` output and a fake
+// server command.
+
+// Test statuses.
+const (
+	Pass = "pass"
+	Fail = "fail"
+	Skip = "skip"
+)
+
+// AllowedSkip is the one skip the gate accepts: §11.2 step 10's mint, until
+// a starter mint handler exists.
+const AllowedSkip = "TestScenario11_2_Live/Step10_MintAndMaterialise"
+
+// Run is one `go test` invocation, with the server it needs.
+type Run struct {
+	Name    string
+	Pkg     string
+	Pattern string // the -run pattern, anchored
+	// Expect lists the top-level tests that must run and pass, so a
+	// pattern that matches nothing, or a test that skips, fails the tier.
+	Expect  []string
+	Timeout time.Duration
+	// Variant is the profile the run's server and test use; nil means no
+	// server (tiers 1 and 2).
+	Variant *Variant
+}
+
+// Variant is how a run's profile differs from the one `agent-loop init`
+// wrote.
+type Variant struct {
+	// Scripted points every stage at the scripted handler.
+	Scripted bool
+	// Step9 sets the small daily limit and the D8 timezone.
+	Step9 bool
+	// ReviewCapabilities are put on [stages.review] (§11.2).
+	ReviewCapabilities []string
+}
+
+// Tier is a named list of runs. Tier 0 has Checks instead.
+type Tier struct {
+	N    int
+	Name string
+	Runs []Run
+}
+
+// Timeouts per run, from docs/LIVE-SCENARIO.md.
+const (
+	tierTemporalTimeout    = 30 * time.Minute
+	tierConformanceTimeout = time.Hour
+	scenarioTimeout        = 12 * time.Hour
+	scenarioShortTimeout   = 4 * time.Hour
+)
+
+// Tiers returns the tiers this version runs, in order: 0 (preflight, whose
+// checks the caller supplies), 1, 2 and 3. Tier 4 is added by T5.
+func Tiers() []Tier {
+	return []Tier{
+		{N: 0, Name: "preflight"},
+		{N: 1, Name: "temporal", Runs: []Run{{
+			Name: "temporal", Pkg: "./internal/workflows", Pattern: "^(TestLiveTemporal_DevServer|TestLiveTemporal_ComposeStack)$",
+			Expect:  []string{"TestLiveTemporal_DevServer", "TestLiveTemporal_ComposeStack"},
+			Timeout: tierTemporalTimeout,
+		}}},
+		{N: 2, Name: "github adapter", Runs: []Run{{
+			Name: "conformance", Pkg: "./internal/adapters/github", Pattern: "^TestLiveConformance$",
+			Expect: []string{"TestLiveConformance"}, Timeout: tierConformanceTimeout,
+		}}},
+		{N: 3, Name: "scenario", Runs: []Run{
+			{Name: "11.1 steps 1-8", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_1_Live$", Expect: []string{"TestScenario11_1_Live"},
+				Timeout: scenarioTimeout, Variant: &Variant{Scripted: true}},
+			{Name: "11.1 step 9", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_1_Live_Step9$", Expect: []string{"TestScenario11_1_Live_Step9"},
+				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, Step9: true}},
+			{Name: "11.2", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live$", Expect: []string{"TestScenario11_2_Live"},
+				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, ReviewCapabilities: []string{"x", "agent"}}},
+		}},
+	}
+}
+
+// RequiredTiers are the tiers a complete gate run covers. Until T5 adds
+// tier 4, a run can never be complete, so it can never be a pass.
+var RequiredTiers = []int{0, 1, 2, 3, 4}
+
+// TestResult is one test's outcome.
+type TestResult struct {
+	Package  string        `json:"package"`
+	Name     string        `json:"name"`
+	Status   string        `json:"status"`
+	Duration time.Duration `json:"duration_ns"`
+	// Detail is the skip reason or the failure's last output, scrubbed.
+	Detail string `json:"detail,omitempty"`
+}
+
+// TierResult is one tier's outcome.
+type TierResult struct {
+	N        int           `json:"tier"`
+	Name     string        `json:"name"`
+	Status   string        `json:"status"` // pass or fail
+	Duration time.Duration `json:"duration_ns"`
+	Tests    []TestResult  `json:"tests"`
+	Failure  string        `json:"failure,omitempty"`
+}
+
+// Result is what a run writes to release-gate-result.json.
+type Result struct {
+	Commit   string            `json:"commit"`
+	Tools    map[string]string `json:"tools"`
+	Started  time.Time         `json:"started"`
+	Duration time.Duration     `json:"duration_ns"`
+	Tiers    []TierResult      `json:"tiers"`
+	// Complete is true when every required tier ran; a --tiers subset never
+	// is. Passed is Complete with every tier passing: the only value the
+	// commit status may use (T6).
+	Complete     bool   `json:"complete"`
+	Passed       bool   `json:"passed"`
+	FirstFailure string `json:"first_failure,omitempty"`
+}
+
+// ServerSpec is one server start.
+type ServerSpec struct {
+	Config string
+	Log    string
+	Socket string
+	Env    []string
+}
+
+// Runner runs the tiers.
+type Runner struct {
+	// Dir is where each run's configs and logs go; it must be short enough
+	// for a Unix socket path.
+	Dir string
+	// Base is the profile `agent-loop init` wrote in the sandbox clone.
+	Base string
+	// Temporal is the Temporal address the servers use.
+	Temporal string
+	// Secrets says where the servers read the apps' keys.
+	Secrets SecretsSource
+
+	// Checks are tier 0's checks, in order. The server start is added.
+	Checks []Check
+	// GoTest runs `go test -json` for a run and returns its output, which it
+	// returns even when the tests fail.
+	GoTest func(ctx context.Context, r Run, env []string) ([]byte, error)
+	// StartServer starts the server and returns its stop function.
+	StartServer func(ctx context.Context, s ServerSpec) (stop func() error, err error)
+	// Env returns the credentials the live tests read, issued fresh.
+	Env func(ctx context.Context, tier int) ([]string, error)
+	// Secrets values to scrub from everything recorded, and the clock.
+	Scrub []string
+	Now   func() time.Time
+	// Sleep waits, honouring ctx; the default sleeps.
+	Sleep func(ctx context.Context, d time.Duration) error
+	Out   io.Writer
+}
+
+// Check is one named preflight check.
+type Check struct {
+	Name string
+	Do   func(ctx context.Context) error
+}
+
+// SecretsSource is the deployment config's secrets section.
+type SecretsSource struct {
+	Backend string // "keychain" or "envfile"
+	Path    string
+}
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
+	if r.Sleep != nil {
+		return r.Sleep(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func (r *Runner) say(format string, a ...any) {
+	if r.Out != nil {
+		fmt.Fprintf(r.Out, format+"\n", a...)
+	}
+}
+
+// Execute runs the tiers in order, stopping at the first failed one. A
+// subset of tiers (nil means all of Tiers()) is never Complete.
+func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools map[string]string) Result {
+	res := Result{Commit: commit, Tools: tools, Started: r.now()}
+	ran := map[int]bool{}
+	for _, t := range Tiers() {
+		if subset != nil && !containsInt(subset, t.N) {
+			continue
+		}
+		r.say("tier %d: %s", t.N, t.Name)
+		tr := r.runTier(ctx, t)
+		r.say("tier %d: %s (%s)", t.N, tr.Status, tr.Duration.Round(time.Second))
+		res.Tiers = append(res.Tiers, tr)
+		if tr.Status == Pass {
+			ran[t.N] = true
+			continue
+		}
+		res.FirstFailure = fmt.Sprintf("tier %d (%s): %s", t.N, t.Name, tr.Failure)
+		break
+	}
+	res.Complete = subset == nil
+	for _, n := range RequiredTiers {
+		if !ran[n] {
+			res.Complete = false
+		}
+	}
+	res.Passed = res.Complete && res.FirstFailure == ""
+	res.Duration = r.now().Sub(res.Started)
+	return res
+}
+
+func containsInt(s []int, n int) bool {
+	for _, v := range s {
+		if v == n {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
+	start := r.now()
+	tr := TierResult{N: t.N, Name: t.Name, Status: Pass}
+	fail := func(format string, a ...any) {
+		tr.Status = Fail
+		if tr.Failure == "" {
+			tr.Failure = r.scrub(fmt.Sprintf(format, a...))
+		}
+	}
+	if t.N == 0 {
+		tr.Tests = r.preflight(ctx)
+	}
+	for i, run := range t.Runs {
+		if tr.Status == Fail {
+			break
+		}
+		tests, err := r.runOne(ctx, t.N, i, run)
+		tr.Tests = append(tr.Tests, tests...)
+		if err != nil {
+			fail("%s: %v", run.Name, err)
+		}
+	}
+	for _, tt := range tr.Tests {
+		if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
+			fail("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
+		}
+	}
+	tr.Duration = r.now().Sub(start)
+	return tr
+}
+
+func allowedSkip(name string) bool { return name == AllowedSkip }
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
+}
+
+// preflight runs tier 0's checks, then the server start, each as a result.
+// A failed check doesn't stop the later ones, so one run lists every
+// missing piece.
+func (r *Runner) preflight(ctx context.Context) []TestResult {
+	checks := append(slicesClone(r.Checks), Check{Name: "the server starts", Do: func(ctx context.Context) error {
+		cfg, err := r.writeConfig(ctx, "tier0", r.Base, Variant{})
+		if err != nil {
+			return err
+		}
+		stop, err := r.StartServer(ctx, ServerSpec{Config: cfg.Deployment, Log: filepath.Join(filepath.Dir(cfg.Deployment), "server.log"), Socket: cfg.Socket})
+		if err != nil {
+			return err
+		}
+		return stop()
+	}})
+	var out []TestResult
+	for _, c := range checks {
+		start := r.now()
+		tr := TestResult{Package: "preflight", Name: c.Name, Status: Pass}
+		if err := c.Do(ctx); err != nil {
+			tr.Status, tr.Detail = Fail, r.scrub(err.Error())
+		}
+		tr.Duration = r.now().Sub(start)
+		out = append(out, tr)
+	}
+	return out
+}
+
+func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
+
+// runOne writes the run's config, starts its server, runs its tests and
+// stops the server.
+func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, error) {
+	env, err := r.Env(ctx, tier)
+	if err != nil {
+		return nil, fmt.Errorf("credentials: %w", err)
+	}
+	env = append(env, "AGENT_LOOP_LIVE=1")
+	if tier == 1 {
+		env = append(env, "AGENT_LOOP_COMPOSE=1")
+	}
+	if run.Variant != nil {
+		cfg, err := r.writeConfig(ctx, fmt.Sprintf("tier%d-%d", tier, i), r.Base, *run.Variant)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.Wait > 0 {
+			r.say("waiting %s so step 9's 00:00 falls %s after the start", cfg.Wait.Round(time.Minute), "25 to 40 minutes")
+			if err := r.sleep(ctx, cfg.Wait); err != nil {
+				return nil, err
+			}
+		}
+		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
+		stop, err := r.StartServer(ctx, ServerSpec{Config: cfg.Deployment, Log: log, Socket: cfg.Socket, Env: env})
+		if err != nil {
+			return nil, fmt.Errorf("starting the server: %w", err)
+		}
+		defer stop()
+		env = append(env, "AGENT_LOOP_LIVE_CONFIG="+cfg.Deployment, "AGENT_LOOP_LIVE_SERVER_LOG="+log,
+			"AGENT_LOOP_LIVE_HANDLER="+cfg.Handler, "AGENT_LOOP_LIVE_HANDLER_SOCKET="+cfg.HandlerSocket)
+	}
+	out, goErr := r.GoTest(ctx, run, env)
+	tests, perr := ParseTestJSON(out, r.Scrub)
+	for i := range tests {
+		tests[i].Detail = r.scrub(tests[i].Detail)
+	}
+	if perr != nil {
+		return tests, perr
+	}
+	if goErr != nil && !anyFailed(tests) {
+		return tests, fmt.Errorf("go test: %v", goErr)
+	}
+	for _, want := range run.Expect {
+		found := false
+		for _, t := range tests {
+			if t.Name == want {
+				found = true
+			}
+		}
+		if !found {
+			return tests, fmt.Errorf("%s did not run", want)
+		}
+	}
+	return tests, nil
+}
+
+func anyFailed(ts []TestResult) bool {
+	for _, t := range ts {
+		if t.Status == Fail {
+			return true
+		}
+	}
+	return false
+}
+
+// event is one line of `go test -json`.
+type event struct {
+	Action  string
+	Package string
+	Test    string
+	Elapsed float64
+	Output  string
+}
+
+// ParseTestJSON reads `go test -json` output into one result per test and
+// subtest. A package that fails with no failed test, such as a build
+// failure or a timeout, is one failed result named after the package.
+func ParseTestJSON(out []byte, scrub []string) ([]TestResult, error) {
+	var results []TestResult
+	output := map[string][]string{}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	failedTest := map[string]bool{}
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e event
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			return results, fmt.Errorf("go test -json output is not JSON: %.80q", line)
+		}
+		key := e.Package + "\x00" + e.Test
+		switch e.Action {
+		case "output":
+			output[key] = append(output[key], strings.TrimRight(e.Output, "\n"))
+		case "pass", "fail", "skip":
+			if e.Test == "" {
+				if e.Action == "fail" && !failedTest[e.Package] {
+					results = append(results, TestResult{Package: e.Package, Name: e.Package, Status: Fail, Duration: seconds(e.Elapsed), Detail: tail(output[key], 20)})
+				}
+				continue
+			}
+			status := map[string]string{"pass": Pass, "fail": Fail, "skip": Skip}[e.Action]
+			tr := TestResult{Package: e.Package, Name: e.Test, Status: status, Duration: seconds(e.Elapsed)}
+			if status != Pass {
+				tr.Detail = tail(output[key], 20)
+			}
+			if status == Fail {
+				failedTest[e.Package] = true
+			}
+			results = append(results, tr)
+		}
+	}
+	return results, sc.Err()
+}
+
+func seconds(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
+
+func tail(lines []string, n int) string {
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// TokenShape matches anything shaped like a GitHub token or a private key:
+// the pattern the live scenario's noCredentials check uses.
+var TokenShape = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+
+// anthropicKey matches an Anthropic API key (tier 4, D13).
+var anthropicKey = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{10,}`)
+
+const redacted = "[redacted]"
+
+// scrub removes the known secret values and anything shaped like a token
+// from s, so nothing recorded can hold a secret. Detail is capped.
+func (r *Runner) scrub(s string) string { return Scrub(s, r.Scrub) }
+
+// Scrub is r.scrub for a given list of secret values.
+func Scrub(s string, values []string) string {
+	for _, v := range values {
+		if len(v) >= 6 {
+			s = strings.ReplaceAll(s, v, redacted)
+		}
+	}
+	s = TokenShape.ReplaceAllString(s, redacted)
+	s = anthropicKey.ReplaceAllString(s, redacted)
+	if len(s) > 4000 {
+		s = s[len(s)-4000:]
+	}
+	return s
+}
+
+// Ensure fails if text still holds anything token-shaped or a known value;
+// the report and result files are checked with it before they are written.
+func Ensure(text string, values []string) error {
+	if TokenShape.MatchString(text) || anthropicKey.MatchString(text) {
+		return errors.New("the report holds a credential-shaped string")
+	}
+	for _, v := range values {
+		if len(v) >= 6 && strings.Contains(text, v) {
+			return errors.New("the report holds a secret value")
+		}
+	}
+	return nil
+}
+
+// WriteReport writes release-gate-report.md and release-gate-result.json
+// into dir, after checking neither holds a secret.
+func WriteReport(dir string, res Result, values []string) error {
+	js, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	md := Report(res)
+	if err := errors.Join(Ensure(md, values), Ensure(string(js), values)); err != nil {
+		return err
+	}
+	return errors.Join(
+		os.WriteFile(filepath.Join(dir, "release-gate-report.md"), []byte(md), 0o644),
+		os.WriteFile(filepath.Join(dir, "release-gate-result.json"), append(js, '\n'), 0o644),
+	)
+}
+
+// Report renders the result as Markdown.
+func Report(res Result) string {
+	var b strings.Builder
+	verdict := "FAILED"
+	switch {
+	case res.Passed:
+		verdict = "PASSED"
+	case res.FirstFailure == "" && !res.Complete:
+		verdict = "INCOMPLETE (a partial run is never a pass)"
+	}
+	fmt.Fprintf(&b, "# Release gate report\n\n**%s**\n\n- Commit: `%s`\n- Started: %s\n- Duration: %s\n",
+		verdict, res.Commit, res.Started.UTC().Format(time.RFC3339), res.Duration.Round(time.Second))
+	for _, k := range sortedKeys(res.Tools) {
+		fmt.Fprintf(&b, "- %s: %s\n", k, res.Tools[k])
+	}
+	if res.FirstFailure != "" {
+		fmt.Fprintf(&b, "\n## First failure\n\n%s\n", res.FirstFailure)
+	}
+	for _, t := range res.Tiers {
+		fmt.Fprintf(&b, "\n## Tier %d: %s: %s (%s)\n\n| Test | Result | Duration |\n|---|---|---|\n", t.N, t.Name, t.Status, t.Duration.Round(time.Second))
+		for _, tt := range t.Tests {
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
+		}
+		for _, tt := range t.Tests {
+			if tt.Detail != "" && tt.Status != Pass {
+				fmt.Fprintf(&b, "\n`%s`:\n\n```\n%s\n```\n", tt.Name, strings.ReplaceAll(tt.Detail, "```", "'''"))
+			}
+		}
+	}
+	return b.String()
+}
+
+func sortedKeys(m map[string]string) []string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
+	}
+	for i := range ks {
+		for j := i + 1; j < len(ks); j++ {
+			if ks[j] < ks[i] {
+				ks[i], ks[j] = ks[j], ks[i]
+			}
+		}
+	}
+	return ks
+}
+
+// ExecServer starts the server as a process, and waits for its API socket.
+type ExecServer struct {
+	// Cmd is the command, to which --config <path> is added.
+	Cmd  []string
+	Wait time.Duration
+}
+
+// Start runs the server with its output in s.Log.
+func (e ExecServer) Start(ctx context.Context, s ServerSpec) (func() error, error) {
+	if len(e.Cmd) == 0 {
+		return nil, errors.New("no server command")
+	}
+	log, err := os.Create(s.Log)
+	if err != nil {
+		return nil, err
+	}
+	args := append(append([]string(nil), e.Cmd[1:]...), "--config", s.Config)
+	c := exec.Command(e.Cmd[0], args...)
+	c.Stdout, c.Stderr = log, log
+	c.Env = append(os.Environ(), s.Env...)
+	if err := c.Start(); err != nil {
+		log.Close()
+		return nil, err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- c.Wait() }()
+	stop := func() error {
+		defer log.Close()
+		select {
+		case <-exited:
+			return nil
+		default:
+		}
+		c.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(30 * time.Second):
+			c.Process.Kill()
+			<-exited
+		}
+		return nil
+	}
+	wait := e.Wait
+	if wait == 0 {
+		wait = 90 * time.Second
+	}
+	deadline := time.After(wait)
+	for {
+		if _, err := os.Stat(s.Socket); err == nil {
+			return stop, nil
+		}
+		select {
+		case err := <-exited:
+			log.Close()
+			b, _ := os.ReadFile(s.Log)
+			return nil, fmt.Errorf("the server exited (%v): %s", err, Scrub(tail(strings.Split(string(b), "\n"), 10), nil))
+		case <-deadline:
+			stop()
+			return nil, fmt.Errorf("the server's API socket %s did not appear within %s", s.Socket, wait)
+		case <-ctx.Done():
+			stop()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}

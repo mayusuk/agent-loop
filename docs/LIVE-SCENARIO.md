@@ -69,6 +69,8 @@ Not secret, so a variable, not a secret (environment locally, repository variabl
 
 ### Run it
 
+`scripts/release-gate.sh [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>] [--temporal 127.0.0.1:7234]` runs tiers 0 to 3 for you: it writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. Temporal must already be running at `--temporal` (not on 7233, which tier 1's Compose test needs). The steps below are the same checks by hand.
+
 ```sh
 export AGENT_LOOP_GATE_OWNER=<you> AGENT_LOOP_GATE_HUMAN=<human> AGENT_LOOP_GATE_BOT=<bot>
 scripts/release-gate-setup.sh                        # keys from the Keychain
