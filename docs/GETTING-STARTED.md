@@ -250,6 +250,36 @@ run however many stages use docker:
 - `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
   it. Run `docker pull <image>` to fetch it ahead of time.
 
+### Give a stage its agent's API key
+
+A handler needs its agent's own credential, for example `ANTHROPIC_API_KEY` for
+`agent-loop-claude`. A docker container has no access to your logged-in `claude`, and a run in
+GitHub Actions has none either. Store the key in agent-loop's secrets backend (the Keychain or the
+env file), then list the variable on each stage that needs it:
+
+```sh
+pbpaste | agent-loop secrets set ANTHROPIC_API_KEY   # the value is read from stdin, never echoed
+```
+
+```toml
+[stages.implement]
+command       = ["agent-loop-claude", "implement"]
+contract      = "1.0"
+agent_secrets = ["ANTHROPIC_API_KEY"]
+```
+
+Typed at a terminal, `secrets set` hides what you type. It refuses an empty value. The value is
+stored under the variable's lower-case name (`anthropic_api_key`). A name must be upper case
+(`^[A-Z][A-Z0-9_]*$`), listed once, and not one agent-loop sets itself (`GH_TOKEN`, `HOME`,
+`PATH`, `TMPDIR`, `AGENT_LOOP_*`, the proxy and cache variables). `stages.merge` takes none.
+
+The worker reads the value when the run starts and hands it to the handler the way it hands over
+the GitHub token: in a docker run through a file copied in from stdin, never in the container's
+environment (`docker inspect` doesn't show it) or the worker's own. It is masked in the run's log.
+`agent-loop project validate` and `agent-loop init --check` report a missing or empty secret by
+its name (`agent_secret_missing`), never its value. This works with both the local and the docker
+runner.
+
 What a docker run needs and refuses:
 
 - The image must have `sh` and `node` on its `PATH` (the base image does). agent-loop runs its

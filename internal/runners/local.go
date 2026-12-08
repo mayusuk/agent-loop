@@ -293,6 +293,13 @@ func (l *Local) env(ctx context.Context, s ports.RunSpec, tmp string, red *secre
 		}
 		vars[k] = v
 	}
+	for k, v := range s.AgentEnv {
+		if err := allowedName(k); err != nil {
+			return nil, fmt.Errorf("runner: agent secret: %w", err)
+		}
+		red.Add(v, time.Time{})
+		vars[k] = v
+	}
 	for k, sub := range ToolCaches {
 		if _, ok := vars[k]; !ok {
 			vars[k] = filepath.Join(tmp, sub)

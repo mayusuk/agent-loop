@@ -1415,3 +1415,40 @@ func TestNFR7AC1_CloseKeepsItsLockFileWhileANetworkRemains(t *testing.T) {
 		t.Errorf("Close deleted its lock file with a network left: %v", err)
 	}
 }
+
+// TestD13_DockerAgentSecretsStayOutOfTheContainerEnv: the stage's agent
+// secrets reach the handler through the secrets file, never the container's
+// configured env or the docker arguments, and are redacted from the log.
+func TestD13_DockerAgentSecretsStayOutOfTheContainerEnv(t *testing.T) {
+	const key = "sk-ant-DOCKERKEYSECRET4444"
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.spec.Env = map[string]string{"ANTHROPIC_API_KEY": "from-stage-env"}
+	f.mode("print the key is " + key)
+	f.spec.Command = []string{"agent-loop-claude", "implement"}
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls() {
+		for _, s := range []string{key, "from-stage-env"} {
+			if strings.Contains(strings.Join(c.Args, " "), s) || strings.Contains(strings.Join(c.Env, " "), s) {
+				t.Errorf("docker %s has %q in its arguments or environment", c.Args[0], s)
+			}
+		}
+	}
+	env := f.tarFiles(fakeContainer)["agent-loop/env"]
+	if env == nil || !strings.Contains(env.PAXRecords["data"], "export ANTHROPIC_API_KEY='"+key+"'") {
+		t.Fatalf("secrets file lacks the agent secret")
+	}
+	if log := f.log(); strings.Contains(log, key) {
+		t.Errorf("run log has the key: %q", log)
+	}
+}
+
+func TestD13_DockerRefusesAReservedAgentSecret(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"GH_TOKEN": "x"}
+	if _, err := f.d.Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a reserved agent secret was accepted")
+	}
+}

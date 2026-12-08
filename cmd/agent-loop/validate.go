@@ -71,6 +71,7 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 	}
 	p := lp.prof
 	out := checkStages(ctx, p)
+	out = append(out, checkAgentSecrets(ctx, lp)...)
 	for i, k := range p.Caches {
 		if err := runners.CheckCacheName(k); err != nil {
 			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "cache_reserved",
@@ -100,6 +101,48 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 	out = append(out, checkCapabilities(p, ad.tracker.Capabilities())...)
 	out = append(out, ad.tracker.Validate(ctx, trackerProfile(p))...)
 	out = append(out, ad.host.Validate(ctx, hostProfile(p))...)
+	return out
+}
+
+// checkAgentSecrets reports each secret a stage's agent_secrets names that
+// the secrets backend doesn't hold. It names the secret, never a value
+// (TECHNICAL-SPEC §7.3, work plan #283 D4).
+func checkAgentSecrets(ctx context.Context, lp *localProject) []ports.Problem {
+	p := lp.prof
+	type need struct{ stage, variable string }
+	var needs []need
+	for _, name := range agentStages {
+		for _, v := range p.Stages[name].AgentSecrets {
+			needs = append(needs, need{name, v})
+		}
+	}
+	if len(needs) == 0 {
+		return nil
+	}
+	b, err := openBackend(lp.dep.Secrets)
+	if err != nil {
+		return []ports.Problem{{Severity: ports.SeverityError, Code: "agent_secret_unreadable",
+			Message: fmt.Sprintf("can't open the %s secrets backend to check agent_secrets: %v", lp.dep.Secrets.Backend, err),
+			Hint:    "fix the deployment's [secrets] settings"}}
+	}
+	var out []ports.Problem
+	for _, n := range needs {
+		secret := profile.AgentSecretName(n.variable)
+		v, err := b.Get(ctx, secret)
+		key := fmt.Sprintf("stages.%s.agent_secrets", n.stage)
+		hint := fmt.Sprintf("store it with: agent-loop secrets set %s", n.variable)
+		switch {
+		case errors.Is(err, ports.ErrNotFound):
+			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "agent_secret_missing",
+				Message: fmt.Sprintf("%s: the secret %s (variable %s) isn't in the %s secrets backend", key, secret, n.variable, lp.dep.Secrets.Backend), Hint: hint})
+		case err != nil:
+			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "agent_secret_unreadable",
+				Message: fmt.Sprintf("%s: can't read the secret %s (variable %s) from the %s secrets backend", key, secret, n.variable, lp.dep.Secrets.Backend), Hint: hint})
+		case strings.TrimSpace(v) == "":
+			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "agent_secret_missing",
+				Message: fmt.Sprintf("%s: the secret %s (variable %s) is empty", key, secret, n.variable), Hint: hint})
+		}
+	}
 	return out
 }
 

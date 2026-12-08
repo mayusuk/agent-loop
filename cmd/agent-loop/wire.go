@@ -127,7 +127,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 	stages := map[contract.Stage]workflows.StageConfig{}
 	for n, s := range p.Stages {
 		if len(s.Command) > 0 {
-			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, Image: s.Image, TimeLimit: s.TimeLimit}
+			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, Image: s.Image, TimeLimit: s.TimeLimit, AgentSecrets: s.AgentSecrets}
 		}
 	}
 	var owners []ports.OwnerAccount
@@ -300,6 +300,9 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 		return nil, err
 	}
 	a := projectActivities(activityConfig(name, p, g.Identities, approvals > 0, runsDir), gh, db)
+	if a.AgentSecrets, err = secrets.Open(dep.Secrets); err != nil {
+		return nil, err
+	}
 	a.Workspace, a.Runner, a.Secrets, a.Git, a.Notifier, a.Redactor = git, runner, store, git, note, red
 	return a, nil
 }

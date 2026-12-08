@@ -859,3 +859,52 @@ func TestFR11AC1_FailedHostWriteDoesNotFailTheRun(t *testing.T) {
 		t.Fatalf("SetRunHost called without a run ID (calls = %d)", p.n())
 	}
 }
+
+type mapBackend map[string]string
+
+func (m mapBackend) Get(_ context.Context, name string) (string, error) {
+	if v, ok := m[name]; ok {
+		return v, nil
+	}
+	return "", fmt.Errorf("secret %s not found: %w", name, ports.ErrNotFound)
+}
+
+// TestD13_StageAgentSecretsReachTheRunnerAndTheRedactor: the values of a
+// stage's agent_secrets are read from the backend under their mapped names,
+// handed to the runner, and redacted (TECHNICAL-SPEC §7.3, #283).
+func TestD13_StageAgentSecretsReachTheRunnerAndTheRedactor(t *testing.T) {
+	const key = "sk-ant-STAGEKEY0123456789"
+	h := newHarness(t)
+	sc := h.a.Stages[contract.StageImplement]
+	sc.AgentSecrets = []string{"ANTHROPIC_API_KEY"}
+	h.a.Stages[contract.StageImplement] = sc
+	h.a.AgentSecrets = mapBackend{"anthropic_api_key": key}
+	h.implemented(h.item())
+	if len(h.runs) != 1 || h.runs[0].AgentEnv["ANTHROPIC_API_KEY"] != key {
+		t.Fatalf("the runner didn't get the agent secret: %+v", h.runs)
+	}
+	if got := h.a.redactor().Redact("x " + key); strings.Contains(got, key) {
+		t.Errorf("the redactor doesn't know the key: %q", got)
+	}
+}
+
+func TestD13_MissingOrEmptyAgentSecretNamesTheSecretNotAValue(t *testing.T) {
+	h := newHarness(t)
+	h.a.AgentSecrets = mapBackend{"empty_one": ""}
+	for _, tc := range []struct{ name, want string }{
+		{"ANTHROPIC_API_KEY", "anthropic_api_key"},
+		{"EMPTY_ONE", "empty_one"},
+	} {
+		_, err := h.a.agentEnv(context.Background(), []string{tc.name})
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "secrets set "+tc.name) {
+			t.Errorf("%s: err = %v", tc.name, err)
+		}
+	}
+	h.a.AgentSecrets = nil
+	if _, err := h.a.agentEnv(context.Background(), []string{"A_KEY"}); err == nil {
+		t.Error("no backend: no error")
+	}
+	if env, err := h.a.agentEnv(context.Background(), nil); env != nil || err != nil {
+		t.Errorf("no names: %v %v", env, err)
+	}
+}

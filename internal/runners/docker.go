@@ -376,6 +376,16 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 		}
 		vars[k] = v
 	}
+	// The stage's agent secrets go in the secrets file, like the read
+	// token, so they never reach `docker inspect` (TECHNICAL-SPEC §7.3).
+	for k, v := range s.AgentEnv {
+		if err := allowedName(k); err != nil {
+			return nil, nil, fmt.Errorf("runner: agent secret: %w", err)
+		}
+		red.Add(v, time.Time{})
+		delete(vars, k) // a value in the configured env would show in docker inspect
+		passed[k] = v
+	}
 	set := func(k string) bool {
 		_, a := vars[k]
 		_, b := passed[k]

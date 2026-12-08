@@ -14,6 +14,7 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 )
@@ -310,6 +311,10 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		return StageReport{}, err
 	}
 	inputPath := filepath.Join(r.runDir, "input.json")
+	agentEnv, err := a.agentEnv(ctx, sc.AgentSecrets)
+	if err != nil {
+		return StageReport{}, err
+	}
 	spec := ports.RunSpec{
 		RunID:      req.Run.RunID,
 		Command:    sc.Command,
@@ -324,6 +329,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		Image:      sc.Image,
 		Egress:     a.Egress,
 		Caches:     a.Caches,
+		AgentEnv:   agentEnv,
 		Push:       push,
 		Read:       read,
 	}
@@ -696,4 +702,30 @@ func (r *run) postImplement(ctx context.Context, d *contract.ImplementDone) (Sta
 	res := r.result(contract.OutcomeDone)
 	res.Implement = &core.ImplementOutcome{Change: string(ref), Head: d.Head}
 	return StageReport{Result: res}, nil
+}
+
+// agentEnv reads the values of a stage's agent_secrets from the secrets
+// backend and adds them to the redactor, so they never reach a log. An error
+// names the secret but never a value (TECHNICAL-SPEC §7.3).
+func (a *Activities) agentEnv(ctx context.Context, names []string) (map[string]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if a.AgentSecrets == nil {
+		return nil, fmt.Errorf("workflows: the stage lists agent_secrets but the worker has no secrets backend")
+	}
+	out := make(map[string]string, len(names))
+	for _, n := range names {
+		secret := profile.AgentSecretName(n)
+		v, err := a.AgentSecrets.Get(ctx, secret)
+		if err != nil {
+			return nil, fmt.Errorf("workflows: agent secret %s (variable %s): %w; set it with agent-loop secrets set %s", secret, n, err, n)
+		}
+		if v == "" {
+			return nil, fmt.Errorf("workflows: agent secret %s (variable %s) is empty; set it with agent-loop secrets set %s", secret, n, n)
+		}
+		a.redactor().Add(v, time.Time{})
+		out[n] = v
+	}
+	return out, nil
 }
