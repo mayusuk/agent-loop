@@ -611,7 +611,7 @@ func (e ExecServer) Start(ctx context.Context, s ServerSpec) (func() error, erro
 	args := append(append([]string(nil), e.Cmd[1:]...), "--config", s.Config)
 	c := exec.Command(e.Cmd[0], args...)
 	c.Stdout, c.Stderr = log, log
-	c.Env = append(os.Environ(), s.Env...)
+	c.Env = ChildEnv(os.Environ(), s.Env)
 	if err := c.Start(); err != nil {
 		log.Close()
 		return nil, err
@@ -657,4 +657,27 @@ func (e ExecServer) Start(ctx context.Context, s ServerSpec) (func() error, erro
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// outsideTemporal are the caller's variables that would point a tier test
+// at a Temporal the gate did not start (D9, D14).
+var outsideTemporal = []string{"AGENT_LOOP_TEMPORAL_ADDRESS", "AGENT_LOOP_TEMPORAL_NAMESPACE"}
+
+// ChildEnv is the environment of a tier's child process: base without the
+// caller's Temporal address and namespace, then extra. A tier only ever
+// reaches a Temporal the gate started.
+func ChildEnv(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		drop := false
+		for _, n := range outsideTemporal {
+			if strings.HasPrefix(kv, n+"=") {
+				drop = true
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return append(out, extra...)
 }

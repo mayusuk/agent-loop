@@ -126,7 +126,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		ctx, cancel := context.WithTimeout(ctx, run.Timeout+2*time.Minute)
 		defer cancel()
 		c := exec.CommandContext(ctx, "go", "test", "-json", "-count=1", "-timeout", run.Timeout.String(), "-run", run.Pattern, run.Pkg)
-		c.Env = append(os.Environ(), env...)
+		c.Env = releasegate.ChildEnv(os.Environ(), env)
 		c.Stderr = stderr
 		return c.Output() // the JSON is on stdout even when tests fail
 	}

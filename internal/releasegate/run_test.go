@@ -495,19 +495,30 @@ func TestT4_EachTierPassesItsEnvironment(t *testing.T) {
 }
 
 func TestT4_ADirtyTreeIsNeverAPass(t *testing.T) {
+	// Tier 4 does not exist yet, so require only the tiers that do; the
+	// verdict is still computed by Execute.
+	old := RequiredTiers
+	RequiredTiers = []int{0, 1, 2, 3}
+	defer func() { RequiredTiers = old }()
+
 	f := passing(t)
 	r := f.runner()
 	r.Dirty = true
-	res := r.Execute(context.Background(), []int{0, 1, 2, 3, 4}, "c", nil)
-	// Tiers 0-4 requested; tier 4 does not exist yet, so force the verdict
-	// the way T6 reads it.
-	res.Complete = true
-	res.Passed = res.Complete && res.FirstFailure == "" && !res.Dirty
-	if !res.Dirty || res.Passed {
-		t.Fatalf("%+v", res)
+	res := r.Execute(context.Background(), nil, "c", nil)
+	if !res.Complete || res.FirstFailure != "" || !res.Dirty || res.Passed {
+		t.Fatalf("dirty run: %+v", res)
 	}
-	if res := f.runner().Execute(context.Background(), []int{2}, "c", nil); res.Dirty {
-		t.Fatal("a clean tree was marked dirty")
+	if res := passing(t).runner().Execute(context.Background(), nil, "c", nil); res.Dirty || !res.Passed {
+		t.Fatalf("a clean complete run must pass: %+v", res)
+	}
+}
+
+func TestT4_TheChildEnvironmentDropsTheCallersTemporal(t *testing.T) {
+	base := []string{"PATH=/bin", "AGENT_LOOP_TEMPORAL_ADDRESS=outside:7233", "AGENT_LOOP_TEMPORAL_NAMESPACE=prod", "AGENT_LOOP_TEMPORAL_ADDRESS_X=keep"}
+	got := ChildEnv(base, []string{"AGENT_LOOP_LIVE=1"})
+	want := []string{"PATH=/bin", "AGENT_LOOP_TEMPORAL_ADDRESS_X=keep", "AGENT_LOOP_LIVE=1"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %v want %v", got, want)
 	}
 }
 

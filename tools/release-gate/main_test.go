@@ -159,7 +159,7 @@ func TestLiveSetup(t *testing.T) {
 	}
 }
 
-func TestR20_CLIParsesTheTierSubset(t *testing.T) {
+func TestT4_CLIParsesTheTierSubset(t *testing.T) {
 	got, err := parseTiers("0, 2")
 	if err != nil || len(got) != 2 || got[0] != 0 || got[1] != 2 {
 		t.Fatalf("%v %v", got, err)
@@ -174,7 +174,7 @@ func TestR20_CLIParsesTheTierSubset(t *testing.T) {
 	}
 }
 
-func TestR20_CLIRunRefusesAnUnknownSecretsBackend(t *testing.T) {
+func TestT4_CLIRunRefusesAnUnknownSecretsBackend(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"run", "--owner", "me", "--human", "h", "--bot", "b", "--secrets", "vault"}, &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "keychain or env-file") {
