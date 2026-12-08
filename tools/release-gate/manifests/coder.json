@@ -1,0 +1,18 @@
+{
+  "default_events": [],
+  "default_permissions": {
+    "contents": "write",
+    "issues": "read",
+    "metadata": "read",
+    "pull_requests": "write"
+  },
+  "hook_attributes": {
+    "active": false,
+    "url": "https://github.com/mayusuk/agent-loop"
+  },
+  "name": "agent-loop-gate-coder",
+  "public": false,
+  "redirect_url": "https://github.com/mayusuk/agent-loop",
+  "request_oauth_on_install": false,
+  "url": "https://github.com/mayusuk/agent-loop"
+}
