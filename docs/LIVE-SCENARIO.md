@@ -14,10 +14,10 @@ There are three live tiers. Run them in this order, since each needs what the on
 
 The gate uses two dummy repositories under the owner's account: `agent-loop-sandbox` (tiers 2 and 3) and `agent-loop-e2e-project` (tier 4, seeded from `testdata/e2e-project/`). `scripts/release-gate-setup.sh` creates them with `gh`, or reuses them if they exist. It also:
 
-- pushes the seed and tags it `seed` (on the e2e project, `release-gate reset` later puts `main` back to that tag with a force push by the owner);
+- marks both repositories with the topic `agent-loop-release-gate`, pushes the seed and tags it `seed` (on the e2e project it first moves `main` back to an existing tag, so the tag never covers merged work; `release-gate reset` later puts `main` back to that tag with a force push by the owner);
 - makes `main` require the status check `ci`, with classic protection that lets admins bypass it (release-gate plan D9);
 - runs `agent-loop init` on both, in clones under the user cache directory;
-- checks that the three apps are installed on both repositories with the permissions INTEGRATION-SPEC §9.1 gives them, and that HUMAN can write and BOT has access. It lists every missing app and account, then stops before it changes anything.
+- checks that the three apps are installed on both repositories with the permissions INTEGRATION-SPEC §9.1 gives them, and that HUMAN can write and BOT has access. It lists every missing app and account, then stops before it changes anything else (it creates a missing repository first, so the apps can be installed on it).
 
 GitHub can't create apps or accounts by API, so do these by hand first. They are one-time.
 
@@ -75,7 +75,7 @@ go run ./tools/release-gate reset                    # close items, delete agent
 AGENT_LOOP_LIVE=1 go test -count=1 -run TestLiveSetup -v ./tools/release-gate/
 ```
 
-`reset` names only the two repositories above. Given any other repository, even one under the same owner, it stops without calling GitHub. It never touches the tags or the rulesets; the force push of `main` works because the owner is an admin and the rulesets let admins bypass.
+`reset` writes only to the two repositories above, and only when they carry the topic `agent-loop-release-gate` that setup adds. Repository names must be `agent-loop-<something>` in GitHub's name syntax, so it can never be pointed at `agent-loop` itself or a real project. Given any other repository, even one under the same owner, or when one of several arguments is refused, it stops before calling GitHub. It never touches the rulesets. On the e2e project it also re-pushes the seed and moves the tag when `testdata/e2e-project` has changed since setup. The force push of `main` works because classic protection (not the rulesets) is set with `enforce_admins` off, so the owner, an admin, bypasses it; `TestLiveSetup` runs a real reset to prove it.
 
 ## 1. Temporal
 

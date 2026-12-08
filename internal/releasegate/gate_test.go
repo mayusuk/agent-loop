@@ -2,6 +2,7 @@ package releasegate
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"strings"
@@ -12,11 +13,21 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
-type fakeApps struct{ missing map[ports.Identity]bool }
+type fakeApps struct {
+	missing map[ports.Identity]bool
+	perms   map[ports.Identity]map[string]string // replaces the all-admin default
+	err     map[ports.Identity]error
+}
 
 func (f fakeApps) InstalledPermissions(_ context.Context, id ports.Identity, _ string) (map[string]string, error) {
 	if f.missing[id] {
 		return nil, ports.ErrNotFound
+	}
+	if f.err[id] != nil {
+		return nil, f.err[id]
+	}
+	if p, ok := f.perms[id]; ok {
+		return p, nil
 	}
 	// Admin on everything: more than any app needs.
 	perms := map[string]string{}
@@ -286,11 +297,255 @@ func TestT3_ResetRefusesARepositoryNotInTheConfig(t *testing.T) {
 	// Open would have failed the test had Reset touched a repository.
 }
 
-func TestT3_ResetWithoutSeedTagFails(t *testing.T) {
+func TestT3_ResetWithoutSeedTagFailsBeforeChangingAnything(t *testing.T) {
 	r := newRig(t, testSeed)
-	_, err := r.g.Reset(context.Background(), "owner/agent-loop-e2e-project")
+	ctx := context.Background()
+	full := "owner/agent-loop-e2e-project"
+	e := r.g.Open(full)
+	if err := e.AddTopic(ctx, Topic); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetRef(ctx, "heads/agent/1-a", r.e2e.Branch("main")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.call(ctx, "POST", "/issues", map[string]any{"title": "open"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.g.Reset(ctx, full)
 	if err == nil || !strings.Contains(err.Error(), "run setup first") {
 		t.Fatalf("err = %v", err)
+	}
+	if open, _ := e.Items(ctx, "open"); len(open) != 1 || r.e2e.Branch("agent/1-a") == "" {
+		t.Fatal("reset changed the repository before it found the seed tag missing")
+	}
+}
+
+// setupAndOpenWork sets up, then leaves an open issue and an agent branch,
+// the work a refused reset must not touch.
+func (r *rig) leaveWork(full string, s *githubtest.Server) *Repo {
+	r.t.Helper()
+	ctx := context.Background()
+	e := r.g.Open(full)
+	if err := e.SetRef(ctx, "heads/agent/1-a", s.Branch("main")); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := e.call(ctx, "POST", "/issues", map[string]any{"title": "open"}, nil); err != nil {
+		r.t.Fatal(err)
+	}
+	return e
+}
+
+func TestT3_ResetRefusesARepositoryWithoutTheTopicAndWritesNothing(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		full string
+		s    *githubtest.Server
+	}{{"owner/agent-loop-e2e-project", r.e2e}, {"owner/agent-loop-sandbox", r.sandbox}} {
+		e := r.leaveWork(c.full, c.s)
+		// An owner removes the marker, as a repository setup never marked lacks it.
+		if err := e.call(ctx, "PUT", "/topics", map[string]any{"names": []string{"other"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		main := c.s.Branch("main")
+		_, sha, _ := e.File(ctx, "README.md")
+		if c.full == "owner/agent-loop-e2e-project" {
+			_, sha, _ = e.File(ctx, "main.go")
+			_ = e.PutFile(ctx, "main.go", "package merged\n", sha)
+			main = c.s.Branch("main")
+		}
+		_ = sha
+		_, err := r.g.Reset(ctx, c.full)
+		if err == nil || !strings.Contains(err.Error(), "does not carry the topic "+Topic) {
+			t.Fatalf("%s: err = %v", c.full, err)
+		}
+		if open, _ := e.Items(ctx, "open"); len(open) != 1 || c.s.Branch("agent/1-a") == "" || c.s.Branch("main") != main {
+			t.Fatalf("%s: a refused reset wrote to the repository", c.full)
+		}
+	}
+}
+
+func TestT3_SetupMarksBothRepositoriesWithTheTopic(t *testing.T) {
+	r := newRig(t, testSeed)
+	if err := r.g.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*githubtest.Server{r.sandbox, r.e2e} {
+		if got := s.Topics(); len(got) != 1 || got[0] != Topic {
+			t.Fatalf("topics %v", got)
+		}
+	}
+}
+
+func TestT3_ConfigRejectsBadAndRealRepositoryNames(t *testing.T) {
+	base := Config{Owner: "o", Human: "h", Bot: "b"}
+	for _, c := range []struct{ name, sandbox, e2e, owner string }{
+		{"slash", "agent-loop-x/../../other/real", "", ""},
+		{"dots", "agent-loop-..", "", ""},
+		{"dot only", ".", "", ""},
+		{"space", "agent-loop-a b", "", ""},
+		{"query", "", "agent-loop-e2e?x=1", ""},
+		{"owner slash", "", "", "o/x"},
+		{"agent-loop itself", "agent-loop", "", ""},
+		{"a real project", "", "my-real-project", ""},
+	} {
+		cfg := base
+		cfg.Sandbox, cfg.E2E = c.sandbox, c.e2e
+		if c.owner != "" {
+			cfg.Owner = c.owner
+		}
+		if err := cfg.WithDefaults().Validate(); err == nil {
+			t.Fatalf("%s: validated", c.name)
+		}
+	}
+}
+
+func TestT3_ResetRefusesAgentLoopItselfAndBadNamesWithoutCallingGitHub(t *testing.T) {
+	r := newRig(t, testSeed) // Open fails the test if it is called for any repository outside the two
+	for _, cfg := range []Config{
+		{Owner: "owner", Sandbox: "agent-loop", Human: "h", Bot: "b"},
+		{Owner: "owner", E2E: "agent-loop-e2e/../../x", Human: "h", Bot: "b"},
+		{Owner: "../x", Human: "h", Bot: "b"},
+	} {
+		g := *r.g
+		g.Cfg = cfg.WithDefaults()
+		g.Open = func(full string) *Repo { t.Fatalf("opened %s", full); return nil }
+		for _, full := range g.Cfg.Repos() {
+			if _, err := g.Reset(context.Background(), full); err == nil || !strings.Contains(err.Error(), "refusing to reset") {
+				t.Fatalf("%+v %s: err = %v", cfg, full, err)
+			}
+		}
+		if _, err := g.Reset(context.Background(), "owner/agent-loop"); err == nil {
+			t.Fatal("reset accepted owner/agent-loop")
+		}
+	}
+}
+
+func TestT3_ResetReseedsWhenTheSeedChanged(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	full := "owner/agent-loop-e2e-project"
+	oldSeed := r.e2e.Tag(SeedTag)
+	// The seed in this repository changes: a new file and an edited one.
+	newSeed := fstest.MapFS{}
+	for k, v := range testSeed {
+		newSeed[k] = v
+	}
+	newSeed["main.go"] = &fstest.MapFile{Data: []byte("package main // v2\n")}
+	newSeed["issue4.txt"] = &fstest.MapFile{Data: []byte("new\n")}
+	r.g.Seed = newSeed
+	res, err := r.g.Reset(ctx, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Reseeded != 2 {
+		t.Fatalf("reseeded %d files", res.Reseeded)
+	}
+	if got := r.file(r.e2e, full, "main.go"); got != "package main // v2\n" {
+		t.Fatalf("main.go = %q", got)
+	}
+	r.file(r.e2e, full, "issue4.txt")
+	if r.e2e.Tag(SeedTag) == oldSeed || r.e2e.Tag(SeedTag) != r.e2e.Branch("main") {
+		t.Fatal("the seed tag did not move to the re-pushed seed")
+	}
+	// A second reset finds the seed current and pushes nothing.
+	tag := r.e2e.Tag(SeedTag)
+	if res, err = r.g.Reset(ctx, full); err != nil || res.Reseeded != 0 || r.e2e.Tag(SeedTag) != tag {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestT3_SetupRestoresMainToTheSeedBeforeRetagging(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	full := "owner/agent-loop-e2e-project"
+	e := r.g.Open(full)
+	seed := r.e2e.Tag(SeedTag)
+	// A tier-4 run merged work: an edit and a file the seed doesn't have.
+	_, sha, _ := e.File(ctx, "main.go")
+	_ = e.PutFile(ctx, "main.go", "package merged\n", sha)
+	_ = e.PutFile(ctx, "stats.go", "package main\n", "")
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.e2e.Tag(SeedTag) != seed || r.e2e.Branch("main") != seed {
+		t.Fatalf("seed %s, tag %s, main %s: setup moved the seed over merged work", seed, r.e2e.Tag(SeedTag), r.e2e.Branch("main"))
+	}
+	if _, _, err := e.File(ctx, "stats.go"); err == nil {
+		t.Fatal("merged work survived setup")
+	}
+}
+
+// The force move reset depends on: classic protection blocks a force push
+// from anyone but an admin it doesn't apply to (release-gate plan D9).
+func TestT3_ProtectionLetsOnlyAdminsForcePushMain(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	full := "owner/agent-loop-e2e-project"
+	e := r.g.Open(full)
+	seed := r.e2e.Tag(SeedTag)
+	_, sha, _ := e.File(ctx, "main.go")
+	if err := e.PutFile(ctx, "main.go", "package merged\n", sha); err != nil {
+		t.Fatal(err)
+	}
+	human := &Repo{API: r.e2e.URL, Full: full, Token: "tok-human"}
+	if err := human.SetRef(ctx, "heads/main", seed); err == nil || !strings.Contains(err.Error(), "force-push") {
+		t.Fatalf("a non-admin forced main: %v", err)
+	}
+	if err := e.SetRef(ctx, "heads/main", seed); err != nil || r.e2e.Branch("main") != seed {
+		t.Fatalf("the admin could not force main: %v", err)
+	}
+	// If admins were subject to protection, the force move would fail.
+	_, sha, _ = e.File(ctx, "main.go")
+	_ = e.PutFile(ctx, "main.go", "package merged\n", sha)
+	if err := e.call(ctx, "PUT", "/branches/main/protection", map[string]any{
+		"required_status_checks": map[string]any{"strict": false, "contexts": []string{"ci"}},
+		"enforce_admins":         true, "required_pull_request_reviews": nil, "restrictions": nil,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetRef(ctx, "heads/main", seed); err == nil {
+		t.Fatal("an admin forced main although protection applies to admins")
+	}
+}
+
+func TestT3_SetupAppLacksAPermission(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.apps.perms = map[ports.Identity]map[string]string{ports.IdentityCoder: {"contents": "read", "metadata": "read"}}
+	err := r.g.Setup(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the coder app on owner/agent-loop-sandbox lacks permissions") ||
+		!strings.Contains(err.Error(), "contents:write") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.e2e.Tag(SeedTag) != "" || r.sandbox.Tag(SeedTag) != "" || len(r.inits) != 0 || len(r.e2e.Topics()) != 0 {
+		t.Fatal("setup changed a repository after a failed permission check")
+	}
+	if !covers("write", "read") || covers("read", "write") || !covers("admin", "admin") || covers("", "read") {
+		t.Fatal("covers ranks permission levels wrongly")
+	}
+}
+
+func TestT3_SetupAppCheckErrorNamesTheAppAndRepository(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.apps.err = map[ports.Identity]error{ports.IdentityLoop: errors.New("boom")}
+	err := r.g.Setup(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "the loop app on owner/agent-loop-e2e-project: boom") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.e2e.Tag(SeedTag) != "" || len(r.inits) != 0 {
+		t.Fatal("setup changed a repository after a failed check")
 	}
 }
 

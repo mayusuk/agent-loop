@@ -69,8 +69,15 @@ func (s *Server) patchRef(u *User, m []string, _ url.Values, in map[string]any) 
 	}
 	force, _ := in["force"].(bool)
 	if b, ok := strings.CutPrefix(name, "heads/"); ok {
-		if !force && !s.ancestors(sha)[s.branches[b]] {
-			return errorResponse(http.StatusUnprocessableEntity, "Update is not a fast forward")
+		if !s.ancestors(sha)[s.branches[b]] {
+			if !force {
+				return errorResponse(http.StatusUnprocessableEntity, "Update is not a fast forward")
+			}
+			// Classic protection blocks force pushes unless it allows them,
+			// or the pusher is an admin and it doesn't apply to admins.
+			if b == s.defaultBranch && s.classic && !s.allowForce && (s.enforceAdmins || s.perm(u) != "admin") {
+				return errorResponse(http.StatusUnprocessableEntity, "Cannot force-push to this branch")
+			}
 		}
 		s.moveBranch(b, c)
 	} else {
@@ -119,6 +126,7 @@ func (s *Server) putProtection(u *User, m []string, _ url.Values, in map[string]
 		}
 	}
 	s.enforceAdmins, _ = in["enforce_admins"].(bool)
+	s.allowForce, _ = in["allow_force_pushes"].(bool)
 	return s.getProtection(u, m, nil, nil)
 }
 
@@ -135,4 +143,31 @@ func (s *Server) ClassicChecks() (checks []string, enforceAdmins bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.classicChecks...), s.enforceAdmins
+}
+
+func (s *Server) getTopics(_ *User, _ []string, _ url.Values, _ map[string]any) response {
+	names := append([]string{}, s.topics...)
+	return response{body: map[string]any{"names": names}}
+}
+
+// putTopics replaces the repository's topics.
+func (s *Server) putTopics(u *User, _ []string, _ url.Values, in map[string]any) response {
+	if r, no := s.admin(u); no {
+		return r
+	}
+	s.topics = nil
+	names, _ := in["names"].([]any)
+	for _, n := range names {
+		if v, ok := n.(string); ok {
+			s.topics = append(s.topics, v)
+		}
+	}
+	return s.getTopics(u, nil, nil, nil)
+}
+
+// Topics returns the repository's topics.
+func (s *Server) Topics() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.topics...)
 }

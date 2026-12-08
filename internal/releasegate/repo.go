@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -172,9 +173,33 @@ func (r *Repo) Protect(ctx context.Context, branch string, checks []string) erro
 	return r.call(ctx, http.MethodPut, "/branches/"+url.PathEscape(branch)+"/protection", map[string]any{
 		"required_status_checks":        map[string]any{"strict": false, "contexts": checks},
 		"enforce_admins":                false,
+		"allow_force_pushes":            false,
 		"required_pull_request_reviews": nil,
 		"restrictions":                  nil,
 	}, nil)
+}
+
+// Topics returns the repository's topics.
+func (r *Repo) Topics(ctx context.Context) ([]string, error) {
+	var out struct {
+		Names []string `json:"names"`
+	}
+	if err := r.call(ctx, http.MethodGet, "/topics", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Names, nil
+}
+
+// AddTopic adds a topic and keeps the others.
+func (r *Repo) AddTopic(ctx context.Context, topic string) error {
+	have, err := r.Topics(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(have, topic) {
+		return nil
+	}
+	return r.call(ctx, http.MethodPut, "/topics", map[string]any{"names": append(have, topic)}, nil)
 }
 
 // Item is an issue or a pull request.

@@ -398,6 +398,8 @@ var routes = []struct {
 	{"PATCH", regexp.MustCompile(`^/git/refs/(.+)$`), (*Server).patchRef},
 	{"DELETE", regexp.MustCompile(`^/git/refs/(.+)$`), (*Server).deleteRef},
 	{"PUT", regexp.MustCompile(`^/branches/([^/]+(?:/[^/]+)*)/protection$`), (*Server).putProtection},
+	{"GET", regexp.MustCompile(`^/topics$`), (*Server).getTopics},
+	{"PUT", regexp.MustCompile(`^/topics$`), (*Server).putTopics},
 	{"GET", regexp.MustCompile(`^/contents/(.+)$`), (*Server).getContents},
 	{"PUT", regexp.MustCompile(`^/contents/(.+)$`), (*Server).putContents},
 	{"DELETE", regexp.MustCompile(`^/contents/(.+)$`), (*Server).deleteContents},

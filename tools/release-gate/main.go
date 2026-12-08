@@ -96,8 +96,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		g.Apps = apps
-		g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx)
-		if err != nil {
+		if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 1
 		}
@@ -109,6 +108,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	repos := fs.Args()
 	if len(repos) == 0 {
 		repos = cfg.Repos()
+	}
+	// Check every argument first, so a typo resets nothing.
+	var refused []error
+	for _, full := range repos {
+		refused = append(refused, g.CheckResettable(ctx, full))
+	}
+	if err := errors.Join(refused...); err != nil {
+		return report(stderr, err)
+	}
+	// Reset re-pushes a changed seed, whose profile names the owner account.
+	if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
+		fmt.Fprintf(stderr, "release-gate: %v\n", err)
+		return 1
 	}
 	var errs []error
 	for _, full := range repos {
@@ -153,8 +165,8 @@ func ownerToken(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// ownerAccount is the login and numeric ID of the token's account.
-func ownerAccount(ctx context.Context) (login, id string, err error) {
+// ownerAccount (a variable, so tests replace it) is the login and numeric ID of the token's account.
+var ownerAccount = func(ctx context.Context) (login, id string, err error) {
 	out, err := exec.CommandContext(ctx, "gh", "api", "user", "--jq", `.login + " " + (.id|tostring)`).Output()
 	if err != nil {
 		return "", "", fmt.Errorf("reading the owner account with gh: %w", err)

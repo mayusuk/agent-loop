@@ -23,7 +23,21 @@ const (
 	LoopPrefix = "agent/"
 	// CIStatus is the status check main requires, the one the seed's CI reports.
 	CIStatus = "ci"
+	// Topic is the repository topic setup adds. Reset writes only to a
+	// repository that carries it.
+	Topic = "agent-loop-release-gate"
+	// NamePrefix starts every gate repository's name, so the repository this
+	// tool runs from (agent-loop) can never be one.
+	NamePrefix = "agent-loop-"
 )
+
+var nameSyntax = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// validName reports whether s is a GitHub owner or repository name that
+// holds no path: letters, digits, '.', '_' and '-', and not '.' or '..'.
+func validName(s string) bool {
+	return nameSyntax.MatchString(s) && !strings.Contains(s, "..") && s != "."
+}
 
 // Config names the repositories the gate may touch. Reset refuses any other.
 type Config struct {
@@ -65,6 +79,28 @@ func (c Config) Validate() error {
 	}
 	if c.Sandbox == c.E2E {
 		errs = append(errs, errors.New("the sandbox and the e2e project must be different repositories"))
+	}
+	if err := c.validateNames(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// validateNames checks the owner and the repository names against GitHub's
+// syntax, and that each repository name starts with "agent-loop-".
+func (c Config) validateNames() error {
+	var errs []error
+	if c.Owner != "" && !validName(c.Owner) {
+		errs = append(errs, fmt.Errorf("the owner %q is not a GitHub account name", c.Owner))
+	}
+	for _, n := range []string{c.Sandbox, c.E2E} {
+		switch {
+		case n == "":
+		case !validName(n):
+			errs = append(errs, fmt.Errorf("the repository name %q is not a GitHub repository name", n))
+		case !strings.HasPrefix(n, NamePrefix):
+			errs = append(errs, fmt.Errorf("the repository name %q must start with %q, so the gate never touches a real project", n, NamePrefix))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -169,7 +205,16 @@ func (g *Gate) Setup(ctx context.Context) error {
 		return err
 	}
 	for _, full := range g.Cfg.Repos() {
-		if err := g.seed(ctx, full); err != nil {
+		if err := g.Open(full).AddTopic(ctx, Topic); err != nil {
+			return fmt.Errorf("marking %s with the topic %s: %w", full, Topic, err)
+		}
+		if full == g.Cfg.E2ERepo() {
+			// Start from the seed tag, so the tag never moves over merged work.
+			if _, err := g.restoreMain(ctx, g.Open(full)); err != nil {
+				return err
+			}
+		}
+		if _, err := g.seed(ctx, full); err != nil {
 			return err
 		}
 		if err := g.Open(full).Protect(ctx, "main", []string{CIStatus}); err != nil {
@@ -183,11 +228,32 @@ func (g *Gate) Setup(ctx context.Context) error {
 	return nil
 }
 
-// seed pushes the files that differ, then points the seed tag at main.
-func (g *Gate) seed(ctx context.Context, full string) error {
+// restoreMain force-moves main back to the seed tag when it differs. A
+// repository without the tag is left alone. It reports whether main moved.
+func (g *Gate) restoreMain(ctx context.Context, r *Repo) (bool, error) {
+	seed, err := r.Ref(ctx, "tags/"+SeedTag)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	head, err := r.Ref(ctx, "heads/main")
+	if err != nil || head == seed {
+		return false, err
+	}
+	if err := r.SetRef(ctx, "heads/main", seed); err != nil {
+		return false, fmt.Errorf("moving main on %s back to %s: %w", r.Full, SeedTag, err)
+	}
+	return true, nil
+}
+
+// seed pushes the files that differ, then points the seed tag at main when
+// anything was pushed or the tag is missing. It returns the files pushed.
+func (g *Gate) seed(ctx context.Context, full string) (int, error) {
 	files, err := g.seedFiles(full)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	r := g.Open(full)
 	names := make([]string, 0, len(files))
@@ -199,31 +265,31 @@ func (g *Gate) seed(ctx context.Context, full string) error {
 	for _, n := range names {
 		have, sha, err := r.File(ctx, n)
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
+			return 0, err
 		}
 		if err == nil && have == files[n] {
 			continue
 		}
 		if err := r.PutFile(ctx, n, files[n], sha); err != nil {
-			return fmt.Errorf("pushing %s to %s: %w", n, full, err)
+			return 0, fmt.Errorf("pushing %s to %s: %w", n, full, err)
 		}
 		pushed++
 	}
 	_, tagErr := r.Ref(ctx, "tags/"+SeedTag)
 	if tagErr != nil && !errors.Is(tagErr, ErrNotFound) {
-		return tagErr
+		return 0, tagErr
 	}
 	if pushed > 0 || tagErr != nil {
 		head, err := r.Ref(ctx, "heads/main")
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if err := r.SetRef(ctx, "tags/"+SeedTag, head); err != nil {
-			return fmt.Errorf("tagging %s on %s: %w", SeedTag, full, err)
+			return 0, fmt.Errorf("tagging %s on %s: %w", SeedTag, full, err)
 		}
 	}
 	g.say("%s: seed pushed (%d files changed), tagged %s", full, pushed, SeedTag)
-	return nil
+	return pushed, nil
 }
 
 // checkApps reports every app that isn't installed on the repository, or
@@ -287,18 +353,47 @@ func (g *Gate) checkAccounts(ctx context.Context, full string) error {
 type ResetResult struct {
 	Closed, Branches, Unlabelled int
 	MainReset                    bool
+	Reseeded                     int // seed files pushed because the seed had changed
+}
+
+// CheckResettable refuses, without calling GitHub, a repository the config
+// doesn't name or a config whose names are not valid gate names.
+func (g *Gate) CheckResettable(ctx context.Context, full string) error {
+	if err := g.Cfg.validateNames(); err != nil {
+		return fmt.Errorf("refusing to reset %s: %w", full, err)
+	}
+	if !slices.Contains(g.Cfg.Repos(), full) {
+		return fmt.Errorf("refusing to reset %s: the gate config names only %s", full, strings.Join(g.Cfg.Repos(), " and "))
+	}
+	return nil
 }
 
 // Reset puts a gate repository back to its starting state: it closes open
 // issues and pull requests, deletes the loop's branches, removes loop
 // labels left on closed items and, on the e2e project, force-moves main
-// back to the seed tag. It refuses any repository the config doesn't name.
+// back to the seed tag and re-pushes the seed if the tag's files no longer
+// match it. It refuses any repository the config doesn't name or that
+// setup didn't mark with the topic, before it writes anything.
 func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 	var res ResetResult
-	if !slices.Contains(g.Cfg.Repos(), full) {
-		return res, fmt.Errorf("refusing to reset %s: the gate config names only %s", full, strings.Join(g.Cfg.Repos(), " and "))
+	if err := g.CheckResettable(ctx, full); err != nil {
+		return res, err
 	}
 	r := g.Open(full)
+	topics, err := r.Topics(ctx)
+	if err != nil {
+		return res, err
+	}
+	if !slices.Contains(topics, Topic) {
+		return res, fmt.Errorf("refusing to reset %s: it does not carry the topic %s that setup adds", full, Topic)
+	}
+	isE2E := full == g.Cfg.E2ERepo()
+	if isE2E {
+		// Fail before changing anything when the repository was never seeded.
+		if _, err := r.Ref(ctx, "tags/"+SeedTag); err != nil {
+			return res, fmt.Errorf("%s has no %s tag: run setup first: %w", full, SeedTag, err)
+		}
+	}
 	open, err := r.Items(ctx, "open")
 	if err != nil {
 		return res, err
@@ -319,18 +414,14 @@ func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 		}
 		res.Branches++
 	}
-	if full == g.Cfg.E2ERepo() {
-		seed, err := r.Ref(ctx, "tags/"+SeedTag)
-		if err != nil {
-			return res, fmt.Errorf("%s has no %s tag: run setup first: %w", full, SeedTag, err)
-		}
-		if head, err := r.Ref(ctx, "heads/main"); err != nil {
+	if isE2E {
+		if res.MainReset, err = g.restoreMain(ctx, r); err != nil {
 			return res, err
-		} else if head != seed {
-			if err := r.SetRef(ctx, "heads/main", seed); err != nil {
-				return res, fmt.Errorf("moving main back to %s: %w", SeedTag, err)
-			}
-			res.MainReset = true
+		}
+		// The seed lives in this repository and changes with it: re-push
+		// what differs and move the tag, so tier 4 runs the current seed.
+		if res.Reseeded, err = g.seed(ctx, full); err != nil {
+			return res, err
 		}
 	}
 	loop := map[string]bool{}
