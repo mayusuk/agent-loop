@@ -1107,3 +1107,96 @@ func TestTrackerFindsAndKillsDescendants(t *testing.T) {
 		t.Errorf("after killAll, scan = %v", live)
 	}
 }
+
+// TestD13_LocalAgentSecretsReachTheHandlerOnly: a stage's agent secrets
+// (RunSpec.AgentEnv) are in the handler's environment, not in the worker's,
+// and are redacted from the run log (TECHNICAL-SPEC §7.3, #283).
+func TestD13_LocalAgentSecretsReachTheHandlerOnly(t *testing.T) {
+	const key = "sk-ant-LOCALKEYSECRET0123456789"
+	f := newFixture(t)
+	envFile := filepath.Join(f.dir, "env.txt")
+	f.spec.Command = f.cmd("env", envFile)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	if _, err := newLocal().Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(envFile)
+	if !strings.Contains(string(b), "ANTHROPIC_API_KEY="+key+"\n") {
+		t.Errorf("the handler didn't get the agent secret")
+	}
+	if _, ok := os.LookupEnv("ANTHROPIC_API_KEY"); ok && os.Getenv("ANTHROPIC_API_KEY") == key {
+		t.Error("the worker's own environment has the key")
+	}
+
+	f = newFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.spec.Command = f.cmd("print", "my key is "+key)
+	if _, err := newLocal().Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	if log := f.log(); strings.Contains(log, key) || !strings.Contains(log, "my key is "+secrets.Mask) {
+		t.Errorf("run log = %q", log)
+	}
+}
+
+func TestD13_LocalRefusesAReservedAgentSecret(t *testing.T) {
+	f := newFixture(t)
+	f.spec.AgentEnv = map[string]string{"GH_TOKEN": "x"}
+	f.spec.Command = f.cmd("print", "hi")
+	if _, err := newLocal().Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a reserved agent secret was accepted")
+	}
+}
+
+// TestD13_ProfileReservedListCoversTheRunners: profile.ReservedHandlerEnv,
+// which agent_secrets is checked against, includes every variable the
+// runners set or inherit.
+func TestD13_ProfileReservedListCoversTheRunners(t *testing.T) {
+	res := profile.ReservedHandlerEnv()
+	var want []string
+	want = append(want, reservedEnv...)
+	want = append(want, InheritedEnv...)
+	want = append(want, ProxyEnv...)
+	want = append(want, NoProxyEnv...)
+	want = append(want, SandboxEnv)
+	for k := range ToolCaches {
+		want = append(want, k)
+	}
+	for _, k := range want {
+		if !slices.Contains(res, k) && profile.CheckAgentSecretName(k) == nil {
+			t.Errorf("%s is set for a handler but agent_secrets may name it", k)
+		}
+	}
+}
+
+// TestD13_LocalRefusesAnAgentSecretAlsoInEnvOrPassEnv: a name in both
+// agent_secrets and the run's Env or PassEnv is refused (work plan #283 D6).
+func TestD13_LocalRefusesAnAgentSecretAlsoInEnvOrPassEnv(t *testing.T) {
+	const key = "sk-ant-LOCALCONFLICT0123456789"
+	f := newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.spec.Env = map[string]string{"ANTHROPIC_API_KEY": "other"}
+	_, err := newLocal().Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY is an agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("Env conflict: %v", err)
+	}
+	f = newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	l := newLocal()
+	l.PassEnv = []string{"ANTHROPIC_API_KEY"}
+	_, err = l.Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("PassEnv conflict: %v", err)
+	}
+}
+
+func TestD13_LocalRefusesABlankAgentSecret(t *testing.T) {
+	f := newFixture(t)
+	f.spec.Command = f.cmd("print", "hi")
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": "  "}
+	if _, err := newLocal().Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a blank agent secret was accepted")
+	}
+}

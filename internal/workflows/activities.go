@@ -53,6 +53,9 @@ type StageConfig struct {
 	Runner    string // "local" (also when empty), "local-unsandboxed" or "docker"
 	Image     string // the container image of a docker stage
 	TimeLimit time.Duration
+	// AgentSecrets are the variables the handler gets from the secrets
+	// backend (profile stages.<stage>.agent_secrets).
+	AgentSecrets []string
 }
 
 // Config is what the worker's activities need from the project profile and
@@ -106,8 +109,11 @@ type Activities struct {
 	Workspace ports.Workspace
 	Runner    ports.Runner
 	Secrets   ports.SecretStore
-	Git       GitOps
-	Notifier  ports.Notifier
+	// AgentSecrets holds the values of the stages' agent_secrets, under
+	// profile.AgentSecretName. Nil means a stage that lists some fails.
+	AgentSecrets secrets.Backend
+	Git          GitOps
+	Notifier     ports.Notifier
 	// CoderRuns records coder runs; projection.CoderRuns implements it.
 	CoderRuns CoderRuns
 	// Projection is the read model. Nil writes nothing.

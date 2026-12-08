@@ -63,8 +63,13 @@ type RunSpec struct {
 	// env and PassEnv leave unset points into the run's temp directory
 	// (TECHNICAL-SPEC §7.2).
 	Caches []string
-	Push   TokenSource // served by the credential helper; nil for review
-	Read   TokenSource // GH_TOKEN
+	// AgentEnv are the values of the stage's agent_secrets, by variable
+	// name, read from the secrets backend by the worker. The runner hands
+	// them to the handler the way it hands over the read token (never in a
+	// container's configured env) and adds them to the run's redactor.
+	AgentEnv map[string]string
+	Push     TokenSource // served by the credential helper; nil for review
+	Read     TokenSource // GH_TOKEN
 	// Author is the author and committer of the commits the handler makes:
 	// the coder bot for implement and address, zero for review. When set,
 	// the owner's global and system git config doesn't apply to the run.

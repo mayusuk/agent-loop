@@ -257,7 +257,7 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if stop, err := o.retrust(ctx, backend, profile.Identities{Coder: refs[ports.IdentityCoder], Reviewer: refs[ports.IdentityReviewer], Loop: refs[ports.IdentityLoop]}); err != nil || stop {
+	if stop, err := o.retrust(ctx, backend, profile.Identities{Coder: refs[ports.IdentityCoder], Reviewer: refs[ports.IdentityReviewer], Loop: refs[ports.IdentityLoop]}, agentSecretNames(prof)); err != nil || stop {
 		return 1, err
 	}
 	apps, err := secrets.NewGitHubApps(backend, profile.Identities{Coder: refs[ports.IdentityCoder], Reviewer: refs[ports.IdentityReviewer], Loop: refs[ports.IdentityLoop]}, red)
@@ -556,11 +556,11 @@ func (o *initOptions) identity(ctx context.Context, red *secrets.Redactor, apps 
 // stops init when some don't, since the later steps read them and macOS
 // would ask for each. A locked keychain can't be checked; init goes on and
 // macOS asks to unlock it.
-func (o *initOptions) retrust(ctx context.Context, backend secrets.Backend, ids profile.Identities) (stop bool, err error) {
+func (o *initOptions) retrust(ctx context.Context, backend secrets.Backend, ids profile.Identities, agent []string) (stop bool, err error) {
 	if w := adHocWarning(ctx, backend); w != "" {
 		o.warn("%s", w)
 	}
-	stale, err := staleKeychainItems(ctx, backend, identitySecretNames(ids))
+	stale, err := staleKeychainItems(ctx, backend, append(identitySecretNames(ids), agent...))
 	if errors.Is(err, secrets.ErrKeychainLocked) {
 		// init is interactive: the later steps read the items and macOS
 		// asks the owner to unlock the keychain (work plan #95 D9).

@@ -382,6 +382,14 @@
         },
         "attempts": {
           "$ref": "#/$defs/attempts"
+        },
+        "agent_secrets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          }
         }
       }
     }

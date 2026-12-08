@@ -1415,3 +1415,67 @@ func TestNFR7AC1_CloseKeepsItsLockFileWhileANetworkRemains(t *testing.T) {
 		t.Errorf("Close deleted its lock file with a network left: %v", err)
 	}
 }
+
+// TestD13_DockerAgentSecretsStayOutOfTheContainerEnv: the stage's agent
+// secrets reach the handler through the secrets file, never the container's
+// configured env or the docker arguments, and are redacted from the log.
+func TestD13_DockerAgentSecretsStayOutOfTheContainerEnv(t *testing.T) {
+	const key = "sk-ant-DOCKERKEYSECRET4444"
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.mode("print the key is " + key)
+	f.spec.Command = []string{"agent-loop-claude", "implement"}
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls() {
+		for _, s := range []string{key} {
+			if strings.Contains(strings.Join(c.Args, " "), s) || strings.Contains(strings.Join(c.Env, " "), s) {
+				t.Errorf("docker %s has %q in its arguments or environment", c.Args[0], s)
+			}
+		}
+	}
+	env := f.tarFiles(fakeContainer)["agent-loop/env"]
+	if env == nil || !strings.Contains(env.PAXRecords["data"], "export ANTHROPIC_API_KEY='"+key+"'") {
+		t.Fatalf("secrets file lacks the agent secret")
+	}
+	if log := f.log(); strings.Contains(log, key) {
+		t.Errorf("run log has the key: %q", log)
+	}
+}
+
+func TestD13_DockerRefusesAReservedAgentSecret(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"GH_TOKEN": "x"}
+	if _, err := f.d.Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a reserved agent secret was accepted")
+	}
+}
+
+// TestD13_DockerRefusesAnAgentSecretAlsoInEnvOrPassEnv: a name in both
+// agent_secrets and the run's Env or PassEnv is refused (work plan #283 D6).
+func TestD13_DockerRefusesAnAgentSecretAlsoInEnvOrPassEnv(t *testing.T) {
+	const key = "sk-ant-DOCKERCONFLICT4444"
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.spec.Env = map[string]string{"ANTHROPIC_API_KEY": "other"}
+	_, err := f.d.Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY is an agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("Env conflict: %v", err)
+	}
+	f = newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": key}
+	f.d.PassEnv = []string{"ANTHROPIC_API_KEY"}
+	_, err = f.d.Run(context.Background(), f.spec)
+	if err == nil || !strings.Contains(err.Error(), "agent secret") || strings.Contains(err.Error(), key) {
+		t.Errorf("PassEnv conflict: %v", err)
+	}
+}
+
+func TestD13_DockerRefusesABlankAgentSecret(t *testing.T) {
+	f := newDockerFixture(t)
+	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": " "}
+	if _, err := f.d.Run(context.Background(), f.spec); err == nil {
+		t.Fatal("a blank agent secret was accepted")
+	}
+}

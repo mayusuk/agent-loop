@@ -206,6 +206,9 @@ type Stage struct {
 	Image     string
 	TimeLimit time.Duration
 	Attempts  int
+	// AgentSecrets are the environment variables the handler gets from the
+	// deployment's secrets backend (TECHNICAL-SPEC §7.3, work plan #283 D1).
+	AgentSecrets []string
 }
 
 // MarkerMapping is a marker's tracker representation: exactly one of Label
@@ -297,6 +300,7 @@ type rawStage struct {
 	Image        *string  `toml:"image"`
 	TimeLimit    *string  `toml:"time_limit"`
 	Attempts     *int     `toml:"attempts"`
+	AgentSecrets []string `toml:"agent_secrets"`
 }
 
 type rawMarker struct {
@@ -554,6 +558,12 @@ func stages(r map[string]rawStage, ps *problems) map[string]Stage {
 			st.Contract = rs.Contract
 			st.Runner = str(rs.Runner, DefaultRunner)
 			st.Capabilities = orDefault(rs.Capabilities, DefaultCapabilities)
+			st.AgentSecrets = slices.Clone(rs.AgentSecrets)
+			for i, n := range rs.AgentSecrets {
+				if err := CheckAgentSecretName(n); err != nil {
+					ps.add(fmt.Sprintf("%s.agent_secrets[%d]", key, i), err.Error())
+				}
+			}
 			if st.Runner == RunnerDocker && !slices.Contains(st.Capabilities, "docker") {
 				st.Capabilities = append(st.Capabilities, "docker") // TECHNICAL-SPEC §7.2
 			}

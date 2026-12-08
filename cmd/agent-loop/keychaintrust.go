@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -35,6 +36,25 @@ func identitySecretNames(ids profile.Identities) []string {
 		}
 		for _, f := range []string{secrets.FieldAppID, secrets.FieldPrivateKey, secrets.FieldInstallationID} {
 			names = append(names, name+"/"+f)
+		}
+	}
+	return names
+}
+
+// agentSecretNames returns the names of the Keychain items the profile's
+// stages read as agent secrets, so a stale one stops the server and the
+// worker at start instead of stalling a run at a password prompt
+// (TECHNICAL-SPEC §7.2, §7.3). A nil profile has none.
+func agentSecretNames(p *profile.Profile) []string {
+	if p == nil {
+		return nil
+	}
+	var names []string
+	for _, st := range agentStages {
+		for _, v := range p.Stages[st].AgentSecrets {
+			if n := profile.AgentSecretName(v); !slices.Contains(names, n) {
+				names = append(names, n)
+			}
 		}
 	}
 	return names

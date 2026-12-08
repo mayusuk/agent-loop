@@ -274,6 +274,20 @@ func (l *Local) getenv(k string) (string, bool) {
 	return os.LookupEnv(k)
 }
 
+// agentSecretConflict is the refusal when a run's extra environment (its Env
+// or a pass-on list) also names an agent secret: two sources disagree about
+// a credential, so the run is refused, as for any reserved variable
+// (TECHNICAL-SPEC §7.2, §7.3, work plan #283 D6).
+func agentSecretConflict(k string) error {
+	return fmt.Errorf("runner: %s is an agent secret and can't also be set by the run's env or pass-on list", k)
+}
+
+// errBlankAgentSecret refuses a blank value, which the redactor would turn
+// into a mask for every space in posted text.
+func errBlankAgentSecret(k string) error {
+	return fmt.Errorf("runner: agent secret %s is empty", k)
+}
+
 // env builds the handler's environment from scratch (work plan D12): the
 // inherited names, PassEnv, the spec's Env, and the contract's variables.
 // No AGENT_LOOP_SECRET_* variable ever reaches a handler (secrets D12).
@@ -291,6 +305,19 @@ func (l *Local) env(ctx context.Context, s ports.RunSpec, tmp string, red *secre
 		if err := allowedName(k); err != nil {
 			return nil, fmt.Errorf("runner: RunSpec.Env: %w", err)
 		}
+		vars[k] = v
+	}
+	for k, v := range s.AgentEnv {
+		if err := allowedName(k); err != nil {
+			return nil, fmt.Errorf("runner: agent secret: %w", err)
+		}
+		if _, dup := s.Env[k]; dup || slices.Contains(l.PassEnv, k) {
+			return nil, agentSecretConflict(k)
+		}
+		if strings.TrimSpace(v) == "" {
+			return nil, errBlankAgentSecret(k)
+		}
+		red.Add(v, time.Time{})
 		vars[k] = v
 	}
 	for k, sub := range ToolCaches {
