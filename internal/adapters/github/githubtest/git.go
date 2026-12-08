@@ -48,6 +48,9 @@ type git struct {
 	rulesetChecks []string // required checks from a branch ruleset on the default branch
 	classicChecks []string // required checks from classic protection
 	classic       bool     // classic protection is set
+	enforceAdmins bool     // classic protection applies to admins
+	allowForce    bool     // classic protection allows force pushes
+	topics        []string // repository topics
 	approvals     int      // required approving reviews (classic protection)
 	strict        bool     // branches must be up to date before merging
 	defaultBranch string

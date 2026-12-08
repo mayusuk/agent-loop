@@ -12,6 +12,73 @@ There are three live tiers. Run them in this order, since each needs what the on
 | GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C24 | A sandbox repository, three apps, three accounts |
 | Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
 
+## 0. One-time setup for the release gate
+
+The gate uses two dummy repositories under the owner's account: `agent-loop-sandbox` (tiers 2 and 3) and `agent-loop-e2e-project` (tier 4, seeded from `testdata/e2e-project/`). `scripts/release-gate-setup.sh` creates them with `gh`, or reuses them if they exist. It also:
+
+- marks both repositories with the topic `agent-loop-release-gate`, pushes the seed and tags it `seed` (on the e2e project it first moves `main` back to an existing tag, so the tag never covers merged work; `release-gate reset` later puts `main` back to that tag with a force push by the owner);
+- makes `main` require the status check `ci`, with classic protection that lets admins bypass it (release-gate plan D9);
+- runs `agent-loop init` on both, in clones under the user cache directory;
+- checks that the three apps are installed on both repositories with the permissions INTEGRATION-SPEC §9.1 gives them, and that HUMAN can write and BOT has access. It lists every missing app and account, then stops before it changes anything else (it creates a missing repository first, so the apps can be installed on it).
+
+GitHub can't create apps or accounts by API, so do these by hand first. They are one-time.
+
+### The apps
+
+Register one app per identity, from the manifests in `tools/release-gate/manifests/` (`coder.json`, `reviewer.json`, `loop.json`; regenerate them with `go run ./tools/release-gate manifests tools/release-gate/manifests`, and a test fails if they drift from §9.1):
+
+1. Open `https://github.com/settings/apps/new` (or your organisation's page) and use the manifest form: paste the file's JSON, or post it as the `manifest` parameter. Names are unique across GitHub, so if `agent-loop-gate-coder` is taken, add a suffix in the form.
+2. On the new app's page, note its **App ID** and choose **Generate a private key**. The `.pem` downloads once.
+3. Choose **Install App** and install it on `agent-loop-sandbox` and `agent-loop-e2e-project` only. Create the repositories first with `scripts/release-gate-setup.sh`, which stops at the app check, or with `gh repo create`.
+4. Store the App ID and the key as in the secrets table below.
+
+### The HUMAN and BOT accounts
+
+Two more GitHub accounts, which can be free personal accounts:
+
+- **HUMAN** is invited as a collaborator with write access to both repositories (it also forks them in tier 2).
+- **BOT** is invited as a collaborator with read access. It is the account in the profile's `manual_comment_bots`, for the tier 2 cases that comment as a bot.
+
+Create a personal access token for each. HUMAN's token needs `repo`. BOT's needs `repo` too, to comment on a private repository. The OWNER token is the one `gh auth login` holds, or `AGENT_LOOP_GITHUB_OWNER_TOKEN`.
+
+### Secrets
+
+Every secret the gate reads. On the owner's Mac they are Keychain items (service `agent-loop`, account = the name below), written with `agent-loop secrets set` once it exists or with `security add-generic-password -s agent-loop -a <name> -w`. In GitHub Actions they are repository secrets, which the gate workflow writes to the env file as `AGENT_LOOP_SECRET_<NAME>` (every character that isn't a letter or digit becomes `_`, in upper case).
+
+| What | Keychain name | Actions repository secret |
+| --- | --- | --- |
+| Coder app's ID | `github-app/coder/app_id` | `AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID` |
+| Coder app's private key (PEM) | `github-app/coder/private_key` | `AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY` |
+| Reviewer app's ID | `github-app/reviewer/app_id` | `AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID` |
+| Reviewer app's private key | `github-app/reviewer/private_key` | `AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY` |
+| Loop app's ID | `github-app/loop/app_id` | `AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID` |
+| Loop app's private key | `github-app/loop/private_key` | `AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY` |
+| OWNER's token (`repo`, `administration`, `workflow`) | `gate/owner_token` | `AGENT_LOOP_GATE_OWNER_TOKEN` |
+| HUMAN's token | `gate/human_token` | `AGENT_LOOP_GATE_HUMAN_TOKEN` |
+| BOT's token | `gate/bot_token` | `AGENT_LOOP_GATE_BOT_TOKEN` |
+| Anthropic API key for `agent-loop-claude` (release-gate plan D13) | `anthropic_api_key` | `ANTHROPIC_API_KEY` |
+
+The installation ID is found from the repository, so it isn't stored. Locally, `setup` and `reset` use `AGENT_LOOP_GITHUB_OWNER_TOKEN` when it is set, and the `gh` login otherwise, so they work before the Keychain is filled. The Anthropic key is only needed for tier 4 under the Docker runner and in Actions; locally the local runner can use your logged-in `claude`.
+
+Not secret, so a variable, not a secret (environment locally, repository variables in Actions):
+
+| Variable | Value |
+| --- | --- |
+| `AGENT_LOOP_GATE_OWNER` | The owner account's login. `release.yml` also checks the `release-gate` status's creator against it |
+| `AGENT_LOOP_GATE_HUMAN`, `AGENT_LOOP_GATE_BOT` | The two accounts' logins |
+
+### Run it
+
+```sh
+export AGENT_LOOP_GATE_OWNER=<you> AGENT_LOOP_GATE_HUMAN=<human> AGENT_LOOP_GATE_BOT=<bot>
+scripts/release-gate-setup.sh                        # keys from the Keychain
+scripts/release-gate-setup.sh --secrets env-file --secrets-file ~/.config/agent-loop/secrets.env
+go run ./tools/release-gate reset                    # close items, delete agent/* branches, main back to seed
+AGENT_LOOP_LIVE=1 go test -count=1 -run TestLiveSetup -v ./tools/release-gate/
+```
+
+`reset` writes only to the two repositories above, and only when they carry the topic `agent-loop-release-gate` that setup adds. Repository names must be `agent-loop-<something>` in GitHub's name syntax, so it can never be pointed at `agent-loop` itself or a real project. Given any other repository, even one under the same owner, or when one of several arguments is refused, it stops before calling GitHub. It never touches the rulesets. On the e2e project it also re-pushes the seed and moves the tag when `testdata/e2e-project` has changed since setup. The force push of `main` works because classic protection (not the rulesets) is set with `enforce_admins` off, so the owner, an admin, bypasses it; `TestLiveSetup` runs a real reset to prove it.
+
 ## 1. Temporal
 
 ```sh
