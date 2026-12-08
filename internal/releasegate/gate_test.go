@@ -628,6 +628,28 @@ func TestT3_SetupAppCheckErrorNamesTheAppAndRepository(t *testing.T) {
 	}
 }
 
+func TestR12_SetupRerunAfterAppCheckAcceptsTheReposItCreated(t *testing.T) {
+	r := newRig(t, testSeed)
+	r.untag("owner/agent-loop-sandbox", r.sandbox)
+	r.untag("owner/agent-loop-e2e-project", r.e2e)
+	r.sandbox.Fail("GET", `^/repos/owner/agent-loop-sandbox$`, 404, nil, `{"message":"Not Found"}`, 1)
+	r.e2e.Fail("GET", `^/repos/owner/agent-loop-e2e-project$`, 404, nil, `{"message":"Not Found"}`, 1)
+	r.apps.missing[ports.IdentityReviewer] = true
+	if err := r.g.Setup(context.Background()); err == nil {
+		t.Fatal("first setup passed without the app")
+	}
+	if len(r.created) != 2 || len(r.inits) != 0 {
+		t.Fatalf("created %v, inits %v", r.created, r.inits)
+	}
+	r.apps.missing[ports.IdentityReviewer] = false
+	if err := r.g.Setup(context.Background()); err != nil {
+		t.Fatalf("rerun after installing the apps: %v", err)
+	}
+	if len(r.created) != 2 || len(r.inits) != 2 {
+		t.Fatalf("created %v, inits %v", r.created, r.inits)
+	}
+}
+
 func TestT3_ConfigValidate(t *testing.T) {
 	if err := (Config{Owner: "o", Human: "h", Bot: "b"}).WithDefaults().Validate(); err != nil {
 		t.Fatal(err)

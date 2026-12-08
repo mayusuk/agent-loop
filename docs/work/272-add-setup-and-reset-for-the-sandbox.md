@@ -71,3 +71,4 @@ Built as planned. The stand-in is single-repository, so tests use two `githubtes
 
 Review round 1: R1 (D10), R3 (D11), R4 (D12), R7 (D13), R2 (D14), R5 (app permission and error tests), R6 (arguments checked first) and R8 (D4 and the guide reworded) led to changes. No pushbacks.
 Review round 2: R9 (D15, `--adopt`), R10 (D16) and R11 (D17) led to changes. No pushbacks.
+Review round 3: R12 led to a change (setup tags a repository right after creating it, so the app-check rerun works). No pushbacks.

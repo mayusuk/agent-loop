@@ -244,6 +244,11 @@ func (g *Gate) Setup(ctx context.Context) error {
 			if err := g.Create(ctx, full); err != nil {
 				return fmt.Errorf("creating %s: %w", full, err)
 			}
+			// Tag at once, so a later failed check (the apps are not
+			// installed yet) leaves a repository the rerun recognises.
+			if err := g.Open(full).AddTopic(ctx, Topic); err != nil {
+				return fmt.Errorf("marking %s with the topic %s: %w", full, Topic, err)
+			}
 		}
 	}
 	// Check everything before changing anything, so one run names every
