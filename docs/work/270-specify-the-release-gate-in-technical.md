@@ -32,6 +32,8 @@ Add five rows and a paragraph to the §14 table, a "Release gate" bullet after "
 - **D1** [gap] TECHNICAL-SPEC §15: the release gate is a bullet in the release-build list after "Release tags", not a new section. Why: it is a release mechanic like the others there.
 - **D2** [gap] TECHNICAL-SPEC §14: the real-delivery tier is named "Live tier 4" and the paragraph under the table holds the detail the plan gives (retry once, sandbox repositories, reset, per-tier Actions jobs). Why: the table rows stay short.
 - **D3** [gap] TECHNICAL-SPEC §14: the step 10 exception is worded as allowed "until a starter `mint` handler exists". Why: the issue says "until a mint handler exists".
+- **D4** [conflict] TECHNICAL-SPEC §12/§15: Owner: ruling (2026-12-08) replaces `pass_env`, which no spec defines. The agent's provider credential lives in the secrets backend (`anthropic_api_key`), a stage lists names in the new profile key `agent_secrets`, and the worker hands the values over like the read token, in both runners, never in a container env, never logged. Implementation is a separate issue.
+- **D5** [gap] TECHNICAL-SPEC §14/§15 and LIVE-SCENARIO.md: `TestLiveConformance` runs C1 to C24, so the text says C1 to C24. Plan decisions D4 and D8 are cited where they apply.
 
 ## Verification
 
@@ -43,4 +45,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as planned. No follow-up issues.
+Done as planned. Round 1: fixed R1 to R4; `pass_env` replaced by the owner-ruled `agent_secrets` (D4). Implementation is a separate issue.
