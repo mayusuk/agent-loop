@@ -79,8 +79,8 @@ func Tiers() []Tier {
 	return []Tier{
 		{N: 0, Name: "preflight"},
 		{N: 1, Name: "temporal", Runs: []Run{{
-			Name: "temporal", Pkg: "./internal/workflows", Pattern: "^(TestLiveTemporal_DevServer|TestLiveTemporal_ComposeStack)$",
-			Expect:  []string{"TestLiveTemporal_DevServer", "TestLiveTemporal_ComposeStack"},
+			Name: "temporal", Pkg: "./internal/workflows", Pattern: "^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$",
+			Expect:  []string{"TestLiveTemporal_DevServer", "TestLiveTemporal_ComposeStack", "TestLiveTemporal_CapableHostWait"},
 			Timeout: tierTemporalTimeout,
 		}}},
 		{N: 2, Name: "github adapter", Runs: []Run{{
@@ -132,17 +132,22 @@ type Result struct {
 	// Complete is true when every required tier ran; a --tiers subset never
 	// is. Passed is Complete with every tier passing: the only value the
 	// commit status may use (T6).
-	Complete     bool   `json:"complete"`
+	Complete bool `json:"complete"`
+	// Dirty is true when the work tree had uncommitted changes: what ran is
+	// not the recorded commit, so the run is never Passed (D12).
+	Dirty        bool   `json:"dirty,omitempty"`
 	Passed       bool   `json:"passed"`
 	FirstFailure string `json:"first_failure,omitempty"`
 }
 
 // ServerSpec is one server start.
 type ServerSpec struct {
-	Config string
-	Log    string
-	Socket string
-	Env    []string
+	// Temporal is the address of this run's own Temporal server (D9).
+	Temporal string
+	Config   string
+	Log      string
+	Socket   string
+	Env      []string
 }
 
 // Runner runs the tiers.
@@ -152,8 +157,13 @@ type Runner struct {
 	Dir string
 	// Base is the profile `agent-loop init` wrote in the sandbox clone.
 	Base string
-	// Temporal is the Temporal address the servers use.
-	Temporal string
+	// StartTemporal starts a fresh, empty Temporal dev server for one
+	// server run and returns its address and stop function (D9). A
+	// ProjectWorkflow outlives its server, so a shared Temporal would keep
+	// the first run's profile for every later run.
+	StartTemporal func(ctx context.Context, dir string) (addr string, stop func() error, err error)
+	// Dirty is true when the work tree has uncommitted changes.
+	Dirty bool
 	// Secrets says where the servers read the apps' keys.
 	Secrets SecretsSource
 
@@ -237,7 +247,8 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 			res.Complete = false
 		}
 	}
-	res.Passed = res.Complete && res.FirstFailure == ""
+	res.Dirty = r.Dirty
+	res.Passed = res.Complete && res.FirstFailure == "" && !res.Dirty
 	res.Duration = r.now().Sub(res.Started)
 	return res
 }
@@ -298,7 +309,7 @@ func (r *Runner) preflight(ctx context.Context) []TestResult {
 		if err != nil {
 			return err
 		}
-		stop, err := r.StartServer(ctx, ServerSpec{Config: cfg.Deployment, Log: filepath.Join(filepath.Dir(cfg.Deployment), "server.log"), Socket: cfg.Socket})
+		stop, err := r.startServer(ctx, cfg, nil)
 		if err != nil {
 			return err
 		}
@@ -315,6 +326,32 @@ func (r *Runner) preflight(ctx context.Context) []TestResult {
 		out = append(out, tr)
 	}
 	return out
+}
+
+// startServer starts the run's own Temporal, rewrites the run's deployment
+// config to point at it, and starts the server; stop stops both. Every run
+// has a fresh Temporal and a fresh state directory (D9), so its profile is
+// the one the ProjectWorkflow starts with.
+func (r *Runner) startServer(ctx context.Context, cfg runConfig, env []string) (func() error, error) {
+	addr := "127.0.0.1:7233"
+	stopTemporal := func() error { return nil }
+	if r.StartTemporal != nil {
+		var err error
+		addr, stopTemporal, err = r.StartTemporal(ctx, filepath.Dir(cfg.Deployment))
+		if err != nil {
+			return nil, fmt.Errorf("starting Temporal: %w", err)
+		}
+	}
+	if err := cfg.setTemporal(addr); err != nil {
+		stopTemporal()
+		return nil, err
+	}
+	stop, err := r.StartServer(ctx, ServerSpec{Temporal: addr, Config: cfg.Deployment, Log: filepath.Join(filepath.Dir(cfg.Deployment), "server.log"), Socket: cfg.Socket, Env: env})
+	if err != nil {
+		stopTemporal()
+		return nil, err
+	}
+	return func() error { return errors.Join(stop(), stopTemporal()) }, nil
 }
 
 func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
@@ -342,7 +379,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 			}
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
-		stop, err := r.StartServer(ctx, ServerSpec{Config: cfg.Deployment, Log: log, Socket: cfg.Socket, Env: env})
+		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, fmt.Errorf("starting the server: %w", err)
 		}
@@ -449,6 +486,9 @@ func tail(lines []string, n int) string {
 // the pattern the live scenario's noCredentials check uses.
 var TokenShape = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 
+// pemBlock matches a whole PEM private key, body included (D10).
+var pemBlock = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)`)
+
 // anthropicKey matches an Anthropic API key (tier 4, D13).
 var anthropicKey = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{10,}`)
 
@@ -465,6 +505,7 @@ func Scrub(s string, values []string) string {
 			s = strings.ReplaceAll(s, v, redacted)
 		}
 	}
+	s = pemBlock.ReplaceAllString(s, redacted)
 	s = TokenShape.ReplaceAllString(s, redacted)
 	s = anthropicKey.ReplaceAllString(s, redacted)
 	if len(s) > 4000 {
@@ -476,7 +517,7 @@ func Scrub(s string, values []string) string {
 // Ensure fails if text still holds anything token-shaped or a known value;
 // the report and result files are checked with it before they are written.
 func Ensure(text string, values []string) error {
-	if TokenShape.MatchString(text) || anthropicKey.MatchString(text) {
+	if pemBlock.MatchString(text) || TokenShape.MatchString(text) || anthropicKey.MatchString(text) {
 		return errors.New("the report holds a credential-shaped string")
 	}
 	for _, v := range values {

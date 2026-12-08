@@ -46,7 +46,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
 		deployCf  = fs.String("config", "", "the deployment config init writes (default init's own)")
 		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1 (default all; a subset is never a pass)")
-		temporal  = fs.String("temporal", "127.0.0.1:7234", "run only: the Temporal address the servers use (not 7233, which tier 1's Compose test needs)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
 		serverCmd = fs.String("server-cmd", "agent-loop server start", "run only: the server command, to which --config is added")
 	)
@@ -76,7 +75,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers,
-			temporal: *temporal, out: *outDir, serverCmd: strings.Fields(*serverCmd)}
+			out: *outDir, serverCmd: strings.Fields(*serverCmd)}
 		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}
 	if cmd != "setup" && cmd != "reset" {

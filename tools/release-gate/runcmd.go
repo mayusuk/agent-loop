@@ -28,7 +28,6 @@ type runOptions struct {
 	envFile   string
 	workDir   string
 	tiers     string
-	temporal  string
 	out       string
 	serverCmd []string
 }
@@ -111,16 +110,17 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	cfg := o.cfg
 
 	r := &releasegate.Runner{
-		Dir:      tmp,
-		Base:     filepath.Join(cloneDir(workDir, cfg.SandboxRepo()), ".agent-loop.toml"),
-		Temporal: o.temporal,
-		Secrets:  releasegate.SecretsSource{Backend: sec.Backend, Path: sec.Path},
-		Out:      stdout,
+		Dir:     tmp,
+		Base:    filepath.Join(cloneDir(workDir, cfg.SandboxRepo()), ".agent-loop.toml"),
+		Secrets: releasegate.SecretsSource{Backend: sec.Backend, Path: sec.Path},
+		Out:     stdout,
 	}
 	cmd := o.serverCmd
 	if len(cmd) == 0 || strings.Join(cmd, " ") == "agent-loop server start" {
 		cmd = []string{bin, "server", "start"}
 	}
+	r.StartTemporal = startTemporal
+	r.Scrub = releasegate.SecretValues(ctx, backend.Get)
 	r.StartServer = releasegate.ExecServer{Cmd: cmd}.Start
 	r.GoTest = func(ctx context.Context, run releasegate.Run, env []string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, run.Timeout+2*time.Minute)
@@ -142,6 +142,10 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 
 	tools := toolVersions(ctx, bin)
 	commit := strings.TrimSpace(cmdOutput(ctx, "git", "rev-parse", "HEAD"))
+	r.Dirty = strings.TrimSpace(cmdOutput(ctx, "git", "status", "--porcelain")) != ""
+	if r.Dirty {
+		fmt.Fprintln(stderr, "the work tree has uncommitted changes: this run is recorded as dirty and can never be a pass")
+	}
 	res := r.Execute(ctx, subset, commit, tools)
 	if err := releasegate.WriteReport(o.out, res, r.Scrub); err != nil {
 		return err
@@ -150,6 +154,8 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	switch {
 	case res.FirstFailure != "":
 		return fmt.Errorf("the gate failed: %s", res.FirstFailure)
+	case res.Dirty:
+		return errors.New("the work tree is dirty: the run is not a pass")
 	case !res.Passed:
 		return errors.New("a partial run is not a pass")
 	}
@@ -286,12 +292,80 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 		releasegate.Check{Name: "Docker answers", Do: func(ctx context.Context) error {
 			return runCmd(ctx, io.Discard, io.Discard, "", "docker", "info")
 		}},
-		releasegate.Check{Name: "Temporal answers at " + o.temporal, Do: func(ctx context.Context) error {
-			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", o.temporal)
-			if err != nil {
-				return fmt.Errorf("Temporal does not answer at %s (the scenario tiers need a server there; not 7233, which tier 1's Compose test uses): %w", o.temporal, err)
+		releasegate.Check{Name: "the temporal CLI is on PATH", Do: func(ctx context.Context) error {
+			if _, err := exec.LookPath("temporal"); err != nil {
+				return errors.New("the temporal CLI is not on PATH: every scenario server runs on its own Temporal dev server (brew install temporal)")
 			}
-			return c.Close()
+			return nil
 		}},
 	)
+}
+
+// versioningArgs turn on worker versioning and workflow Update on a dev
+// server, as internal/workflows/live_temporal_test.go does.
+var versioningArgs = []string{
+	"--dynamic-config-value", "system.enableDeploymentVersions=true",
+	"--dynamic-config-value", "frontend.workerVersioningWorkflowAPIs=true",
+	"--dynamic-config-value", "frontend.workerVersioningDataAPIs=true",
+	"--dynamic-config-value", "frontend.enableUpdateWorkflowExecution=true",
+}
+
+// startTemporal starts an in-memory Temporal dev server on a free port,
+// with the versioning dynamic config `server start` needs, and returns its
+// address and stop function (D9).
+func startTemporal(ctx context.Context, dir string) (string, func() error, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	addr := l.Addr().String()
+	port := addr[strings.LastIndex(addr, ":")+1:]
+	l.Close()
+	log, err := os.Create(filepath.Join(dir, "temporal.log"))
+	if err != nil {
+		return "", nil, err
+	}
+	args := append([]string{"server", "start-dev", "--headless", "--ip", "127.0.0.1", "--port", port}, versioningArgs...)
+	c := exec.Command("temporal", args...)
+	c.Stdout, c.Stderr = log, log
+	if err := c.Start(); err != nil {
+		log.Close()
+		return "", nil, err
+	}
+	exited := make(chan struct{})
+	go func() { c.Wait(); close(exited) }()
+	stop := func() error {
+		defer log.Close()
+		select {
+		case <-exited:
+			return nil
+		default:
+		}
+		c.Process.Signal(os.Interrupt)
+		select {
+		case <-exited:
+		case <-time.After(15 * time.Second):
+			c.Process.Kill()
+			<-exited
+		}
+		return nil
+	}
+	deadline := time.After(60 * time.Second)
+	for {
+		if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+			conn.Close()
+			return addr, stop, nil
+		}
+		select {
+		case <-exited:
+			return "", nil, errors.New("temporal server start-dev exited; see temporal.log")
+		case <-deadline:
+			stop()
+			return "", nil, fmt.Errorf("Temporal did not answer at %s within 60s", addr)
+		case <-ctx.Done():
+			stop()
+			return "", nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }

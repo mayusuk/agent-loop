@@ -8,7 +8,7 @@ There are three live tiers. Run them in this order, since each needs what the on
 
 | Tier | Test | Needs |
 | --- | --- | --- |
-| Temporal | `TestLiveTemporal_DevServer`, `TestLiveTemporal_ComposeStack` (`internal/workflows`) | Network for the dev server download, or Docker for Compose |
+| Temporal | `TestLiveTemporal_DevServer`, `TestLiveTemporal_ComposeStack`, `TestLiveTemporal_CapableHostWait` (`internal/workflows`) | Network for the dev server download, or Docker for Compose |
 | GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C24 | A sandbox repository, three apps, three accounts |
 | Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
 
@@ -69,7 +69,7 @@ Not secret, so a variable, not a secret (environment locally, repository variabl
 
 ### Run it
 
-`scripts/release-gate.sh [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>] [--temporal 127.0.0.1:7234]` runs tiers 0 to 3 for you: it writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. Temporal must already be running at `--temporal` (not on 7233, which tier 1's Compose test needs). The steps below are the same checks by hand.
+`scripts/release-gate.sh [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>]` runs tiers 0 to 3 for you: it writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. It needs the `temporal` CLI on PATH (`brew install temporal`): every server run (tier 0's server check and each of tier 3's three runs) gets its own fresh in-memory dev server, started with `temporal server start-dev --headless --port <free port>` and the worker-versioning `--dynamic-config-value` flags (see `versioningArgs` in `internal/workflows/live_temporal_test.go`), and a fresh state directory, then stops both. Restarting only `agent-loop server` does not reload a profile, because the ProjectWorkflow that Temporal still holds keeps the config it started with; so by hand, start a new Temporal as well (or terminate the workflow). The steps below are the same checks by hand.
 
 ```sh
 export AGENT_LOOP_GATE_OWNER=<you> AGENT_LOOP_GATE_HUMAN=<human> AGENT_LOOP_GATE_BOT=<bot>
@@ -166,7 +166,7 @@ The steps run in order, 1 to 8, each with its own items, as each fake step is it
 
 Step 9 needs a small daily limit, which would stop steps 1–8, so it is its own test with its own profile settings:
 
-1. Set `limits.daily_agent_runs = 4` and a `timezone` in which 00:00 comes between 20 minutes and the step timeout after you start (for example, at 22:30 UTC, `timezone = "Etc/GMT-1"` puts 00:00 at 23:00 UTC). Restart the server so it loads the profile.
+1. Set `limits.daily_agent_runs = 4` and a `timezone` in which 00:00 comes between 20 minutes and the step timeout after you start (for example, at 22:30 UTC, `timezone = "Etc/GMT-1"` puts 00:00 at 23:00 UTC). Start a fresh Temporal dev server and a fresh state directory, then start the server, so it loads the profile (restarting the server alone keeps the running ProjectWorkflow's old config).
 2. Run:
 
    ```sh

@@ -21,8 +21,22 @@ type runConfig struct {
 	Socket        string
 	Handler       string
 	HandlerSocket string
+	profile       string
 	// Wait is how long to wait before the run so step 9's timing holds.
 	Wait time.Duration
+}
+
+// placeholderTemporal is the address in a config until the run's own Temporal
+// is started (D9); the preflight's init and validate checks never dial it.
+const placeholderTemporal = "127.0.0.1:7233"
+
+// setTemporal points the written deployment config at the run's Temporal.
+func (c runConfig) setTemporal(addr string) error {
+	old := fmt.Sprintf("address = %q", placeholderTemporal)
+	if !strings.Contains(c.profile, old) {
+		return fmt.Errorf("the deployment config has no Temporal address to replace")
+	}
+	return os.WriteFile(c.Deployment, []byte(strings.Replace(c.profile, old, fmt.Sprintf("address = %q", addr), 1)), 0o600)
 }
 
 // Step 9's daily limit (docs/LIVE-SCENARIO.md §3).
@@ -99,11 +113,12 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		}
 	}
 	dep := fmt.Sprintf("[temporal]\naddress = %q\n\n[projection]\npath = %q\n\n[api]\nsocket = %q\n\n[secrets]\nbackend = %q\n",
-		r.Temporal, filepath.Join(dir, "projection.db"), cfg.Socket, r.Secrets.Backend)
+		placeholderTemporal, filepath.Join(dir, "projection.db"), cfg.Socket, r.Secrets.Backend)
 	if r.Secrets.Path != "" {
 		dep += fmt.Sprintf("path = %q\n", r.Secrets.Path)
 	}
 	dep += fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", project, profPath)
+	cfg.profile = dep
 	if err := os.WriteFile(cfg.Deployment, []byte(dep), 0o600); err != nil {
 		return runConfig{}, err
 	}
@@ -161,6 +176,26 @@ func CheckSecrets(ctx context.Context, get func(ctx context.Context, name string
 		return fmt.Errorf("missing secrets: %s (docs/LIVE-SCENARIO.md, \"Secrets\")", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// SecretValues reads every secret the gate uses through get, for scrubbing:
+// each value, and each line of a multi-line one such as a private key (a
+// key's body must never pass as only a header is redacted, D10).
+func SecretValues(ctx context.Context, get func(ctx context.Context, name string) (string, error)) []string {
+	var out []string
+	for _, n := range SecretNames {
+		v, err := get(ctx, n)
+		if err != nil || v == "" {
+			continue
+		}
+		out = append(out, v)
+		for _, l := range strings.Split(v, "\n") {
+			if l = strings.TrimSpace(l); len(l) >= 6 {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
 }
 
 // SecretNames are the secrets the live tiers read (docs/LIVE-SCENARIO.md).

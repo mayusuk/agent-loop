@@ -66,6 +66,12 @@ type fakeGate struct {
 	stopped  int
 	startErr error
 	ran      []string
+	temporal []string // addresses handed out, one per server
+	tempStop int
+	envs     map[string][]string // GoTest env by run name
+	specs    []ServerSpec
+	sleeps   []time.Duration
+	events   []string
 }
 
 func (f *fakeGate) runner() *Runner {
@@ -75,10 +81,20 @@ func (f *fakeGate) runner() *Runner {
 		f.t.Fatal(err)
 	}
 	return &Runner{
-		Dir: filepath.Join(dir, "w"), Base: base, Temporal: "127.0.0.1:7234",
+		Dir: filepath.Join(dir, "w"), Base: base,
+		StartTemporal: func(ctx context.Context, d string) (string, func() error, error) {
+			addr := fmt.Sprintf("127.0.0.1:%d", 20000+len(f.temporal))
+			f.temporal = append(f.temporal, addr)
+			f.events = append(f.events, "temporal")
+			return addr, func() error { f.tempStop++; return nil }, nil
+		},
 		Secrets: SecretsSource{Backend: "keychain"},
 		GoTest: func(ctx context.Context, r Run, env []string) ([]byte, error) {
 			f.ran = append(f.ran, r.Name)
+			if f.envs == nil {
+				f.envs = map[string][]string{}
+			}
+			f.envs[r.Name] = env
 			if !contains(env, "AGENT_LOOP_LIVE=1") {
 				f.t.Errorf("run %s without AGENT_LOOP_LIVE=1", r.Name)
 			}
@@ -89,12 +105,18 @@ func (f *fakeGate) runner() *Runner {
 				return nil, f.startErr
 			}
 			f.started = append(f.started, s.Config)
+			f.specs = append(f.specs, s)
+			f.events = append(f.events, "server")
 			return func() error { f.stopped++; return nil }, nil
 		},
 		Env: func(ctx context.Context, tier int) ([]string, error) {
 			return []string{"AGENT_LOOP_GITHUB_REPO=o/x"}, nil
 		},
-		Sleep: func(context.Context, time.Duration) error { return nil },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			f.sleeps = append(f.sleeps, d)
+			f.events = append(f.events, "sleep")
+			return nil
+		},
 	}
 }
 
@@ -109,7 +131,7 @@ func contains(s []string, v string) bool {
 
 func passing(t *testing.T) *fakeGate {
 	return &fakeGate{t: t, results: map[string][][2]string{
-		"^(TestLiveTemporal_DevServer|TestLiveTemporal_ComposeStack)$": {{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}},
+		"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$": {{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}, {"TestLiveTemporal_CapableHostWait", "pass"}},
 		"^TestLiveConformance$":         {{"TestLiveConformance", "pass"}, {"TestLiveConformance/C1", "pass"}},
 		"^TestScenario11_1_Live$":       {{"TestScenario11_1_Live", "pass"}},
 		"^TestScenario11_1_Live_Step9$": {{"TestScenario11_1_Live_Step9", "pass"}},
@@ -117,7 +139,7 @@ func passing(t *testing.T) *fakeGate {
 	}}
 }
 
-func TestR20_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
+func TestT4_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
@@ -129,13 +151,13 @@ func TestR20_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
 	if res.Complete || res.Passed {
 		t.Fatalf("a run without tier 4 must not count as a pass: %+v", res)
 	}
-	// One server for tier 0, three for tier 3, all stopped.
-	if len(f.started) != 4 || f.stopped != 4 {
+	// One server for tier 0, three for tier 3, all stopped, each on its own Temporal.
+	if len(f.started) != 4 || f.stopped != 4 || len(f.temporal) != 4 || f.tempStop != 4 {
 		t.Fatalf("servers started %d, stopped %d, want 4 each", len(f.started), f.stopped)
 	}
 }
 
-func TestR20_AFailureStopsLaterTiers(t *testing.T) {
+func TestT4_AFailureStopsLaterTiers(t *testing.T) {
 	f := passing(t)
 	f.results["^TestLiveConformance$"] = [][2]string{{"TestLiveConformance", "fail"}}
 	res := f.runner().Execute(context.Background(), nil, "c", nil)
@@ -149,7 +171,7 @@ func TestR20_AFailureStopsLaterTiers(t *testing.T) {
 	}
 }
 
-func TestR20_AnUnexpectedSkipFailsTheTier(t *testing.T) {
+func TestT4_AnUnexpectedSkipFailsTheTier(t *testing.T) {
 	f := passing(t)
 	f.results["^TestLiveConformance$"] = [][2]string{{"TestLiveConformance", "pass"}, {"TestLiveConformance/C10", "skip"}}
 	res := f.runner().Execute(context.Background(), []int{2}, "c", nil)
@@ -163,7 +185,7 @@ func TestR20_AnUnexpectedSkipFailsTheTier(t *testing.T) {
 	}
 }
 
-func TestR20_AMissingExpectedTestFails(t *testing.T) {
+func TestT4_AMissingExpectedTestFails(t *testing.T) {
 	f := passing(t)
 	f.results["^TestLiveConformance$"] = nil
 	res := f.runner().Execute(context.Background(), []int{2}, "c", nil)
@@ -172,7 +194,7 @@ func TestR20_AMissingExpectedTestFails(t *testing.T) {
 	}
 }
 
-func TestR20_ABuildFailureOrExitWithoutATestFails(t *testing.T) {
+func TestT4_ABuildFailureOrExitWithoutATestFails(t *testing.T) {
 	f := passing(t)
 	f.goErr = map[string]error{"^TestLiveConformance$": errors.New("exit status 1")}
 	f.results["^TestLiveConformance$"] = [][2]string{{"TestLiveConformance", "pass"}}
@@ -182,7 +204,7 @@ func TestR20_ABuildFailureOrExitWithoutATestFails(t *testing.T) {
 	}
 }
 
-func TestR20_AServerThatWontStartFailsTier0AndStopsTheRun(t *testing.T) {
+func TestT4_AServerThatWontStartFailsTier0AndStopsTheRun(t *testing.T) {
 	f := passing(t)
 	f.startErr = errors.New("connecting to Temporal: refused")
 	res := f.runner().Execute(context.Background(), nil, "c", nil)
@@ -194,7 +216,7 @@ func TestR20_AServerThatWontStartFailsTier0AndStopsTheRun(t *testing.T) {
 	}
 }
 
-func TestR20_APreflightFailureDoesNotHideTheOthers(t *testing.T) {
+func TestT4_APreflightFailureDoesNotHideTheOthers(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
 	r.Checks = []Check{
@@ -213,7 +235,7 @@ func TestR20_APreflightFailureDoesNotHideTheOthers(t *testing.T) {
 	}
 }
 
-func TestR20_ASubsetIsNeverAPass(t *testing.T) {
+func TestT4_ASubsetIsNeverAPass(t *testing.T) {
 	f := passing(t)
 	res := f.runner().Execute(context.Background(), []int{1, 2}, "c", nil)
 	if res.FirstFailure != "" || res.Complete || res.Passed {
@@ -224,7 +246,7 @@ func TestR20_ASubsetIsNeverAPass(t *testing.T) {
 	}
 }
 
-func TestR20_Tier3WritesEachRunsProfile(t *testing.T) {
+func TestT4_Tier3WritesEachRunsProfile(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
 	res := r.Execute(context.Background(), []int{3}, "c", nil)
@@ -249,7 +271,7 @@ func TestR20_Tier3WritesEachRunsProfile(t *testing.T) {
 	}
 }
 
-func TestR21_Step9ZonePutsMidnightTwentyFiveToFortyMinutesAfterTheStart(t *testing.T) {
+func TestT4_Step9ZonePutsMidnightTwentyFiveToFortyMinutesAfterTheStart(t *testing.T) {
 	for _, base := range []time.Time{
 		time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC),
@@ -272,7 +294,7 @@ func TestR21_Step9ZonePutsMidnightTwentyFiveToFortyMinutesAfterTheStart(t *testi
 	}
 }
 
-func TestR22_ReportAndResultHoldNoSecrets(t *testing.T) {
+func TestT4_ReportAndResultHoldNoSecrets(t *testing.T) {
 	f := passing(t)
 	tok := "ghs_" + strings.Repeat("a1B2", 8)
 	f.results["^TestLiveConformance$"] = [][2]string{{"TestLiveConformance", "fail"}}
@@ -308,7 +330,7 @@ func TestR22_ReportAndResultHoldNoSecrets(t *testing.T) {
 	}
 }
 
-func TestR22_ReportNamesTheCommitToolsAndFirstFailure(t *testing.T) {
+func TestT4_ReportNamesTheCommitToolsAndFirstFailure(t *testing.T) {
 	f := passing(t)
 	f.results["^TestLiveConformance$"] = [][2]string{{"TestLiveConformance", "fail"}}
 	res := f.runner().Execute(context.Background(), []int{2}, "deadbeef", map[string]string{"go": "go1.25"})
@@ -320,7 +342,7 @@ func TestR22_ReportNamesTheCommitToolsAndFirstFailure(t *testing.T) {
 	}
 }
 
-func TestR23_ExecServerWaitsForTheSocketAndStopsTheProcess(t *testing.T) {
+func TestT4_ExecServerWaitsForTheSocketAndStopsTheProcess(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "api.sock")
 	script := filepath.Join(dir, "fake-server.sh")
@@ -335,7 +357,7 @@ func TestR23_ExecServerWaitsForTheSocketAndStopsTheProcess(t *testing.T) {
 	}
 }
 
-func TestR23_ExecServerReportsAServerThatExits(t *testing.T) {
+func TestT4_ExecServerReportsAServerThatExits(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fake-server.sh")
 	os.WriteFile(script, []byte("#!/bin/sh\necho 'connecting to Temporal: refused' >&2\nexit 1\n"), 0o755)
@@ -346,7 +368,7 @@ func TestR23_ExecServerReportsAServerThatExits(t *testing.T) {
 	}
 }
 
-func TestR23_ParseTestJSONReportsAPackageFailure(t *testing.T) {
+func TestT4_ParseTestJSONReportsAPackageFailure(t *testing.T) {
 	out := []byte(`{"Action":"output","Package":"p","Output":"build failed\n"}` + "\n" + `{"Action":"fail","Package":"p","Elapsed":0.1}` + "\n")
 	ts, err := ParseTestJSON(out, nil)
 	if err != nil || len(ts) != 1 || ts[0].Status != Fail || !strings.Contains(ts[0].Detail, "build failed") {
@@ -354,7 +376,7 @@ func TestR23_ParseTestJSONReportsAPackageFailure(t *testing.T) {
 	}
 }
 
-func TestR23_CheckSecretsListsTheMissingNamesNotValues(t *testing.T) {
+func TestT4_CheckSecretsListsTheMissingNamesNotValues(t *testing.T) {
 	err := CheckSecrets(context.Background(), func(_ context.Context, n string) (string, error) {
 		if n == "gate/bot_token" {
 			return "", errors.New("nope")
@@ -363,5 +385,151 @@ func TestR23_CheckSecretsListsTheMissingNamesNotValues(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "gate/bot_token") || strings.Contains(err.Error(), "value-") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestT4_Tier1RequiresTheCapableHostWaitTest(t *testing.T) {
+	f := passing(t)
+	f.results["^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$"] = [][2]string{{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}}
+	res := f.runner().Execute(context.Background(), []int{1}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "TestLiveTemporal_CapableHostWait did not run") {
+		t.Fatalf("result %+v", res)
+	}
+	if got := Tiers()[1].Runs[0].Pattern; !strings.Contains(got, "CapableHostWait") {
+		t.Fatalf("tier 1 pattern %q", got)
+	}
+}
+
+func TestT4_EveryServerRunGetsItsOwnTemporalAndConfig(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if res := r.Execute(context.Background(), []int{3}, "c", nil); res.Tiers[0].Status != Pass {
+		t.Fatalf("%+v", res)
+	}
+	seen := map[string]bool{}
+	for i, s := range f.specs {
+		if s.Temporal != f.temporal[i] || seen[s.Temporal] {
+			t.Fatalf("server %d on %q, Temporal servers %v", i, s.Temporal, f.temporal)
+		}
+		seen[s.Temporal] = true
+		b, err := os.ReadFile(s.Config)
+		if err != nil || !strings.Contains(string(b), fmt.Sprintf("address = %q", s.Temporal)) {
+			t.Fatalf("deployment %d does not point at %s: %s %v", i, s.Temporal, b, err)
+		}
+	}
+	dbs := map[string]bool{}
+	for _, s := range f.specs {
+		b, _ := os.ReadFile(s.Config)
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, "path = ") && strings.Contains(l, "projection.db") {
+				if dbs[l] {
+					t.Fatalf("two runs share %s", l)
+				}
+				dbs[l] = true
+			}
+		}
+	}
+	if len(dbs) != 3 || f.tempStop != 3 {
+		t.Fatalf("projection DBs %v, Temporal stopped %d", dbs, f.tempStop)
+	}
+}
+
+func TestT4_Step9WaitsBeforeItsServerStarts(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 45, 0, 0, time.UTC) }
+	if res := r.Execute(context.Background(), []int{3}, "c", nil); res.Tiers[0].Status != Pass {
+		t.Fatalf("%+v", res)
+	}
+	if len(f.sleeps) != 1 || f.sleeps[0] != 35*time.Minute {
+		t.Fatalf("sleeps %v, want one of 35m", f.sleeps)
+	}
+	// events: steps 1-8 server (temporal, server), then the sleep, then step 9's.
+	want := []string{"temporal", "server", "sleep", "temporal", "server", "temporal", "server"}
+	if strings.Join(f.events, ",") != strings.Join(want, ",") {
+		t.Fatalf("events %v, want %v", f.events, want)
+	}
+	zone, wait := Step9Zone(r.Now())
+	b, _ := os.ReadFile(filepath.Join(r.Dir, "tier3-1", "profile.toml"))
+	if wait != 35*time.Minute || !strings.Contains(string(b), fmt.Sprintf("timezone = %q", zone)) {
+		t.Fatalf("zone %s wait %s in profile %s", zone, wait, b)
+	}
+}
+
+func envValue(env []string, key string) string {
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func TestT4_EachTierPassesItsEnvironment(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if res := r.Execute(context.Background(), []int{1, 2, 3}, "c", nil); res.Tiers[len(res.Tiers)-1].Status != Pass {
+		t.Fatalf("%+v", res)
+	}
+	if envValue(f.envs["temporal"], "AGENT_LOOP_COMPOSE") != "1" {
+		t.Fatalf("tier 1 env %v", f.envs["temporal"])
+	}
+	if envValue(f.envs["conformance"], "AGENT_LOOP_COMPOSE") != "" || envValue(f.envs["conformance"], "AGENT_LOOP_LIVE_CONFIG") != "" {
+		t.Fatalf("tier 2 env %v", f.envs["conformance"])
+	}
+	for i, name := range []string{"11.1 steps 1-8", "11.1 step 9", "11.2"} {
+		env := f.envs[name]
+		dir := filepath.Join(r.Dir, fmt.Sprintf("tier3-%d", i))
+		if got := envValue(env, "AGENT_LOOP_LIVE_CONFIG"); got != filepath.Join(dir, "deployment.toml") {
+			t.Errorf("%s: config %q", name, got)
+		}
+		if envValue(env, "AGENT_LOOP_COMPOSE") != "" || envValue(env, "AGENT_LOOP_LIVE_SERVER_LOG") != filepath.Join(dir, "server.log") {
+			t.Errorf("%s: env %v", name, env)
+		}
+		handler := envValue(env, "AGENT_LOOP_LIVE_HANDLER")
+		prof, _ := os.ReadFile(filepath.Join(dir, "profile.toml"))
+		if handler == "" || !strings.Contains(string(prof), handler) || envValue(env, "AGENT_LOOP_LIVE_HANDLER_SOCKET") != handler+".sock" && !strings.HasSuffix(envValue(env, "AGENT_LOOP_LIVE_HANDLER_SOCKET"), "h.sock") {
+			t.Errorf("%s: handler %q socket %q not in profile %s", name, handler, envValue(env, "AGENT_LOOP_LIVE_HANDLER_SOCKET"), prof)
+		}
+	}
+}
+
+func TestT4_ADirtyTreeIsNeverAPass(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Dirty = true
+	res := r.Execute(context.Background(), []int{0, 1, 2, 3, 4}, "c", nil)
+	// Tiers 0-4 requested; tier 4 does not exist yet, so force the verdict
+	// the way T6 reads it.
+	res.Complete = true
+	res.Passed = res.Complete && res.FirstFailure == "" && !res.Dirty
+	if !res.Dirty || res.Passed {
+		t.Fatalf("%+v", res)
+	}
+	if res := f.runner().Execute(context.Background(), []int{2}, "c", nil); res.Dirty {
+		t.Fatal("a clean tree was marked dirty")
+	}
+}
+
+func TestT4_APrivateKeyIsScrubbedInFullAndBlocksTheReport(t *testing.T) {
+	body := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+	pem := "-----BEGIN PRIVATE KEY-----\n" + body + "\nabcdef0123456789abcdef\n-----END PRIVATE KEY-----"
+	got := Scrub("server said:\n"+pem+"\nafter", nil)
+	if strings.Contains(got, body) || strings.Contains(got, "END PRIVATE") || !strings.Contains(got, "after") {
+		t.Fatalf("scrubbed: %q", got)
+	}
+	if Ensure(pem, nil) == nil || Ensure(body, []string{body}) == nil {
+		t.Fatal("Ensure passed a key")
+	}
+	// SecretValues adds the key and each of its lines, so a body line with
+	// no header is scrubbed (tier 0 runs before any credentials are read).
+	vals := SecretValues(context.Background(), func(_ context.Context, n string) (string, error) {
+		if n == "github-app/coder/private_key" {
+			return pem, nil
+		}
+		return "", errors.New("none")
+	})
+	if got := Scrub("tail: "+body+" end", vals); strings.Contains(got, body) {
+		t.Fatalf("body line not scrubbed: %q", got)
 	}
 }
