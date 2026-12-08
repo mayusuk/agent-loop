@@ -75,12 +75,13 @@ An issue that fails is reset and retried once before the tier fails. `limits.dai
 - **D4** [open] docs/LIVE-SCENARIO.md: Owner decision (2026-12-08): a setup script creates and checks the repositories, and a guide covers what GitHub won't automate (registering the GitHub Apps from manifests, the HUMAN and BOT accounts). Why: apps and user accounts can't be created by API.
 - **D5** [ambiguity] TECHNICAL-SPEC §15: "every major release". The gate is required for tags `vX.Y.0`, the minor and major releases while the version is 0.x. Patch tags `vX.Y.Z` with Z > 0 are not checked, but the gate can still run on them. Why: patches are small fixes, and a 1–2 hour paid run for each would discourage them. Change this to "every tag" if the owner prefers.
 - **D6** [gap] TECHNICAL-SPEC §14: the conformance run's "nightly" schedule stays unbuilt. The gate covers "before a release". Why: out of the owner's request, and a nightly run would spend Claude and API budget daily.
-- **D7** [gap] INTEGRATION-SPEC §12.4: how tier 4's handler gets Claude credentials. Locally it uses the owner's logged-in `claude` (local runner, via `HOME`). For the Docker runner, and always in Actions, it uses `ANTHROPIC_API_KEY` through the stage's `pass_env`. Why: secrets never reach the handler any other way (NFR-4), and `PassEnv` is the existing route for an agent's API key.
+- **D7** [gap] INTEGRATION-SPEC §12.4: how tier 4's handler gets Claude credentials. Locally, with the local runner, it can use the owner's logged-in `claude` (via `HOME`). For the Docker runner, and always in Actions, it uses `ANTHROPIC_API_KEY` from the secrets backend through the stage's `agent_secrets` (D13). Why: secrets reach a handler only through the worker (NFR-4).
 - **D8** [gap] docs/LIVE-SCENARIO.md §3: the gate picks step 9's `timezone` so that 00:00 falls 25–40 minutes after the step starts (an `Etc/GMT±n` zone), instead of the owner choosing one. Why: tier 3 must run unattended.
 - **D9** [gap] TECHNICAL-SPEC §14: `reset` puts `agent-loop-e2e-project`'s `main` back to its seed tag with a force push by the owner account. Setup configures its base-branch protection so that only admins may bypass, and that one repository is used only by the gate. Why: tier 4's issues change `main`, so later runs must start from the same code.
 - **D10** [gap] TECHNICAL-SPEC §14: in Actions each tier is its own job (6-hour job limit; tier 3 alone can take 4+ hours), and a final job reads every tier's result and posts the status. Locally, one process runs them in order. Why: Actions limits.
 - **D11** [gap] TECHNICAL-SPEC §15: the `release-gate` status counts only if the owner account created it (`release.yml` checks the creator against `AGENT_LOOP_GATE_OWNER`), and its description gives the tiers passed and the report's SHA-256. Why: a collaborator with `statuses: write` must not be able to fake the gate.
 - **D12** [gap] TECHNICAL-SPEC §14: the seed project lives in this repository at `testdata/e2e-project/` with its own `go.mod`, and setup and reset push it. Why: the seed changes with agent-loop's own versions and is reviewed in the same pull requests.
+- **D13** [open] TECHNICAL-SPEC (secrets, runners, profile): Owner decision (2026-12-08), from review R2 on #280: an agent's own provider credential (for example `ANTHROPIC_API_KEY` for `agent-loop-claude`) is stored in the deployment's secrets backend (Keychain or env file). A stage names the variables it needs with a new profile key, `agent_secrets = ["ANTHROPIC_API_KEY"]`. The worker reads their values from the backend and hands them to the handler the way it hands over the read token: never in a container's environment, never logged, always redacted. This applies under both the local and the Docker runner. Why: no setting filled the runners' `PassEnv`, so a Docker stage or an Actions run had no way to authenticate Claude. The other options were forwarding the worker's own environment (it keeps the key outside the secrets store) and mounting `~/.claude` (it exposes the OAuth token and can't work in Actions).
 
 ## Out of scope
 
@@ -187,7 +188,7 @@ The test:
 - runs a worker with `agent-loop-claude` on implement, review and address;
 - checks the D3 outcomes for each issue: merged before the deadline, `ci` success on the merged head, at least one review, findings at or above the threshold answered, the board always showing a state and a next action or wait, and no credentials.
 
-Subtests `LocalRunner` and `DockerRunner` run the seeds under each runner (Docker with `ghcr.io/mayusuk/agent-loop-base` or a local `agent-loop-base:dev`). An issue that fails is closed, its branch deleted, and it is filed once more before the test fails (D3). Claude credentials follow D7. Add tier 4 to `release-gate run`, and record each issue's attempts, rounds and duration in the report.
+Subtests `LocalRunner` and `DockerRunner` run the seeds under each runner (Docker with `ghcr.io/mayusuk/agent-loop-base` or a local `agent-loop-base:dev`). An issue that fails is closed, its branch deleted, and it is filed once more before the test fails (D3). Claude credentials follow D7 and D13, so the T8 issue must be merged first (#283; its `Blocked by` is on #274). Add tier 4 to `release-gate run`, and record each issue's attempts, rounds and duration in the report.
 
 **Depends on:** T4
 
@@ -225,7 +226,7 @@ The check passes if either:
 ### T7: Run the gate in GitHub Actions (#276)
 Add `.github/workflows/release-gate.yml`:
 - `workflow_dispatch` with a `ref` input;
-- one job per tier on `ubuntu-latest` with Docker, each with a Temporal dev server and the env-file secrets written from repository secrets (`AGENT_LOOP_GATE_*`, `ANTHROPIC_API_KEY`);
+- one job per tier on `ubuntu-latest` with Docker, each with a Temporal dev server and the env-file secrets written from repository secrets (`AGENT_LOOP_GATE_*`, and `ANTHROPIC_API_KEY` as the backend secret `anthropic_api_key`, D13);
 - each tier job uploads its `release-gate-result.json` as an artifact;
 - a final job merges them and runs `release-gate status --post`.
 
@@ -241,3 +242,21 @@ Third-party actions are pinned to commit SHAs, as in `release.yml`. Tiers run in
   - the final job posts only when every tier job succeeded.
 - `release-gate` can merge per-tier result files into one result, with a unit test, and a missing tier fails the merge.
 - The guide (T3) lists the repository secrets and the one variable the workflow needs.
+
+### T8: Pass an agent's provider credential from the secrets backend (`agent_secrets`) (#283)
+Build D13, as #270 (T1) writes it into the specs:
+- Add a stage key `agent_secrets` to the profile schema and `internal/profile`: a list of environment variable names matching `^[A-Z][A-Z0-9_]*$`, with no duplicates and none of the names agent-loop already sets for a handler.
+- Map each name to a secret in the backend, for example `ANTHROPIC_API_KEY` to `anthropic_api_key`.
+- Add `agent-loop secrets set <name>`. It reads the value from stdin, never echoes it, and writes it to the configured backend (`WritableBackend`).
+- Have `project validate` and `init --check` report a stage whose secret is missing from the backend, naming the secret but never its value.
+- In `internal/runners`, the local and Docker runners fill `PassEnv` from the backend's values the way they pass the read token: never in a container's environment or the worker's own environment, and added to the run's `Redactor`.
+- Add the new command and key to the TECHNICAL-SPEC CLI table and profile section if T1 didn't, and to `docs/GETTING-STARTED.md` §7 ("Run stages in a container").
+
+**Depends on:** T1
+
+**Acceptance criteria:**
+- Schema tests: a valid list, a bad name, a duplicate, and a reserved name each give the expected result.
+- `secrets set` tests against the env-file backend and a fake Keychain: the value is stored, it never appears in stdout, stderr or logs, and an empty value is refused.
+- Runner tests (fake `docker`, the local runner's test handler): the handler sees the variable's value, while `docker inspect` (the container's environment) and the worker's own environment don't. The value is redacted from the run log.
+- `project validate` fails naming a missing secret, without its value.
+- No test calls Claude or GitHub.
