@@ -1,0 +1,27 @@
+# Profile template for agent-loop-e2e-project, the release gate's tier-4
+# repository. The gate's setup replaces the owner id and keeps the rest.
+[tracker]
+adapter = "github"
+repo    = "mayusuk/agent-loop-e2e-project"
+
+[code_host]
+adapter = "github"
+repo    = "mayusuk/agent-loop-e2e-project"
+
+[identities]
+coder    = "secret://github-app/coder"
+reviewer = "secret://github-app/reviewer"
+loop     = "secret://github-app/loop"
+owners   = [{ login = "mayusuk", id = 18241114 }]
+
+[stages.implement]
+command  = ["agent-loop-claude", "implement"]
+contract = "1.0"
+
+[stages.review]
+command  = ["agent-loop-claude", "review"]
+contract = "1.0"
+
+[stages.address]
+command  = ["agent-loop-claude", "address"]
+contract = "1.0"
