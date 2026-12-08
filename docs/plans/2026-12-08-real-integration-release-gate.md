@@ -1,8 +1,8 @@
 # Plan: Real-integration release gate
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ df776a7`
-**Tracking issue:** —
+**Tracking issue:** #269
 
 ## Goal
 
@@ -99,8 +99,7 @@ An issue that fails is reset and retried once before the tier fails. `limits.dai
 
 ## Tasks
 
-### T1: Specify the release gate in TECHNICAL-SPEC
-
+### T1: Specify the release gate in TECHNICAL-SPEC (#270)
 Docs only. In `specs/TECHNICAL-SPEC.md`:
 - §14: add table rows for the live tiers 0–4 and the real-delivery tier, run "before every `vX.Y.0` release (the release gate)", and keep the conformance row's "nightly" wording, marked not yet scheduled.
 - §15: add a "Release gate" paragraph covering the gate, the `release-gate` status and its creator rule, the waiver line, and both places it runs.
@@ -114,8 +113,7 @@ Cite decisions D1–D12 as "release-gate plan Dn". In `docs/LIVE-SCENARIO.md`, a
 - TECHNICAL-SPEC §15 states the hard block, which tags it applies to (D5), the creator check (D11) and the `release-gate-waived: <reason>` waiver shown in the release notes.
 - No product behaviour changes, and `$WF verify` passes.
 
-### T2: Add the seed e2e project
-
+### T2: Add the seed e2e project (#271)
 Add `testdata/e2e-project/`: a tiny Go CLI module (`go.mod` named `example.com/e2e-project`, a `wordcount` command with a known off-by-one and a test for it marked to be fixed), a `.github/workflows/ci.yml` that reports a status named `ci`, an `.agent-loop.toml` profile template, and an `issues.yaml` with three issues of rising difficulty:
 1. add a `--version` flag;
 2. fix the `wordcount` off-by-one so its test passes;
@@ -131,8 +129,7 @@ Each issue has a title, a body with acceptance criteria, and a short `check` des
 - `issues.yaml` loads and validates: three issues, each with a title, body and check. A test covers a malformed file.
 - The seed's `.agent-loop.toml` passes `agent-loop project validate`'s schema check (`internal/profile`).
 
-### T3: Add setup and reset for the sandbox repositories
-
+### T3: Add setup and reset for the sandbox repositories (#272)
 Add `internal/releasegate` setup and reset logic and `tools/release-gate` (`setup`, `reset`), plus `scripts/release-gate-setup.sh`.
 
 `setup`:
@@ -161,8 +158,7 @@ Extend `docs/LIVE-SCENARIO.md` with the manual parts: GitHub App manifests (with
 - No test calls GitHub. The live run is behind `AGENT_LOOP_LIVE=1`.
 - The guide lists every secret the gate reads, with its Keychain name and its Actions secret name.
 
-### T4: Run tiers 0–3 and write the report
-
+### T4: Run tiers 0–3 and write the report (#273)
 Add `release-gate run` and `scripts/release-gate.sh`. For each tier it:
 - writes the tier's profile and deployment config (scripted handler paths, step 9's daily limit and the timezone chosen by D8, §11.2's capabilities);
 - starts `agent-loop server` and stops it afterwards;
@@ -183,8 +179,7 @@ Any failure, or any skip other than the allowed §11.2 step 10 skip, fails the t
 - The step 9 timezone test: for a set of start times, the chosen zone puts 00:00 25–40 minutes after the start.
 - The report and result JSON hold no secret values, checked with the same token patterns as `noCredentials`.
 
-### T5: Add the real-delivery tier, `TestRealDelivery_Live`
-
+### T5: Add the real-delivery tier, `TestRealDelivery_Live` (#274)
 Add `cmd/agent-loop/real_delivery_live_test.go` with `TestRealDelivery_Live`. Move the step-8 credential check (`noCredentials`, `postedTexts`) into a helper both live tests share.
 
 The test:
@@ -202,8 +197,7 @@ Subtests `LocalRunner` and `DockerRunner` run the seeds under each runner (Docke
 - The shared credential helper keeps `TestScenario11_1_Live`'s behaviour; its existing harness test still passes.
 - Tier 4 in the report lists each issue's attempts, review rounds and duration.
 
-### T6: Post the status and require it in `release.yml`
-
+### T6: Post the status and require it in `release.yml` (#275)
 Add:
 - `release-gate status --post` (only after a full 0–4 run whose result JSON is for the same commit) and `release-gate status --check <tag>`;
 - `scripts/check-release-gate.sh`, which `release.yml` calls before GoReleaser.
@@ -228,8 +222,7 @@ The check passes if either:
 - `status --post` refuses a partial run and a result for another commit.
 - `release.yml` runs the check before anything is published.
 
-### T7: Run the gate in GitHub Actions
-
+### T7: Run the gate in GitHub Actions (#276)
 Add `.github/workflows/release-gate.yml`:
 - `workflow_dispatch` with a `ref` input;
 - one job per tier on `ubuntu-latest` with Docker, each with a Temporal dev server and the env-file secrets written from repository secrets (`AGENT_LOOP_GATE_*`, `ANTHROPIC_API_KEY`);
