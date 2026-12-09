@@ -14,6 +14,8 @@ There are three live tiers. Run them in this order, since each needs what the on
 
 ## 0. One-time setup for the release gate
 
+**The short way:** `scripts/release-gate-bootstrap.sh` walks through everything in this section on the owner's Mac, step by step, and can be run again at any point: it registers and installs the three apps from their manifests, invites HUMAN and BOT and accepts the invitations with their tokens, stores the Anthropic key, runs setup until it checks out, and optionally sets up the Actions environment. `scripts/release-gate-bootstrap.sh run` then runs the gate. It keeps the gate's secrets in an env file, `~/.config/agent-loop/release-gate.secrets.env` (mode 600), and reads the owner token from `gh` when needed, never storing it. `scripts/release-gate-bootstrap.sh help` lists the steps. The rest of this section is what it does, by hand.
+
 The gate uses two dummy repositories under the owner's account: `agent-loop-sandbox` (tiers 2 and 3) and `agent-loop-e2e-project` (tier 4, seeded from `testdata/e2e-project/`). `scripts/release-gate-setup.sh` creates them with `gh`, or reuses them if they exist. It also:
 
 - marks both repositories with the topic `agent-loop-release-gate`, pushes the seed and tags it `seed` (on the e2e project it first moves `main` back to an existing tag, so the tag never covers merged work; `release-gate reset` later puts `main` back to that tag with a force push by the owner);
