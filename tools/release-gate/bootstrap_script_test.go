@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,5 +141,125 @@ func TestI297_StoredSecretsRoundTripThroughTheEnvFileBackend(t *testing.T) {
 	cmd.Stdin = strings.NewReader("")
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("an empty secret was stored:\n%s", out)
+	}
+}
+
+// fakeTools puts a fake gh and open on PATH. gh answers the manifest
+// conversion with a fixed app (the line its --jq prints) and fails anything
+// else; it logs its arguments, never stdin, so a secret can't leak into them.
+func fakeTools(t *testing.T, pem string) (bin, log string) {
+	t.Helper()
+	bin = t.TempDir()
+	log = filepath.Join(bin, "gh.log")
+	row := "4242 agent-loop-gate-coder-me " + base64.StdEncoding.EncodeToString([]byte(pem))
+	gh := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$*\" in\n*app-manifests/goodcode/conversions*) echo '" + row + "' ;;\n*) exit 1 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "open"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin, log
+}
+
+func runStep(t *testing.T, dir, bin, snippet, stdin string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(needBash(t), "-c", `. "$1"; set -euo pipefail; `+snippet, "release-gate-test", bootstrapScript)
+	cmd.Env = append(os.Environ(), "AGENT_LOOP_GATE_CONF_DIR="+dir, "PATH="+bin+":"+os.Getenv("PATH"), "AGENT_LOOP_GATE_OWNER=me")
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// register_app converts the code GitHub hands back into the app's ID, key and
+// slug, under set -euo pipefail as the script runs (review R1 of #299: the
+// state line once died of SIGPIPE there).
+func TestI297_RegisterAppStoresTheConvertedApp(t *testing.T) {
+	dir := t.TempDir()
+	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"
+	bin, log := fakeTools(t, pem)
+	if out, err := runStep(t, dir, bin, "register_app coder", "goodcode\n"); err != nil {
+		t.Fatalf("register_app: %v\n%s", err, out)
+	}
+	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
+	for name, want := range map[string]string{
+		"github-app/coder/app_id": "4242", "github-app/coder/private_key": pem, "github-app/coder/slug": "agent-loop-gate-coder-me",
+	} {
+		if got, err := b.Get(context.Background(), name); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "PRIVATE KEY") {
+		t.Fatalf("the key reached gh's arguments:\n%s", data)
+	}
+}
+
+// A code GitHub refuses falls back to entering the app by hand (review R5).
+func TestI297_RegisterAppFallsBackToAKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeTools(t, "unused")
+	keyFile := filepath.Join(t.TempDir(), "app.private-key.pem")
+	key := "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----\n"
+	if err := os.WriteFile(keyFile, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin := "badcode\n77\nmy-slug\n" + keyFile + "\n"
+	if out, err := runStep(t, dir, bin, "register_app reviewer", stdin); err != nil {
+		t.Fatalf("register_app: %v\n%s", err, out)
+	}
+	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
+	if got, _ := b.Get(context.Background(), "github-app/reviewer/app_id"); got != "77" {
+		t.Fatalf("app_id = %q", got)
+	}
+	if got, _ := b.Get(context.Background(), "github-app/reviewer/private_key"); got != strings.TrimRight(key, "\n") {
+		t.Fatalf("private_key = %q", got)
+	}
+	// A non-numeric ID is refused.
+	if out, err := runStep(t, t.TempDir(), bin, "register_app loop", "badcode\nabc\n"); err == nil {
+		t.Fatalf("a non-numeric App ID was accepted:\n%s", out)
+	}
+}
+
+// step_anthropic stores the key read from a hidden prompt (here stdin, not a
+// terminal), and a step that ran is skipped when nothing is replaced.
+func TestI297_AnthropicStepStoresTheKey(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeTools(t, "")
+	out, err := runStep(t, dir, bin, "step_anthropic", "sk-ant-test\n")
+	if err != nil {
+		t.Fatalf("step_anthropic: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "sk-ant-test") {
+		t.Fatalf("the key was printed:\n%s", out)
+	}
+	if out, err := runStep(t, dir, bin, "step_anthropic", "n\n"); err != nil || !strings.Contains(out, "already") {
+		t.Fatalf("second run: %v\n%s", err, out)
+	}
+	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
+	if got, _ := b.Get(context.Background(), "anthropic_api_key"); got != "sk-ant-test" {
+		t.Fatalf("anthropic_api_key = %q", got)
+	}
+}
+
+// The app step skips an install the owner confirmed before (review R3), and
+// --reinstall opens it again.
+func TestI297_AppsStepRemembersInstalls(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeTools(t, "")
+	for _, role := range []string{"coder", "reviewer", "loop"} {
+		for _, n := range []string{"app_id", "private_key", "slug"} {
+			runStep(t, dir, bin, "printf x | put_secret github-app/"+role+"/"+n, "")
+		}
+	}
+	// conf with the three logins
+	os.WriteFile(filepath.Join(dir, "release-gate.conf"), []byte("AGENT_LOOP_GATE_OWNER=me\nAGENT_LOOP_GATE_HUMAN=h\nAGENT_LOOP_GATE_BOT=b\n"), 0o600)
+	if out, err := runStep(t, dir, bin, "step_apps", "\n\n\n"); err != nil || strings.Count(out, "Installing the") != 3 {
+		t.Fatalf("first run: %v\n%s", err, out)
+	}
+	if out, err := runStep(t, dir, bin, "step_apps", ""); err != nil || strings.Contains(out, "Installing the") {
+		t.Fatalf("second run reopened an install page: %v\n%s", err, out)
+	}
+	if out, err := runStep(t, dir, bin, "step_apps --reinstall", "\n\n\n"); err != nil || strings.Count(out, "Installing the") != 3 {
+		t.Fatalf("--reinstall: %v\n%s", err, out)
 	}
 }

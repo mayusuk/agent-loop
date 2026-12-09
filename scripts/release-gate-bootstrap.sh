@@ -8,7 +8,7 @@
 #   prereqs   check gh, go, git, docker and temporal
 #   accounts  record the OWNER, HUMAN and BOT logins
 #   repos     create the two dummy repositories (stops at the app check the first time)
-#   apps      register and install the coder, reviewer and loop GitHub Apps
+#   apps      register and install the coder, reviewer and loop GitHub Apps (--reinstall: open the install pages again)
 #   people    invite HUMAN and BOT and accept the invitations with their tokens
 #   anthropic store the Anthropic API key for tier 4
 #   verify    run setup again: both repositories, apps and accounts must check out
@@ -17,9 +17,12 @@
 #   help      this text
 #
 # Every step can be run again: it skips or refreshes what is already done.
+# AGENT_LOOP_GATE_CONF_DIR moves ~/.config/agent-loop (the tests use it).
 #
 # Where things live:
 #   ~/.config/agent-loop/release-gate.conf         the three logins (not secret)
+#   ~/.config/agent-loop/release-gate.state        app installs you confirmed
+#   ~/.config/agent-loop/runs/<time>-<commit>/     each run's report and result
 #   ~/.config/agent-loop/release-gate.secrets.env  the gate's env-file secrets (mode 600):
 #       the apps' IDs and keys, the HUMAN and BOT tokens and the Anthropic key.
 #   The OWNER token is never stored: it is read from `gh auth token` when needed.
@@ -29,15 +32,15 @@ set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-ROOT=$(pwd)
 CONF_DIR="${AGENT_LOOP_GATE_CONF_DIR:-$HOME/.config/agent-loop}"
 CONF="$CONF_DIR/release-gate.conf"
 SECRETS="$CONF_DIR/release-gate.secrets.env"
+STATE="$CONF_DIR/release-gate.state"     # steps done that the API can't check (app installs)
 SANDBOX=agent-loop-sandbox
 E2E=agent-loop-e2e-project
 ROLES="coder reviewer loop"
 IMAGE=agent-loop-base:dev
-OUT_DIR="$ROOT/release-gate-out"
+RUNS_DIR="$CONF_DIR/runs"   # each run's report and result, outside the work tree
 
 say()  { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -53,11 +56,15 @@ ask() { # ask VAR "question" [default]
 ask_secret() { # ask_secret VAR "question": hidden input
   local ans
   printf '    %s (hidden): ' "$2"
-  stty -echo 2>/dev/null || die "can't hide input on this terminal"
-  trap 'stty echo 2>/dev/null' EXIT INT TERM
-  read -r ans || true
-  stty echo 2>/dev/null
-  trap - EXIT INT TERM
+  if [ -t 0 ]; then
+    stty -echo || die "can't hide input on this terminal"
+    trap 'stty echo; printf "\\n"; exit 130' INT TERM
+    read -r ans || true
+    stty echo
+    trap - INT TERM
+  else
+    read -r ans || true # not a terminal: nothing is echoed
+  fi
   printf '\n'
   printf -v "$1" '%s' "$ans"
 }
@@ -197,7 +204,7 @@ html_escape() { sed -e 's/&/\&amp;/g' -e 's/"/\&quot;/g' -e 's/</\&lt;/g' -e 's/
 register_app() { # register_app ROLE
   local role=$1 name state page manifest url code row id slug
   name=$(app_name "$role")
-  state=$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 16)
+  state=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   manifest=$(sed "s/\"name\": \"[^\"]*\"/\"name\": \"$name\"/" "tools/release-gate/manifests/$role.json" | tr -d '\n' | html_escape)
   page=$(mktemp -d)/create-$role.html
   cat > "$page" <<EOF
@@ -211,19 +218,44 @@ EOF
   note "Your browser opens GitHub's 'Create GitHub App' page, filled in from tools/release-gate/manifests/$role.json."
   note "Check the name, click 'Create GitHub App'. GitHub then sends you to a page whose address ends in ?code=...&state=$state"
   open_url "file://$page"
+  note "If GitHub refused the name or you closed the page, press Enter without a code to enter the app by hand."
   ask url "Paste that page's full address (or just the code)"
+  if [ -z "$url" ]; then rm -f "$page"; manual_app "$role"; return; fi
   code=$(printf '%s' "$url" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
   [ -n "$code" ] || code=$url
   case "$url" in *state=*) printf '%s' "$url" | grep -q "state=$state" || die "the address doesn't carry this request's state; start the $role step again";; esac
   # The code converts once, within an hour, into the app's ID, slug and key.
-  row=$(gh api -X POST "app-manifests/$code/conversions" --jq '"\(.id) \(.slug) \(.pem|@base64)"') ||
-    die "GitHub refused the code (it works once, within an hour): run '$0 apps' again"
-  id=${row%% *}; row=${row#* }; slug=${row%% *}
-  printf '%s' "$id" | put_secret "github-app/$role/app_id"
-  printf '%s' "${row#* }" | base64 --decode | put_secret "github-app/$role/private_key"
   rm -f "$page"
-  note "stored the $role app's ID ($id) and private key"
+  # The code converts once, within an hour, into the app's ID, slug and key.
+  if row=$(gh api -X POST "app-manifests/$code/conversions" --jq '"\(.id) \(.slug) \(.pem|@base64)"'); then
+    id=${row%% *}; row=${row#* }; slug=${row%% *}
+    printf '%s' "$id" | put_secret "github-app/$role/app_id"
+    printf '%s' "${row#* }" | base64 --decode | put_secret "github-app/$role/private_key"
+    printf '%s' "$slug" | put_secret "github-app/$role/slug"
+    note "stored the $role app's ID ($id) and private key"
+  else
+    note "GitHub refused the code (it works once, within an hour)."
+    manual_app "$role"
+  fi
+}
+
+# manual_app ROLE: stores an app created already (a code that didn't convert,
+# or an app registered by hand): its ID, its slug and a private key file
+# generated on its settings page.
+manual_app() {
+  local role=$1 id slug pem
+  note "Open the app's settings page (https://github.com/settings/apps), note its App ID and the"
+  note "name in its public link (github.com/apps/<slug>), and choose 'Generate a private key'."
+  ask id "The $role app's App ID"
+  case "$id" in ''|*[!0-9]*) die "an App ID is a number" ;; esac
+  ask slug "The $role app's slug" "$(app_name "$role")"
+  pem=$(ls -t "$HOME"/Downloads/*.private-key.pem 2>/dev/null | head -n 1 || true)
+  ask pem "The private key file" "$pem"
+  [ -f "$pem" ] && grep -q 'PRIVATE KEY' "$pem" || die "$pem isn't a private key file"
+  printf '%s' "$id" | put_secret "github-app/$role/app_id"
+  put_secret "github-app/$role/private_key" < "$pem"
   printf '%s' "$slug" | put_secret "github-app/$role/slug"
+  note "stored the $role app's ID ($id) and private key; you can delete $pem now"
 }
 
 step_apps() {
@@ -236,11 +268,18 @@ step_apps() {
     else
       register_app "$role"
     fi
+    if [ "${1:-}" != "--reinstall" ] && [ -f "$STATE" ] && grep -qx "installed $role" "$STATE"; then
+      note "the $role app was installed (run '$0 apps --reinstall' to open its install page again)"
+      continue
+    fi
     slug=$(has_secret "github-app/$role/slug" && get_secret "github-app/$role/slug" || app_name "$role")
     say "Installing the $role app"
     note "Choose 'Only select repositories' and pick $SANDBOX and $E2E (nothing else). Then Install."
     open_url "https://github.com/apps/$slug/installations/new"
     pause
+    secrets_init
+    { [ -f "$STATE" ] && grep -vx "installed $role" "$STATE"; echo "installed $role"; } > "$STATE.tmp" || true
+    mv "$STATE.tmp" "$STATE"
   done
 }
 
@@ -340,16 +379,17 @@ step_run() {
   note "building $IMAGE from this commit for tier 4's Docker runner"
   docker build -t "$IMAGE" -f images/base/Dockerfile .
   owner_env
-  mkdir -p "$OUT_DIR"
-  local keep=""
+  local out keep=""
+  out="$RUNS_DIR/$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+  mkdir -p "$out"
   command -v caffeinate >/dev/null 2>&1 && keep="caffeinate -i"
-  if $keep scripts/release-gate.sh --secrets env-file --secrets-file "$SECRETS" --docker-image "$IMAGE" --out "$OUT_DIR" "$@"; then
-    note "report: $OUT_DIR/release-gate-report.md"
+  if $keep scripts/release-gate.sh --secrets env-file --secrets-file "$SECRETS" --docker-image "$IMAGE" --out "$out" "$@"; then
+    note "report: $out/release-gate-report.md"
     if [ $# -eq 0 ] && yes_no "Every tier passed. Post the release-gate status on $(git rev-parse --short HEAD)?"; then
-      go run ./tools/release-gate status --post --dir "$OUT_DIR"
+      go run ./tools/release-gate status --post --dir "$out"
     fi
   else
-    note "the gate failed: read $OUT_DIR/release-gate-report.md"
+    note "the gate failed: read $out/release-gate-report.md"
     return 1
   fi
 }
@@ -381,7 +421,7 @@ main() {
     prereqs) step_prereqs ;;
     accounts) step_accounts ;;
     repos) step_repos ;;
-    apps) step_apps ;;
+    apps) step_apps "$@" ;;
     people) step_people ;;
     anthropic) step_anthropic ;;
     verify) step_verify ;;
