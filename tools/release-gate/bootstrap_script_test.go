@@ -489,3 +489,53 @@ func TestI300_ActionsStepSkipsAndStops(t *testing.T) {
 		t.Fatalf("uploaded %v with a secret missing", n)
 	}
 }
+
+// invite_people asks for read access for BOT only on an organization's
+// repositories: GitHub refuses permission=pull on a personal account's
+// (issue #304), where every collaborator can write.
+func TestI304_BotInviteFitsTheOwnerType(t *testing.T) {
+	for _, tc := range []struct{ ownerType, wantBot string }{
+		{"User", "repos/me/agent-loop-sandbox/collaborators/b\n"},
+		{"Organization", "repos/me/agent-loop-sandbox/collaborators/b -f permission=pull\n"},
+	} {
+		t.Run(tc.ownerType, func(t *testing.T) {
+			bin := t.TempDir()
+			log := filepath.Join(bin, "gh.log")
+			gh := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$*\" in\n\"api users/me --jq .type\") echo " + tc.ownerType + " ;;\nesac\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runStep(t, t.TempDir(), bin, "AGENT_LOOP_GATE_HUMAN=h AGENT_LOOP_GATE_BOT=b; invite_people", "")
+			if err != nil {
+				t.Fatalf("invite_people: %v\n%s", err, out)
+			}
+			data, _ := os.ReadFile(log)
+			for _, repo := range []string{"agent-loop-sandbox", "agent-loop-e2e-project"} {
+				want := strings.Replace(tc.wantBot, "agent-loop-sandbox", repo, 1)
+				if !strings.Contains(string(data), "api -X PUT "+want) {
+					t.Errorf("BOT's invite isn't %q:\n%s", want, data)
+				}
+			}
+			if !strings.Contains(string(data), "api -X PUT repos/me/agent-loop-e2e-project/collaborators/h -f permission=push") {
+				t.Errorf("HUMAN isn't invited with write:\n%s", data)
+			}
+		})
+	}
+}
+
+// A failed owner-type lookup stops the step rather than inviting BOT with
+// write on an organization (review R1 of #306).
+func TestI304_BotInviteStopsWhenTheOwnerLookupFails(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "gh.log")
+	gh := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$*\" in\n\"api users/me --jq .type\") exit 1 ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runStep(t, t.TempDir(), bin, "AGENT_LOOP_GATE_HUMAN=h AGENT_LOOP_GATE_BOT=b; invite_people", ""); err == nil {
+		t.Fatalf("invite_people went on after a failed lookup:\n%s", out)
+	}
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "-X PUT") {
+		t.Fatalf("invited someone after a failed lookup:\n%s", data)
+	}
+}

@@ -317,18 +317,31 @@ store_token() { # store_token LOGIN SECRET-NAME
   printf '%s' "$tok" | put_secret "$name"
 }
 
-step_people() {
-  say "Step 4: the HUMAN and BOT accounts"
-  need_conf
-  local r
-  store_token "$AGENT_LOOP_GATE_HUMAN" gate/human_token
-  store_token "$AGENT_LOOP_GATE_BOT" gate/bot_token
+# invite_people: HUMAN with write and BOT with read on both repositories.
+# A personal account's repositories have no read-only collaborators (GitHub
+# refuses permission=pull there): every collaborator can write, so BOT gets
+# write; the gate only needs BOT to have access.
+invite_people() {
+  local r bot_perm="" bot_level=write owner_type
+  owner_type=$(gh api "users/$AGENT_LOOP_GATE_OWNER" --jq .type) || die "can't look up $AGENT_LOOP_GATE_OWNER on GitHub"
+  if [ "$owner_type" = Organization ]; then
+    bot_perm="-f permission=pull"; bot_level=read
+  fi
   for r in "$SANDBOX" "$E2E"; do
     gh api "repos/$AGENT_LOOP_GATE_OWNER/$r" --jq .full_name >/dev/null 2>&1 || die "$r doesn't exist yet: run '$0 repos' first"
     gh api -X PUT "repos/$AGENT_LOOP_GATE_OWNER/$r/collaborators/$AGENT_LOOP_GATE_HUMAN" -f permission=push >/dev/null
-    gh api -X PUT "repos/$AGENT_LOOP_GATE_OWNER/$r/collaborators/$AGENT_LOOP_GATE_BOT" -f permission=pull >/dev/null
+    # shellcheck disable=SC2086
+    gh api -X PUT "repos/$AGENT_LOOP_GATE_OWNER/$r/collaborators/$AGENT_LOOP_GATE_BOT" $bot_perm >/dev/null
   done
-  note "invited $AGENT_LOOP_GATE_HUMAN (write) and $AGENT_LOOP_GATE_BOT (read) to both repositories"
+  note "invited $AGENT_LOOP_GATE_HUMAN (write) and $AGENT_LOOP_GATE_BOT ($bot_level) to both repositories"
+}
+
+step_people() {
+  say "Step 4: the HUMAN and BOT accounts"
+  need_conf
+  store_token "$AGENT_LOOP_GATE_HUMAN" gate/human_token
+  store_token "$AGENT_LOOP_GATE_BOT" gate/bot_token
+  invite_people
   accept_invites "$AGENT_LOOP_GATE_HUMAN" gate/human_token
   accept_invites "$AGENT_LOOP_GATE_BOT" gate/bot_token
 }
