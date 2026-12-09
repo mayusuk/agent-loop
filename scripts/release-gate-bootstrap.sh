@@ -102,6 +102,17 @@ put_secret() {
   mv "$tmp" "$SECRETS"
 }
 
+# del_secret NAME: removes the secret NAME if it is stored.
+del_secret() {
+  local key tmp
+  has_secret "$1" || return 0
+  key=$(env_key "$1")
+  tmp=$(mktemp "$CONF_DIR/.secrets.XXXXXX")
+  grep -v "^$key=" "$SECRETS" > "$tmp" || true
+  chmod 600 "$tmp"
+  mv "$tmp" "$SECRETS"
+}
+
 has_secret() { [ -f "$SECRETS" ] && grep -q "^$(env_key "$1")=" "$SECRETS"; }
 
 # get_secret NAME: prints the stored value, unescaped.
@@ -328,12 +339,22 @@ step_claude() {
   say "Step 5: the Claude credential (tier 4 runs agent-loop-claude with it)"
   local k kind
   if has_claude && ! yes_no "A credential is stored already. Replace it?"; then return; fi
-  ask kind "Use a Claude subscription token or an Anthropic API key? (subscription/api)" subscription
+  while :; do
+    ask kind "Use a Claude subscription token or an Anthropic API key? (subscription/api)" subscription
+    case "$kind" in
+      subscription|sub|token) kind=subscription; break ;;
+      api|key|anthropic) kind=api; break ;;
+      *) note "answer 'subscription' or 'api' (not '$kind')" ;;
+    esac
+  done
+  # Only one credential is kept: the gate prefers the token, so a stale one
+  # would silently win over a newly stored key (or the reverse).
   case "$kind" in
-    api*|key*)
+    api)
       note "Create one at https://console.anthropic.com/settings/keys (tier 4 spends a few dollars a run)."
       ask_secret k "Anthropic API key"
       printf '%s' "$k" | put_secret anthropic_api_key
+      del_secret claude_code_oauth_token
       ;;
     *)
       if command -v claude >/dev/null 2>&1 && yes_no "Run 'claude setup-token' now (you log in in the browser; it prints a token)?"; then
@@ -343,6 +364,7 @@ step_claude() {
       fi
       ask_secret k "Claude subscription token"
       printf '%s' "$k" | put_secret claude_code_oauth_token
+      del_secret anthropic_api_key
       ;;
   esac
   note "stored"

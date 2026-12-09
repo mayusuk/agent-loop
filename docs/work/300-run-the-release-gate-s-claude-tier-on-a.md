@@ -34,7 +34,7 @@ Tier 4 of the release gate signs the agent in with a Claude subscription token (
 
 - **D1** [gap] TECHNICAL-SPEC §7.3, §14: `SecretNames` stays the list of secrets every run requires and no longer holds the agent credential. A separate ordered `AgentCredentials` list (OAuth token first, then API key) holds the alternatives: `CheckSecrets` needs one of them and names all when none is stored, `SecretValues` scrubs all, and `ChooseAgentCredential` picks the first stored. Why: the issue calls for an optional/alternative secret and `SecretNames` is read as "all required"; putting both in it would require both.
 - **D2** [gap] LIVE-SCENARIO §0: the Actions environment holds `CLAUDE_CODE_OAUTH_TOKEN` and/or `ANTHROPIC_API_KEY`; the workflow passes both to every secrets step and the script leaves an unset one out. The bootstrap `actions` step uploads whichever is stored (both if both). Why: the workflow test requires every name the gate may read to be passed.
-- **D3** [gap] Bootstrap step `claude`: asks "subscription/api" with default subscription; offers `claude setup-token` only when `claude` is on PATH and the owner says yes; `anthropic` is kept as an alias; storing one credential does not delete the other. Why: the issue left the prompts open.
+- **D3** [gap] Bootstrap step `claude`: asks "subscription/api" with default subscription; offers `claude setup-token` only when `claude` is on PATH and the owner says yes; `anthropic` is kept as an alias; only explicit answers are accepted (anything else is asked again); storing one credential removes the other, so the one stored is always the one used (review R1, R2). Why: the issue left the prompts open.
 - **D4** [gap] `releasegate.AgentSecret` is removed; with no credential stored, tier 4's config fails with a message naming both secrets rather than defaulting to the API key. Why: a default would hide a missing credential.
 
 ## Verification
@@ -48,3 +48,4 @@ None.
 ## Outcome
 
 Done as planned. No follow-up issues.
+Review round 1 (#302): R1 to R3 changed the bootstrap `claude` step (explicit answers only, one credential kept) and added tests for it and for the `actions` step; R4 moved a comment. No pushbacks.

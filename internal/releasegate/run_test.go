@@ -617,7 +617,6 @@ func TestT4_APrivateKeyIsScrubbedInFullAndBlocksTheReport(t *testing.T) {
 	}
 }
 
-// A full run without tier 4 is not a pass (release-gate plan D3).
 // The tier-4 profile's agent_secrets lists the chosen credential only.
 func TestI300_Tier4ProfileListsTheChosenCredential(t *testing.T) {
 	for _, v := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} {
@@ -642,6 +641,7 @@ func TestI300_Tier4ProfileListsTheChosenCredential(t *testing.T) {
 	}
 }
 
+// A full run without tier 4 is not a pass (release-gate plan D3).
 func TestT5_ARunWithoutTier4IsNotAPass(t *testing.T) {
 	res := passing(t).runner().Execute(context.Background(), []int{0, 1, 2, 3}, "c", nil)
 	if res.Complete || res.Passed || res.FirstFailure != "" {
