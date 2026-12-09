@@ -34,6 +34,12 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
 
 ## One-time setup
 
+Run `scripts/release-gate-bootstrap.sh` once from the repository root on your
+Mac: it sets up the apps, accounts, dummy repositories and secrets the gate
+needs (docs/LIVE-SCENARIO.md, section 0), and with its `actions` step the
+`release-gate` environment. Then `scripts/release-gate-bootstrap.sh run` runs
+the gate on the checked-out commit and offers to post the status.
+
 Set the repository variable `AGENT_LOOP_GATE_OWNER` to the owner's GitHub
 login (Settings, Secrets and variables, Actions, Variables). The workflow's
 own token needs only `statuses: read`.
