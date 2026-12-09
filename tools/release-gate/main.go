@@ -300,11 +300,21 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 	} else if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
 		return err
 	}
-	args := []string{"init", "--yes", "--repo-dir", dir}
+	args := append([]string{"init", "--yes", "--repo-dir", dir}, identityRefArgs()...)
 	if deployCfg != "" {
 		args = append(args, "--config", deployCfg)
 	}
 	return runCmd(ctx, stdout, stderr, "", binary, args...)
+}
+
+// identityRefArgs make init read and store the apps under the gate's shared
+// names (releasegate.SecretNames), not per project (issue #309).
+func identityRefArgs() []string {
+	var a []string
+	for _, role := range []string{"coder", "reviewer", "loop"} {
+		a = append(a, "--"+role+"-ref", releasegate.SharedIdentityRefs[role])
+	}
+	return a
 }
 
 func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {

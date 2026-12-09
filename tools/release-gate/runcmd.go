@@ -322,11 +322,11 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 		cs = append(cs,
 			releasegate.Check{Name: "apps and accounts on " + full, Do: func(ctx context.Context) error { return g.CheckRepo(ctx, full) }},
 			releasegate.Check{Name: "agent-loop init --check on " + full, Do: func(ctx context.Context) error {
-				dep, _, err := r.PlainConfig(ctx, "pre-"+name, base)
+				dep, err := r.CheckConfig(ctx, "pre-"+name, base)
 				if err != nil {
 					return err
 				}
-				return checkCmd(ctx, bin, "init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep)
+				return checkCmd(ctx, bin, append([]string{"init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep}, identityRefArgs()...)...)
 			}},
 			releasegate.Check{Name: "agent-loop project validate on " + full, Do: func(ctx context.Context) error {
 				dep, project, err := r.PlainConfig(ctx, "pre-"+name, base)

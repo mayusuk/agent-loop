@@ -644,3 +644,32 @@ func TestFR1AC5_ReadyMarkerOfferNotMadeUnderCheckOrExistingProfile(t *testing.T)
 		t.Errorf("existing profile: ready marker maps to %q", got)
 	}
 }
+
+// Issue #309: the gate passes the shared identity refs, so init reads and
+// writes the apps there whatever refs the clone's profile holds.
+func TestFR1AC5_IdentityRefFlagsOverrideTheProfilesRefs(t *testing.T) {
+	e := newInitEnv(t)
+	refs := []string{"--coder-ref", "secret://github-app/coder", "--reviewer-ref", "secret://github-app/reviewer", "--loop-ref", "secret://github-app/loop"}
+	if code, out, errOut := e.run(t, "", append([]string{"--yes"}, refs...)...); code != 0 {
+		t.Fatalf("init: %d\n%s\n%s", code, out, errOut)
+	}
+	sec, _ := os.ReadFile(e.secrets)
+	if !strings.Contains(string(sec), "AGENT_LOOP_SECRET_GITHUB_APP_CODER_APP_ID=") || strings.Contains(string(sec), "WIDGETS") {
+		t.Errorf("apps not stored at the shared refs:\n%s", sec)
+	}
+	// A clone made before the flags: per-project refs in its profile.
+	pp := filepath.Join(e.repo, ".agent-loop.toml")
+	b, _ := os.ReadFile(pp)
+	for _, r := range []string{"coder", "reviewer", "loop"} {
+		b = []byte(strings.ReplaceAll(string(b), "secret://github-app/"+r+"\"", "secret://github-app/widgets/"+r+"\""))
+	}
+	if err := os.WriteFile(pp, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := e.run(t, "", append([]string{"--check"}, refs...)...); code != 0 || strings.Contains(out, "create the GitHub App") {
+		t.Errorf("--check with the shared refs: %d\n%s", code, out)
+	}
+	if code, out, _ := e.run(t, "", "--check"); code == 0 || !strings.Contains(out, "create the GitHub App") {
+		t.Errorf("--check without them should miss the per-project apps: %d\n%s", code, out)
+	}
+}

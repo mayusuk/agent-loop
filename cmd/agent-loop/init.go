@@ -62,12 +62,13 @@ type appBrowser interface {
 }
 
 type initOptions struct {
-	yes, check            bool
-	cfg, repoDir, name    string
-	clientID              string
-	in                    *bufio.Reader
-	out                   io.Writer
-	drift, declined, errs int
+	yes, check                     bool
+	cfg, repoDir, name             string
+	clientID                       string
+	coderRef, reviewerRef, loopRef string
+	in                             *bufio.Reader
+	out                            io.Writer
+	drift, declined, errs          int
 }
 
 // step prints a step's heading.
@@ -149,6 +150,9 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.check, "check", false, "only report what would change; change nothing")
 	fs.StringVar(&o.cfg, "config", "", "the deployment config (default ~/.config/agent-loop/deployment.toml)")
 	fs.StringVar(&o.repoDir, "repo-dir", ".", "the project's repository")
+	fs.StringVar(&o.coderRef, "coder-ref", "", "the secret reference of the coder app (default: from the profile, else per project)")
+	fs.StringVar(&o.reviewerRef, "reviewer-ref", "", "the secret reference of the reviewer app (default: from the profile, else per project)")
+	fs.StringVar(&o.loopRef, "loop-ref", "", "the secret reference of the loop app (default: from the profile, else per project)")
 	fs.StringVar(&o.name, "name", "", "the project's name (default: the repository's name)")
 	fs.StringVar(&o.clientID, "oauth-client-id", "", "log in with the device flow of this OAuth App, instead of the gh CLI's token")
 	if err := fs.Parse(args); err != nil {
@@ -249,6 +253,12 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 	if prof != nil {
 		refs[ports.IdentityCoder], refs[ports.IdentityReviewer], refs[ports.IdentityLoop] =
 			prof.Identities.Coder, prof.Identities.Reviewer, prof.Identities.Loop
+	}
+
+	for id, ref := range map[ports.Identity]string{ports.IdentityCoder: o.coderRef, ports.IdentityReviewer: o.reviewerRef, ports.IdentityLoop: o.loopRef} {
+		if ref != "" {
+			refs[id] = ref
+		}
 	}
 
 	// 2. Identities.
@@ -451,6 +461,10 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 			// The owner's login reads the bypass lists and records them
 			// for the loop, whose token can't see them (work plan #101 D2).
 			lp.ownerToken = token
+			if lp.prof != nil {
+				lp.prof.Identities.Coder, lp.prof.Identities.Reviewer, lp.prof.Identities.Loop =
+					refs[ports.IdentityCoder], refs[ports.IdentityReviewer], refs[ports.IdentityLoop]
+			}
 			code = printProblems(o.out, name, validateProject(ctx, lp))
 		} else {
 			o.note("skipped: %v", err)

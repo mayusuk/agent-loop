@@ -59,6 +59,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err := toml.Unmarshal(raw, &prof); err != nil {
 		return runConfig{}, fmt.Errorf("%s: %w", base, err)
 	}
+	setSharedIdentities(prof)
 	cfg := runConfig{
 		Deployment: filepath.Join(dir, "deployment.toml"),
 		Socket:     filepath.Join(dir, "api.sock"),
@@ -302,6 +303,44 @@ var SecretNames = []string{
 	"github-app/reviewer/app_id", "github-app/reviewer/private_key",
 	"github-app/loop/app_id", "github-app/loop/private_key",
 	"gate/owner_token", "gate/human_token", "gate/bot_token",
+}
+
+// SharedIdentityRefs are the secret references of the three apps, which the
+// gate stores once for every repository it uses (SecretNames). A clone's own
+// profile may name per-project refs, as `agent-loop init` writes them.
+var SharedIdentityRefs = map[string]string{
+	"coder": "secret://github-app/coder", "reviewer": "secret://github-app/reviewer", "loop": "secret://github-app/loop",
+}
+
+// setSharedIdentities points the profile's identities at SharedIdentityRefs
+// and keeps its owners (issue #309).
+func setSharedIdentities(prof map[string]any) {
+	ids, _ := prof["identities"].(map[string]any)
+	if ids == nil {
+		ids = map[string]any{}
+		prof["identities"] = ids
+	}
+	for role, ref := range SharedIdentityRefs {
+		ids[role] = ref
+	}
+}
+
+// CheckConfig writes a deployment config for `init --check` on the clone at
+// base: the same secrets and settings as PlainConfig, with no project
+// registered, since the generated profile is not the clone's own and init
+// refuses a name that is registered for another profile (issue #309). init
+// checks the clone's profile itself.
+func (r *Runner) CheckConfig(ctx context.Context, name, base string) (string, error) {
+	cfg, err := r.writeConfig(ctx, name, base, Variant{})
+	if err != nil {
+		return "", err
+	}
+	i := strings.Index(cfg.profile, "\n[projects.")
+	if i < 0 {
+		return "", fmt.Errorf("the deployment config registers no project")
+	}
+	path := filepath.Join(filepath.Dir(cfg.Deployment), "deployment-check.toml")
+	return path, os.WriteFile(path, []byte(cfg.profile[:i]), 0o600)
 }
 
 // PlainConfig writes a deployment config for the profile at base, with the
