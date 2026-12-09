@@ -3,7 +3,7 @@
 **Issue:** [#276](https://github.com/mayusuk/agent-loop/issues/276) (feature)
 **Branch:** `issue/276-run-the-gate-in-github-actions`
 **Base:** `origin/main @ 7756005` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -24,11 +24,11 @@ Release-gate plan T7, D1, D7, D10, D11, D13; TECHNICAL-SPEC §14/§15. `release-
 
 ## Steps
 
-- [ ] Merge, `Result.Subs`, `merge` command, tests
-- [ ] Partial passing run exits 0
-- [ ] Secrets script and workflow
-- [ ] Workflow test
-- [ ] Docs
+- [x] Merge, `Result.Subs`, `merge` command, tests
+- [x] Partial passing run exits 0
+- [x] Secrets script and workflow
+- [x] Workflow test
+- [x] Docs
 
 ## Acceptance criteria
 
@@ -49,12 +49,12 @@ Release-gate plan T7, D1, D7, D10, D11, D13; TECHNICAL-SPEC §14/§15. `release-
 
 ## Verification
 
-_Anything beyond the repository's standard checks._
+Local checks plus `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=darwin go build ./...`. The workflow itself cannot run before it is merged; the Go test checks its structure and the secrets script is run against the env-file reader.
 
 ## Risks and open questions
 
-_If a question needs the owner, block the issue instead of guessing._
+The workflow has never run on Actions: the `setup` step on a fresh runner, the Linux sandbox packages and the Docker image build are unverified until the first dispatch.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. `Result.Subs` kept and set (D1). Added `release-gate merge`, the secrets script, the workflow, its test and docs. `run` of a passing subset now exits 0 (D7). No follow-up issues.

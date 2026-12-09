@@ -1,0 +1,288 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mayusuk/agent-loop/internal/secrets"
+	"gopkg.in/yaml.v3"
+)
+
+const gateWorkflow = "../../.github/workflows/release-gate.yml"
+
+type wfStep struct {
+	Name string            `yaml:"name"`
+	Uses string            `yaml:"uses"`
+	Run  string            `yaml:"run"`
+	If   string            `yaml:"if"`
+	With map[string]any    `yaml:"with"`
+	Env  map[string]string `yaml:"env"`
+}
+
+type wfJob struct {
+	Needs []string          `yaml:"needs"`
+	If    string            `yaml:"if"`
+	Env   map[string]string `yaml:"env"`
+	Steps []wfStep          `yaml:"steps"`
+}
+
+type wfFile struct {
+	Env  map[string]string `yaml:"env"`
+	Jobs map[string]wfJob  `yaml:"jobs"`
+}
+
+func loadGateWorkflow(t *testing.T) (wfFile, string) {
+	t.Helper()
+	b, err := os.ReadFile(gateWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w wfFile
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w, string(b)
+}
+
+// secretRef matches a secrets expression such as ${{ secrets.X }}.
+var secretRef = regexp.MustCompile(`\$\{\{[^}]*\bsecrets\.`)
+
+var tierJobs = []string{"tier0", "tier1", "tier2", "tier3", "tier4local", "tier4docker"}
+
+var pinned = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
+
+// unpinned lists the `uses:` values that are not a full commit SHA.
+func unpinned(w wfFile) []string {
+	var bad []string
+	for name, j := range w.Jobs {
+		for _, s := range j.Steps {
+			if s.Uses != "" && !pinned.MatchString(s.Uses) {
+				bad = append(bad, name+": "+s.Uses)
+			}
+		}
+	}
+	return bad
+}
+
+// secretLeaks lists where a secret appears other than in the env of a step
+// that runs the secrets script.
+func secretLeaks(w wfFile, raw string) []string {
+	var bad []string
+	add := func(where, v string) {
+		if secretRef.MatchString(v) {
+			bad = append(bad, where)
+		}
+	}
+	for k, v := range w.Env {
+		add("workflow env "+k, v)
+	}
+	for name, j := range w.Jobs {
+		add(name+" if", j.If)
+		for k, v := range j.Env {
+			add(name+" env "+k, v)
+		}
+		for _, s := range j.Steps {
+			where := name + " / " + s.Name
+			add(where+" run", s.Run)
+			add(where+" if", s.If)
+			add(where+" name", s.Name)
+			for k, v := range s.With {
+				if str, ok := v.(string); ok {
+					add(where+" with "+k, str)
+				}
+			}
+			if s.Run != "" && strings.Contains(s.Run, "${{") {
+				bad = append(bad, where+": run uses an expression")
+			}
+			secretEnv := false
+			for _, v := range s.Env {
+				secretEnv = secretEnv || secretRef.MatchString(v)
+			}
+			if secretEnv && !strings.Contains(s.Run, "scripts/release-gate-actions-secrets.sh") {
+				bad = append(bad, where+": secrets in the env of a step that is not the secrets script")
+			}
+		}
+	}
+	// A secret anywhere in the file outside an indented env mapping line.
+	for _, l := range strings.Split(raw, "\n") {
+		if secretRef.MatchString(l) && !regexp.MustCompile(`^\s+[A-Z][A-Z0-9_]*: \$\{\{ secrets\.[A-Z0-9_]+ \}\}$`).MatchString(l) {
+			bad = append(bad, "line: "+strings.TrimSpace(l))
+		}
+	}
+	return bad
+}
+
+func TestT7_WorkflowRunsTheTiersInOrder(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	prev := "resolve"
+	for _, name := range tierJobs {
+		j, ok := w.Jobs[name]
+		if !ok {
+			t.Fatalf("no job %s", name)
+		}
+		if !slices.Contains(j.Needs, prev) {
+			t.Errorf("%s needs %v, not %s", name, j.Needs, prev)
+		}
+		want := strings.TrimPrefix(name, "tier")
+		found := false
+		for _, s := range j.Steps {
+			found = found || strings.Contains(s.Run, "scripts/release-gate.sh --tiers "+want+" ")
+		}
+		if !found {
+			t.Errorf("%s does not run `release-gate --tiers %s`", name, want)
+		}
+		prev = name
+	}
+	// Tiers 0 to 4 are all covered: 4 by both of its runners.
+	if len(w.Jobs) != len(tierJobs)+2 {
+		t.Errorf("jobs = %d, want the tier jobs, resolve and post", len(w.Jobs))
+	}
+}
+
+func TestT7_WorkflowPinsEveryActionToASHA(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	if bad := unpinned(w); len(bad) > 0 {
+		t.Errorf("not pinned to a full SHA: %v", bad)
+	}
+	for _, name := range tierJobs {
+		uses := 0
+		for _, s := range w.Jobs[name].Steps {
+			if s.Uses != "" {
+				uses++
+			}
+		}
+		if uses == 0 {
+			t.Errorf("%s uses no action: the check is vacuous", name)
+		}
+	}
+	w.Jobs["x"] = wfJob{Steps: []wfStep{{Uses: "actions/checkout@v4"}, {Uses: "actions/checkout@11d5960"}}}
+	if len(unpinned(w)) != 2 {
+		t.Error("tags and short SHAs must be rejected")
+	}
+}
+
+func TestT7_WorkflowSecretsReachOnlyTheEnvFile(t *testing.T) {
+	w, raw := loadGateWorkflow(t)
+	if bad := secretLeaks(w, raw); len(bad) > 0 {
+		t.Errorf("secrets outside a secrets step's env: %v", bad)
+	}
+	// The check must see a leak.
+	leaky := wfFile{Jobs: map[string]wfJob{"a": {Steps: []wfStep{{Name: "n", Run: "echo ${{ secrets.X }}"}}}}}
+	if len(secretLeaks(leaky, "")) == 0 {
+		t.Error("a secret on a run line must be found")
+	}
+	leaky = wfFile{Jobs: map[string]wfJob{"a": {Steps: []wfStep{{Name: "n", Run: "echo hi", Env: map[string]string{"A": "${{ secrets.X }}"}}}}}}
+	if len(secretLeaks(leaky, "")) == 0 {
+		t.Error("a secret in another step's env must be found")
+	}
+	// Every secret the gate reads is passed to the secrets step.
+	var env map[string]string
+	for _, s := range w.Jobs["tier0"].Steps {
+		if strings.Contains(s.Run, "release-gate-actions-secrets.sh") {
+			env = s.Env
+		}
+	}
+	for _, n := range append(slices.Clone(secretRepoNames), "ANTHROPIC_API_KEY") {
+		if env[n] != "${{ secrets."+n+" }}" {
+			t.Errorf("secret %s is not passed to the secrets step", n)
+		}
+	}
+}
+
+var secretRepoNames = []string{
+	"AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID", "AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY",
+	"AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID", "AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY",
+	"AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID", "AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY",
+	"AGENT_LOOP_GATE_OWNER_TOKEN", "AGENT_LOOP_GATE_HUMAN_TOKEN", "AGENT_LOOP_GATE_BOT_TOKEN",
+}
+
+func TestT7_WorkflowPostsOnlyWhenEveryTierSucceeded(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	post := w.Jobs["post"]
+	for _, name := range tierJobs {
+		if !slices.Contains(post.Needs, name) {
+			t.Errorf("post does not need %s", name)
+		}
+		if !strings.Contains(post.If, "needs."+name+".result == 'success'") {
+			t.Errorf("post's if does not require %s to succeed: %s", name, post.If)
+		}
+	}
+	for _, bad := range []string{"always()", "failure()", "cancelled()", "||"} {
+		if strings.Contains(post.If, bad) {
+			t.Errorf("post's if contains %q", bad)
+		}
+	}
+	var merge, status int
+	for i, s := range post.Steps {
+		if strings.Contains(s.Run, "release-gate merge") {
+			merge = i
+		}
+		if strings.Contains(s.Run, "release-gate status --post") {
+			status = i
+		}
+	}
+	if merge == 0 || status <= merge {
+		t.Errorf("post must merge (step %d) before it posts (step %d)", merge, status)
+	}
+	for name, j := range w.Jobs {
+		if name == "post" {
+			continue
+		}
+		for _, s := range j.Steps {
+			if strings.Contains(s.Run, "status --post") {
+				t.Errorf("%s posts the status", name)
+			}
+		}
+	}
+}
+
+func TestT7_WorkflowDispatchesWithARef(t *testing.T) {
+	_, raw := loadGateWorkflow(t)
+	var doc struct {
+		On struct {
+			Dispatch struct {
+				Inputs map[string]any `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc.On.Dispatch.Inputs["ref"]; !ok {
+		t.Error("workflow_dispatch needs a ref input")
+	}
+}
+
+// TestT7_SecretsScriptWritesAnEnvFileTheBackendReads runs the script as the
+// workflow does and reads its file with the env-file backend.
+func TestT7_SecretsScriptWritesAnEnvFileTheBackendReads(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	key := "-----BEGIN KEY-----\nab\"c\\d\n-----END KEY-----"
+	path := filepath.Join(t.TempDir(), "secrets.env")
+	cmd := exec.Command("sh", "../../scripts/release-gate-actions-secrets.sh", path)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY=" + key,
+		"AGENT_LOOP_GATE_BOT_TOKEN=tok", "ANTHROPIC_API_KEY=sk-x"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("env file: %v %v", st, err)
+	}
+	b := &secrets.EnvFile{Path: path, LookupEnv: func(string) (string, bool) { return "", false }}
+	for name, want := range map[string]string{"github-app/coder/private_key": key, "gate/bot_token": "tok", "anthropic_api_key": "sk-x"} {
+		if got, err := b.Get(context.Background(), name); err != nil || got != want {
+			t.Errorf("%s = %q, %v", name, got, err)
+		}
+	}
+	if _, err := b.Get(context.Background(), "gate/human_token"); err == nil {
+		t.Error("an unset secret must be missing, not empty")
+	}
+}
