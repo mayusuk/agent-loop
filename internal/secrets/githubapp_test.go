@@ -58,17 +58,22 @@ type fakeGitHub struct {
 	key *rsa.PublicKey
 	now time.Time
 
-	mu        sync.Mutex
-	requests  []tokenRequest
-	revoked   []string
-	lookups   int
-	grantMore map[string]string // added to every grant
-	status    int               // non-zero: answer every token request with it
-	message   string            // the message of that answer; "JWT" is replaced by the request's JWT
-	lastJWT   string            // the JWT of the last token request
-	header    http.Header
-	revokeErr int
-	seq       int
+	mu         sync.Mutex
+	requests   []tokenRequest
+	revoked    []string
+	lookups    int
+	userAuth   []string
+	userCalls  int
+	userStatus int
+	listCalls  int
+	noInstall  bool
+	grantMore  map[string]string // added to every grant
+	status     int               // non-zero: answer every token request with it
+	message    string            // the message of that answer; "JWT" is replaced by the request's JWT
+	lastJWT    string            // the JWT of the last token request
+	header     http.Header
+	revokeErr  int
+	seq        int
 }
 
 type tokenRequest struct {
@@ -179,16 +184,33 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"expires_at":  f.now.Add(time.Hour).UTC().Format(time.RFC3339),
 			"permissions": perms,
 		})
-	case r.Method == http.MethodGet && r.URL.Path == "/app":
-		iss, ok := f.checkJWT(r)
-		if !ok {
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+		if _, ok := f.checkJWT(r); !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		fmt.Fprintf(w, `{"id":%s,"slug":"app-%s"}`, iss, iss)
+		f.listCalls++
+		if f.noInstall {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":4242}]`)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/"):
-		if r.Header.Get("Authorization") != "" {
-			f.t.Errorf("GET %s sent credentials", r.URL.Path)
+		f.userAuth = append(f.userAuth, r.Header.Get("Authorization"))
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") {
+			w.WriteHeader(http.StatusForbidden)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for 1.2.3.4"}`)
+			return
+		}
+		f.userCalls++
+		if f.userStatus != 0 {
+			for k, v := range f.header {
+				w.Header()[k] = v
+			}
+			w.WriteHeader(f.userStatus)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for user"}`)
+			return
 		}
 		switch r.URL.Path {
 		case "/users/app-1[bot]":
@@ -602,6 +624,55 @@ func TestFR13AC1_AccountReadsAppAndBotIDs(t *testing.T) {
 	g.Refs[ports.IdentityLoop] = "missing"
 	if _, err := g.Account(context.Background(), ports.IdentityLoop); !errors.Is(err, ports.ErrNotFound) {
 		t.Errorf("missing secret: %v", err)
+	}
+}
+
+// TestFR13AC1_AccountBotLookupIsAuthenticatedAndCached: the bot-user read
+// carries an installation token of the app (never anonymous), and one
+// process reads each bot user once (#310).
+func TestFR13AC1_AccountBotLookupIsAuthenticatedAndCached(t *testing.T) {
+	g, f := newStore(t)
+	for i := 0; i < 3; i++ {
+		if _, err := g.Account(context.Background(), ports.IdentityCoder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.userAuth) != 1 || !strings.HasPrefix(f.userAuth[0], "Bearer ghs_") {
+		t.Errorf("bot user reads carried %q, want one installation token", f.userAuth)
+	}
+	// The loop app has no stored installation: found by listing.
+	g.Refs[ports.IdentityLoop] = "github-app/loop"
+	if _, err := g.Account(context.Background(), ports.IdentityLoop); err != nil {
+		t.Fatal(err)
+	}
+	if f.listCalls != 1 {
+		t.Errorf("installations listed %d times, want 1", f.listCalls)
+	}
+}
+
+// TestFR13AC1_AccountWithoutInstallationSaysSo: no installation is an
+// error naming it, with no anonymous fallback (#310 D1).
+func TestFR13AC1_AccountWithoutInstallationSaysSo(t *testing.T) {
+	g, f := newStore(t)
+	f.noInstall = true
+	_, err := g.Account(context.Background(), ports.IdentityLoop)
+	if err == nil || !strings.Contains(err.Error(), "no installation") {
+		t.Fatalf("err = %v, want a no-installation error", err)
+	}
+	if len(f.userAuth) != 0 {
+		t.Errorf("made %d bot user reads, want none", len(f.userAuth))
+	}
+}
+
+// TestFR13AC1_AccountRateLimitKeepsResetTime: a 403 rate limit on the bot
+// user read still surfaces with its reset time (#310).
+func TestFR13AC1_AccountRateLimitKeepsResetTime(t *testing.T) {
+	g, f := newStore(t)
+	f.userStatus = http.StatusForbidden
+	f.header = http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1795000000"}}
+	_, err := g.Account(context.Background(), ports.IdentityCoder)
+	if err == nil || !strings.Contains(err.Error(), "rate limited until") {
+		t.Fatalf("err = %v, want rate limited until <time>", err)
 	}
 }
 

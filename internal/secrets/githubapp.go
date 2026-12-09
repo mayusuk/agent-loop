@@ -58,6 +58,7 @@ type GitHubApps struct {
 	installations map[string]string // identity "|" owner -> installation ID
 	apps          map[ports.Identity]appSecret
 	stored        map[ports.Identity]string // stored installation ID; "" means none
+	accounts      map[ports.Identity]AppAccount
 }
 
 // appSecret is an identity's app ID and parsed private key, read from the
@@ -344,10 +345,18 @@ type AppAccount struct {
 }
 
 // Account reads the identity's app (GET /app, with the app's JWT) and its
-// bot user (GET /users/<slug>[bot], unauthenticated, since the user API
-// doesn't take app JWTs), for project validate and the dry run (work plan
-// #23 D6).
+// bot user (GET /users/<slug>[bot]), for project validate and the dry run
+// (work plan #23 D6). The user API doesn't take app JWTs and anonymous calls
+// share GitHub's 60-an-hour IP limit, so the bot user is read with a
+// short-lived installation token of the app, revoked afterwards. Results are
+// cached per process (#310).
 func (g *GitHubApps) Account(ctx context.Context, id ports.Identity) (AppAccount, error) {
+	g.mu.Lock()
+	cached, ok := g.accounts[id]
+	g.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
 	jwt, err := g.appJWT(ctx, id)
 	if err != nil {
 		return AppAccount{}, err
@@ -362,17 +371,63 @@ func (g *GitHubApps) Account(ctx context.Context, id ports.Identity) (AppAccount
 	if app.ID == 0 || app.Slug == "" {
 		return AppAccount{}, fmt.Errorf("github apps: the %s app has no ID or slug: %w", id, ports.ErrTransient)
 	}
+	tok, err := g.anyInstallationToken(ctx, id, jwt)
+	if err != nil {
+		return AppAccount{}, err
+	}
+	defer func() { _ = g.Revoke(ctx, ports.NewToken(tok, id, ports.Scope{}, g.now().Add(time.Minute))) }()
 	var bot struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
 	}
-	if err := g.call(ctx, http.MethodGet, "/users/"+url.PathEscape(app.Slug+"[bot]"), "", nil, http.StatusOK, &bot); err != nil {
+	if err := g.call(ctx, http.MethodGet, "/users/"+url.PathEscape(app.Slug+"[bot]"), "Bearer "+tok, nil, http.StatusOK, &bot); err != nil {
 		return AppAccount{}, fmt.Errorf("github apps: reading the %s app's bot user: %w", id, err)
 	}
 	if bot.ID == 0 {
 		return AppAccount{}, fmt.Errorf("github apps: the %s app's bot user has no ID: %w", id, ports.ErrTransient)
 	}
-	return AppAccount{AppID: app.ID, Slug: app.Slug, BotID: bot.ID, BotLogin: bot.Login}, nil
+	acc := AppAccount{AppID: app.ID, Slug: app.Slug, BotID: bot.ID, BotLogin: bot.Login}
+	g.mu.Lock()
+	if g.accounts == nil {
+		g.accounts = map[ports.Identity]AppAccount{}
+	}
+	g.accounts[id] = acc
+	g.mu.Unlock()
+	return acc, nil
+}
+
+// anyInstallationToken mints an installation token for any installation of
+// the identity's app: the stored one, else the first GET /app/installations
+// lists. With no installation it errors, never falling back to an
+// anonymous call (#310 D1).
+func (g *GitHubApps) anyInstallationToken(ctx context.Context, id ports.Identity, jwt string) (string, error) {
+	inst, err := g.storedInstallation(ctx, id, g.Refs[id])
+	if err != nil {
+		return "", err
+	}
+	if inst == "" {
+		var list []struct {
+			ID int64 `json:"id"`
+		}
+		if err := g.call(ctx, http.MethodGet, "/app/installations?per_page=1", "Bearer "+jwt, nil, http.StatusOK, &list); err != nil {
+			return "", fmt.Errorf("github apps: listing the %s app's installations: %w", id, err)
+		}
+		if len(list) == 0 || list[0].ID <= 0 {
+			return "", fmt.Errorf("github apps: the %s app has no installation yet, so its bot user can't be read: install the app on the account first: %w", id, ports.ErrNotFound)
+		}
+		inst = strconv.FormatInt(list[0].ID, 10)
+	}
+	var resp struct {
+		Token string `json:"token"`
+	}
+	if err := g.call(ctx, http.MethodPost, "/app/installations/"+inst+"/access_tokens", "Bearer "+jwt, []byte("{}"), http.StatusCreated, &resp); err != nil {
+		return "", fmt.Errorf("github apps: minting a %s installation token to read its bot user: %w", id, err)
+	}
+	if resp.Token == "" {
+		return "", fmt.Errorf("github apps: the %s installation token response has no token: %w", id, ports.ErrTransient)
+	}
+	g.Redactor.Add(resp.Token, g.now().Add(time.Hour))
+	return resp.Token, nil
 }
 
 // InstalledPermissions returns the permissions the identity's app
