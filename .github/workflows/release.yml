@@ -5,7 +5,8 @@
 # mayusuk/homebrew-tap. The release notes are the tag's sections of
 # CHANGELOG.md and handlers/CHANGELOG.md (#141, work plan #179 D2); a tag with
 # no section in either, or that isn't agent-loop-claude's Release, fails before
-# anything is published.
+# anything is published, as does a minor or major tag without the release
+# gate (scripts/check-release-gate.sh, docs/RELEASING.md).
 #
 # Needs the repository secret HOMEBREW_TAP_GITHUB_TOKEN: a fine-grained token
 # with Contents read and write on mayusuk/homebrew-tap only.
@@ -19,6 +20,7 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  statuses: read
 jobs:
   release:
     # macOS, so agent-loop's darwin builds can use cgo (Keychain backend); its
@@ -31,6 +33,14 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+      # Before anything is published: a minor or major tag needs the owner's
+      # release-gate status on its commit, or a waiver in CHANGELOG.md
+      # (TECHNICAL-SPEC §15). The token only reads statuses.
+      - name: release gate
+        run: scripts/check-release-gate.sh "$GITHUB_REF_NAME"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_LOOP_GATE_OWNER: ${{ vars.AGENT_LOOP_GATE_OWNER }}
       - name: tests
         run: go test -race -count=1 ./...
       - name: release notes
