@@ -99,6 +99,7 @@ func TestT3_CLIResetWithoutArgumentsResetsBothRepositories(t *testing.T) {
 }
 
 func TestT3_CLIRefusesBadAndRealRepositoryNames(t *testing.T) {
+	hermetic(t)
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
 	t.Setenv("AGENT_LOOP_GITHUB_API", "http://127.0.0.1:1")
 	for _, args := range [][]string{
@@ -114,6 +115,7 @@ func TestT3_CLIRefusesBadAndRealRepositoryNames(t *testing.T) {
 }
 
 func TestT3_CLIUsage(t *testing.T) {
+	hermetic(t)
 	var out, errb bytes.Buffer
 	if run(nil, &out, &errb) != 2 || run([]string{"bogus"}, &out, &errb) != 2 {
 		t.Fatal("want exit 2")

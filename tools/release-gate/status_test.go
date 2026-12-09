@@ -40,9 +40,24 @@ func full(commit string) releasegate.Result {
 // fakeAPI records the statuses posted to it.
 func fakeAPI(t *testing.T) (*httptest.Server, *[]map[string]string) {
 	t.Helper()
+	return fakeAPIFor(t, "me/agent-loop")
+}
+
+// hermetic blanks the environment the status command reads, so a CI
+// runner's GITHUB_REPOSITORY or GITHUB_TOKEN cannot change a test.
+func hermetic(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GITHUB_REPOSITORY", "GITHUB_TOKEN", "AGENT_LOOP_GATE_OWNER", "AGENT_LOOP_GITHUB_API", "AGENT_LOOP_GITHUB_OWNER_TOKEN"} {
+		t.Setenv(k, "")
+	}
+}
+
+// fakeAPIFor is fakeAPI for the repository full (owner/name).
+func fakeAPIFor(t *testing.T, full string) (*httptest.Server, *[]map[string]string) {
+	t.Helper()
 	var posted []map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/repos/me/agent-loop/statuses/abc" {
+		if r.Method == http.MethodPost && r.URL.Path == "/repos/"+full+"/statuses/abc" {
 			var m map[string]string
 			json.NewDecoder(r.Body).Decode(&m)
 			posted = append(posted, m)
@@ -62,6 +77,7 @@ func setHead(t *testing.T, sha string) {
 }
 
 func TestT6_StatusPostPostsAfterAFullRunOfHEAD(t *testing.T) {
+	hermetic(t)
 	srv, posted := fakeAPI(t)
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "tok")
 	accounts(t, "me", "me")
@@ -78,7 +94,22 @@ func TestT6_StatusPostPostsAfterAFullRunOfHEAD(t *testing.T) {
 	}
 }
 
+func TestT6_StatusPostHonoursGITHUB_REPOSITORYWithoutRepoFlag(t *testing.T) {
+	hermetic(t)
+	srv, posted := fakeAPIFor(t, "org/other-name")
+	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "tok")
+	t.Setenv("GITHUB_REPOSITORY", "org/other-name")
+	accounts(t, "me", "me")
+	setHead(t, "abc")
+	var out, errb bytes.Buffer
+	code := run([]string{"status", "--post", "--owner", "me", "--api", srv.URL, "--dir", writeRun(t, full("abc"))}, &out, &errb)
+	if code != 0 || len(*posted) != 1 {
+		t.Fatalf("code %d, posted %v, stderr %q", code, *posted, errb.String())
+	}
+}
+
 func TestT6_StatusPostRefusesPartialFailedAndOtherCommitRuns(t *testing.T) {
+	hermetic(t)
 	srv, posted := fakeAPI(t)
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "tok")
 	accounts(t, "me", "me")
@@ -100,6 +131,7 @@ func TestT6_StatusPostRefusesPartialFailedAndOtherCommitRuns(t *testing.T) {
 }
 
 func TestT6_StatusPostRefusesATokenThatIsNotTheOwner(t *testing.T) {
+	hermetic(t)
 	srv, posted := fakeAPI(t)
 	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "tok")
 	accounts(t, "someone", "someone")
@@ -112,6 +144,7 @@ func TestT6_StatusPostRefusesATokenThatIsNotTheOwner(t *testing.T) {
 }
 
 func TestT6_StatusUsage(t *testing.T) {
+	hermetic(t)
 	var out, errb bytes.Buffer
 	if run([]string{"status"}, &out, &errb) != 2 || run([]string{"status", "--post", "--check", "v1.0.0"}, &out, &errb) != 2 {
 		t.Fatal("want exit 2")
@@ -119,6 +152,7 @@ func TestT6_StatusUsage(t *testing.T) {
 }
 
 func TestT6_StatusCheckThroughTheCLI(t *testing.T) {
+	hermetic(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer gh-token" {
 			http.Error(w, "no", http.StatusUnauthorized)
