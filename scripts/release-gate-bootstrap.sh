@@ -322,8 +322,9 @@ store_token() { # store_token LOGIN SECRET-NAME
 # refuses permission=pull there): every collaborator can write, so BOT gets
 # write; the gate only needs BOT to have access.
 invite_people() {
-  local r bot_perm="" bot_level=write
-  if [ "$(gh api "users/$AGENT_LOOP_GATE_OWNER" --jq .type)" = Organization ]; then
+  local r bot_perm="" bot_level=write owner_type
+  owner_type=$(gh api "users/$AGENT_LOOP_GATE_OWNER" --jq .type) || die "can't look up $AGENT_LOOP_GATE_OWNER on GitHub"
+  if [ "$owner_type" = Organization ]; then
     bot_perm="-f permission=pull"; bot_level=read
   fi
   for r in "$SANDBOX" "$E2E"; do

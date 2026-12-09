@@ -510,12 +510,32 @@ func TestI304_BotInviteFitsTheOwnerType(t *testing.T) {
 				t.Fatalf("invite_people: %v\n%s", err, out)
 			}
 			data, _ := os.ReadFile(log)
-			if !strings.Contains(string(data), "api -X PUT "+tc.wantBot) {
-				t.Errorf("BOT's invite isn't %q:\n%s", tc.wantBot, data)
+			for _, repo := range []string{"agent-loop-sandbox", "agent-loop-e2e-project"} {
+				want := strings.Replace(tc.wantBot, "agent-loop-sandbox", repo, 1)
+				if !strings.Contains(string(data), "api -X PUT "+want) {
+					t.Errorf("BOT's invite isn't %q:\n%s", want, data)
+				}
 			}
 			if !strings.Contains(string(data), "api -X PUT repos/me/agent-loop-e2e-project/collaborators/h -f permission=push") {
 				t.Errorf("HUMAN isn't invited with write:\n%s", data)
 			}
 		})
+	}
+}
+
+// A failed owner-type lookup stops the step rather than inviting BOT with
+// write on an organization (review R1 of #306).
+func TestI304_BotInviteStopsWhenTheOwnerLookupFails(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "gh.log")
+	gh := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$*\" in\n\"api users/me --jq .type\") exit 1 ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runStep(t, t.TempDir(), bin, "AGENT_LOOP_GATE_HUMAN=h AGENT_LOOP_GATE_BOT=b; invite_people", ""); err == nil {
+		t.Fatalf("invite_people went on after a failed lookup:\n%s", out)
+	}
+	if data, _ := os.ReadFile(log); strings.Contains(string(data), "-X PUT") {
+		t.Fatalf("invited someone after a failed lookup:\n%s", data)
 	}
 }
