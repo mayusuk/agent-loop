@@ -197,7 +197,7 @@ type Result struct {
 	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
 	// "local", "docker"); empty runs them all. A limited run is never
 	// Complete.
-	Subs []string
+	Subs []string `json:"subs,omitempty"`
 	// Dirty is true when the work tree had uncommitted changes: what ran is
 	// not the recorded commit, so the run is never Passed (D12).
 	Dirty        bool   `json:"dirty,omitempty"`
@@ -322,6 +322,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		}
 	}
 	res.Dirty = r.Dirty
+	res.Subs = slices.Clone(r.Subs)
 	res.Passed = res.Complete && res.FirstFailure == "" && !res.Dirty
 	res.Duration = r.now().Sub(res.Started)
 	return res

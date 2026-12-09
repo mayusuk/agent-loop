@@ -198,3 +198,31 @@ func TestT4_CLIRunRefusesAnUnknownSecretsBackend(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 }
+
+func TestT7D7_GateExitCodes(t *testing.T) {
+	cases := []struct {
+		name    string
+		res     releasegate.Result
+		wantErr string
+		partial bool
+	}{
+		{"passing subset exits 0", releasegate.Result{Complete: false}, "", true},
+		{"full pass exits 0", releasegate.Result{Complete: true, Passed: true}, "", false},
+		{"failed subset exits non-zero", releasegate.Result{FirstFailure: "tier 1 (x): boom"}, "the gate failed: tier 1", false},
+		{"dirty subset exits non-zero", releasegate.Result{Dirty: true}, "dirty", false},
+		{"dirty full run exits non-zero", releasegate.Result{Complete: true, Dirty: true}, "dirty", false},
+	}
+	for _, c := range cases {
+		var out bytes.Buffer
+		err := gateExit(c.res, &out)
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.wantErr)
+		}
+		if got := strings.Contains(out.String(), "partial run"); got != c.partial {
+			t.Errorf("%s: partial message = %v, want %v", c.name, got, c.partial)
+		}
+	}
+}

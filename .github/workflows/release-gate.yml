@@ -1,0 +1,371 @@
+# Runs the release gate (TECHNICAL-SPEC §14, §15; release-gate plan T7, D1, D10,
+# D11) on GitHub Actions and, only when every tier passed on one commit, posts
+# the `release-gate` commit status as the owner. Dispatch it by hand with the
+# `ref` to gate (docs/RELEASING.md); the secrets and variables it needs are in
+# docs/LIVE-SCENARIO.md ("Secrets").
+#
+# One job per tier, in order, each needing the one before, so the run stops at
+# the first failed tier. Tier 4 is two jobs, one per runner, each under the
+# 6-hour job limit (work plan #274 D12). Every job checks out the commit that
+# `resolve` found for `ref`, so a branch that moves mid-run cannot mix commits
+# (work plan #276 D2). Each job uploads its release-gate-result.json; `post`
+# merges them and posts.
+#
+# Every job that reads a secret runs in the `release-gate` environment, which
+# holds the secrets (not the repository) and requires the owner's approval, so
+# a collaborator with write access can't dispatch the gate or read the owner
+# token (work plan #276 D1, D4 as amended by D9).
+#
+# Secrets reach a job only through the `env:` of its "secrets" step,
+# which runs scripts/release-gate-actions-secrets.sh to write the env-file
+# secrets backend; no `run:` line or `with:` input mentions a secret
+# (work plan #276 D4, checked by tools/release-gate/workflow_test.go).
+#
+# Third-party actions are pinned to full commit SHAs (version in the comment),
+# as in release.yml: these jobs hold the owner's token.
+name: release-gate
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to gate
+        required: true
+        default: main
+permissions:
+  contents: read
+concurrency:
+  group: release-gate
+  cancel-in-progress: false
+env:
+  AGENT_LOOP_GATE_OWNER: ${{ vars.AGENT_LOOP_GATE_OWNER }}
+  AGENT_LOOP_GATE_HUMAN: ${{ vars.AGENT_LOOP_GATE_HUMAN }}
+  AGENT_LOOP_GATE_BOT: ${{ vars.AGENT_LOOP_GATE_BOT }}
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  tier0:
+    name: tier 0 (preflight)
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 0 (preflight)
+        run: scripts/release-gate.sh --tiers 0 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier0
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  tier1:
+    name: tier 1 (Temporal)
+    needs: [resolve, tier0]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 1 (Temporal)
+        run: scripts/release-gate.sh --tiers 1 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier1
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  tier2:
+    name: tier 2 (GitHub adapter)
+    needs: [resolve, tier1]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 2 (GitHub adapter)
+        run: scripts/release-gate.sh --tiers 2 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier2
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  tier3:
+    name: tier 3 (scenario)
+    needs: [resolve, tier2]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 3 (scenario)
+        run: scripts/release-gate.sh --tiers 3 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier3
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  tier4local:
+    name: tier 4 (real delivery, local runner)
+    needs: [resolve, tier3]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: claude CLI and its sandbox
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.326
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 4 (real delivery, local runner)
+        run: scripts/release-gate.sh --tiers 4local --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier4local
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  tier4docker:
+    name: tier 4 (real delivery, docker runner)
+    needs: [resolve, tier4local]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: base image from this commit
+        run: docker build -f images/base/Dockerfile -t agent-loop-base:dev .
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 4 (real delivery, docker runner)
+        run: scripts/release-gate.sh --tiers 4docker --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate" --docker-image agent-loop-base:dev
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier4docker
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+          if-no-files-found: warn
+  post:
+    name: merge and post the release-gate status
+    needs: [resolve, tier0, tier1, tier2, tier3, tier4local, tier4docker]
+    # Only when every tier job succeeded: a skipped or failed job fails this.
+    if: ${{ needs.tier0.result == 'success' && needs.tier1.result == 'success' && needs.tier2.result == 'success' && needs.tier3.result == 'success' && needs.tier4local.result == 'success' && needs.tier4docker.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: gate-*
+          path: ${{ runner.temp }}/parts
+      - name: merge
+        run: go run ./tools/release-gate merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/parts"
+      - name: owner login
+        run: scripts/release-gate-actions-secrets.sh
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+      - name: post the status
+        run: go run ./tools/release-gate status --post --dir "$RUNNER_TEMP/merged"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-gate-report
+          path: ${{ runner.temp }}/merged

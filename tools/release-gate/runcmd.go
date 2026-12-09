@@ -187,13 +187,22 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		return err
 	}
 	fmt.Fprintf(stdout, "wrote %s and %s\n", filepath.Join(o.out, "release-gate-report.md"), filepath.Join(o.out, "release-gate-result.json"))
+	return gateExit(res, stdout)
+}
+
+// gateExit is the exit status of `release-gate run` for a result: an error
+// for a failed or dirty run, nil for a pass or a passing subset (work plan
+// #276 D7).
+func gateExit(res releasegate.Result, stdout io.Writer) error {
 	switch {
 	case res.FirstFailure != "":
 		return fmt.Errorf("the gate failed: %s", res.FirstFailure)
 	case res.Dirty:
 		return errors.New("the work tree is dirty: the run is not a pass")
-	case !res.Passed:
-		return errors.New("a partial run is not a pass")
+	case !res.Complete:
+		// A subset that passed is a success for its Actions job, but
+		// never a pass: merge and status --post need every tier (#276 D7).
+		fmt.Fprintln(stdout, "partial run: every tier it ran passed, but a partial run is not a pass")
 	}
 	return nil
 }

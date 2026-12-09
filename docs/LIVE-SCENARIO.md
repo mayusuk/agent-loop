@@ -67,6 +67,16 @@ Not secret, so a variable, not a secret (environment locally, repository variabl
 | `AGENT_LOOP_GATE_OWNER` | The owner account's login. `release.yml` also checks the `release-gate` status's creator against it |
 | `AGENT_LOOP_GATE_HUMAN`, `AGENT_LOOP_GATE_BOT` | The two accounts' logins |
 
+### Run it in GitHub Actions
+
+`.github/workflows/release-gate.yml` runs the gate on `ubuntu-latest` (release-gate plan D1, D10; work plan #276). Set these up in the repository that holds the workflow before the first dispatch:
+
+- **The `release-gate` environment** (Settings, Environments): every tier job and the final post job run in it (work plan #276 D9). Limit its deployment branches to `main`, and add the owner as a required reviewer, so a collaborator with write access can't dispatch the gate or read the owner token: each job waits for the owner's approval.
+- **Environment secrets**, added to that environment and not to the repository: every name in the "Actions repository secret" column above, which is the nine `AGENT_LOOP_GATE_*` secrets and `ANTHROPIC_API_KEY`. Nothing else holds a secret.
+- **Repository variables** (Settings, Secrets and variables, Actions): `AGENT_LOOP_GATE_OWNER`, `AGENT_LOOP_GATE_HUMAN` and `AGENT_LOOP_GATE_BOT` (the table above). The workflow's own `GITHUB_TOKEN` is read-only (`contents: read`); the status is posted with the owner's token, so the `release-gate` status is the owner's, as `release.yml` requires (D11).
+
+The one variable `release.yml` also reads is `AGENT_LOOP_GATE_OWNER`. The workflow writes the secrets to an env file in the runner's temp directory (mode 600) with `scripts/release-gate-actions-secrets.sh`, in a step whose environment is the only place a secret appears, and logs `gh` in as the owner. Each tier job runs `scripts/release-gate-setup.sh` first, to clone and `init` the two repositories on its fresh runner. The jobs run one after another (tier 0, 1, 2, 3, then tier 4's `4local` and `4docker`), the run stops at the first failed tier, and the last job merges the per-tier `release-gate-result.json` files with `release-gate merge` and posts the status only when every tier job succeeded. See docs/RELEASING.md to dispatch it.
+
 ### Run it
 
 `scripts/release-gate.sh [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>]` runs tiers 0 to 3 for you: it writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. It needs the `temporal` CLI on PATH (`brew install temporal`): every server run (tier 0's server check and each of tier 3's three runs) gets its own fresh in-memory dev server, started with `temporal server start-dev --headless --port <free port>` and the worker-versioning `--dynamic-config-value` flags (see `versioningArgs` in `internal/workflows/live_temporal_test.go`), and a fresh state directory, then stops both. Restarting only `agent-loop server` does not reload a profile, because the ProjectWorkflow that Temporal still holds keeps the config it started with; so by hand, start a new Temporal as well (or terminate the workflow). The steps below are the same checks by hand.

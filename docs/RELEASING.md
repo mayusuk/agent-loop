@@ -20,7 +20,7 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    `status --post` refuses a partial run, a failed run, a run on a dirty work
    tree, a result for another commit, and a token that is not the owner's. The
    status description gives the tiers passed and the SHA-256 of the report. The
-   gate can also run in GitHub Actions (`release-gate.yml`).
+   gate can also run in GitHub Actions (`release-gate.yml`, see below).
 3. Tag that commit and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
 4. `release.yml` runs `scripts/check-release-gate.sh` before GoReleaser. It
    passes when any of these holds, and otherwise fails the release before
@@ -37,6 +37,25 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
 Set the repository variable `AGENT_LOOP_GATE_OWNER` to the owner's GitHub
 login (Settings, Secrets and variables, Actions, Variables). The workflow's
 own token needs only `statuses: read`.
+
+## Running the gate in GitHub Actions
+
+Once the `release-gate` environment (with its secrets as environment secrets,
+deployment branches limited to `main` and the owner as a required reviewer) and
+the repository variables in `docs/LIVE-SCENARIO.md` ("Run it in GitHub
+Actions") are set, dispatch the workflow with the commit you will tag:
+
+```sh
+gh workflow run release-gate.yml -f ref=<commit-sha-or-branch>
+gh run watch                                    # tiers 3 and 4 take hours
+```
+
+The workflow resolves `ref` to one commit, runs tiers 0 to 3 and then tier 4
+(its local and Docker runners as two jobs), and stops at the first failed tier.
+Its last job merges the results and posts the `release-gate` status on that
+commit as the owner, only when every tier job succeeded. Download the
+`release-gate-report` artifact for the merged report. Only one gate run goes at
+a time. Each job waits for the owner to approve it in the run's page. Tag the commit it printed (`git tag vX.Y.Z <commit>`) as in step 3.
 
 ## Waiving the gate
 
