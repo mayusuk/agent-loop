@@ -152,6 +152,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	}
 	r.StartTemporal = startTemporal
 	r.Scrub = releasegate.SecretValues(ctx, backend.Get)
+	r.AgentVar = releasegate.ChooseAgentCredential(ctx, backend.Get)
 	r.StartServer = releasegate.ExecServer{Cmd: cmd}.Start
 	r.GoTest = func(ctx context.Context, run releasegate.Run, env []string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, run.Timeout+2*time.Minute)

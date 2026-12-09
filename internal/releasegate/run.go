@@ -75,8 +75,6 @@ type Variant struct {
 const (
 	deliveryDailyRuns = 60
 	deliveryTimeLimit = "30m"
-	// AgentSecret is the variable agent-loop-claude reads its key from.
-	AgentSecret = "ANTHROPIC_API_KEY"
 	// Delivery runners.
 	DeliveryLocal  = "local"
 	DeliveryDocker = "docker"
@@ -240,6 +238,9 @@ type Runner struct {
 	Dirty bool
 	// Secrets says where the servers read the apps' keys.
 	Secrets SecretsSource
+	// AgentVar is the variable tier 4's agent_secrets lists, chosen from
+	// AgentCredentials by ChooseAgentCredential (work plan #300 D1).
+	AgentVar string
 
 	// Checks are tier 0's checks, in order. The server start is added.
 	Checks []Check
@@ -614,7 +615,8 @@ var TokenShape = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za
 // pemBlock matches a whole PEM private key, body included (D10).
 var pemBlock = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)`)
 
-// anthropicKey matches an Anthropic API key (tier 4, D13).
+// anthropicKey matches an Anthropic API key or a Claude subscription token
+// (sk-ant-api..., sk-ant-oat...), tier 4 (D13, #300).
 var anthropicKey = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{10,}`)
 
 const redacted = "[redacted]"

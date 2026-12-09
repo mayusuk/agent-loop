@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestI297_HelpListsEveryStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("help: %v\n%s", err, out)
 	}
-	for _, step := range []string{"all", "prereqs", "accounts", "repos", "apps", "people", "anthropic", "verify", "actions", "run"} {
+	for _, step := range []string{"all", "prereqs", "accounts", "repos", "apps", "people", "claude", "verify", "actions", "run"} {
 		if !strings.Contains(string(out), "\n  "+step+" ") {
 			t.Errorf("help doesn't list the step %q:\n%s", step, out)
 		}
@@ -57,7 +58,11 @@ func TestI297_ScriptCoversEverySecretTheGateReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range releasegate.SecretNames {
+	names := slices.Clone(releasegate.SecretNames)
+	for _, c := range releasegate.AgentCredentials {
+		names = append(names, c.Secret)
+	}
+	for _, name := range names {
 		switch {
 		case strings.Contains(string(src), name):
 		case strings.HasPrefix(name, "github-app/") && strings.Contains(string(src), `"github-app/$role/`+filepath.Base(name)+`"`):
@@ -83,7 +88,11 @@ func sourced(t *testing.T, dir, snippet string, stdin string) string {
 
 func TestI297_EnvKeyMatchesTheEnvFileBackend(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range releasegate.SecretNames {
+	names := slices.Clone(releasegate.SecretNames)
+	for _, c := range releasegate.AgentCredentials {
+		names = append(names, c.Secret)
+	}
+	for _, name := range names {
 		got := sourced(t, dir, "env_key '"+name+"'", "")
 		if want := secrets.EnvVar(name); got != want {
 			t.Errorf("env_key %s = %q, want %q", name, got, want)
@@ -220,24 +229,76 @@ func TestI297_RegisterAppFallsBackToAKeyFile(t *testing.T) {
 	}
 }
 
-// step_anthropic stores the key read from a hidden prompt (here stdin, not a
-// terminal), and a step that ran is skipped when nothing is replaced.
-func TestI297_AnthropicStepStoresTheKey(t *testing.T) {
+// step_claude stores the credential read from a hidden prompt (here stdin,
+// not a terminal): the subscription token by default, the API key when asked,
+// and a step that ran is skipped when nothing is replaced. Neither value is
+// ever printed.
+func TestI300_ClaudeStepStoresTheSubscriptionTokenByDefault(t *testing.T) {
 	dir := t.TempDir()
 	bin, _ := fakeTools(t, "")
-	out, err := runStep(t, dir, bin, "step_anthropic", "sk-ant-test\n")
+	// A claude on the PATH (the host's, or this one) is asked about and declined.
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runStep(t, dir, bin, "step_claude", "\nn\nsk-ant-oat01-test\n")
+	if err != nil {
+		t.Fatalf("step_claude: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "sk-ant-oat01-test") {
+		t.Fatalf("the token was printed:\n%s", out)
+	}
+	if out, err := runStep(t, dir, bin, "step_claude", "n\n"); err != nil || !strings.Contains(out, "already") {
+		t.Fatalf("second run: %v\n%s", err, out)
+	}
+	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
+	if got, _ := b.Get(context.Background(), "claude_code_oauth_token"); got != "sk-ant-oat01-test" {
+		t.Fatalf("claude_code_oauth_token = %q", got)
+	}
+	if _, err := b.Get(context.Background(), "anthropic_api_key"); err == nil {
+		t.Fatal("the API key was stored too")
+	}
+}
+
+func TestI300_ClaudeStepStoresAnAPIKeyWhenAsked(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeTools(t, "")
+	// step_anthropic is the alias of the old name.
+	out, err := runStep(t, dir, bin, "step_anthropic", "api\nsk-ant-test\n")
 	if err != nil {
 		t.Fatalf("step_anthropic: %v\n%s", err, out)
 	}
 	if strings.Contains(out, "sk-ant-test") {
 		t.Fatalf("the key was printed:\n%s", out)
 	}
-	if out, err := runStep(t, dir, bin, "step_anthropic", "n\n"); err != nil || !strings.Contains(out, "already") {
-		t.Fatalf("second run: %v\n%s", err, out)
-	}
 	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
 	if got, _ := b.Get(context.Background(), "anthropic_api_key"); got != "sk-ant-test" {
 		t.Fatalf("anthropic_api_key = %q", got)
+	}
+}
+
+// With claude on the PATH the step offers to run `claude setup-token`; the
+// token the owner pastes is stored, and never reaches argv.
+func TestI300_ClaudeStepRunsSetupTokenWhenClaudeIsOnThePath(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeTools(t, "")
+	fake := "#!/bin/sh\necho \"claude $*\" >> \"" + filepath.Join(dir, "claude.calls") + "\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runStep(t, dir, bin, "step_claude", "\ny\nsk-ant-oat01-pasted\n")
+	if err != nil {
+		t.Fatalf("step_claude: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "claude.calls"))
+	if strings.TrimSpace(string(calls)) != "claude setup-token" {
+		t.Fatalf("claude calls = %q", calls)
+	}
+	if strings.Contains(string(calls), "sk-ant") || strings.Contains(out, "sk-ant-oat01-pasted") {
+		t.Fatal("the token reached argv or the output")
+	}
+	b := &secrets.EnvFile{Path: filepath.Join(dir, "release-gate.secrets.env"), LookupEnv: func(string) (string, bool) { return "", false }}
+	if got, _ := b.Get(context.Background(), "claude_code_oauth_token"); got != "sk-ant-oat01-pasted" {
+		t.Fatalf("claude_code_oauth_token = %q", got)
 	}
 }
 
