@@ -248,11 +248,15 @@ func TestI297_AppsStepRemembersInstalls(t *testing.T) {
 	bin, _ := fakeTools(t, "")
 	for _, role := range []string{"coder", "reviewer", "loop"} {
 		for _, n := range []string{"app_id", "private_key", "slug"} {
-			runStep(t, dir, bin, "printf x | put_secret github-app/"+role+"/"+n, "")
+			if out, err := runStep(t, dir, bin, "printf x | put_secret github-app/"+role+"/"+n, ""); err != nil {
+				t.Fatalf("put_secret: %v\n%s", err, out)
+			}
 		}
 	}
 	// conf with the three logins
-	os.WriteFile(filepath.Join(dir, "release-gate.conf"), []byte("AGENT_LOOP_GATE_OWNER=me\nAGENT_LOOP_GATE_HUMAN=h\nAGENT_LOOP_GATE_BOT=b\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "release-gate.conf"), []byte("AGENT_LOOP_GATE_OWNER=me\nAGENT_LOOP_GATE_HUMAN=h\nAGENT_LOOP_GATE_BOT=b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := runStep(t, dir, bin, "step_apps", "\n\n\n"); err != nil || strings.Count(out, "Installing the") != 3 {
 		t.Fatalf("first run: %v\n%s", err, out)
 	}

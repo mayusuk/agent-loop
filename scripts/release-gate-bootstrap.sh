@@ -224,7 +224,6 @@ EOF
   code=$(printf '%s' "$url" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
   [ -n "$code" ] || code=$url
   case "$url" in *state=*) printf '%s' "$url" | grep -q "state=$state" || die "the address doesn't carry this request's state; start the $role step again";; esac
-  # The code converts once, within an hour, into the app's ID, slug and key.
   rm -f "$page"
   # The code converts once, within an hour, into the app's ID, slug and key.
   if row=$(gh api -X POST "app-manifests/$code/conversions" --jq '"\(.id) \(.slug) \(.pem|@base64)"'); then
