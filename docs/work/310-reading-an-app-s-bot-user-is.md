@@ -31,7 +31,7 @@ In `internal/secrets/githubapp.go`: Account checks a per-process cache, reads `/
 ## Decisions
 
 - **D1** [gap] INTEGRATION-SPEC 9.1: With no installation, Account fails with an error saying the app has no installation yet (ErrNotFound), with no anonymous fallback. Why: the issue asks for it.
-- **D2** [gap] INTEGRATION-SPEC 9.1: The bot-user read mints a default-permission installation token (stored installation ID, else the first listed), revoked right after the read. Why: the user API needs no particular permission and the lookup has no repository to scope to.
+- **D2** [gap] INTEGRATION-SPEC 9.1: The bot-user read mints a metadata:read-only installation token (an extra token beyond the loop's read-only one named in INTEGRATION-SPEC 12.3) (stored installation ID, else the first listed), revoked right after the read. Why: the user API needs no particular permission and the lookup has no repository to scope to.
 
 ## Verification
 

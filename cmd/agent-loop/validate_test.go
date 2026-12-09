@@ -330,7 +330,14 @@ func TestFR1AC2_ValidateUsesReadOnlyLoopToken(t *testing.T) {
 		strings.Contains(out, "repo_unreadable") || errOut != "" {
 		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
 	}
-	reqs := srv.TokenRequests()
+	// Each app also mints a metadata:read token to read its bot user (#310 D2).
+	var reqs []githubtest.TokenRequest
+	for _, r := range srv.TokenRequests() {
+		if len(r.Repositories) == 0 && maps.Equal(r.Permissions, map[string]string{"metadata": "read"}) {
+			continue
+		}
+		reqs = append(reqs, r)
+	}
 	if len(reqs) != 1 || reqs[0].AppID != 3 {
 		t.Fatalf("token requests %+v, want one for the loop app (3)", reqs)
 	}

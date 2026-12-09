@@ -396,7 +396,7 @@ func (g *GitHubApps) Account(ctx context.Context, id ports.Identity) (AppAccount
 	return acc, nil
 }
 
-// anyInstallationToken mints an installation token for any installation of
+// anyInstallationToken mints a metadata:read installation token for any installation of
 // the identity's app: the stored one, else the first GET /app/installations
 // lists. With no installation it errors, never falling back to an
 // anonymous call (#310 D1).
@@ -420,7 +420,7 @@ func (g *GitHubApps) anyInstallationToken(ctx context.Context, id ports.Identity
 	var resp struct {
 		Token string `json:"token"`
 	}
-	if err := g.call(ctx, http.MethodPost, "/app/installations/"+inst+"/access_tokens", "Bearer "+jwt, []byte("{}"), http.StatusCreated, &resp); err != nil {
+	if err := g.call(ctx, http.MethodPost, "/app/installations/"+inst+"/access_tokens", "Bearer "+jwt, []byte(`{"permissions":{"metadata":"read"}}`), http.StatusCreated, &resp); err != nil {
 		return "", fmt.Errorf("github apps: minting a %s installation token to read its bot user: %w", id, err)
 	}
 	if resp.Token == "" {

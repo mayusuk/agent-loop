@@ -44,7 +44,7 @@ type appState struct {
 // botID, and its installation has perms. The stub answers GET /app,
 // GET /repos/{o}/{r}/installation and POST
 // /app/installations/{id}/access_tokens for a JWT whose iss is the app ID
-// (the signature isn't checked), GET /users/<login> without credentials,
+// (the signature isn't checked), GET /app/installations, GET /users/<login> with credentials,
 // and DELETE /installation/token.
 func (s *Server) AddApp(id int64, slug string, botID int64, perms map[string]string) *App {
 	s.mu.Lock()
@@ -138,6 +138,11 @@ func (s *Server) jwtApp(r *http.Request) (*App, bool) {
 func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) (status int, login string, ok bool) {
 	path := r.URL.Path
 	if login, isUsers := strings.CutPrefix(path, "/users/"); isUsers && r.Method == http.MethodGet {
+		// Like GitHub, refuse an anonymous read: unauthenticated calls share
+		// a 60-an-hour IP limit (#310).
+		if r.Header.Get("Authorization") == "" {
+			return s.write(w, r, "", errorResponse(http.StatusForbidden, "API rate limit exceeded for 203.0.113.1.")), "", true
+		}
 		if u := s.userByLogin(login); u != nil {
 			return s.write(w, r, "", response{body: u.json()}), "", true
 		}
@@ -165,6 +170,11 @@ func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) (status int,
 	switch {
 	case r.Method == http.MethodGet && path == "/app":
 		return s.write(w, r, "", response{body: map[string]any{"id": app.ID, "slug": app.Slug}}), app.Slug, true
+	case r.Method == http.MethodGet && path == "/app/installations":
+		if app.Installation == 0 {
+			return s.write(w, r, "", response{body: []any{}, list: []any{}}), app.Slug, true
+		}
+		return s.write(w, r, "", response{list: []any{map[string]any{"id": app.Installation}}}), app.Slug, true
 	case r.Method == http.MethodGet && path == s.repo()+"/installation":
 		if app.Installation == 0 {
 			return s.write(w, r, "", errorResponse(http.StatusNotFound, "Not Found")), app.Slug, true
