@@ -3,7 +3,7 @@
 **Issue:** [#274](https://github.com/mayusuk/agent-loop/issues/274) (feature)
 **Branch:** `issue/274-add-the-real-delivery-tier`
 **Base:** `origin/main @ c2e6c6d` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -23,11 +23,11 @@ TECHNICAL-SPEC §14 tier 4, §7 "Agent secrets"; release-gate plan D3 (every tie
 
 ## Steps
 
-- [ ] Shared credential helper
-- [ ] Tier 4 in `internal/releasegate` (runs, variant, report, secrets) with tests
-- [ ] `tools/release-gate` wiring
-- [ ] `TestRealDelivery_Live` and its harness test
-- [ ] Docs (LIVE-SCENARIO, TECHNICAL-SPEC note) and Outcome
+- [x] Shared credential helper
+- [x] Tier 4 in `internal/releasegate` (runs, variant, report, secrets) with tests
+- [x] `tools/release-gate` wiring
+- [x] `TestRealDelivery_Live` and its harness test
+- [x] Docs (LIVE-SCENARIO, TECHNICAL-SPEC note) and Outcome
 
 ## Acceptance criteria
 
@@ -47,6 +47,7 @@ TECHNICAL-SPEC §14 tier 4, §7 "Agent secrets"; release-gate plan D3 (every tie
 - **D7** [gap] tier 4 profile: `limits.daily_agent_runs = 60` and `time_limit = "30m"` per stage. Why: caps real spend; three issues with one retry need about 45 runs.
 - **D8** [gap] report: `release-gate-result.json` tiers carry `delivery`, a list of runs (runner, issues with attempts: item, merged, rounds, duration, failures). Rounds are the review records with a round number on the merged change.
 - **D9** [gap] credentials helper: also flags `sk-ant-` keys, and requires at least one known token (the delivery test knows the owner token and the Anthropic key; the scenario needs the run tokens it collects).
+- **D11** [gap] D3: the merged change is found from the changes seen while the issue ran, the item's change records, and the repository's closed pulls whose body names the issue or whose branch has `/<item>`. Why: a change merged between two polls is never seen open.
 - **D10** [gap] `release-gate run` builds `agent-loop-claude` from `./handlers/cmd/agent-loop-claude` for the local runner; the docker runner uses the command inside `--docker-image` (default `ghcr.io/mayusuk/agent-loop-base:latest`).
 
 ## Verification
@@ -59,4 +60,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. The stand-in loop in the harness uses the fake claude as its agent and githubtest as GitHub; the stub's merge does not close the issue, so the stand-in closes it. No tier-4 run was made against real services. Follow-up: none filed; the pass rate over the first real runs is for the owner to record (plan risk).

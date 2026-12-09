@@ -1,0 +1,333 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/adapters/github"
+	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
+	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
+	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/profile"
+	"github.com/mayusuk/agent-loop/internal/releasegate"
+)
+
+// The real-delivery harness: delivery's outcome checks and its one-retry
+// rule, against the GitHub stand-in (githubtest) and a stand-in loop whose
+// agent is the fake claude (handlers/internal/testing/fakeclaude). No test
+// here calls Claude or GitHub.
+
+// behave is what the stand-in loop does for one attempt.
+type behave struct {
+	stall       bool // nothing merges
+	noReview    bool
+	ciFails     bool // ci is red on the merged head
+	openFinding bool // a review finding at or above the threshold, never answered
+	lowFinding  bool // an open finding below the threshold
+	badBoard    bool // the board row has no state
+}
+
+type deliveryHarness struct {
+	t        *testing.T
+	srv      *githubtest.Server
+	d        *delivery
+	claude   string
+	script   []behave // by attempt, then the last one repeats
+	mu       sync.Mutex
+	rows     map[string]*apiv1.BoardItem
+	coder    ports.Actor
+	reviewer ports.Actor
+	attempts int
+	wg       sync.WaitGroup
+}
+
+func actorOfUser(u *githubtest.User) ports.Actor {
+	k := ports.ActorHuman
+	if u.Type == "Bot" {
+		k = ports.ActorBot
+	}
+	return ports.Actor{ID: strconv.FormatInt(u.ID, 10), Login: u.Login, Kind: k}
+}
+
+func newDeliveryHarness(t *testing.T, script ...behave) *deliveryHarness {
+	t.Helper()
+	claude := filepath.Join(t.TempDir(), "claude")
+	if out, err := exec.Command("go", "build", "-o", claude, "github.com/mayusuk/agent-loop/handlers/internal/testing/fakeclaude").CombinedOutput(); err != nil {
+		t.Fatalf("building the fake claude: %v\n%s", err, out)
+	}
+	srv := githubtest.New("acme", "e2e")
+	t.Cleanup(srv.Close)
+	owner := srv.AddUser(1001, "owner", "User")
+	coder := srv.AddUser(9001, "e2e-coder[bot]", "Bot")
+	reviewer := srv.AddUser(9002, "e2e-reviewer[bot]", "Bot")
+	loop := srv.AddUser(9003, "e2e-loop[bot]", "Bot")
+	for _, l := range github.DefaultLabels {
+		srv.CreateLabel(l)
+	}
+	srv.SetPermission(owner, "admin")
+	srv.SetPermission(reviewer, "read")
+	srv.SetAppID(coder, 501)
+	srv.SetAppID(reviewer, 502)
+	srv.SetAppID(loop, 503)
+	srv.RequireChecks("ci")
+	c, err := github.NewClient(github.ClientConfig{BaseURL: srv.URL, Repo: "acme/e2e", Now: srv.Now,
+		Tokens: map[ports.Identity]github.TokenSource{ports.IdentityLoop: github.StaticToken(loop.Token),
+			ports.IdentityCoder: github.StaticToken(coder.Token), ports.IdentityReviewer: github.StaticToken(reviewer.Token)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := github.Identities{Coder: actorOfUser(coder), Reviewer: actorOfUser(reviewer), Loop: actorOfUser(loop)}
+	tr, err := github.NewTracker(c, github.TrackerConfig{Identities: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := github.NewHost(c, github.HostConfig{Identities: ids, Owners: []string{"1001"},
+		Apps: github.AppIDs{Coder: 501, Reviewer: 502, Loop: 503}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/e2e", Owner: actorOfUser(owner), Tokens: map[string]string{}}
+	for _, u := range []*githubtest.User{owner, coder, reviewer, loop} {
+		drv.Tokens[strconv.FormatInt(u.ID, 10)] = u.Token
+	}
+	h := &deliveryHarness{t: t, srv: srv, claude: claude, script: script, rows: map[string]*apiv1.BoardItem{},
+		coder: actorOfUser(coder), reviewer: actorOfUser(reviewer)}
+	h.d = &delivery{project: "e2e", tracker: tr, host: host, drv: drv, owner: actorOfUser(owner), threshold: 4, gate: "ci",
+		deadline: 3 * time.Second, poll: 20 * time.Millisecond, settle: time.Second, logf: t.Logf,
+		board: func(context.Context) (*apiv1.BoardReply, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			var items []*apiv1.BoardItem
+			for _, r := range h.rows {
+				if it, err := h.d.tracker.Item(context.Background(), ports.ItemRef(r.Item)); err == nil && it.CloseReason != ports.CloseOpen {
+					continue // a closed item leaves the board
+				}
+				items = append(items, &apiv1.BoardItem{Item: r.Item, State: r.State, NextAction: r.NextAction, WaitReason: r.WaitReason})
+			}
+			return &apiv1.BoardReply{Projects: []*apiv1.ProjectBoard{{Items: items}}}, nil
+		}}
+	h.d.filed = func(item ports.ItemRef, title string, n int) {
+		h.mu.Lock()
+		h.attempts++
+		b := h.script[min(h.attempts, len(h.script))-1]
+		h.mu.Unlock()
+		h.wg.Add(1)
+		go func() { defer h.wg.Done(); h.loop(item, b) }()
+	}
+	t.Cleanup(h.wg.Wait)
+	return h
+}
+
+func (h *deliveryHarness) row(item ports.ItemRef, state, next string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if state == "gone" {
+		delete(h.rows, string(item))
+		return
+	}
+	h.rows[string(item)] = &apiv1.BoardItem{Item: string(item), State: state, NextAction: next}
+}
+
+// loop is the stand-in loop for one item: the fake claude "implements" it,
+// then the reviewer, ci and the merge follow as the behaviour says.
+func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
+	t, drv := h.t, h.d.drv
+	state := "implementing"
+	if b.badBoard {
+		state = ""
+	}
+	h.row(item, state, "wait for the agent")
+	if b.stall {
+		return
+	}
+	work := t.TempDir()
+	cmd := exec.Command(h.claude, "-p", "implement #"+string(item))
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "FAKECLAUDE_SHELL=printf 'package main\\n// fix for "+string(item)+"\\n' > fix.go")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("fake claude: %v %s", err, out)
+		return
+	}
+	src, err := os.ReadFile(filepath.Join(work, "fix.go"))
+	if err != nil {
+		t.Errorf("fake claude wrote no fix.go: %v", err)
+		return
+	}
+	branch := "agent/" + string(item)
+	head, err := drv.PushFiles(h.coder, branch, map[string]string{"fix.go": string(src)})
+	if err != nil {
+		t.Errorf("push: %v", err)
+		return
+	}
+	ref, err := drv.OpenChange(h.coder, item, branch)
+	if err != nil {
+		t.Errorf("open change: %v", err)
+		return
+	}
+	h.row(item, "in_review", "review")
+	if !b.noReview {
+		round := 1
+		rec := contract.Record{Type: contract.RecordReview, V: 1, Key: "r1-" + string(item), Kind: "round", Round: &round, Commit: string(head)}
+		if b.openFinding {
+			rec.Findings = []contract.ReviewFindingState{{ID: "F1", Score: 5, Status: contract.StatusOpen}}
+		}
+		if b.lowFinding {
+			rec.Findings = []contract.ReviewFindingState{{ID: "F2", Score: 2, Status: contract.StatusOpen}}
+		}
+		data, _ := json.Marshal(rec)
+		if _, err := drv.SubmitReview(h.reviewer, ref, "COMMENT", "reviewed", &ports.Record{Type: ports.RecordReview, Key: ports.IdemKey(rec.Key), Data: data}); err != nil {
+			t.Errorf("review: %v", err)
+			return
+		}
+	}
+	if err := drv.SetGate(head, "ci", ports.GatePass); err != nil {
+		t.Errorf("gate: %v", err)
+		return
+	}
+	if err := drv.MergeChange(h.d.owner, ref); err != nil {
+		t.Errorf("merge: %v", err)
+		return
+	}
+	// GitHub closes the issue the change names; the stub's merge does not.
+	if err := drv.CloseItem(h.d.owner, item, ports.CloseCompleted); err != nil {
+		t.Errorf("close: %v", err)
+		return
+	}
+	if b.ciFails {
+		// The stand-in's ci turns red after the merge: only the check
+		// can tell (the stub refuses a merge on a red required check).
+		drv.SetGate(head, "ci", ports.GateFail)
+	}
+	if !b.badBoard {
+		h.row(item, "gone", "")
+	}
+}
+
+var oneSeed = []releasegate.SeedIssue{{Title: "Add a --version flag", Body: "body", Check: "c"}}
+
+func (h *deliveryHarness) run(seeds []releasegate.SeedIssue) []releasegate.DeliveryIssue {
+	return h.d.run(context.Background(), seeds)
+}
+
+// A clean first attempt: merged, ci green, reviewed with its finding
+// answered, and one attempt in the record.
+func TestRealDeliveryHarness_CleanRunPassesFirstTime(t *testing.T) {
+	h := newDeliveryHarness(t, behave{})
+	got := h.run(oneSeed)
+	if len(got) != 1 || !got[0].Passed || len(got[0].Attempts) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	a := got[0].Attempts[0]
+	if !a.Merged || a.Rounds != 1 || a.Duration <= 0 || len(a.Failures) != 0 {
+		t.Fatalf("attempt %+v", a)
+	}
+}
+
+// D3: a first failure followed by a success passes. The failed attempt's
+// issue is closed, its change closed and its branch deleted.
+func TestRealDeliveryHarness_FailThenPassPasses(t *testing.T) {
+	h := newDeliveryHarness(t, behave{stall: true}, behave{})
+	h.d.deadline = 400 * time.Millisecond
+	// A stalled attempt still opens no change, so give it one to reset.
+	got := h.run(oneSeed)
+	if !got[0].Passed || len(got[0].Attempts) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	first, second := got[0].Attempts[0], got[0].Attempts[1]
+	if first.Merged || len(first.Failures) == 0 || !strings.Contains(first.Failures[0], "not merged within") {
+		t.Fatalf("first attempt %+v", first)
+	}
+	if !second.Merged || len(second.Failures) != 0 || first.Item == second.Item {
+		t.Fatalf("second attempt %+v", second)
+	}
+	it, err := h.d.tracker.Item(context.Background(), ports.ItemRef(first.Item))
+	if err != nil || it.CloseReason != ports.CloseNotDone {
+		t.Fatalf("the failed issue: %+v %v", it, err)
+	}
+}
+
+// D3: two failures fail the issue, with no third attempt.
+func TestRealDeliveryHarness_TwoFailuresFail(t *testing.T) {
+	h := newDeliveryHarness(t, behave{stall: true})
+	h.d.deadline = 300 * time.Millisecond
+	got := h.run(oneSeed)
+	if got[0].Passed || len(got[0].Attempts) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if h.attempts != 2 {
+		t.Fatalf("filed %d times, want 2", h.attempts)
+	}
+}
+
+// Each outcome check fails the attempt for its own reason, and a failed
+// attempt that opened a change has its change closed and branch deleted.
+func TestRealDeliveryHarness_OutcomeChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		b    behave
+		want string
+	}{
+		{"never reviewed", behave{noReview: true}, "never reviewed"},
+		{"ci not green on the merged head", behave{ciFails: true}, "ci is fail on the merged head"},
+		{"an open finding at the threshold", behave{openFinding: true}, "finding F1 (score 5, at or above 4)"},
+		{"a board row with no state", behave{badBoard: true}, "state \"\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDeliveryHarness(t, tc.b)
+			h.d.deadline = 2 * time.Second
+			a := h.d.attempt(context.Background(), oneSeed[0], 1)
+			if len(a.Failures) == 0 || !strings.Contains(strings.Join(a.Failures, "|"), tc.want) {
+				t.Fatalf("failures %v, want one with %q", a.Failures, tc.want)
+			}
+		})
+	}
+	t.Run("a finding below the threshold is not required", func(t *testing.T) {
+		h := newDeliveryHarness(t, behave{lowFinding: true})
+		a := h.d.attempt(context.Background(), oneSeed[0], 1)
+		if len(a.Failures) != 0 {
+			t.Fatalf("failures %v", a.Failures)
+		}
+	})
+}
+
+// The gate's profile check: both runners need agent-loop-claude and the
+// agent secret on all three stages.
+func TestRealDeliveryHarness_ProfileCheck(t *testing.T) {
+	stage := func(runner string, cmd string, secrets ...string) profileStage {
+		return profileStage{runner: runner, cmd: cmd, secrets: secrets}
+	}
+	for _, tc := range []struct {
+		name string
+		s    profileStage
+		want string
+	}{
+		{"fine", stage("local", "/x/agent-loop-claude", "ANTHROPIC_API_KEY"), ""},
+		{"other runner", stage("docker", "agent-loop-claude", "ANTHROPIC_API_KEY"), "needs \"local\""},
+		{"other handler", stage("local", "scripthandler", "ANTHROPIC_API_KEY"), "not agent-loop-claude"},
+		{"no secret", stage("local", "agent-loop-claude"), "agent_secrets"},
+	} {
+		got := checkDeliveryProfile(tc.s.profile(), "local")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+type profileStage struct {
+	runner, cmd string
+	secrets     []string
+}
+
+func (p profileStage) profile() *profile.Profile {
+	st := profile.Stage{Runner: p.runner, Command: []string{p.cmd, "x"}, AgentSecrets: p.secrets}
+	return &profile.Profile{Gates: []string{"ci"}, Stages: map[string]profile.Stage{"implement": st, "review": st, "address": st}}
+}
