@@ -250,7 +250,7 @@ run however many stages use docker:
 - `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
   it. Run `docker pull <image>` to fetch it ahead of time.
 
-### Give a stage its agent's API key
+### Give a stage its agent's API key or subscription token
 
 A handler needs its agent's own credential, for example `ANTHROPIC_API_KEY` for
 `agent-loop-claude`. A docker container has no access to your logged-in `claude`, and a run in
@@ -269,7 +269,13 @@ agent_secrets = ["ANTHROPIC_API_KEY"]
 ```
 
 Typed at a terminal, `secrets set` hides what you type. It refuses an empty value. The value is
-stored under the variable's lower-case name (`anthropic_api_key`). A name must be upper case
+stored under the variable's lower-case name (`anthropic_api_key`).
+
+With a Claude subscription (Pro or Max) and no API account, run `claude setup-token`, log in in
+the browser, and store the token it prints as `CLAUDE_CODE_OAUTH_TOKEN` instead
+(`agent-loop secrets set CLAUDE_CODE_OAUTH_TOKEN`, stored as `claude_code_oauth_token`). List
+`agent_secrets = ["CLAUDE_CODE_OAUTH_TOKEN"]` on the stage. Claude Code reads that variable, so it
+works under the local and Docker runners. A name must be upper case
 (`^[A-Z][A-Z0-9_]*$`), listed once, and not one agent-loop sets itself (`GH_TOKEN`, `HOME`,
 `PATH`, `TMPDIR`, `AGENT_LOOP_*`, the proxy and cache variables). `stages.merge` takes none.
 

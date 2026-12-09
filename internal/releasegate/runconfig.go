@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -142,6 +143,9 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 // inside r.DockerImage. Both read the agent secret from the backend, and the
 // daily cap bounds the spend (work plan #274 D6, D7, D10).
 func (r *Runner) claudeStages(prof map[string]any, runner string) error {
+	if r.AgentVar == "" {
+		return fmt.Errorf("no agent credential chosen: store %s", credentialNames())
+	}
 	stages, _ := prof["stages"].(map[string]any)
 	if stages == nil {
 		stages = map[string]any{}
@@ -172,7 +176,7 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 			return fmt.Errorf("unknown delivery runner %q", runner)
 		}
 		st["command"] = cmd
-		st["agent_secrets"] = []string{AgentSecret}
+		st["agent_secrets"] = []string{r.AgentVar}
 		st["time_limit"] = deliveryTimeLimit
 		stages[s] = st
 	}
@@ -216,14 +220,50 @@ func untilMidnight(t time.Time, loc *time.Location) time.Duration {
 	return time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, loc).Sub(t)
 }
 
+// AgentCredential is one way tier 4's agent signs in: the variable
+// agent-loop-claude reads and the backend secret that holds it.
+type AgentCredential struct{ Var, Secret string }
+
+// AgentCredentials are the alternatives for tier 4's agent credential, in
+// the order the gate prefers them (work plan #300 D1): a Claude subscription
+// token from `claude setup-token`, else an Anthropic API key. They are not in
+// SecretNames, because only one is required.
+var AgentCredentials = []AgentCredential{
+	{Var: "CLAUDE_CODE_OAUTH_TOKEN", Secret: "claude_code_oauth_token"},
+	{Var: "ANTHROPIC_API_KEY", Secret: "anthropic_api_key"},
+}
+
+func credentialNames() string {
+	var n []string
+	for _, c := range AgentCredentials {
+		n = append(n, c.Secret)
+	}
+	return strings.Join(n, " or ")
+}
+
+// ChooseAgentCredential returns the variable tier 4 passes the agent: the
+// first of AgentCredentials whose secret is stored, and "" when none is.
+func ChooseAgentCredential(ctx context.Context, get func(ctx context.Context, name string) (string, error)) string {
+	for _, c := range AgentCredentials {
+		if v, err := get(ctx, c.Secret); err == nil && v != "" {
+			return c.Var
+		}
+	}
+	return ""
+}
+
 // CheckSecrets reads every secret the gate needs through get and lists
-// the missing ones, never their values.
+// the missing ones, never their values. Of the agent credentials one is
+// enough; when none is stored the error names all of them.
 func CheckSecrets(ctx context.Context, get func(ctx context.Context, name string) (string, error)) error {
 	var missing []string
 	for _, n := range SecretNames {
 		if v, err := get(ctx, n); err != nil || v == "" {
 			missing = append(missing, n)
 		}
+	}
+	if ChooseAgentCredential(ctx, get) == "" {
+		missing = append(missing, credentialNames())
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing secrets: %s (docs/LIVE-SCENARIO.md, \"Secrets\")", strings.Join(missing, ", "))
@@ -236,7 +276,11 @@ func CheckSecrets(ctx context.Context, get func(ctx context.Context, name string
 // key's body must never pass as only a header is redacted, D10).
 func SecretValues(ctx context.Context, get func(ctx context.Context, name string) (string, error)) []string {
 	var out []string
-	for _, n := range SecretNames {
+	names := slices.Clone(SecretNames)
+	for _, c := range AgentCredentials {
+		names = append(names, c.Secret)
+	}
+	for _, n := range names {
 		v, err := get(ctx, n)
 		if err != nil || v == "" {
 			continue
@@ -251,14 +295,13 @@ func SecretValues(ctx context.Context, get func(ctx context.Context, name string
 	return out
 }
 
-// SecretNames are the secrets the live tiers read (docs/LIVE-SCENARIO.md).
+// SecretNames are the secrets every run needs (docs/LIVE-SCENARIO.md). Tier
+// 4's agent credential is one of AgentCredentials instead.
 var SecretNames = []string{
 	"github-app/coder/app_id", "github-app/coder/private_key",
 	"github-app/reviewer/app_id", "github-app/reviewer/private_key",
 	"github-app/loop/app_id", "github-app/loop/private_key",
 	"gate/owner_token", "gate/human_token", "gate/bot_token",
-	// tier 4's agent credential (D13), the backend secret of ANTHROPIC_API_KEY
-	"anthropic_api_key",
 }
 
 // PlainConfig writes a deployment config for the profile at base, with the

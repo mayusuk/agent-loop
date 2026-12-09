@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func (f *fakeGate) runner() *Runner {
 		f.t.Fatal(err)
 	}
 	return &Runner{
-		Dir: filepath.Join(dir, "w"), Base: base, E2EBase: base, ClaudeHandler: "/bin/agent-loop-claude",
+		Dir: filepath.Join(dir, "w"), Base: base, E2EBase: base, ClaudeHandler: "/bin/agent-loop-claude", AgentVar: "ANTHROPIC_API_KEY",
 		StartTemporal: func(ctx context.Context, d string) (string, func() error, error) {
 			addr := fmt.Sprintf("127.0.0.1:%d", 20000+len(f.temporal))
 			f.temporal = append(f.temporal, addr)
@@ -401,6 +402,70 @@ func TestT4_CheckSecretsListsTheMissingNamesNotValues(t *testing.T) {
 	}
 }
 
+// getter returns a secrets lookup holding exactly the named secrets.
+func getter(stored ...string) func(context.Context, string) (string, error) {
+	return func(_ context.Context, n string) (string, error) {
+		if slices.Contains(stored, n) {
+			return "value-" + n, nil
+		}
+		return "", errors.New("missing")
+	}
+}
+
+// With both agent credentials stored the OAuth token wins; with one, that
+// one; with none, "" (work plan #300 D1, issue #300).
+func TestI300_ChooseAgentCredentialPrefersTheSubscriptionToken(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		stored []string
+		want   string
+	}{
+		{[]string{"claude_code_oauth_token"}, "CLAUDE_CODE_OAUTH_TOKEN"},
+		{[]string{"anthropic_api_key"}, "ANTHROPIC_API_KEY"},
+		{[]string{"anthropic_api_key", "claude_code_oauth_token"}, "CLAUDE_CODE_OAUTH_TOKEN"},
+		{nil, ""},
+	} {
+		if got := ChooseAgentCredential(ctx, getter(c.stored...)); got != c.want {
+			t.Errorf("stored %v: got %q, want %q", c.stored, got, c.want)
+		}
+	}
+}
+
+// The preflight needs one credential, and names both when neither is stored.
+func TestI300_CheckSecretsNeedsOneAgentCredentialAndNamesBoth(t *testing.T) {
+	ctx := context.Background()
+	base := slices.Clone(SecretNames)
+	if err := CheckSecrets(ctx, getter(append(slices.Clone(base), "claude_code_oauth_token")...)); err != nil {
+		t.Errorf("the OAuth token alone: %v", err)
+	}
+	if err := CheckSecrets(ctx, getter(append(slices.Clone(base), "anthropic_api_key")...)); err != nil {
+		t.Errorf("the API key alone: %v", err)
+	}
+	err := CheckSecrets(ctx, getter(base...))
+	if err == nil || !strings.Contains(err.Error(), "claude_code_oauth_token") || !strings.Contains(err.Error(), "anthropic_api_key") {
+		t.Fatalf("neither stored: %v", err)
+	}
+	if strings.Contains(err.Error(), "value-") {
+		t.Fatalf("the error holds a value: %v", err)
+	}
+}
+
+// Both credentials are scrubbed, whichever is in use, and a subscription
+// token shape is caught by Ensure.
+func TestI300_TheAgentCredentialsAreScrubbed(t *testing.T) {
+	vals := SecretValues(context.Background(), getter("claude_code_oauth_token", "anthropic_api_key"))
+	text := "a value-claude_code_oauth_token b value-anthropic_api_key c"
+	if got := Scrub(text, vals); strings.Contains(got, "value-") {
+		t.Fatalf("scrubbed: %q", got)
+	}
+	if Ensure("token sk-ant-oat01-abcdefghijklmnop", nil) == nil {
+		t.Fatal("Ensure passed a subscription token")
+	}
+	if Ensure(text, vals) == nil {
+		t.Fatal("Ensure passed a known value")
+	}
+}
+
 func TestT4_Tier1RequiresTheCapableHostWaitTest(t *testing.T) {
 	f := passing(t)
 	f.results["^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$"] = [][2]string{{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}}
@@ -549,6 +614,30 @@ func TestT4_APrivateKeyIsScrubbedInFullAndBlocksTheReport(t *testing.T) {
 	})
 	if got := Scrub("tail: "+body+" end", vals); strings.Contains(got, body) {
 		t.Fatalf("body line not scrubbed: %q", got)
+	}
+}
+
+// The tier-4 profile's agent_secrets lists the chosen credential only.
+func TestI300_Tier4ProfileListsTheChosenCredential(t *testing.T) {
+	for _, v := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		f := passing(t)
+		r := f.runner()
+		r.AgentVar = v
+		if res := r.Execute(context.Background(), []int{4}, "c", nil); res.Tiers[0].Status != Pass {
+			t.Fatalf("%s: %+v", v, res)
+		}
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(f.specs[0].Config), "profile.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `agent_secrets = ["`+v+`"]`) {
+			t.Errorf("%s: profile lacks it:\n%s", v, b)
+		}
+	}
+	r := passing(t).runner()
+	r.AgentVar = ""
+	if err := r.claudeStages(map[string]any{}, DeliveryLocal); err == nil || !strings.Contains(err.Error(), "anthropic_api_key") {
+		t.Errorf("no credential: %v", err)
 	}
 }
 

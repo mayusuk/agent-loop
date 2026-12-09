@@ -533,8 +533,12 @@ func checkDeliveryProfile(prof *profile.Profile, runner string) string {
 		if len(sc.Command) == 0 || !strings.HasSuffix(sc.Command[0], "agent-loop-claude") {
 			return fmt.Sprintf("stage %s runs %v, not agent-loop-claude", st, sc.Command)
 		}
-		if !slices.Contains(sc.AgentSecrets, releasegate.AgentSecret) {
-			return fmt.Sprintf("stage %s has no agent_secrets = [%q]", st, releasegate.AgentSecret)
+		has := false
+		for _, c := range releasegate.AgentCredentials {
+			has = has || slices.Contains(sc.AgentSecrets, c.Var)
+		}
+		if !has {
+			return fmt.Sprintf("stage %s has no agent credential in agent_secrets (%v)", st, sc.AgentSecrets)
 		}
 	}
 	if len(prof.Gates) == 0 {

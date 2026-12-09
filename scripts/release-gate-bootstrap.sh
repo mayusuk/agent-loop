@@ -10,7 +10,7 @@
 #   repos     create the two dummy repositories (stops at the app check the first time)
 #   apps      register and install the coder, reviewer and loop GitHub Apps (--reinstall: open the install pages again)
 #   people    invite HUMAN and BOT and accept the invitations with their tokens
-#   anthropic store the Anthropic API key for tier 4
+#   claude    store tier 4's Claude credential: a subscription token (default) or an API key (alias: anthropic)
 #   verify    run setup again: both repositories, apps and accounts must check out
 #   actions   optional: the release-gate environment, its secrets and variables
 #   run       build the base image and run every tier (hours); offer to post the status
@@ -24,7 +24,7 @@
 #   ~/.config/agent-loop/release-gate.state        app installs you confirmed
 #   ~/.config/agent-loop/runs/<time>-<commit>/     each run's report and result
 #   ~/.config/agent-loop/release-gate.secrets.env  the gate's env-file secrets (mode 600):
-#       the apps' IDs and keys, the HUMAN and BOT tokens and the Anthropic key.
+#       the apps' IDs and keys, the HUMAN and BOT tokens and the Claude credential.
 #   The OWNER token is never stored: it is read from `gh auth token` when needed.
 # Secret values are read from hidden prompts or the GitHub API, passed on
 # through pipes and the environment, and never put on a command line.
@@ -98,6 +98,17 @@ put_secret() {
   tmp=$(mktemp "$CONF_DIR/.secrets.XXXXXX")
   grep -v "^$key=" "$SECRETS" > "$tmp" || true
   printf '%s="%s"\n' "$key" "$esc" >> "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$SECRETS"
+}
+
+# del_secret NAME: removes the secret NAME if it is stored.
+del_secret() {
+  local key tmp
+  has_secret "$1" || return 0
+  key=$(env_key "$1")
+  tmp=$(mktemp "$CONF_DIR/.secrets.XXXXXX")
+  grep -v "^$key=" "$SECRETS" > "$tmp" || true
   chmod 600 "$tmp"
   mv "$tmp" "$SECRETS"
 }
@@ -322,15 +333,44 @@ step_people() {
   accept_invites "$AGENT_LOOP_GATE_BOT" gate/bot_token
 }
 
-step_anthropic() {
-  say "Step 5: the Anthropic API key (tier 4 runs agent-loop-claude with it)"
-  local k
-  if has_secret anthropic_api_key && ! yes_no "A key is stored already. Replace it?"; then return; fi
-  note "Create one at https://console.anthropic.com/settings/keys (tier 4 spends a few dollars a run)."
-  ask_secret k "Anthropic API key"
-  printf '%s' "$k" | put_secret anthropic_api_key
+has_claude() { has_secret claude_code_oauth_token || has_secret anthropic_api_key; }
+
+step_claude() {
+  say "Step 5: the Claude credential (tier 4 runs agent-loop-claude with it)"
+  local k kind
+  if has_claude && ! yes_no "A credential is stored already. Replace it?"; then return; fi
+  while :; do
+    ask kind "Use a Claude subscription token or an Anthropic API key? (subscription/api)" subscription
+    case "$kind" in
+      subscription|sub|token) kind=subscription; break ;;
+      api|key|anthropic) kind=api; break ;;
+      *) note "answer 'subscription' or 'api' (not '$kind')" ;;
+    esac
+  done
+  # Only one credential is kept: the gate prefers the token, so a stale one
+  # would silently win over a newly stored key (or the reverse).
+  case "$kind" in
+    api)
+      note "Create one at https://console.anthropic.com/settings/keys (tier 4 spends a few dollars a run)."
+      ask_secret k "Anthropic API key"
+      printf '%s' "$k" | put_secret anthropic_api_key
+      del_secret claude_code_oauth_token
+      ;;
+    *)
+      if command -v claude >/dev/null 2>&1 && yes_no "Run 'claude setup-token' now (you log in in the browser; it prints a token)?"; then
+        claude setup-token || note "setup-token failed; run it yourself and paste the token below"
+      else
+        note "Run 'claude setup-token' in another terminal (it needs a Pro or Max plan) and copy the token."
+      fi
+      ask_secret k "Claude subscription token"
+      printf '%s' "$k" | put_secret claude_code_oauth_token
+      del_secret anthropic_api_key
+      ;;
+  esac
   note "stored"
 }
+
+step_anthropic() { step_claude; }
 
 step_verify() {
   say "Step 6: check everything with setup"
@@ -344,7 +384,7 @@ step_actions() {
   local repo oid name akey val
   repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
   note "This sets up, on $repo: the 'release-gate' environment (deployments from main only, you as the"
-  note "required reviewer), its ten secrets, and the three AGENT_LOOP_GATE_* repository variables."
+  note "required reviewer), its secrets, and the three AGENT_LOOP_GATE_* repository variables."
   note "The owner token uploaded is gh's current token. A dedicated token with repo and workflow scopes is safer."
   yes_no "Go ahead?" || return 0
   oid=$(gh api user --jq .id)
@@ -352,8 +392,11 @@ step_actions() {
     gh api -X PUT "repos/$repo/environments/release-gate" --input - >/dev/null
   gh api "repos/$repo/environments/release-gate/deployment-branch-policies" --jq '.branch_policies[].name' 2>/dev/null | grep -qx main ||
     gh api -X POST "repos/$repo/environments/release-gate/deployment-branch-policies" -f name=main -f type=branch >/dev/null
+  has_claude || die "no Claude credential is stored yet: run '$0 claude' first"
   for name in github-app/coder/app_id github-app/coder/private_key github-app/reviewer/app_id github-app/reviewer/private_key \
-              github-app/loop/app_id github-app/loop/private_key gate/human_token gate/bot_token anthropic_api_key; do
+              github-app/loop/app_id github-app/loop/private_key gate/human_token gate/bot_token claude_code_oauth_token anthropic_api_key; do
+    # The agent credential is either one: upload whichever is stored.
+    case "$name" in claude_code_oauth_token|anthropic_api_key) has_secret "$name" || continue ;; esac
     has_secret "$name" || die "$name isn't stored yet: finish the setup steps first"
     akey=$(env_key "$name"); akey=${akey#AGENT_LOOP_SECRET_}
     case "$akey" in
@@ -404,7 +447,7 @@ step_all() {
   step_repos
   step_apps
   step_people
-  if has_secret anthropic_api_key; then say "Step 5: the Anthropic API key"; note "stored"; else step_anthropic; fi
+  if has_claude; then say "Step 5: the Claude credential"; note "stored"; else step_claude; fi
   step_verify
   step_actions
   say "Setup is done. Run the gate with: $0 run"
@@ -422,7 +465,8 @@ main() {
     repos) step_repos ;;
     apps) step_apps "$@" ;;
     people) step_people ;;
-    anthropic) step_anthropic ;;
+    claude) step_claude ;;
+    anthropic) step_claude ;;
     verify) step_verify ;;
     actions) step_actions ;;
     run) step_run "$@" ;;

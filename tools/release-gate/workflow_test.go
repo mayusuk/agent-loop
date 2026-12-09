@@ -190,7 +190,7 @@ func TestT7_WorkflowSecretsReachOnlyTheEnvFile(t *testing.T) {
 			env = s.Env
 		}
 	}
-	for _, n := range append(slices.Clone(secretRepoNames), "ANTHROPIC_API_KEY") {
+	for _, n := range append(slices.Clone(secretRepoNames), "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY") {
 		if env[n] != "${{ secrets."+n+" }}" {
 			t.Errorf("secret %s is not passed to the secrets step", n)
 		}
@@ -271,7 +271,7 @@ func TestT7_SecretsScriptWritesAnEnvFileTheBackendReads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.env")
 	cmd := exec.Command("sh", "../../scripts/release-gate-actions-secrets.sh", path)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY=" + key,
-		"AGENT_LOOP_GATE_BOT_TOKEN=tok", "ANTHROPIC_API_KEY=sk-x"}
+		"AGENT_LOOP_GATE_BOT_TOKEN=tok", "ANTHROPIC_API_KEY=sk-x", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-y"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -279,7 +279,7 @@ func TestT7_SecretsScriptWritesAnEnvFileTheBackendReads(t *testing.T) {
 		t.Fatalf("env file: %v %v", st, err)
 	}
 	b := &secrets.EnvFile{Path: path, LookupEnv: func(string) (string, bool) { return "", false }}
-	for name, want := range map[string]string{"github-app/coder/private_key": key, "gate/bot_token": "tok", "anthropic_api_key": "sk-x"} {
+	for name, want := range map[string]string{"github-app/coder/private_key": key, "gate/bot_token": "tok", "anthropic_api_key": "sk-x", "claude_code_oauth_token": "sk-ant-oat01-y"} {
 		if got, err := b.Get(context.Background(), name); err != nil || got != want {
 			t.Errorf("%s = %q, %v", name, got, err)
 		}
