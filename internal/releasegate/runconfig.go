@@ -79,6 +79,11 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			stages[s] = st
 		}
 	}
+	if v.Claude != "" {
+		if err := r.claudeStages(prof, v.Claude); err != nil {
+			return runConfig{}, err
+		}
+	}
 	if len(v.ReviewCapabilities) > 0 {
 		stages, _ := prof["stages"].(map[string]any)
 		review, _ := stages["review"].(map[string]any)
@@ -130,6 +135,54 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		return runConfig{}, fmt.Errorf("the written profile: %w", err)
 	}
 	return cfg, nil
+}
+
+// claudeStages puts agent-loop-claude on implement, review and address:
+// the local runner runs r.ClaudeHandler, the docker runner runs the command
+// inside r.DockerImage. Both read the agent secret from the backend, and the
+// daily cap bounds the spend (work plan #274 D6, D7, D10).
+func (r *Runner) claudeStages(prof map[string]any, runner string) error {
+	stages, _ := prof["stages"].(map[string]any)
+	if stages == nil {
+		stages = map[string]any{}
+		prof["stages"] = stages
+	}
+	for _, s := range []string{"implement", "review", "address"} {
+		st, _ := stages[s].(map[string]any)
+		if st == nil {
+			st = map[string]any{"contract": "1.0"}
+		}
+		handler := "agent-loop-claude"
+		cmd := []string{handler, s}
+		switch runner {
+		case DeliveryLocal:
+			if r.ClaudeHandler != "" {
+				cmd[0] = r.ClaudeHandler
+			}
+			st["runner"] = "local"
+			delete(st, "image")
+		case DeliveryDocker:
+			img := r.DockerImage
+			if img == "" {
+				img = "ghcr.io/mayusuk/agent-loop-base:latest"
+			}
+			st["runner"] = "docker"
+			st["image"] = img
+		default:
+			return fmt.Errorf("unknown delivery runner %q", runner)
+		}
+		st["command"] = cmd
+		st["agent_secrets"] = []string{AgentSecret}
+		st["time_limit"] = deliveryTimeLimit
+		stages[s] = st
+	}
+	limits, _ := prof["limits"].(map[string]any)
+	if limits == nil {
+		limits = map[string]any{}
+		prof["limits"] = limits
+	}
+	limits["daily_agent_runs"] = int64(deliveryDailyRuns)
+	return nil
 }
 
 // Step9Zone picks the timezone for step 9 (release-gate plan D8): an
@@ -204,6 +257,8 @@ var SecretNames = []string{
 	"github-app/reviewer/app_id", "github-app/reviewer/private_key",
 	"github-app/loop/app_id", "github-app/loop/private_key",
 	"gate/owner_token", "gate/human_token", "gate/bot_token",
+	// tier 4's agent credential (D13), the backend secret of ANTHROPIC_API_KEY
+	"anthropic_api_key",
 }
 
 // PlainConfig writes a deployment config for the profile at base, with the

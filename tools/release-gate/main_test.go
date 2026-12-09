@@ -162,17 +162,32 @@ func TestLiveSetup(t *testing.T) {
 }
 
 func TestT4_CLIParsesTheTierSubset(t *testing.T) {
-	got, err := parseTiers("0, 2")
-	if err != nil || len(got) != 2 || got[0] != 0 || got[1] != 2 {
-		t.Fatalf("%v %v", got, err)
+	got, subs, err := parseTiers("0, 2")
+	if err != nil || len(got) != 2 || got[0] != 0 || got[1] != 2 || subs != nil {
+		t.Fatalf("%v %v %v", got, subs, err)
 	}
-	if got, err := parseTiers(""); err != nil || got != nil {
+	if got, _, err := parseTiers(""); err != nil || got != nil {
 		t.Fatalf("empty: %v %v", got, err)
 	}
-	for _, bad := range []string{"5", "x", "-1"} {
-		if _, err := parseTiers(bad); err == nil {
+	for _, bad := range []string{"5", "x", "-1", "4gpu", "3local"} {
+		if _, _, err := parseTiers(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+// Work plan #274 D12: tier 4's runners are selectable on their own.
+func TestT4_CLIParsesTier4SubTiers(t *testing.T) {
+	got, subs, err := parseTiers("4local,4docker")
+	if err != nil || len(got) != 1 || got[0] != 4 || len(subs) != 2 {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	got, subs, err = parseTiers("4docker")
+	if err != nil || len(got) != 1 || len(subs) != 1 || subs[0] != "docker" {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	if _, subs, err = parseTiers("4,4local"); err != nil || subs != nil {
+		t.Fatalf("a bare 4 runs both: %v %v", subs, err)
 	}
 }
 

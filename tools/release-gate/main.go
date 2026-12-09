@@ -49,8 +49,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
 		deployCf  = fs.String("config", "", "the deployment config init writes (default init's own)")
-		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1 (default all; a subset is never a pass)")
+		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default all; a subset is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
+		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev")
 		serverCmd = fs.String("server-cmd", "agent-loop server start", "run only: the server command, to which --config is added")
 	)
 	fs.StringVar(&cfg.API, "api", envOr("AGENT_LOOP_GITHUB_API", "https://api.github.com"), "the GitHub API base")
@@ -79,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers,
-			out: *outDir, serverCmd: strings.Fields(*serverCmd)}
+			out: *outDir, serverCmd: strings.Fields(*serverCmd), dockerImage: *dockerImg}
 		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}
 	if cmd != "setup" && cmd != "reset" {

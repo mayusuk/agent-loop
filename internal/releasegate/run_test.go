@@ -72,6 +72,7 @@ type fakeGate struct {
 	specs    []ServerSpec
 	sleeps   []time.Duration
 	events   []string
+	delivery map[string]string // the report the test writes, by run name
 }
 
 func (f *fakeGate) runner() *Runner {
@@ -81,7 +82,7 @@ func (f *fakeGate) runner() *Runner {
 		f.t.Fatal(err)
 	}
 	return &Runner{
-		Dir: filepath.Join(dir, "w"), Base: base,
+		Dir: filepath.Join(dir, "w"), Base: base, E2EBase: base, ClaudeHandler: "/bin/agent-loop-claude",
 		StartTemporal: func(ctx context.Context, d string) (string, func() error, error) {
 			addr := fmt.Sprintf("127.0.0.1:%d", 20000+len(f.temporal))
 			f.temporal = append(f.temporal, addr)
@@ -97,6 +98,13 @@ func (f *fakeGate) runner() *Runner {
 			f.envs[r.Name] = env
 			if !contains(env, "AGENT_LOOP_LIVE=1") {
 				f.t.Errorf("run %s without AGENT_LOOP_LIVE=1", r.Name)
+			}
+			for _, kv := range env {
+				if p, ok := strings.CutPrefix(kv, "AGENT_LOOP_LIVE_DELIVERY_REPORT="); ok {
+					if rep := f.delivery[r.Name]; rep != "" {
+						os.WriteFile(p, []byte(rep), 0o600)
+					}
+				}
 			}
 			return jsonLines(r.Pkg, f.results[r.Pattern]...), f.goErr[r.Pattern]
 		},
@@ -132,10 +140,15 @@ func contains(s []string, v string) bool {
 func passing(t *testing.T) *fakeGate {
 	return &fakeGate{t: t, results: map[string][][2]string{
 		"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$": {{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}, {"TestLiveTemporal_CapableHostWait", "pass"}},
-		"^TestLiveConformance$":         {{"TestLiveConformance", "pass"}, {"TestLiveConformance/C1", "pass"}},
-		"^TestScenario11_1_Live$":       {{"TestScenario11_1_Live", "pass"}},
-		"^TestScenario11_1_Live_Step9$": {{"TestScenario11_1_Live_Step9", "pass"}},
-		"^TestScenario11_2_Live$":       {{"TestScenario11_2_Live", "pass"}, {AllowedSkip, "skip"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
+		"^TestLiveConformance$":                  {{"TestLiveConformance", "pass"}, {"TestLiveConformance/C1", "pass"}},
+		"^TestScenario11_1_Live$":                {{"TestScenario11_1_Live", "pass"}},
+		"^TestScenario11_1_Live_Step9$":          {{"TestScenario11_1_Live_Step9", "pass"}},
+		"^TestScenario11_2_Live$":                {{"TestScenario11_2_Live", "pass"}, {AllowedSkip, "skip"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
+		"^TestRealDelivery_Live$/^LocalRunner$":  {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/LocalRunner", "pass"}},
+		"^TestRealDelivery_Live$/^DockerRunner$": {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/DockerRunner", "pass"}},
+	}, delivery: map[string]string{
+		"real delivery, local runner":  `[{"runner":"local","issues":[{"title":"Add a --version flag","passed":true,"attempts":[{"item":"7","merged":true,"rounds":2,"duration_ns":90000000000}]}]}]`,
+		"real delivery, docker runner": `[{"runner":"docker","issues":[{"title":"Fix the wordcount off-by-one","passed":true,"attempts":[{"item":"8","merged":false,"rounds":1,"duration_ns":1000000000,"failures":["not merged"]},{"item":"9","merged":true,"rounds":3,"duration_ns":120000000000}]}]}]`,
 	}}
 }
 
@@ -144,15 +157,15 @@ func TestT4_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
 	res := r.Execute(context.Background(), nil, "abc123", map[string]string{"go": "go1.25"})
-	if res.FirstFailure != "" || len(res.Tiers) != 4 {
+	if res.FirstFailure != "" || len(res.Tiers) != 5 {
 		t.Fatalf("result %+v", res)
 	}
-	// Tier 4 is T5's: until then a full 0-3 run is complete only without it.
-	if res.Complete || res.Passed {
-		t.Fatalf("a run without tier 4 must not count as a pass: %+v", res)
+	// Tier 4 completes the set: only a full run with it can be a pass.
+	if !res.Complete || !res.Passed {
+		t.Fatalf("a full run must pass: %+v", res)
 	}
-	// One server for tier 0, three for tier 3, all stopped, each on its own Temporal.
-	if len(f.started) != 4 || f.stopped != 4 || len(f.temporal) != 4 || f.tempStop != 4 {
+	// One server for tier 0, three for tier 3, two for tier 4, all stopped, each on its own Temporal.
+	if len(f.started) != 6 || f.stopped != 6 || len(f.temporal) != 6 || f.tempStop != 6 {
 		t.Fatalf("servers started %d, stopped %d, want 4 each", len(f.started), f.stopped)
 	}
 }
@@ -495,12 +508,6 @@ func TestT4_EachTierPassesItsEnvironment(t *testing.T) {
 }
 
 func TestT4_ADirtyTreeIsNeverAPass(t *testing.T) {
-	// Tier 4 does not exist yet, so require only the tiers that do; the
-	// verdict is still computed by Execute.
-	old := RequiredTiers
-	RequiredTiers = []int{0, 1, 2, 3}
-	defer func() { RequiredTiers = old }()
-
 	f := passing(t)
 	r := f.runner()
 	r.Dirty = true
@@ -542,5 +549,89 @@ func TestT4_APrivateKeyIsScrubbedInFullAndBlocksTheReport(t *testing.T) {
 	})
 	if got := Scrub("tail: "+body+" end", vals); strings.Contains(got, body) {
 		t.Fatalf("body line not scrubbed: %q", got)
+	}
+}
+
+// A full run without tier 4 is not a pass (release-gate plan D3).
+func TestT5_ARunWithoutTier4IsNotAPass(t *testing.T) {
+	res := passing(t).runner().Execute(context.Background(), []int{0, 1, 2, 3}, "c", nil)
+	if res.Complete || res.Passed || res.FirstFailure != "" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// Tier 4's two runs read the e2e profile, put agent-loop-claude on the three
+// stages with the agent secret, and record each issue's attempts, rounds and
+// duration (work plan #274 D6 to D8).
+func TestT5_Tier4RecordsDeliveryPerIssueAndConfiguresClaude(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.DockerImage = "agent-loop-base:dev"
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if len(res.Tiers) != 1 || res.Tiers[0].Status != Pass || len(res.Tiers[0].Delivery) != 2 {
+		t.Fatalf("%+v", res)
+	}
+	d := res.Tiers[0].Delivery[1]
+	if d.Runner != "docker" || len(d.Issues[0].Attempts) != 2 || d.Issues[0].Attempts[1].Rounds != 3 {
+		t.Fatalf("delivery %+v", d)
+	}
+	md := Report(res)
+	for _, want := range []string{"Real delivery, local runner", "| Add a --version flag | pass | 1 | 2 | 1m30s |", "| Fix the wordcount off-by-one | pass | 2 | 3 | 2m1s |", "attempt 1 (item 8): not merged"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("report lacks %q:\n%s", want, md)
+		}
+	}
+	for i, runner := range []string{"local", "docker"} {
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(f.specs[i].Config), "profile.toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := string(b)
+		for _, want := range []string{`runner = "` + runner + `"`, `agent_secrets = ["ANTHROPIC_API_KEY"]`, "daily_agent_runs = 60"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("%s profile lacks %q:\n%s", runner, want, p)
+			}
+		}
+		if runner == "docker" && !strings.Contains(p, `image = "agent-loop-base:dev"`) {
+			t.Errorf("docker profile lacks the image:\n%s", p)
+		}
+		if runner == "local" && !strings.Contains(p, "/bin/agent-loop-claude") {
+			t.Errorf("local profile lacks the handler:\n%s", p)
+		}
+	}
+}
+
+func TestT5_Tier4FailsWithoutAReportOrWithASecret(t *testing.T) {
+	f := passing(t)
+	f.delivery = map[string]string{}
+	res := f.runner().Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "delivery report") {
+		t.Fatalf("no report: %+v", res)
+	}
+	f = passing(t)
+	f.delivery["real delivery, local runner"] = `[{"runner":"local","issues":[{"title":"x","attempts":[{"item":"1","failures":["leaked sk-ant-api03-abcdefghijkl"]}]}]}]`
+	res = f.runner().Execute(context.Background(), []int{4}, "c", nil)
+	if strings.Contains(Report(res), "sk-ant-api03") {
+		t.Fatalf("the report holds a key: %s", Report(res))
+	}
+}
+
+// Work plan #274 D12: a sub-tier runs one runner, is never Complete, and the
+// worst case of one run fits the 6-hour Actions job limit.
+func TestT5_Tier4SubTierRunsOneRunnerAndFitsAJob(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{"docker"}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if len(res.Tiers) != 1 || res.Tiers[0].Status != Pass || len(res.Tiers[0].Delivery) != 1 || res.Tiers[0].Delivery[0].Runner != "docker" {
+		t.Fatalf("%+v", res)
+	}
+	if res.Complete || res.Passed {
+		t.Fatalf("a sub-tier is never a pass: %+v", res)
+	}
+	const deadline, settle, issues, attempts = 40 * time.Minute, 10 * time.Minute, 3, 2
+	worst := issues * attempts * (deadline + settle)
+	if worst > 330*time.Minute || deliveryTimeout < worst || deliveryTimeout > 6*time.Hour {
+		t.Fatalf("worst case %s, timeout %s", worst, deliveryTimeout)
 	}
 }
