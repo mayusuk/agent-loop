@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,12 +29,16 @@ import (
 
 // behave is what the stand-in loop does for one attempt.
 type behave struct {
-	stall       bool // nothing merges
-	noReview    bool
-	ciFails     bool // ci is red on the merged head
-	openFinding bool // a review finding at or above the threshold, never answered
-	lowFinding  bool // an open finding below the threshold
-	badBoard    bool // the board row has no state
+	stall        bool // nothing merges
+	noReview     bool
+	ciFails      bool                     // ci is red on the merged head
+	openFinding  bool                     // a review finding at or above the threshold, never answered
+	lowFinding   bool                     // an open finding below the threshold
+	badBoard     bool                     // the board row has no state
+	noRow        bool                     // the item never appears on the board
+	escalate     string                   // the board shows this state (escalated or blocked) and nothing merges
+	closeNoMerge bool                     // the issue is closed as not done, with no merge
+	rounds       []contract.FindingStatus // two review rounds: F1 (score 5) has these statuses, in order
 }
 
 type deliveryHarness struct {
@@ -48,6 +53,8 @@ type deliveryHarness struct {
 	reviewer ports.Actor
 	attempts int
 	wg       sync.WaitGroup
+	boardErr bool // every board read fails
+	seen     int  // board reads that returned a row
 }
 
 func actorOfUser(u *githubtest.User) ports.Actor {
@@ -106,12 +113,18 @@ func newDeliveryHarness(t *testing.T, script ...behave) *deliveryHarness {
 		board: func(context.Context) (*apiv1.BoardReply, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.boardErr {
+				return nil, errors.New("the API socket is down")
+			}
 			var items []*apiv1.BoardItem
 			for _, r := range h.rows {
 				if it, err := h.d.tracker.Item(context.Background(), ports.ItemRef(r.Item)); err == nil && it.CloseReason != ports.CloseOpen {
 					continue // a closed item leaves the board
 				}
 				items = append(items, &apiv1.BoardItem{Item: r.Item, State: r.State, NextAction: r.NextAction, WaitReason: r.WaitReason})
+			}
+			if len(items) > 0 {
+				h.seen++
 			}
 			return &apiv1.BoardReply{Projects: []*apiv1.ProjectBoard{{Items: items}}}, nil
 		}}
@@ -137,6 +150,22 @@ func (h *deliveryHarness) row(item ports.ItemRef, state, next string) {
 	h.rows[string(item)] = &apiv1.BoardItem{Item: string(item), State: state, NextAction: next}
 }
 
+// waitSeen blocks until a board read has returned a row since this call, so
+// a fast stand-in never merges before the delivery has looked.
+func (h *deliveryHarness) waitSeen() {
+	h.mu.Lock()
+	from := h.seen
+	h.mu.Unlock()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		h.mu.Lock()
+		n := h.seen
+		h.mu.Unlock()
+		if n > from {
+			return
+		}
+	}
+}
+
 // loop is the stand-in loop for one item: the fake claude "implements" it,
 // then the reviewer, ci and the merge follow as the behaviour says.
 func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
@@ -145,7 +174,24 @@ func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
 	if b.badBoard {
 		state = ""
 	}
-	h.row(item, state, "wait for the agent")
+	if b.escalate != "" {
+		h.mu.Lock()
+		h.rows[string(item)] = &apiv1.BoardItem{Item: string(item), State: b.escalate, WaitReason: "the owner must decide"}
+		h.mu.Unlock()
+		return
+	}
+	if b.closeNoMerge {
+		h.row(item, "implementing", "wait for the agent")
+		h.waitSeen()
+		if err := drv.CloseItem(h.d.owner, item, ports.CloseNotDone); err != nil {
+			t.Errorf("close: %v", err)
+		}
+		return
+	}
+	if !b.noRow {
+		h.row(item, state, "wait for the agent")
+		h.waitSeen()
+	}
 	if b.stall {
 		return
 	}
@@ -173,7 +219,9 @@ func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
 		t.Errorf("open change: %v", err)
 		return
 	}
-	h.row(item, "in_review", "review")
+	if !b.noRow {
+		h.row(item, "in_review", "review")
+	}
 	if !b.noReview {
 		round := 1
 		rec := contract.Record{Type: contract.RecordReview, V: 1, Key: "r1-" + string(item), Kind: "round", Round: &round, Commit: string(head)}
@@ -183,10 +231,23 @@ func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
 		if b.lowFinding {
 			rec.Findings = []contract.ReviewFindingState{{ID: "F2", Score: 2, Status: contract.StatusOpen}}
 		}
-		data, _ := json.Marshal(rec)
-		if _, err := drv.SubmitReview(h.reviewer, ref, "COMMENT", "reviewed", &ports.Record{Type: ports.RecordReview, Key: ports.IdemKey(rec.Key), Data: data}); err != nil {
-			t.Errorf("review: %v", err)
-			return
+		recs := []contract.Record{rec}
+		for i, st := range b.rounds {
+			r := rec
+			n := i + 1
+			r.Round, r.Key = &n, "r"+strconv.Itoa(n)+"-"+string(item)
+			r.Findings = []contract.ReviewFindingState{{ID: "F1", Score: 5, Status: st}}
+			if i == 0 {
+				recs = nil
+			}
+			recs = append(recs, r)
+		}
+		for _, rec := range recs {
+			data, _ := json.Marshal(rec)
+			if _, err := drv.SubmitReview(h.reviewer, ref, "COMMENT", "reviewed", &ports.Record{Type: ports.RecordReview, Key: ports.IdemKey(rec.Key), Data: data}); err != nil {
+				t.Errorf("review: %v", err)
+				return
+			}
 		}
 	}
 	if err := drv.SetGate(head, "ci", ports.GatePass); err != nil {
@@ -207,7 +268,7 @@ func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
 		// can tell (the stub refuses a merge on a red required check).
 		drv.SetGate(head, "ci", ports.GateFail)
 	}
-	if !b.badBoard {
+	if !b.badBoard && !b.noRow {
 		h.row(item, "gone", "")
 	}
 }
@@ -280,6 +341,8 @@ func TestRealDeliveryHarness_OutcomeChecks(t *testing.T) {
 		{"ci not green on the merged head", behave{ciFails: true}, "ci is fail on the merged head"},
 		{"an open finding at the threshold", behave{openFinding: true}, "finding F1 (score 5, at or above 4)"},
 		{"a board row with no state", behave{badBoard: true}, "state \"\""},
+		{"a finding left partially addressed", behave{rounds: []contract.FindingStatus{contract.StatusOpen, contract.StatusPartiallyAddressed}}, "finding F1 (score 5, at or above 4) is partially_addressed"},
+		{"the item never on the board", behave{noRow: true}, "the board showed the item in 0 reads"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDeliveryHarness(t, tc.b)
@@ -330,4 +393,90 @@ type profileStage struct {
 func (p profileStage) profile() *profile.Profile {
 	st := profile.Stage{Runner: p.runner, Command: []string{p.cmd, "x"}, AgentSecrets: p.secrets}
 	return &profile.Profile{Gates: []string{"ci"}, Stages: map[string]profile.Stage{"implement": st, "review": st, "address": st}}
+}
+
+// A blocking finding open in round 1 and answered in round 2 passes, with two
+// rounds recorded (D4: the last review that lists the finding decides).
+func TestRealDeliveryHarness_FindingAnsweredInALaterRoundPasses(t *testing.T) {
+	for _, st := range []contract.FindingStatus{contract.StatusAddressed, contract.StatusWithdrawn} {
+		h := newDeliveryHarness(t, behave{rounds: []contract.FindingStatus{contract.StatusOpen, st}})
+		a := h.d.attempt(context.Background(), oneSeed[0], 1)
+		if len(a.Failures) != 0 || a.Rounds != 2 || !a.Merged {
+			t.Fatalf("%s: %+v", st, a)
+		}
+	}
+}
+
+// The early stops end an attempt long before the deadline (work plan #274 D13).
+func TestRealDeliveryHarness_EarlyStops(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		b    behave
+		want string
+	}{
+		{"escalated", behave{escalate: "escalated"}, "the loop left the issue escalated: the owner must decide"},
+		{"blocked", behave{escalate: "blocked"}, "the loop left the issue blocked"},
+		{"closed without a merge", behave{closeNoMerge: true}, "closed as not_done without a merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDeliveryHarness(t, tc.b)
+			h.d.deadline = time.Minute
+			start := time.Now()
+			a := h.d.attempt(context.Background(), oneSeed[0], 1)
+			if time.Since(start) > 30*time.Second || a.Merged || len(a.Failures) == 0 || !strings.Contains(a.Failures[0], tc.want) {
+				t.Fatalf("%s: %v after %s", tc.name, a.Failures, time.Since(start))
+			}
+		})
+	}
+	t.Run("the deadline", func(t *testing.T) {
+		h := newDeliveryHarness(t, behave{stall: true})
+		h.d.deadline = 200 * time.Millisecond
+		if a := h.d.attempt(context.Background(), oneSeed[0], 1); len(a.Failures) == 0 || !strings.Contains(a.Failures[0], "not merged within 200ms") {
+			t.Fatalf("%v", a.Failures)
+		}
+	})
+}
+
+// D5: a board that cannot be read is not a pass, and a reset does not take
+// an unreadable board for an empty one.
+func TestRealDeliveryHarness_UnreadableBoardFails(t *testing.T) {
+	h := newDeliveryHarness(t, behave{})
+	h.boardErr = true
+	h.d.settle = 100 * time.Millisecond
+	a := h.d.attempt(context.Background(), oneSeed[0], 1)
+	all := strings.Join(a.Failures, "|")
+	if !strings.Contains(all, "the board showed the item in 0 reads") || !strings.Contains(all, "board is unreadable") {
+		t.Fatalf("%v", a.Failures)
+	}
+}
+
+// D11: a change found only by mergedChange has its texts read by the
+// credential check (the delivery keeps it).
+func TestRealDeliveryHarness_MergedChangeIsKept(t *testing.T) {
+	h := newDeliveryHarness(t, behave{})
+	a := h.d.attempt(context.Background(), oneSeed[0], 1)
+	if len(a.Failures) != 0 || len(h.d.changes[ports.ItemRef(a.Item)]) != 1 {
+		t.Fatalf("%v %v", a.Failures, h.d.changes)
+	}
+	h.d.changes = nil // as if no poll saw the change open
+	if _, ok := h.d.mergedChange(context.Background(), ports.ItemRef(a.Item)); !ok || len(h.d.changes[ports.ItemRef(a.Item)]) != 1 {
+		t.Fatalf("not kept: %v", h.d.changes)
+	}
+}
+
+// R8: an issue closed as completed by hand, with no change, is not merged.
+func TestRealDeliveryHarness_ClosedWithoutAChangeIsNotMerged(t *testing.T) {
+	h := newDeliveryHarness(t)
+	item, err := h.d.drv.NewItem(h.d.owner, "t", "b", ports.MarkerReady, ports.MarkerTypeFeature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.d.drv.CloseItem(h.d.owner, item, ports.CloseCompleted); err != nil {
+		t.Fatal(err)
+	}
+	var a releasegate.DeliveryAttempt
+	fails := h.d.check(context.Background(), item, "", &a)
+	if a.Merged || !strings.Contains(strings.Join(fails, "|"), "no merged change") {
+		t.Fatalf("%+v %v", a, fails)
+	}
 }

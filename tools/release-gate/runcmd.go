@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,26 +51,46 @@ func cloneDir(workDir, full string) string {
 	return filepath.Join(workDir, strings.ReplaceAll(full, "/", "_"))
 }
 
-func parseTiers(s string) ([]int, error) {
+// parseTiers reads --tiers: tier numbers, and for tier 4 the sub-tiers
+// 4local and 4docker, so each runner can be its own Actions job (work plan
+// #274 D12). A bare 4 runs both runners.
+func parseTiers(s string) ([]int, []string, error) {
 	if s == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var out []int
+	var subs []string
+	all4 := false
 	for _, f := range strings.Split(s, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err != nil || n < 0 || n > 4 {
-			return nil, fmt.Errorf("--tiers: %q is not a tier from 0 to 4", f)
+		f = strings.TrimSpace(f)
+		if sub, ok := strings.CutPrefix(f, "4"); ok && sub != "" {
+			if sub != releasegate.DeliveryLocal && sub != releasegate.DeliveryDocker {
+				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (4local, 4docker)", f)
+			}
+			subs = append(subs, sub)
+			f = "4"
+		} else if f == "4" {
+			all4 = true
 		}
-		out = append(out, n)
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 || n > 4 {
+			return nil, nil, fmt.Errorf("--tiers: %q is not a tier from 0 to 4", f)
+		}
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
 	}
-	return out, nil
+	if all4 {
+		subs = nil
+	}
+	return out, subs, nil
 }
 
 // runTiers is `release-gate run`: it builds the binaries, runs the tiers and
 // writes the report. It returns an error when the gate did not pass, but
 // writes the report either way.
 func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error {
-	subset, err := parseTiers(o.tiers)
+	subset, subs, err := parseTiers(o.tiers)
 	if err != nil {
 		return err
 	}
@@ -160,6 +181,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	if r.Dirty {
 		fmt.Fprintln(stderr, "the work tree has uncommitted changes: this run is recorded as dirty and can never be a pass")
 	}
+	r.Subs = subs
 	res := r.Execute(ctx, subset, commit, tools)
 	if err := releasegate.WriteReport(o.out, res, r.Scrub); err != nil {
 		return err

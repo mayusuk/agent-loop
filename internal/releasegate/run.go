@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
@@ -48,6 +49,9 @@ type Run struct {
 	// Delivery is true for a run whose test writes a delivery report
 	// (tier 4): the runner reads it into the tier's result.
 	Delivery bool
+	// Sub names the run within its tier ("local", "docker" in tier 4), so
+	// `--tiers 4local` can run it as its own Actions job (work plan #274 D12).
+	Sub string
 }
 
 // Variant is how a run's profile differs from the one `agent-loop init`
@@ -77,8 +81,10 @@ const (
 	DeliveryLocal  = "local"
 	DeliveryDocker = "docker"
 	// deliveryTimeout bounds one tier-4 run: three issues, each with one
-	// retry, within the issue deadline the test defaults to.
-	deliveryTimeout = 8 * time.Hour
+	// retry, within the issue deadline the test defaults to. One run's worst
+	// case is 3 issues x 2 attempts x (40m deadline + 10m settle) = 5h, so it
+	// fits one 6-hour Actions job (work plan #274 D12).
+	deliveryTimeout = 5*time.Hour + 30*time.Minute
 )
 
 // DeliveryAttempt is one filing of a seed issue in tier 4.
@@ -142,10 +148,10 @@ func Tiers() []Tier {
 		}},
 		{N: 4, Name: "real delivery", Runs: []Run{
 			{Name: "real delivery, local runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^LocalRunner$",
-				Expect: []string{"TestRealDelivery_Live/LocalRunner"}, Timeout: deliveryTimeout, Delivery: true,
+				Expect: []string{"TestRealDelivery_Live/LocalRunner"}, Timeout: deliveryTimeout, Delivery: true, Sub: DeliveryLocal,
 				Variant: &Variant{Claude: DeliveryLocal, E2E: true}},
 			{Name: "real delivery, docker runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^DockerRunner$",
-				Expect: []string{"TestRealDelivery_Live/DockerRunner"}, Timeout: deliveryTimeout, Delivery: true,
+				Expect: []string{"TestRealDelivery_Live/DockerRunner"}, Timeout: deliveryTimeout, Delivery: true, Sub: DeliveryDocker,
 				Variant: &Variant{Claude: DeliveryDocker, E2E: true}},
 		}},
 	}
@@ -188,6 +194,10 @@ type Result struct {
 	// is. Passed is Complete with every tier passing: the only value the
 	// commit status may use (T6).
 	Complete bool `json:"complete"`
+	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
+	// "local", "docker"); empty runs them all. A limited run is never
+	// Complete.
+	Subs []string
 	// Dirty is true when the work tree had uncommitted changes: what ran is
 	// not the recorded commit, so the run is never Passed (D12).
 	Dirty        bool   `json:"dirty,omitempty"`
@@ -223,6 +233,9 @@ type Runner struct {
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
 	// the first run's profile for every later run.
 	StartTemporal func(ctx context.Context, dir string) (addr string, stop func() error, err error)
+	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker");
+	// empty runs them all. A limited run is never Complete.
+	Subs []string
 	// Dirty is true when the work tree has uncommitted changes.
 	Dirty bool
 	// Secrets says where the servers read the apps' keys.
@@ -302,7 +315,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		res.FirstFailure = fmt.Sprintf("tier %d (%s): %s", t.N, t.Name, tr.Failure)
 		break
 	}
-	res.Complete = subset == nil
+	res.Complete = subset == nil && len(r.Subs) == 0
 	for _, n := range RequiredTiers {
 		if !ran[n] {
 			res.Complete = false
@@ -336,6 +349,9 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		tr.Tests = r.preflight(ctx)
 	}
 	for i, run := range t.Runs {
+		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
+			continue
+		}
 		if tr.Status == Fail {
 			break
 		}

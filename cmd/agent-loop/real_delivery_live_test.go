@@ -39,7 +39,7 @@ import (
 // has the setup, and `release-gate run` the gate's own.
 
 // defaultDeliveryDeadline bounds one issue's wait (work plan #274 D2).
-const defaultDeliveryDeadline = 45 * time.Minute
+const defaultDeliveryDeadline = 40 * time.Minute
 
 func TestRealDelivery_Live(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
@@ -72,6 +72,11 @@ type delivery struct {
 	changes map[ports.ItemRef][]ports.ChangeRef // changes seen for each item
 	bad     []string                            // board rows with no state, or no next action and no wait
 	reads   int                                 // board reads
+	rows    int                                 // reads in this attempt that returned the item's row
+	// minRows is how many such reads an attempt needs (work plan #274 D5);
+	// zero means one.
+	minRows  int
+	boardErr bool // the last board read failed
 }
 
 func (d *delivery) log(format string, args ...any) {
@@ -104,6 +109,7 @@ func (d *delivery) run(ctx context.Context, seeds []releasegate.SeedIssue) []rel
 func (d *delivery) attempt(ctx context.Context, s releasegate.SeedIssue, n int) releasegate.DeliveryAttempt {
 	start := time.Now()
 	d.bad = nil
+	d.rows = 0
 	item, err := d.drv.NewItem(d.owner, s.Title, s.Body, ports.MarkerReady, ports.MarkerTypeFeature)
 	if err != nil {
 		return releasegate.DeliveryAttempt{Failures: []string{"filing the issue: " + err.Error()}, Duration: time.Since(start)}
@@ -163,6 +169,7 @@ func (d *delivery) readBoard(item ports.ItemRef) *apiv1.BoardItem {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	b, err := d.board(ctx)
+	d.boardErr = err != nil
 	if err != nil {
 		d.log("board: %v", err)
 		return nil
@@ -175,6 +182,7 @@ func (d *delivery) readBoard(item ports.ItemRef) *apiv1.BoardItem {
 				continue
 			}
 			mine = it
+			d.rows++
 			if it.State == "" || (it.NextAction == "" && it.WaitReason == "") {
 				d.bad = append(d.bad, fmt.Sprintf("the board showed #%s with state %q, next action %q, wait %q", it.Item, it.State, it.NextAction, it.WaitReason))
 			}
@@ -191,11 +199,14 @@ func (d *delivery) check(ctx context.Context, item ports.ItemRef, why string, a 
 	if why != "" {
 		return append([]string{why}, fails...)
 	}
-	a.Merged = true
+	if need := max(d.minRows, 1); d.rows < need {
+		fails = append(fails, fmt.Sprintf("the board showed the item in %d reads, %d needed (it was never read, or the item never appeared)", d.rows, need))
+	}
 	ref, ok := d.mergedChange(ctx, item)
 	if !ok {
 		return append(fails, "the issue closed but no merged change was found")
 	}
+	a.Merged = true
 	ch, err := d.host.Change(ctx, ref)
 	if err != nil {
 		return append(fails, "reading the change: "+err.Error())
@@ -289,6 +300,13 @@ func (d *delivery) mergedChange(ctx context.Context, item ports.ItemRef) (ports.
 	}
 	for i := len(refs) - 1; i >= 0; i-- {
 		if ch, err := d.host.Change(ctx, refs[i]); err == nil && ch.State == ports.ChangeStateMerged {
+			// Keep it, so the credential check reads its texts too (D11).
+			if d.changes == nil {
+				d.changes = map[ports.ItemRef][]ports.ChangeRef{}
+			}
+			if !slices.Contains(d.changes[item], refs[i]) {
+				d.changes[item] = append(d.changes[item], refs[i])
+			}
 			return refs[i], true
 		}
 	}
@@ -329,9 +347,10 @@ func (d *delivery) reset(ctx context.Context, item ports.ItemRef) error {
 		}
 	}
 	deadline := time.Now().Add(d.settle)
-	for d.readBoard(item) != nil {
+	// A failed read is not proof the item left the board.
+	for d.readBoard(item) != nil || d.boardErr {
 		if time.Now().After(deadline) {
-			errs = append(errs, fmt.Sprintf("#%s is still on the board after %s", item, d.settle))
+			errs = append(errs, fmt.Sprintf("#%s is still on the board, or the board is unreadable, after %s", item, d.settle))
 			break
 		}
 		time.Sleep(d.poll)

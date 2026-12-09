@@ -1377,32 +1377,12 @@ func (lv *live) step8(t *testing.T) {
 func (lv *live) postedTexts(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
-	type body struct {
-		Body string `json:"body"`
-	}
 	lv.mu.Lock()
 	items := slices.Clone(lv.items)
 	lv.mu.Unlock()
 	for _, it := range items {
-		var issue body
-		lv.get(t, "/issues/"+string(it), &issue)
-		out["item "+string(it)] = issue.Body
-		var cs []body
-		lv.get(t, "/issues/"+string(it)+"/comments?per_page=100", &cs)
-		for i, c := range cs {
-			out[fmt.Sprintf("item %s comment %d", it, i)] = c.Body
-		}
-		for _, ref := range lv.changeRefs(it) {
-			var pr body
-			lv.get(t, "/pulls/"+string(ref), &pr)
-			out["change "+string(ref)] = pr.Body
-			for _, path := range []string{"/reviews", "/comments"} {
-				var rs []body
-				lv.get(t, "/pulls/"+string(ref)+path+"?per_page=100", &rs)
-				for i, x := range rs {
-					out[fmt.Sprintf("change %s%s %d", ref, path, i)] = x.Body
-				}
-			}
+		for k, v := range postedTextsOf(context.Background(), t, lv.drv, lv.owner, it, lv.changeRefs(it)) {
+			out[k] = v
 		}
 	}
 	return out

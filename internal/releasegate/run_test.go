@@ -615,3 +615,23 @@ func TestT5_Tier4FailsWithoutAReportOrWithASecret(t *testing.T) {
 		t.Fatalf("the report holds a key: %s", Report(res))
 	}
 }
+
+// Work plan #274 D12: a sub-tier runs one runner, is never Complete, and the
+// worst case of one run fits the 6-hour Actions job limit.
+func TestT5_Tier4SubTierRunsOneRunnerAndFitsAJob(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{"docker"}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if len(res.Tiers) != 1 || res.Tiers[0].Status != Pass || len(res.Tiers[0].Delivery) != 1 || res.Tiers[0].Delivery[0].Runner != "docker" {
+		t.Fatalf("%+v", res)
+	}
+	if res.Complete || res.Passed {
+		t.Fatalf("a sub-tier is never a pass: %+v", res)
+	}
+	const deadline, settle, issues, attempts = 40 * time.Minute, 10 * time.Minute, 3, 2
+	worst := issues * attempts * (deadline + settle)
+	if worst > 330*time.Minute || deliveryTimeout < worst || deliveryTimeout > 6*time.Hour {
+		t.Fatalf("worst case %s, timeout %s", worst, deliveryTimeout)
+	}
+}
