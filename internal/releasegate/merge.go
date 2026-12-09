@@ -1,0 +1,100 @@
+package releasegate
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+)
+
+// Merge combines the results of the per-tier Actions jobs (`release-gate run
+// --tiers N`, and `4local` and `4docker` for tier 4) into one result for
+// `status --post` (work plan #276 D8). It fails, with nothing to write, on
+// no input, a missing tier or tier-4 runner, a tier or runner given twice,
+// or results for different commits. A failed tier is merged and shows in
+// FirstFailure; the caller must not post it.
+func Merge(parts []Result) (Result, error) {
+	if len(parts) == 0 {
+		return Result{}, errors.New("no results to merge")
+	}
+	out := Result{Commit: parts[0].Commit, Tools: map[string]string{}, Started: parts[0].Started}
+	byTier := map[int]TierResult{}
+	runners := map[string]bool{}
+	for i, p := range parts {
+		if p.Commit == "" || p.Commit != out.Commit {
+			return Result{}, fmt.Errorf("result %d is for commit %q, but the first is for %q: every tier must run on one commit", i+1, p.Commit, out.Commit)
+		}
+		if p.Started.Before(out.Started) {
+			out.Started = p.Started
+		}
+		out.Duration += p.Duration
+		out.Dirty = out.Dirty || p.Dirty
+		for k, v := range p.Tools {
+			if _, ok := out.Tools[k]; !ok {
+				out.Tools[k] = v
+			}
+		}
+		for _, t := range p.Tiers {
+			if t.N == 4 {
+				subs := p.Subs
+				if len(subs) == 0 {
+					subs = []string{DeliveryLocal, DeliveryDocker}
+				}
+				for _, s := range subs {
+					if runners[s] {
+						return Result{}, fmt.Errorf("tier 4 runner %q is in two results", s)
+					}
+					runners[s] = true
+				}
+				if prev, ok := byTier[4]; ok {
+					prev.Tests = append(prev.Tests, t.Tests...)
+					prev.Delivery = append(prev.Delivery, t.Delivery...)
+					prev.Duration += t.Duration
+					if t.Status != Pass {
+						prev.Status = Fail
+						if prev.Failure == "" {
+							prev.Failure = t.Failure
+						}
+					}
+					byTier[4] = prev
+					continue
+				}
+			} else if _, dup := byTier[t.N]; dup {
+				return Result{}, fmt.Errorf("tier %d is in two results", t.N)
+			}
+			byTier[t.N] = t
+		}
+	}
+	var missing []string
+	for _, n := range RequiredTiers {
+		if _, ok := byTier[n]; !ok {
+			missing = append(missing, fmt.Sprintf("tier %d", n))
+		}
+	}
+	if _, ok := byTier[4]; ok {
+		for _, s := range []string{DeliveryLocal, DeliveryDocker} {
+			if !runners[s] {
+				missing = append(missing, "tier 4 "+s+" runner")
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return Result{}, fmt.Errorf("missing from the merge: %v", missing)
+	}
+	ns := make([]int, 0, len(byTier))
+	for n := range byTier {
+		ns = append(ns, n)
+	}
+	sort.Ints(ns)
+	for _, n := range ns {
+		t := byTier[n]
+		out.Tiers = append(out.Tiers, t)
+		if t.Status != Pass && out.FirstFailure == "" {
+			out.FirstFailure = fmt.Sprintf("tier %d (%s): %s", t.N, t.Name, t.Failure)
+		}
+	}
+	out.Complete = true
+	out.Passed = out.FirstFailure == "" && !out.Dirty
+	slices.Sort(out.Subs)
+	return out, nil
+}

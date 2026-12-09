@@ -5,6 +5,7 @@
 //	release-gate reset [owner/name ...]
 //	release-gate run [--tiers 0,1,2,3]
 //	release-gate manifests <dir>
+//	release-gate merge --out <dir> <result.json | dir>...
 //	release-gate status --post | --check <tag>
 package main
 
@@ -32,12 +33,15 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: release-gate setup|reset|run|manifests|status [flags]")
+		fmt.Fprintln(stderr, "usage: release-gate setup|reset|run|manifests|merge|status [flags]")
 		return 2
 	}
 	cmd, args := args[0], args[1:]
 	if cmd == "status" {
 		return statusCmd(args, stdout, stderr)
+	}
+	if cmd == "merge" {
+		return mergeCmd(args, stdout, stderr)
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
