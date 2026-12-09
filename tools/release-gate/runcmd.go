@@ -123,6 +123,9 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", claude, "./handlers/cmd/agent-loop-claude"); err != nil {
 		return err
 	}
+	if err := handlerFirstOnPath(tmp); err != nil {
+		return err
+	}
 	backend, err := secrets.Open(sec)
 	if err != nil {
 		return err
@@ -323,14 +326,14 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 				if err != nil {
 					return err
 				}
-				return runCmd(ctx, io.Discard, io.Discard, "", bin, "init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep)
+				return checkCmd(ctx, bin, "init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep)
 			}},
 			releasegate.Check{Name: "agent-loop project validate on " + full, Do: func(ctx context.Context) error {
 				dep, project, err := r.PlainConfig(ctx, "pre-"+name, base)
 				if err != nil {
 					return err
 				}
-				return runCmd(ctx, io.Discard, io.Discard, "", bin, "project", "validate", "--config", dep, project)
+				return checkCmd(ctx, bin, "project", "validate", "--config", dep, project)
 			}},
 		)
 	}
@@ -414,4 +417,15 @@ func startTemporal(ctx context.Context, dir string) (string, func() error, error
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// handlerFirstOnPath puts dir, which holds the agent-loop-claude this run
+// built, first on the process's PATH (issue #307). The profiles name
+// agent-loop-claude, which tier 0's init --check and project validate look
+// up on PATH; every child the run starts inherits it, so the whole run uses
+// this commit's handler rather than whatever is installed. The local runner
+// is given the binary's path as well (Runner.ClaudeHandler), and the docker
+// runner uses the image's own copy.
+func handlerFirstOnPath(dir string) error {
+	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

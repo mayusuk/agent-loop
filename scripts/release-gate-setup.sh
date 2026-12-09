@@ -8,4 +8,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 go build -o "$tmp/release-gate" ./tools/release-gate
 go build -o "$tmp/agent-loop" ./cmd/agent-loop
+# agent-loop init validates the default profile, which runs agent-loop-claude
+# from PATH: put this checkout's build first (issue #307).
+go build -o "$tmp/agent-loop-claude" ./handlers/cmd/agent-loop-claude
+PATH="$tmp:$PATH"
+export PATH
 "$tmp/release-gate" setup --agent-loop "$tmp/agent-loop" "$@"
