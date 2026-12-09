@@ -3,6 +3,7 @@
 //
 //	release-gate setup
 //	release-gate reset [owner/name ...]
+//	release-gate run [--tiers 0,1,2,3]
 //	release-gate manifests <dir>
 package main
 
@@ -30,20 +31,23 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: release-gate setup|reset|manifests [flags]")
+		fmt.Fprintln(stderr, "usage: release-gate setup|reset|run|manifests [flags]")
 		return 2
 	}
 	cmd, args := args[0], args[1:]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		cfg      releasegate.Config
-		backend  = fs.String("secrets", "keychain", "where the apps' keys are: keychain or env-file")
-		envFile  = fs.String("secrets-file", "", "the env file, for --secrets env-file")
-		seedDir  = fs.String("seed-dir", "testdata/e2e-project", "the e2e project's seed")
-		workDir  = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
-		binary   = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
-		deployCf = fs.String("config", "", "the deployment config init writes (default init's own)")
+		cfg       releasegate.Config
+		backend   = fs.String("secrets", "keychain", "where the apps' keys are: keychain or env-file")
+		envFile   = fs.String("secrets-file", "", "the env file, for --secrets env-file")
+		seedDir   = fs.String("seed-dir", "testdata/e2e-project", "the e2e project's seed")
+		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
+		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
+		deployCf  = fs.String("config", "", "the deployment config init writes (default init's own)")
+		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1 (default all; a subset is never a pass)")
+		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
+		serverCmd = fs.String("server-cmd", "agent-loop server start", "run only: the server command, to which --config is added")
 	)
 	fs.StringVar(&cfg.API, "api", envOr("AGENT_LOOP_GITHUB_API", "https://api.github.com"), "the GitHub API base")
 	fs.StringVar(&cfg.Owner, "owner", os.Getenv("AGENT_LOOP_GATE_OWNER"), "the owner account that holds both repositories")
@@ -64,6 +68,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return report(stderr, writeManifests(fs.Arg(0)))
+	}
+	if cmd == "run" {
+		if err := cfg.Validate(); err != nil {
+			fmt.Fprintf(stderr, "release-gate: %v\n", err)
+			return 2
+		}
+		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers,
+			out: *outDir, serverCmd: strings.Fields(*serverCmd)}
+		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}
 	if cmd != "setup" && cmd != "reset" {
 		fmt.Fprintf(stderr, "release-gate: unknown command %q\n", cmd)
@@ -262,14 +275,11 @@ func openApps(backend, envFile, api string) (*secrets.GitHubApps, error) {
 // clone) and runs agent-loop init on it. The clone stays: init registers
 // its profile path in the deployment config.
 func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, deployCfg, full string) error {
-	if workDir == "" {
-		cache, err := os.UserCacheDir()
-		if err != nil {
-			return err
-		}
-		workDir = filepath.Join(cache, "agent-loop-release-gate")
+	workDir, err := defaultWorkDir(workDir)
+	if err != nil {
+		return err
 	}
-	dir := filepath.Join(workDir, strings.ReplaceAll(full, "/", "_"))
+	dir := cloneDir(workDir, full)
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
 			return err

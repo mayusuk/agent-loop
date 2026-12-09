@@ -503,3 +503,9 @@ func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 	g.say("%s: closed %d, deleted %d branches, removed %d labels, main reset %v", full, res.Closed, res.Branches, res.Unlabelled, res.MainReset)
 	return res, nil
 }
+
+// CheckRepo checks, for the preflight, that the three apps are installed on
+// full with their permissions and that HUMAN and BOT have access.
+func (g *Gate) CheckRepo(ctx context.Context, full string) error {
+	return errors.Join(g.checkApps(ctx, full), g.checkAccounts(ctx, full))
+}

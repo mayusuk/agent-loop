@@ -1,0 +1,226 @@
+package releasegate
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/mayusuk/agent-loop/internal/profile"
+)
+
+// runConfig is one run's written configuration.
+type runConfig struct {
+	Deployment    string
+	Socket        string
+	Handler       string
+	HandlerSocket string
+	profile       string
+	// Wait is how long to wait before the run so step 9's timing holds.
+	Wait time.Duration
+}
+
+// placeholderTemporal is the address in a config until the run's own Temporal
+// is started (D9); the preflight's init and validate checks never dial it.
+const placeholderTemporal = "127.0.0.1:7233"
+
+// setTemporal points the written deployment config at the run's Temporal.
+func (c runConfig) setTemporal(addr string) error {
+	old := fmt.Sprintf("address = %q", placeholderTemporal)
+	if !strings.Contains(c.profile, old) {
+		return fmt.Errorf("the deployment config has no Temporal address to replace")
+	}
+	return os.WriteFile(c.Deployment, []byte(strings.Replace(c.profile, old, fmt.Sprintf("address = %q", addr), 1)), 0o600)
+}
+
+// Step 9's daily limit (docs/LIVE-SCENARIO.md §3).
+const step9Limit = 4
+
+// writeConfig writes the profile and deployment config of one run into its
+// own directory under r.Dir, and loads both with internal/profile so a
+// config the loop would reject fails here.
+func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) (runConfig, error) {
+	dir := filepath.Join(r.Dir, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return runConfig{}, err
+	}
+	raw, err := os.ReadFile(base)
+	if err != nil {
+		return runConfig{}, fmt.Errorf("the sandbox profile: %w (run release-gate setup)", err)
+	}
+	var prof map[string]any
+	if err := toml.Unmarshal(raw, &prof); err != nil {
+		return runConfig{}, fmt.Errorf("%s: %w", base, err)
+	}
+	cfg := runConfig{
+		Deployment: filepath.Join(dir, "deployment.toml"),
+		Socket:     filepath.Join(dir, "api.sock"),
+		Handler:    filepath.Join(dir, "h"), HandlerSocket: filepath.Join(dir, "h.sock"),
+	}
+	if v.Scripted {
+		stages, _ := prof["stages"].(map[string]any)
+		if stages == nil {
+			stages = map[string]any{}
+			prof["stages"] = stages
+		}
+		for _, s := range []string{"implement", "review", "address"} {
+			st, _ := stages[s].(map[string]any)
+			if st == nil {
+				st = map[string]any{"contract": "1.0"}
+			}
+			st["command"] = []string{cfg.Handler, cfg.HandlerSocket}
+			st["runner"] = "local-unsandboxed"
+			stages[s] = st
+		}
+	}
+	if len(v.ReviewCapabilities) > 0 {
+		stages, _ := prof["stages"].(map[string]any)
+		review, _ := stages["review"].(map[string]any)
+		if review == nil {
+			return runConfig{}, fmt.Errorf("the profile has no [stages.review] to give capabilities")
+		}
+		review["capabilities"] = v.ReviewCapabilities
+	}
+	if v.Step9 {
+		zone, wait := Step9Zone(r.now())
+		cfg.Wait = wait
+		limits, _ := prof["limits"].(map[string]any)
+		if limits == nil {
+			limits = map[string]any{}
+			prof["limits"] = limits
+		}
+		limits["daily_agent_runs"] = int64(step9Limit)
+		prof["timezone"] = zone
+	}
+	var pb bytes.Buffer
+	if err := toml.NewEncoder(&pb).Encode(prof); err != nil {
+		return runConfig{}, err
+	}
+	profPath := filepath.Join(dir, "profile.toml")
+	if err := os.WriteFile(profPath, pb.Bytes(), 0o600); err != nil {
+		return runConfig{}, err
+	}
+	project := "sandbox"
+	if repo, _ := prof["code_host"].(map[string]any); repo != nil {
+		if s, _ := repo["repo"].(string); s != "" {
+			project = path.Base(s)
+		}
+	}
+	dep := fmt.Sprintf("[temporal]\naddress = %q\n\n[projection]\npath = %q\n\n[api]\nsocket = %q\n\n[secrets]\nbackend = %q\n",
+		placeholderTemporal, filepath.Join(dir, "projection.db"), cfg.Socket, r.Secrets.Backend)
+	if r.Secrets.Path != "" {
+		dep += fmt.Sprintf("path = %q\n", r.Secrets.Path)
+	}
+	dep += fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", project, profPath)
+	cfg.profile = dep
+	if err := os.WriteFile(cfg.Deployment, []byte(dep), 0o600); err != nil {
+		return runConfig{}, err
+	}
+	d, err := profile.LoadDeployment(cfg.Deployment)
+	if err != nil {
+		return runConfig{}, fmt.Errorf("the written deployment config: %w", err)
+	}
+	if _, err := profile.LoadProfile(profPath, d); err != nil {
+		return runConfig{}, fmt.Errorf("the written profile: %w", err)
+	}
+	return cfg, nil
+}
+
+// Step9Zone picks the timezone for step 9 (release-gate plan D8): an
+// Etc/GMT zone in which the next 00:00 falls 30 to 40 minutes after the
+// step starts, which is inside the required 25 to 40 and leaves up to 10
+// minutes for the test's own setup (it needs 20). Such a midnight is on the
+// hour, so unless the start minute is 20 to 30 the run first waits; wait is
+// that time (at most 49 minutes) and is zero when a zone fits now.
+func Step9Zone(now time.Time) (zone string, wait time.Duration) {
+	now = now.Truncate(time.Minute)
+	for w := time.Duration(0); w <= time.Hour; w += time.Minute {
+		for h := -12; h <= 14; h++ {
+			name := fmt.Sprintf("Etc/GMT%+d", h)
+			if h == 0 {
+				name = "Etc/UTC"
+			}
+			loc, err := time.LoadLocation(name)
+			if err != nil {
+				continue
+			}
+			if d := untilMidnight(now.Add(w), loc); d >= 30*time.Minute && d <= 40*time.Minute {
+				return name, w
+			}
+		}
+	}
+	return "Etc/UTC", 0 // unreachable: every hour has a zone with midnight at it
+}
+
+func untilMidnight(t time.Time, loc *time.Location) time.Duration {
+	l := t.In(loc)
+	return time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, loc).Sub(t)
+}
+
+// CheckSecrets reads every secret the gate needs through get and lists
+// the missing ones, never their values.
+func CheckSecrets(ctx context.Context, get func(ctx context.Context, name string) (string, error)) error {
+	var missing []string
+	for _, n := range SecretNames {
+		if v, err := get(ctx, n); err != nil || v == "" {
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing secrets: %s (docs/LIVE-SCENARIO.md, \"Secrets\")", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// SecretValues reads every secret the gate uses through get, for scrubbing:
+// each value, and each line of a multi-line one such as a private key (a
+// key's body must never pass as only a header is redacted, D10).
+func SecretValues(ctx context.Context, get func(ctx context.Context, name string) (string, error)) []string {
+	var out []string
+	for _, n := range SecretNames {
+		v, err := get(ctx, n)
+		if err != nil || v == "" {
+			continue
+		}
+		out = append(out, v)
+		for _, l := range strings.Split(v, "\n") {
+			if l = strings.TrimSpace(l); len(l) >= 6 {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// SecretNames are the secrets the live tiers read (docs/LIVE-SCENARIO.md).
+var SecretNames = []string{
+	"github-app/coder/app_id", "github-app/coder/private_key",
+	"github-app/reviewer/app_id", "github-app/reviewer/private_key",
+	"github-app/loop/app_id", "github-app/loop/private_key",
+	"gate/owner_token", "gate/human_token", "gate/bot_token",
+}
+
+// PlainConfig writes a deployment config for the profile at base, with the
+// profile unchanged, for the preflight's init and project checks. It
+// returns the deployment config's path and the project's name.
+func (r *Runner) PlainConfig(ctx context.Context, name, base string) (deployment, project string, err error) {
+	cfg, err := r.writeConfig(ctx, name, base, Variant{})
+	if err != nil {
+		return "", "", err
+	}
+	d, err := profile.LoadDeployment(cfg.Deployment)
+	if err != nil {
+		return "", "", err
+	}
+	names := d.ProjectNames()
+	if len(names) != 1 {
+		return "", "", fmt.Errorf("expected one project, found %v", names)
+	}
+	return cfg.Deployment, names[0], nil
+}
