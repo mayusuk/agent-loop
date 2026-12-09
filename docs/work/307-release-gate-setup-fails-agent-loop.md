@@ -35,7 +35,8 @@
 
 ## Decisions
 
-None.
+- **D1** [gap] TECHNICAL-SPEC §14 (release gate, tier 0): `release-gate run` puts the directory of the `agent-loop-claude` it builds first on the process's PATH, for the whole run, not only tier 0. Why: the profiles name the handler by name, tier 0's `init --check` and `project validate` look it up on PATH, and the run must test this commit's handler, never an installed one. The local runner already gets the binary's path, and the docker runner uses the image's copy, so neither changes.
+- **D2** [gap] TECHNICAL-SPEC §14 (release gate report): a failed tier 0 check's detail is the command's exit status followed by the last 40 lines of its output, scrubbed of every secret value like all other details. Why: the report showed only `exit status 1`, which hid every cause (found on the owner's first live run); 40 lines holds init's and validate's full error lists.
 
 ## Verification
 

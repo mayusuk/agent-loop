@@ -7,3 +7,4 @@
 /cmd/*/agent-loop
 /cmd/*/*.test
 dist/
+/release-gate

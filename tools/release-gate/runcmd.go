@@ -123,10 +123,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", claude, "./handlers/cmd/agent-loop-claude"); err != nil {
 		return err
 	}
-	// The profiles name agent-loop-claude, which init --check and project
-	// validate look up on PATH: use this commit's build, not whatever is
-	// installed (issue #307).
-	if err := os.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+	if err := handlerFirstOnPath(tmp); err != nil {
 		return err
 	}
 	backend, err := secrets.Open(sec)
@@ -420,4 +417,15 @@ func startTemporal(ctx context.Context, dir string) (string, func() error, error
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// handlerFirstOnPath puts dir, which holds the agent-loop-claude this run
+// built, first on the process's PATH (issue #307). The profiles name
+// agent-loop-claude, which tier 0's init --check and project validate look
+// up on PATH; every child the run starts inherits it, so the whole run uses
+// this commit's handler rather than whatever is installed. The local runner
+// is given the binary's path as well (Runner.ClaudeHandler), and the docker
+// runner uses the image's own copy.
+func handlerFirstOnPath(dir string) error {
+	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

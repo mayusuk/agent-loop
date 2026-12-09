@@ -70,3 +70,25 @@ func TestI307_CheckCmdKeepsTheOutputTail(t *testing.T) {
 		t.Fatalf("a passing command failed: %v", err)
 	}
 }
+
+// run puts the directory of the handler it built first on PATH, ahead of an
+// installed agent-loop-claude (issue #307, review R3 of #308).
+func TestI307_RunPutsItsHandlerFirstOnPath(t *testing.T) {
+	installed, built := t.TempDir(), t.TempDir()
+	for _, d := range []string{installed, built} {
+		if err := os.WriteFile(filepath.Join(d, "agent-loop-claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", installed+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := handlerFirstOnPath(built); err != nil {
+		t.Fatal(err)
+	}
+	got, err := exec.LookPath("agent-loop-claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(got) != built {
+		t.Fatalf("agent-loop-claude resolves to %s, want the run's build in %s", got, built)
+	}
+}
