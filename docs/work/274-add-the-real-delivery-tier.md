@@ -48,7 +48,7 @@ TECHNICAL-SPEC §14 tier 4, §7 "Agent secrets"; release-gate plan D3 (every tie
 - **D8** [gap] report: `release-gate-result.json` tiers carry `delivery`, a list of runs (runner, issues with attempts: item, merged, rounds, duration, failures). Rounds are the review records with a round number on the merged change.
 - **D9** [gap] credentials helper: also flags `sk-ant-` keys, and requires at least one known token (the delivery test knows the owner token and the Anthropic key; the scenario needs the run tokens it collects).
 - **D11** [gap] D3: the merged change is found from the changes seen while the issue ran, the item's change records, and the repository's closed pulls whose body names the issue or whose branch has `/<item>`. Why: a change merged between two polls is never seen open.
-- **D10** [gap] `release-gate run` builds `agent-loop-claude` from `./handlers/cmd/agent-loop-claude` for the local runner; the docker runner uses the command inside `--docker-image` (default `ghcr.io/mayusuk/agent-loop-base:latest`).
+- **D10** [gap] tier 4 wiring: `release-gate run` builds `agent-loop-claude` from `./handlers/cmd/agent-loop-claude` for the local runner; the docker runner uses the command inside `--docker-image` (default `ghcr.io/mayusuk/agent-loop-base:latest`).
 
 ## Verification
 
