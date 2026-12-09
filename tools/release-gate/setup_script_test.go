@@ -46,3 +46,27 @@ chmod +x "$3"
 		t.Fatalf("agent-loop-claude resolves to %q, want the setup script's own build", got)
 	}
 }
+
+// A failed preflight command's error carries the end of its output, so the
+// report says why (issue #307), not only its exit status.
+func TestI307_CheckCmdKeepsTheOutputTail(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is not installed")
+	}
+	script := `i=1; while [ $i -le 100 ]; do echo "line $i"; i=$((i+1)); done; echo "error   handler_not_found" >&2; exit 1`
+	err = checkCmd(t.Context(), sh, "-c", script)
+	if err == nil {
+		t.Fatal("a failing command passed")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "exit status 1") || !strings.Contains(msg, "handler_not_found") || !strings.Contains(msg, "line 100") {
+		t.Fatalf("the error lacks the output's end:\n%s", msg)
+	}
+	if strings.Contains(msg, "line 1\n") || strings.Count(msg, "\n") > checkOutputLines+2 {
+		t.Fatalf("the error keeps more than the last %d lines:\n%s", checkOutputLines, msg)
+	}
+	if err := checkCmd(t.Context(), sh, "-c", "echo fine"); err != nil {
+		t.Fatalf("a passing command failed: %v", err)
+	}
+}

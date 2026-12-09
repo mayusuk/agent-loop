@@ -123,6 +123,12 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", claude, "./handlers/cmd/agent-loop-claude"); err != nil {
 		return err
 	}
+	// The profiles name agent-loop-claude, which init --check and project
+	// validate look up on PATH: use this commit's build, not whatever is
+	// installed (issue #307).
+	if err := os.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		return err
+	}
 	backend, err := secrets.Open(sec)
 	if err != nil {
 		return err
@@ -323,14 +329,14 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 				if err != nil {
 					return err
 				}
-				return runCmd(ctx, io.Discard, io.Discard, "", bin, "init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep)
+				return checkCmd(ctx, bin, "init", "--check", "--repo-dir", cloneDir(workDir, full), "--config", dep)
 			}},
 			releasegate.Check{Name: "agent-loop project validate on " + full, Do: func(ctx context.Context) error {
 				dep, project, err := r.PlainConfig(ctx, "pre-"+name, base)
 				if err != nil {
 					return err
 				}
-				return runCmd(ctx, io.Discard, io.Discard, "", bin, "project", "validate", "--config", dep, project)
+				return checkCmd(ctx, bin, "project", "validate", "--config", dep, project)
 			}},
 		)
 	}

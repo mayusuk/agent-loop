@@ -8,7 +8,7 @@
 
 ## Summary
 
-`scripts/release-gate-setup.sh` failed on a machine without `agent-loop-claude` installed, because `agent-loop init` validates a profile that runs it from PATH. The setup script now builds the handler from this checkout and puts it first on PATH.
+`scripts/release-gate-setup.sh` failed on a machine without `agent-loop-claude` installed, because `agent-loop init` validates a profile that runs it from PATH. The setup script now builds the handler from this checkout and puts it first on PATH, and so does `release-gate run` for its preflight. A failed preflight command now carries the end of its output into the report, which showed only `exit status 1` before.
 
 ## Context
 
@@ -18,16 +18,20 @@
 ## Approach
 
 `scripts/release-gate-setup.sh` builds `./handlers/cmd/agent-loop-claude` into its temporary directory beside `release-gate` and `agent-loop`, and prepends that directory to PATH. A handler already installed elsewhere no longer decides what setup validates.
+- `release-gate run` puts the directory of the `agent-loop-claude` it builds first on PATH, so tier 0's `init --check` and `project validate` see this commit's handler.
+- Tier 0's `init --check` and `project validate` run through `checkCmd`, which keeps the last 40 lines of a failing command's output in its error, so the report shows why.
 
 ## Steps
 
 - [x] Failing test: a fake `go` builds stubs; the `release-gate` stub prints where `agent-loop-claude` resolves.
 - [x] The fix.
+- [x] `run` puts its handler on PATH; preflight keeps failing commands' output (TestI307_CheckCmdKeepsTheOutputTail).
 
 ## Acceptance criteria
 
 - The setup script builds `agent-loop-claude` and puts it first on PATH for `release-gate setup`.
 - A test checks it (TestI307_SetupPutsTheHandlerOnPath), and fails without the fix.
+- `release-gate run` uses its own build of the handler for tier 0, and the report shows a failed check command's output.
 
 ## Decisions
 
@@ -36,6 +40,7 @@ None.
 ## Verification
 
 - TestI307_SetupPutsTheHandlerOnPath failed before the fix and passes after it.
+- Ran tier 0 against the owner's real setup from this branch: the report now shows each check's output, which exposed two more bugs (filed separately).
 
 ## Risks and open questions
 
