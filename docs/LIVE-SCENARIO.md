@@ -39,7 +39,7 @@ Register one app per identity, from the manifests in `tools/release-gate/manifes
 Two more GitHub accounts, which can be free personal accounts:
 
 - **HUMAN** is invited as a collaborator with write access to both repositories (it also forks them in tier 2).
-- **BOT** is invited as a collaborator with read access. It is the account in the profile's `manual_comment_bots`, for the tier 2 cases that comment as a bot.
+- **BOT** is invited as a collaborator with read access when the owner is an organization. A personal account's repositories have no read-only collaborators, so there BOT can write; the gate only needs it to have access. It is the account in the profile's `manual_comment_bots`, for the tier 2 cases that comment as a bot.
 
 Create a personal access token for each. HUMAN's token needs `repo`. BOT's needs `repo` too, to comment on a private repository. The OWNER token is the one `gh auth login` holds, or `AGENT_LOOP_GITHUB_OWNER_TOKEN`.
 
