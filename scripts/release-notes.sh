@@ -18,6 +18,9 @@
 # at the end of either section is closed there, so it does not swallow the
 # agent-loop-claude heading or the release footer (work plan #179 D9).
 #
+# A "release-gate-waived: <reason>" line in the agent-loop section adds a
+# "## Release gate" section naming the reason (release-gate plan T6, D2).
+#
 # Exits 1, printing nothing to stdout, if a section is missing or empty, so
 # a release without notes fails before it publishes anything.
 set -eu
@@ -100,3 +103,10 @@ fi
 core=$(section CHANGELOG.md close)
 handlers=$(section handlers/CHANGELOG.md close)
 printf '%s\n\n## agent-loop-claude %s\n\n%s\n' "$core" "$version" "$handlers"
+
+# A waiver (TECHNICAL-SPEC §15) is shown under its own heading. check-release-
+# gate.sh decides whether it counts; an empty reason is not shown.
+waiver=$(printf '%s\n' "$core" | sed -n 's/^release-gate-waived:[[:space:]]*//p' | sed -n '1s/[[:space:]]*$//p')
+if [ -n "$waiver" ]; then
+	printf '\n## Release gate\n\nThe release gate was waived: %s\n' "$waiver"
+fi

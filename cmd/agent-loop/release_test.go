@@ -342,3 +342,69 @@ func TestIssue150_ReleaseNotesFencesFollowCommonMark(t *testing.T) {
 		}
 	}
 }
+
+// releaseNotesIn runs the full release-notes mode in a fake repository root.
+func releaseNotesIn(t *testing.T, core string) (int, string) {
+	t.Helper()
+	root := t.TempDir()
+	for p, c := range map[string]string{
+		"CHANGELOG.md":                           core,
+		"handlers/CHANGELOG.md":                  "## 0.3.0\n\nHandlers.\n",
+		"handlers/cmd/agent-loop-claude/main.go": "package main\n\nconst Release = \"0.3.0\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "release-notes.sh"))
+	cmd := exec.Command("sh", script, "v0.3.0")
+	cmd.Dir = root
+	var out strings.Builder
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), out.String()
+		}
+		t.Fatal(err)
+	}
+	return 0, out.String()
+}
+
+// TestT6_ReleaseNotesShowTheGateWaiver: a waiver appears under a "Release
+// gate" heading; an empty one, or none, adds nothing (release-gate plan T6).
+func TestT6_ReleaseNotesShowTheGateWaiver(t *testing.T) {
+	code, out := releaseNotesIn(t, "## 0.3.0\n\nCore.\n\nrelease-gate-waived: the gate was down  \n")
+	if code != 0 || !strings.Contains(out, "\n## Release gate\n\nThe release gate was waived: the gate was down\n") {
+		t.Fatalf("code %d, notes %q", code, out)
+	}
+	for _, core := range []string{"## 0.3.0\n\nCore.\n", "## 0.3.0\n\nCore.\n\nrelease-gate-waived:\n"} {
+		code, out := releaseNotesIn(t, core)
+		if code != 0 || strings.Contains(out, "## Release gate") || !strings.Contains(out, "Handlers.") {
+			t.Fatalf("%q: code %d, notes %q", core, code, out)
+		}
+	}
+}
+
+// TestT6_ReleaseWorkflowChecksTheGateBeforeGoReleaser: the check step runs
+// before anything is published, with the owner variable and a token.
+func TestT6_ReleaseWorkflowChecksTheGateBeforeGoReleaser(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(b)
+	gate := strings.Index(wf, "scripts/check-release-gate.sh \"$GITHUB_REF_NAME\"")
+	goreleaser := strings.Index(wf, "goreleaser/goreleaser-action@")
+	if gate < 0 || goreleaser < 0 || gate > goreleaser {
+		t.Fatalf("the gate check (%d) must come before GoReleaser (%d)", gate, goreleaser)
+	}
+	for _, want := range []string{"statuses: read", "vars.AGENT_LOOP_GATE_OWNER", "secrets.GITHUB_TOKEN"} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("release.yml lacks %q", want)
+		}
+	}
+}
