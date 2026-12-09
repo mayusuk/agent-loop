@@ -45,6 +45,9 @@ type Run struct {
 	// Variant is the profile the run's server and test use; nil means no
 	// server (tiers 1 and 2).
 	Variant *Variant
+	// Delivery is true for a run whose test writes a delivery report
+	// (tier 4): the runner reads it into the tier's result.
+	Delivery bool
 }
 
 // Variant is how a run's profile differs from the one `agent-loop init`
@@ -56,6 +59,48 @@ type Variant struct {
 	Step9 bool
 	// ReviewCapabilities are put on [stages.review] (§11.2).
 	ReviewCapabilities []string
+	// Claude puts agent-loop-claude on implement, review and address, with
+	// the named runner ("local" or "docker"), the agent secret and the
+	// daily cap (tier 4, release-gate plan D7, D13).
+	Claude string
+	// E2E uses the e2e project's profile, not the sandbox's.
+	E2E bool
+}
+
+// Tier 4's profile (work plan #274 D7).
+const (
+	deliveryDailyRuns = 60
+	deliveryTimeLimit = "30m"
+	// AgentSecret is the variable agent-loop-claude reads its key from.
+	AgentSecret = "ANTHROPIC_API_KEY"
+	// Delivery runners.
+	DeliveryLocal  = "local"
+	DeliveryDocker = "docker"
+	// deliveryTimeout bounds one tier-4 run: three issues, each with one
+	// retry, within the issue deadline the test defaults to.
+	deliveryTimeout = 8 * time.Hour
+)
+
+// DeliveryAttempt is one filing of a seed issue in tier 4.
+type DeliveryAttempt struct {
+	Item     string        `json:"item"`
+	Merged   bool          `json:"merged"`
+	Rounds   int           `json:"rounds"`
+	Duration time.Duration `json:"duration_ns"`
+	Failures []string      `json:"failures,omitempty"`
+}
+
+// DeliveryIssue is a seed issue and every attempt at it.
+type DeliveryIssue struct {
+	Title    string            `json:"title"`
+	Passed   bool              `json:"passed"`
+	Attempts []DeliveryAttempt `json:"attempts"`
+}
+
+// DeliveryRun is tier 4 under one runner.
+type DeliveryRun struct {
+	Runner string          `json:"runner"`
+	Issues []DeliveryIssue `json:"issues"`
 }
 
 // Tier is a named list of runs. Tier 0 has Checks instead.
@@ -74,7 +119,7 @@ const (
 )
 
 // Tiers returns the tiers this version runs, in order: 0 (preflight, whose
-// checks the caller supplies), 1, 2 and 3. Tier 4 is added by T5.
+// checks the caller supplies), 1, 2, 3 and 4.
 func Tiers() []Tier {
 	return []Tier{
 		{N: 0, Name: "preflight"},
@@ -95,11 +140,19 @@ func Tiers() []Tier {
 			{Name: "11.2", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live$", Expect: []string{"TestScenario11_2_Live"},
 				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, ReviewCapabilities: []string{"x", "agent"}}},
 		}},
+		{N: 4, Name: "real delivery", Runs: []Run{
+			{Name: "real delivery, local runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^LocalRunner$",
+				Expect: []string{"TestRealDelivery_Live/LocalRunner"}, Timeout: deliveryTimeout, Delivery: true,
+				Variant: &Variant{Claude: DeliveryLocal, E2E: true}},
+			{Name: "real delivery, docker runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^DockerRunner$",
+				Expect: []string{"TestRealDelivery_Live/DockerRunner"}, Timeout: deliveryTimeout, Delivery: true,
+				Variant: &Variant{Claude: DeliveryDocker, E2E: true}},
+		}},
 	}
 }
 
-// RequiredTiers are the tiers a complete gate run covers. Until T5 adds
-// tier 4, a run can never be complete, so it can never be a pass.
+// RequiredTiers are the tiers a complete gate run covers (release-gate plan
+// D3: every tier is required).
 var RequiredTiers = []int{0, 1, 2, 3, 4}
 
 // TestResult is one test's outcome.
@@ -120,6 +173,8 @@ type TierResult struct {
 	Duration time.Duration `json:"duration_ns"`
 	Tests    []TestResult  `json:"tests"`
 	Failure  string        `json:"failure,omitempty"`
+	// Delivery is tier 4's per-issue record (work plan #274 D8).
+	Delivery []DeliveryRun `json:"delivery,omitempty"`
 }
 
 // Result is what a run writes to release-gate-result.json.
@@ -157,6 +212,12 @@ type Runner struct {
 	Dir string
 	// Base is the profile `agent-loop init` wrote in the sandbox clone.
 	Base string
+	// E2EBase is the same for the e2e project's clone (tier 4).
+	E2EBase string
+	// ClaudeHandler is the agent-loop-claude binary the local runner runs;
+	// DockerImage is the image the docker runner uses (work plan #274 D10).
+	ClaudeHandler string
+	DockerImage   string
 	// StartTemporal starts a fresh, empty Temporal dev server for one
 	// server run and returns its address and stop function (D9). A
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
@@ -278,8 +339,9 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		if tr.Status == Fail {
 			break
 		}
-		tests, err := r.runOne(ctx, t.N, i, run)
+		tests, delivery, err := r.runOne(ctx, t.N, i, run)
 		tr.Tests = append(tr.Tests, tests...)
+		tr.Delivery = append(tr.Delivery, delivery...)
 		if err != nil {
 			fail("%s: %v", run.Name, err)
 		}
@@ -358,32 +420,41 @@ func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 
 // runOne writes the run's config, starts its server, runs its tests and
 // stops the server.
-func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, error) {
+func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, []DeliveryRun, error) {
 	env, err := r.Env(ctx, tier)
 	if err != nil {
-		return nil, fmt.Errorf("credentials: %w", err)
+		return nil, nil, fmt.Errorf("credentials: %w", err)
 	}
 	env = append(env, "AGENT_LOOP_LIVE=1")
+	var reportPath string
 	if tier == 1 {
 		env = append(env, "AGENT_LOOP_COMPOSE=1")
 	}
 	if run.Variant != nil {
-		cfg, err := r.writeConfig(ctx, fmt.Sprintf("tier%d-%d", tier, i), r.Base, *run.Variant)
+		base := r.Base
+		if run.Variant.E2E {
+			base = r.E2EBase
+		}
+		cfg, err := r.writeConfig(ctx, fmt.Sprintf("tier%d-%d", tier, i), base, *run.Variant)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if cfg.Wait > 0 {
 			r.say("waiting %s so step 9's 00:00 falls %s after the start", cfg.Wait.Round(time.Minute), "25 to 40 minutes")
 			if err := r.sleep(ctx, cfg.Wait); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
-			return nil, fmt.Errorf("starting the server: %w", err)
+			return nil, nil, fmt.Errorf("starting the server: %w", err)
 		}
 		defer stop()
+		if run.Delivery {
+			reportPath = filepath.Join(filepath.Dir(cfg.Deployment), "delivery.json")
+			env = append(env, "AGENT_LOOP_LIVE_DELIVERY_REPORT="+reportPath)
+		}
 		env = append(env, "AGENT_LOOP_LIVE_CONFIG="+cfg.Deployment, "AGENT_LOOP_LIVE_SERVER_LOG="+log,
 			"AGENT_LOOP_LIVE_HANDLER="+cfg.Handler, "AGENT_LOOP_LIVE_HANDLER_SOCKET="+cfg.HandlerSocket)
 	}
@@ -393,10 +464,17 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		tests[i].Detail = r.scrub(tests[i].Detail)
 	}
 	if perr != nil {
-		return tests, perr
+		return tests, nil, perr
 	}
 	if goErr != nil && !anyFailed(tests) {
-		return tests, fmt.Errorf("go test: %v", goErr)
+		return tests, nil, fmt.Errorf("go test: %v", goErr)
+	}
+	var delivery []DeliveryRun
+	if reportPath != "" {
+		var derr error
+		if delivery, derr = r.readDelivery(reportPath); derr != nil && !anyFailed(tests) {
+			return tests, nil, derr
+		}
 	}
 	for _, want := range run.Expect {
 		found := false
@@ -406,10 +484,40 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 			}
 		}
 		if !found {
-			return tests, fmt.Errorf("%s did not run", want)
+			return tests, nil, fmt.Errorf("%s did not run", want)
 		}
 	}
-	return tests, nil
+	return tests, delivery, nil
+}
+
+// readDelivery reads the delivery report the tier-4 test wrote, scrubbed
+// (work plan #274 D8). A missing report is an error: the tier's record
+// would be empty.
+func (r *Runner) readDelivery(path string) ([]DeliveryRun, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the delivery report: %w", err)
+	}
+	var runs []DeliveryRun
+	if err := json.Unmarshal(data, &runs); err != nil {
+		return nil, fmt.Errorf("the delivery report is not JSON: %w", err)
+	}
+	if len(runs) == 0 {
+		return nil, errors.New("the delivery report is empty")
+	}
+	for i := range runs {
+		for j := range runs[i].Issues {
+			is := &runs[i].Issues[j]
+			is.Title = r.scrub(is.Title)
+			for k := range is.Attempts {
+				at := &is.Attempts[k]
+				for f := range at.Failures {
+					at.Failures[f] = r.scrub(at.Failures[f])
+				}
+			}
+		}
+	}
+	return runs, nil
 }
 
 func anyFailed(ts []TestResult) bool {
@@ -567,6 +675,26 @@ func Report(res Result) string {
 		fmt.Fprintf(&b, "\n## Tier %d: %s: %s (%s)\n\n| Test | Result | Duration |\n|---|---|---|\n", t.N, t.Name, t.Status, t.Duration.Round(time.Second))
 		for _, tt := range t.Tests {
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
+		}
+		for _, dr := range t.Delivery {
+			fmt.Fprintf(&b, "\n### Real delivery, %s runner\n\n| Issue | Result | Attempts | Review rounds | Duration |\n|---|---|---|---|---|\n", dr.Runner)
+			for _, is := range dr.Issues {
+				res, rounds, dur := "fail", 0, time.Duration(0)
+				if is.Passed {
+					res = "pass"
+				}
+				for _, a := range is.Attempts {
+					rounds, dur = a.Rounds, dur+a.Duration
+				}
+				fmt.Fprintf(&b, "| %s | %s | %d | %d | %s |\n", strings.ReplaceAll(is.Title, "|", "/"), res, len(is.Attempts), rounds, dur.Round(time.Second))
+			}
+			for _, is := range dr.Issues {
+				for n, a := range is.Attempts {
+					for _, f := range a.Failures {
+						fmt.Fprintf(&b, "\n- %s, attempt %d (item %s): %s\n", strings.ReplaceAll(is.Title, "|", "/"), n+1, a.Item, strings.ReplaceAll(f, "\n", " "))
+					}
+				}
+			}
 		}
 		for _, tt := range t.Tests {
 			if tt.Detail != "" && tt.Status != Pass {

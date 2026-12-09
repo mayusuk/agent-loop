@@ -30,6 +30,8 @@ type runOptions struct {
 	tiers     string
 	out       string
 	serverCmd []string
+	// dockerImage is tier 4's image for the docker runner.
+	dockerImage string
 }
 
 func defaultWorkDir(workDir string) (string, error) {
@@ -96,6 +98,10 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", bin, "./cmd/agent-loop"); err != nil {
 		return err
 	}
+	claude := filepath.Join(tmp, "agent-loop-claude")
+	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", claude, "./handlers/cmd/agent-loop-claude"); err != nil {
+		return err
+	}
 	backend, err := secrets.Open(sec)
 	if err != nil {
 		return err
@@ -114,6 +120,10 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		Base:    filepath.Join(cloneDir(workDir, cfg.SandboxRepo()), ".agent-loop.toml"),
 		Secrets: releasegate.SecretsSource{Backend: sec.Backend, Path: sec.Path},
 		Out:     stdout,
+		// Tier 4 (work plan #274 D10).
+		E2EBase:       filepath.Join(cloneDir(workDir, cfg.E2ERepo()), ".agent-loop.toml"),
+		ClaudeHandler: claude,
+		DockerImage:   o.dockerImage,
 	}
 	cmd := o.serverCmd
 	if len(cmd) == 0 || strings.Join(cmd, " ") == "agent-loop server start" {
@@ -131,7 +141,11 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		return c.Output() // the JSON is on stdout even when tests fail
 	}
 	r.Env = func(ctx context.Context, tier int) ([]string, error) {
-		env, vals, err := liveEnv(ctx, cfg, backend, apps)
+		repo := cfg.SandboxRepo()
+		if tier == 4 {
+			repo = cfg.E2ERepo() // tier 4 runs on the e2e project
+		}
+		env, vals, err := liveEnv(ctx, cfg, repo, backend, apps)
 		r.Scrub = append(r.Scrub, vals...)
 		return env, err
 	}
@@ -182,7 +196,7 @@ func toolVersions(ctx context.Context, bin string) map[string]string {
 
 // liveEnv builds the variables the live tests read (docs/LIVE-SCENARIO.md),
 // from the secrets. It returns every secret value too, for scrubbing.
-func liveEnv(ctx context.Context, cfg releasegate.Config, b secrets.Backend, apps *secrets.GitHubApps) (env, values []string, err error) {
+func liveEnv(ctx context.Context, cfg releasegate.Config, repo string, b secrets.Backend, apps *secrets.GitHubApps) (env, values []string, err error) {
 	get := func(name string) string {
 		v, e := b.Get(ctx, name)
 		if e != nil {
@@ -200,7 +214,7 @@ func liveEnv(ctx context.Context, cfg releasegate.Config, b secrets.Backend, app
 		return nil, values, err
 	}
 	env = []string{
-		"AGENT_LOOP_GITHUB_REPO=" + cfg.SandboxRepo(), "AGENT_LOOP_GITHUB_API=" + cfg.API,
+		"AGENT_LOOP_GITHUB_REPO=" + repo, "AGENT_LOOP_GITHUB_API=" + cfg.API,
 		"AGENT_LOOP_GITHUB_OWNER_TOKEN=" + owner, "AGENT_LOOP_GITHUB_OWNER_LOGIN=" + cfg.Owner,
 		"AGENT_LOOP_GITHUB_HUMAN_TOKEN=" + human, "AGENT_LOOP_GITHUB_HUMAN_LOGIN=" + cfg.Human, "AGENT_LOOP_GITHUB_HUMAN_ID=" + humanID,
 		"AGENT_LOOP_GITHUB_BOT_TOKEN=" + bot, "AGENT_LOOP_GITHUB_BOT_LOGIN=" + cfg.Bot,
@@ -214,7 +228,7 @@ func liveEnv(ctx context.Context, cfg releasegate.Config, b secrets.Backend, app
 		{ports.IdentityReviewer, secrets.UseReviewerWorker, "REVIEWER"},
 		{ports.IdentityLoop, secrets.UseLoop, "LOOP"},
 	} {
-		_, scope, e := secrets.ScopeFor(a.use, cfg.SandboxRepo())
+		_, scope, e := secrets.ScopeFor(a.use, repo)
 		if e != nil {
 			return nil, values, e
 		}

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1412,44 +1411,16 @@ func (lv *live) postedTexts(t *testing.T) map[string]string {
 // noCredentials checks every log the scenario's processes wrote, every run
 // log, and every text the worker posted, for a token of the test accounts,
 // any token a run was given, and anything shaped like a token or a key
-// (PRODUCT-SPEC §8 item 7, work plan #25 D5).
+// (PRODUCT-SPEC §8 item 7, work plan #25 D5). The check itself is
+// credentialCheck, which the real-delivery test shares.
 func (lv *live) noCredentials(t *testing.T) {
 	t.Helper()
-	shape := regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 	lv.mu.Lock()
 	files, tokens := slices.Clone(lv.logs), slices.Clone(lv.tokens)
 	lv.mu.Unlock()
-	if len(tokens) <= 2 {
-		t.Fatal("no run's GH_TOKEN was seen, so the check proves nothing")
-	}
-	for _, dir := range lv.dirs {
-		filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
-			if err == nil && fi.IsDir() && fi.Name() == "out" {
-				return filepath.SkipDir // the handler's own files (work plan #25 D5)
-			}
-			if err == nil && !fi.IsDir() {
-				files = append(files, p)
-			}
-			return nil
-		})
-	}
-	sources := lv.postedTexts(t)
-	for _, f := range files {
-		if data, err := os.ReadFile(f); err == nil {
-			sources[f] = string(data)
-		}
-	}
-	for name, text := range sources {
-		if shape.MatchString(text) {
-			t.Errorf("%s has a credential-shaped string", name)
-		}
-		for _, tok := range tokens {
-			if tok != "" && strings.Contains(text, tok) {
-				t.Errorf("%s has a token", name)
-			}
-		}
-	}
-	t.Logf("checked %d logs and posted texts, and %d board reads", len(sources), len(lv.boards))
+	n := credentialCheck{Files: files, Dirs: lv.dirs, Tokens: tokens, MinTokens: 3,
+		Texts: lv.postedTexts(t), TooFew: "no run's GH_TOKEN was seen, so the check proves nothing"}.run(t)
+	t.Logf("checked %d logs and posted texts, and %d board reads", n, len(lv.boards))
 }
 
 // Step 9: the project reaches its daily limit (4 agent runs: both
