@@ -19,6 +19,12 @@ var headCommit = func(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// tagCommit (a variable, so tests replace it) is the commit a tag points at.
+var tagCommit = func(tag string) (string, error) {
+	out, err := exec.Command("git", "rev-parse", "--verify", "refs/tags/"+tag+"^{commit}").Output()
+	return strings.TrimSpace(string(out)), err
+}
+
 // statusCmd is `release-gate status --post | --check <tag>` (release-gate
 // plan T6, D2, D5, D11).
 func statusCmd(args []string, stdout, stderr io.Writer) int {
@@ -31,6 +37,7 @@ func statusCmd(args []string, stdout, stderr io.Writer) int {
 		owner     = fs.String("owner", os.Getenv("AGENT_LOOP_GATE_OWNER"), "the owner account")
 		repo      = fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "owner/name of the repository (default $GITHUB_REPOSITORY, else <owner>/agent-loop)")
 		dir       = fs.String("dir", ".", "post only: where release-gate-result.json and release-gate-report.md are")
+		sha       = fs.String("sha", os.Getenv("GITHUB_SHA"), "check only: the commit being built (default $GITHUB_SHA, else HEAD)")
 		changelog = fs.String("changelog", "CHANGELOG.md", "check only: the changelog")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -53,8 +60,13 @@ func statusCmd(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return report(stderr, err)
 		}
+		if *sha == "" {
+			if *sha, err = headCommit(ctx); err != nil {
+				return report(stderr, fmt.Errorf("reading HEAD: %w", err))
+			}
+		}
 		r := &releasegate.Repo{API: *api, Full: *repo, Token: os.Getenv("GITHUB_TOKEN")}
-		if err := releasegate.CheckTag(ctx, r, *owner, *check, string(cl)); err != nil {
+		if err := releasegate.CheckTag(ctx, r, *owner, *check, *sha, tagCommit, string(cl)); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

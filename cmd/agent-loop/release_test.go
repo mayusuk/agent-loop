@@ -389,6 +389,30 @@ func TestT6_ReleaseNotesShowTheGateWaiver(t *testing.T) {
 	}
 }
 
+// TestT6_WaiverOnlyInHandlersChangelogDoesNotCount: the waiver is
+// CHANGELOG.md's alone (work plan #275 D2): the notes do not show one in
+// handlers/CHANGELOG.md, and the check does not read it.
+func TestT6_WaiverOnlyInHandlersChangelogDoesNotCount(t *testing.T) {
+	root := t.TempDir()
+	for p, c := range map[string]string{
+		"CHANGELOG.md":                           "## 0.3.0\n\nCore.\n",
+		"handlers/CHANGELOG.md":                  "## 0.3.0\n\nrelease-gate-waived: x\n",
+		"handlers/cmd/agent-loop-claude/main.go": "package main\n\nconst Release = \"0.3.0\"\n",
+	} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		if err := os.WriteFile(filepath.Join(root, p), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "release-notes.sh"))
+	cmd := exec.Command("sh", script, "v0.3.0")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil || strings.Contains(string(out), "## Release gate") {
+		t.Fatalf("err %v, notes %q", err, out)
+	}
+}
+
 // TestT6_ReleaseWorkflowChecksTheGateBeforeGoReleaser: the check step runs
 // before anything is published, with the owner variable and a token.
 func TestT6_ReleaseWorkflowChecksTheGateBeforeGoReleaser(t *testing.T) {

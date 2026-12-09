@@ -1,7 +1,6 @@
 package releasegate
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,7 +28,7 @@ type CommitStatus struct {
 	} `json:"creator"`
 }
 
-// Statuses lists a commit's statuses, newest first. ref may be a tag.
+// Statuses lists a commit's statuses, newest first. ref is a commit SHA.
 func (r *Repo) Statuses(ctx context.Context, ref string) ([]CommitStatus, error) {
 	var out []CommitStatus
 	err := r.list(ctx, "/commits/"+escapePath(ref)+"/statuses", func(raw json.RawMessage) error {
@@ -66,15 +65,44 @@ var waiverRE = regexp.MustCompile(`^release-gate-waived:[ \t]*(.*)$`)
 // Waiver returns the reason of the "release-gate-waived: <reason>" line in
 // the "## <version>" section of a changelog. found is true when the line
 // exists; a blank reason is returned as "" and does not count as a waiver.
+// The section is found as scripts/release-notes.sh section() finds it (the
+// two must agree, since the notes show the waiver): a "## " line inside a
+// CommonMark ``` or ~~~ fence is not a heading (#141 D6, #150 D1). The first
+// waiver line in the section counts, fenced or not, as in the notes.
 func Waiver(changelog, version string) (reason string, found bool) {
-	in := false
-	sc := bufio.NewScanner(strings.NewReader(changelog))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		l := strings.TrimRight(sc.Text(), " \t\r")
-		if strings.HasPrefix(l, "## ") {
-			in = l == "## "+version
+	var (
+		in    bool
+		fence byte
+		flen  int
+	)
+	for _, l := range strings.Split(changelog, "\n") {
+		if fence == 0 && l == "## "+version {
+			in = true
 			continue
+		}
+		if in && fence == 0 && strings.HasPrefix(l, "## ") {
+			break
+		}
+		ind := 0
+		for ind < 4 && ind < len(l) && l[ind] == ' ' {
+			ind++
+		}
+		if ind < 4 && ind < len(l) && (l[ind] == '`' || l[ind] == '~') {
+			c := l[ind]
+			n := 0
+			for ind+n < len(l) && l[ind+n] == c {
+				n++
+			}
+			if n >= 3 {
+				rest := l[ind+n:]
+				if fence == 0 {
+					if c == '~' || !strings.Contains(rest, "`") {
+						fence, flen = c, n
+					}
+				} else if c == fence && n >= flen && strings.Trim(rest, " \t") == "" {
+					fence = 0
+				}
+			}
 		}
 		if in {
 			if m := waiverRE.FindStringSubmatch(l); m != nil {
@@ -85,21 +113,39 @@ func Waiver(changelog, version string) (reason string, found bool) {
 	return "", false
 }
 
-// CheckTag is `status --check`: nil when tag may be released.
+// CheckTag is `status --check`: nil when tag may be released. The order is
+// the patch rule, then the CHANGELOG waiver (enough on its own, with no API
+// call and no owner; TECHNICAL-SPEC §15), then the status. sha is the commit
+// being built ($GITHUB_SHA); the status is read for it, and the check fails
+// when the tag now points elsewhere (tagCommit resolves the tag).
 // changelog is the text of CHANGELOG.md.
-func CheckTag(ctx context.Context, r *Repo, owner, tag, changelog string) error {
+func CheckTag(ctx context.Context, r *Repo, owner, tag, sha string, tagCommit func(string) (string, error), changelog string) error {
 	if !ValidTag(tag) {
 		return fmt.Errorf("release gate: %q is not a tag of the form vX.Y.Z", tag)
 	}
 	if PatchTag(tag) {
 		return nil
 	}
+	reason, found := Waiver(changelog, strings.TrimPrefix(tag, "v"))
+	if found && reason != "" {
+		return nil
+	}
 	if owner == "" {
 		return errors.New("release gate: AGENT_LOOP_GATE_OWNER (the owner account) is not set")
 	}
-	sts, err := r.Statuses(ctx, tag)
+	if sha == "" {
+		return errors.New("release gate: no commit to check: $GITHUB_SHA is not set")
+	}
+	tc, err := tagCommit(tag)
 	if err != nil {
-		return fmt.Errorf("release gate: reading the statuses of %s: %w", tag, err)
+		return fmt.Errorf("release gate: resolving %s: %w", tag, err)
+	}
+	if tc != sha {
+		return fmt.Errorf("release gate: %s points at %s, not the commit being built, %s: the tag moved", tag, tc, sha)
+	}
+	sts, err := r.Statuses(ctx, sha)
+	if err != nil {
+		return fmt.Errorf("release gate: reading the statuses of %s: %w", sha, err)
 	}
 	// The newest release-gate status the owner created decides; anyone
 	// else's is ignored (release-gate plan D11).
@@ -111,10 +157,6 @@ func CheckTag(ctx context.Context, r *Repo, owner, tag, changelog string) error 
 		}
 	}
 	if state == "success" {
-		return nil
-	}
-	reason, found := Waiver(changelog, strings.TrimPrefix(tag, "v"))
-	if found && reason != "" {
 		return nil
 	}
 	why := "has no " + StatusContext + " status created by " + owner

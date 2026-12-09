@@ -47,7 +47,7 @@ func fakeAPI(t *testing.T) (*httptest.Server, *[]map[string]string) {
 // runner's GITHUB_REPOSITORY or GITHUB_TOKEN cannot change a test.
 func hermetic(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"GITHUB_REPOSITORY", "GITHUB_TOKEN", "AGENT_LOOP_GATE_OWNER", "AGENT_LOOP_GITHUB_API", "AGENT_LOOP_GITHUB_OWNER_TOKEN"} {
+	for _, k := range []string{"GITHUB_REPOSITORY", "GITHUB_TOKEN", "AGENT_LOOP_GATE_OWNER", "AGENT_LOOP_GITHUB_API", "GITHUB_SHA", "AGENT_LOOP_GITHUB_OWNER_TOKEN"} {
 		t.Setenv(k, "")
 	}
 }
@@ -162,6 +162,10 @@ func TestT6_StatusCheckThroughTheCLI(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("GITHUB_TOKEN", "gh-token")
+	t.Setenv("GITHUB_SHA", "abc")
+	oldTC := tagCommit
+	tagCommit = func(string) (string, error) { return "abc", nil }
+	t.Cleanup(func() { tagCommit = oldTC })
 	cl := filepath.Join(t.TempDir(), "CHANGELOG.md")
 	os.WriteFile(cl, []byte("## 0.3.0\n"), 0o644)
 	var out, errb bytes.Buffer
@@ -199,5 +203,32 @@ func TestT6_CheckScriptPassesTheTagToTheTool(t *testing.T) {
 	}
 	if err := run("X=1"); err == nil {
 		t.Fatal("no tag passed")
+	}
+}
+
+// TestT6_StatusCheckIgnoresAWaiverInHandlersChangelog: only CHANGELOG.md's
+// waiver counts (work plan D2); with none there and no owner status the
+// check exits 1. The same waiver in CHANGELOG.md passes with no owner.
+func TestT6_StatusCheckIgnoresAWaiverInHandlersChangelog(t *testing.T) {
+	hermetic(t)
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "handlers"), 0o755)
+	core, handlers := filepath.Join(root, "CHANGELOG.md"), filepath.Join(root, "handlers", "CHANGELOG.md")
+	os.WriteFile(core, []byte("## 0.3.0\n\nCore.\n"), 0o644)
+	os.WriteFile(handlers, []byte("## 0.3.0\n\nrelease-gate-waived: x\n"), 0o644)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`[]`)) }))
+	defer srv.Close()
+	oldTC := tagCommit
+	tagCommit = func(string) (string, error) { return "abc", nil }
+	t.Cleanup(func() { tagCommit = oldTC })
+	args := []string{"status", "--check", "v0.3.0", "--owner", "me", "--repo", "me/agent-loop", "--api", srv.URL, "--sha", "abc", "--changelog", core}
+	var out, errb bytes.Buffer
+	if code := run(args, &out, &errb); code != 1 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	os.WriteFile(core, []byte("## 0.3.0\n\nrelease-gate-waived: x\n"), 0o644)
+	args = append(args[:len(args)-2:len(args)-2], "--owner", "", "--changelog", core)
+	if code := run(args, &out, &errb); code != 0 {
+		t.Fatalf("waiver in CHANGELOG.md, no owner: code %d, stderr %q", code, errb.String())
 	}
 }
