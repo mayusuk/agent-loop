@@ -40,8 +40,10 @@ own token needs only `statuses: read`.
 
 ## Running the gate in GitHub Actions
 
-Once the repository secrets and variables in `docs/LIVE-SCENARIO.md` ("Run it
-in GitHub Actions") are set, dispatch the workflow with the commit you will tag:
+Once the `release-gate` environment (with its secrets as environment secrets,
+deployment branches limited to `main` and the owner as a required reviewer) and
+the repository variables in `docs/LIVE-SCENARIO.md` ("Run it in GitHub
+Actions") are set, dispatch the workflow with the commit you will tag:
 
 ```sh
 gh workflow run release-gate.yml -f ref=<commit-sha-or-branch>
@@ -53,7 +55,7 @@ The workflow resolves `ref` to one commit, runs tiers 0 to 3 and then tier 4
 Its last job merges the results and posts the `release-gate` status on that
 commit as the owner, only when every tier job succeeded. Download the
 `release-gate-report` artifact for the merged report. Only one gate run goes at
-a time. Tag the commit it printed (`git tag vX.Y.Z <commit>`) as in step 3.
+a time. Each job waits for the owner to approve it in the run's page. Tag the commit it printed (`git tag vX.Y.Z <commit>`) as in step 3.
 
 ## Waiving the gate
 

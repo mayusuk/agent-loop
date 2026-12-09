@@ -26,10 +26,12 @@ type wfStep struct {
 }
 
 type wfJob struct {
-	Needs []string          `yaml:"needs"`
-	If    string            `yaml:"if"`
-	Env   map[string]string `yaml:"env"`
-	Steps []wfStep          `yaml:"steps"`
+	Environment    string            `yaml:"environment"`
+	TimeoutMinutes int               `yaml:"timeout-minutes"`
+	Needs          []string          `yaml:"needs"`
+	If             string            `yaml:"if"`
+	Env            map[string]string `yaml:"env"`
+	Steps          []wfStep          `yaml:"steps"`
 }
 
 type wfFile struct {
@@ -284,5 +286,77 @@ func TestT7_SecretsScriptWritesAnEnvFileTheBackendReads(t *testing.T) {
 	}
 	if _, err := b.Get(context.Background(), "gate/human_token"); err == nil {
 		t.Error("an unset secret must be missing, not empty")
+	}
+}
+
+// TestT7D9_WorkflowSecretJobsRunInTheReleaseGateEnvironment: every job that
+// reads a secret, the tier jobs and post, is under the release-gate
+// environment (work plan #276 D9), so its secrets are environment secrets.
+func TestT7D9_WorkflowSecretJobsRunInTheReleaseGateEnvironment(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	for name, j := range w.Jobs {
+		reads := false
+		for _, s := range j.Steps {
+			for _, v := range s.Env {
+				reads = reads || secretRef.MatchString(v)
+			}
+		}
+		if reads && j.Environment != "release-gate" {
+			t.Errorf("%s reads secrets but its environment is %q", name, j.Environment)
+		}
+	}
+	for _, name := range append(slices.Clone(tierJobs), "post") {
+		if w.Jobs[name].Environment != "release-gate" {
+			t.Errorf("%s: environment = %q, want release-gate", name, w.Jobs[name].Environment)
+		}
+	}
+}
+
+// TestT7D2_WorkflowEveryJobUsesTheResolvedSHA: every job but resolve checks
+// out the commit resolve found (D2), so a moving branch cannot mix commits.
+func TestT7D2_WorkflowEveryJobUsesTheResolvedSHA(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	for name, j := range w.Jobs {
+		if name == "resolve" {
+			continue
+		}
+		if !slices.Contains(j.Needs, "resolve") {
+			t.Errorf("%s does not need resolve", name)
+		}
+		checkouts := 0
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "actions/checkout@") {
+				checkouts++
+				if s.With["ref"] != "${{ needs.resolve.outputs.sha }}" {
+					t.Errorf("%s checks out %v, not the resolved SHA", name, s.With["ref"])
+				}
+			}
+		}
+		if checkouts != 1 {
+			t.Errorf("%s has %d checkouts, want 1", name, checkouts)
+		}
+	}
+}
+
+func TestT7D6_WorkflowDockerTierBuildsTheImage(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	var build, run bool
+	for _, s := range w.Jobs["tier4docker"].Steps {
+		build = build || strings.Contains(s.Run, "docker build -f images/base/Dockerfile -t agent-loop-base:dev")
+		run = run || (strings.Contains(s.Run, "--tiers 4docker") && strings.Contains(s.Run, "--docker-image agent-loop-base:dev"))
+	}
+	if !build || !run {
+		t.Errorf("tier4docker builds the image = %v, runs with it = %v", build, run)
+	}
+}
+
+// TestT7_WorkflowEveryJobHasATimeoutUnderSixHours: GitHub-hosted jobs stop at
+// 360 minutes; a job with none inherits that and could hold the token.
+func TestT7_WorkflowEveryJobHasATimeoutUnderSixHours(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	for name, j := range w.Jobs {
+		if j.TimeoutMinutes <= 0 || j.TimeoutMinutes >= 360 {
+			t.Errorf("%s: timeout-minutes = %d, want 1..359", name, j.TimeoutMinutes)
+		}
 	}
 }

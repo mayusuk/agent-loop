@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mayusuk/agent-loop/internal/releasegate"
@@ -63,5 +64,64 @@ func TestT7_MergeCommandFailsOnAMissingTier(t *testing.T) {
 	}
 	if code := run([]string{"merge", "--out", out, t.TempDir()}, &so, &se); code != 1 {
 		t.Errorf("empty dir: exit %d", code)
+	}
+}
+
+func TestT7D8_MergeCommandWritesAFailedTierThenExits1(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 4; i++ {
+		partFile(t, root, "gate-t"+string(rune(0x30+i)), nil, i)
+	}
+	partFile(t, root, "gate-l", []string{"local"}, 4)
+	partFile(t, root, "gate-d", []string{"docker"}, 4)
+	// Fail tier 2 in its file.
+	f := filepath.Join(root, "gate-t2", "release-gate-result.json")
+	b, _ := os.ReadFile(f)
+	var r releasegate.Result
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	r.Tiers[0].Status = releasegate.Fail
+	r.Tiers[0].Failure = "boom"
+	b, _ = json.Marshal(r)
+	if err := os.WriteFile(f, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	var so, se bytes.Buffer
+	if code := run([]string{"merge", "--out", out, root}, &so, &se); code != 1 {
+		t.Fatalf("exit %d: %s", code, se.String())
+	}
+	if !strings.Contains(se.String(), "boom") {
+		t.Errorf("stderr lacks the failure: %s", se.String())
+	}
+	res, _, err := releasegate.ReadResult(filepath.Join(out, "release-gate-result.json"), filepath.Join(out, "release-gate-report.md"))
+	if err != nil {
+		t.Fatalf("the failed merge must still be written: %v", err)
+	}
+	if res.Passed || !strings.Contains(res.FirstFailure, "tier 2") {
+		t.Errorf("merged = %+v", res)
+	}
+}
+
+func TestT7D1_MergeCommandAcceptsOneTier4FileWithBothRunners(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 4; i++ {
+		partFile(t, root, "gate-t"+string(rune(0x30+i)), nil, i)
+	}
+	partFile(t, root, "gate-4", []string{"local", "docker"}, 4)
+	out := t.TempDir()
+	var so, se bytes.Buffer
+	if code := run([]string{"merge", "--out", out, root}, &so, &se); code != 0 {
+		t.Fatalf("exit %d: %s", code, se.String())
+	}
+	// And the same file with only one runner is a missing runner.
+	root2 := t.TempDir()
+	for i := 0; i < 4; i++ {
+		partFile(t, root2, "gate-t"+string(rune(0x30+i)), nil, i)
+	}
+	partFile(t, root2, "gate-4", []string{"local"}, 4)
+	if code := run([]string{"merge", "--out", t.TempDir(), root2}, &so, &se); code != 1 {
+		t.Errorf("one runner: exit %d", code)
 	}
 }

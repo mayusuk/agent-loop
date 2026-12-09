@@ -11,7 +11,12 @@
 # (work plan #276 D2). Each job uploads its release-gate-result.json; `post`
 # merges them and posts.
 #
-# Repository secrets reach a job only through the `env:` of its "secrets" step,
+# Every job that reads a secret runs in the `release-gate` environment, which
+# holds the secrets (not the repository) and requires the owner's approval, so
+# a collaborator with write access can't dispatch the gate or read the owner
+# token (work plan #276 D1, D4 as amended by D9).
+#
+# Secrets reach a job only through the `env:` of its "secrets" step,
 # which runs scripts/release-gate-actions-secrets.sh to write the env-file
 # secrets backend; no `run:` line or `with:` input mentions a secret
 # (work plan #276 D4, checked by tools/release-gate/workflow_test.go).
@@ -53,6 +58,7 @@ jobs:
     name: tier 0 (preflight)
     needs: [resolve]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -98,6 +104,7 @@ jobs:
     name: tier 1 (Temporal)
     needs: [resolve, tier0]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -143,6 +150,7 @@ jobs:
     name: tier 2 (GitHub adapter)
     needs: [resolve, tier1]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -188,6 +196,7 @@ jobs:
     name: tier 3 (scenario)
     needs: [resolve, tier2]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -233,6 +242,7 @@ jobs:
     name: tier 4 (real delivery, local runner)
     needs: [resolve, tier3]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -283,6 +293,7 @@ jobs:
     name: tier 4 (real delivery, docker runner)
     needs: [resolve, tier4local]
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -332,6 +343,7 @@ jobs:
     # Only when every tier job succeeded: a skipped or failed job fails this.
     if: ${{ needs.tier0.result == 'success' && needs.tier1.result == 'success' && needs.tier2.result == 'success' && needs.tier3.result == 'success' && needs.tier4local.result == 'success' && needs.tier4docker.result == 'success' }}
     runs-on: ubuntu-latest
+    environment: release-gate
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

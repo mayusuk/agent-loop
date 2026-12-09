@@ -69,10 +69,11 @@ Not secret, so a variable, not a secret (environment locally, repository variabl
 
 ### Run it in GitHub Actions
 
-`.github/workflows/release-gate.yml` runs the gate on `ubuntu-latest` (release-gate plan D1, D10; work plan #276). Add these to the repository that holds the workflow (Settings, Secrets and variables, Actions) before the first dispatch:
+`.github/workflows/release-gate.yml` runs the gate on `ubuntu-latest` (release-gate plan D1, D10; work plan #276). Set these up in the repository that holds the workflow before the first dispatch:
 
-- **Repository secrets**: every name in the "Actions repository secret" column above, which is the nine `AGENT_LOOP_GATE_*` secrets and `ANTHROPIC_API_KEY`. Nothing else holds a secret.
-- **Repository variables**: `AGENT_LOOP_GATE_OWNER`, `AGENT_LOOP_GATE_HUMAN` and `AGENT_LOOP_GATE_BOT` (the table above). The workflow's own `GITHUB_TOKEN` is read-only (`contents: read`); the status is posted with the owner's token, so the `release-gate` status is the owner's, as `release.yml` requires (D11).
+- **The `release-gate` environment** (Settings, Environments): every tier job and the final post job run in it (work plan #276 D9). Limit its deployment branches to `main`, and add the owner as a required reviewer, so a collaborator with write access can't dispatch the gate or read the owner token: each job waits for the owner's approval.
+- **Environment secrets**, added to that environment and not to the repository: every name in the "Actions repository secret" column above, which is the nine `AGENT_LOOP_GATE_*` secrets and `ANTHROPIC_API_KEY`. Nothing else holds a secret.
+- **Repository variables** (Settings, Secrets and variables, Actions): `AGENT_LOOP_GATE_OWNER`, `AGENT_LOOP_GATE_HUMAN` and `AGENT_LOOP_GATE_BOT` (the table above). The workflow's own `GITHUB_TOKEN` is read-only (`contents: read`); the status is posted with the owner's token, so the `release-gate` status is the owner's, as `release.yml` requires (D11).
 
 The one variable `release.yml` also reads is `AGENT_LOOP_GATE_OWNER`. The workflow writes the secrets to an env file in the runner's temp directory (mode 600) with `scripts/release-gate-actions-secrets.sh`, in a step whose environment is the only place a secret appears, and logs `gh` in as the owner. Each tier job runs `scripts/release-gate-setup.sh` first, to clone and `init` the two repositories on its fresh runner. The jobs run one after another (tier 0, 1, 2, 3, then tier 4's `4local` and `4docker`), the run stops at the first failed tier, and the last job merges the per-tier `release-gate-result.json` files with `release-gate merge` and posts the status only when every tier job succeeded. See docs/RELEASING.md to dispatch it.
 

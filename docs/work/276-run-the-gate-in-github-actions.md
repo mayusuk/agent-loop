@@ -46,6 +46,7 @@ Release-gate plan T7, D1, D7, D10, D11, D13; TECHNICAL-SPEC §14/§15. `release-
 - **D6** [gap] release-gate plan T7: `4docker` builds `images/base/Dockerfile` from the checked-out commit and passes `--docker-image agent-loop-base:dev`, because release builds push no `latest` tag and the image must hold this commit's `agent-loop-claude`. `4local` installs `@anthropic-ai/claude-code@2.1.326` (the image's version) and bubblewrap and socat for its sandbox. The `temporal` CLI v1.10.1 is installed from its release tarball, checked against a pinned SHA-256.
 - **D7** [gap] TECHNICAL-SPEC §14: `release-gate run` with a subset that passes now exits 0 and says it is partial (it exited 1 before). Why: a per-tier job must succeed on a passing tier; a subset still is never a pass for `status --post`, and the merge requires every tier.
 - **D8** [gap] release-gate plan T7: `release-gate merge` fails (writes nothing) on a missing tier, a missing tier-4 runner, a duplicated tier or runner, or results for different commits. A failed tier is merged, written, and exits 1. The merged report is regenerated from the merged result; durations are summed and `started` is the earliest.
+- **D9** [gap] amends D1 and D4 (review R4): every job that reads the gate secrets (the tier jobs and `post`) runs in the GitHub Environment `release-gate`; the secrets are environment secrets, not repository secrets; the owner creates the environment with deployment branches limited to `main` and themselves as a required reviewer. Why: a collaborator with write access could otherwise dispatch the gate or read the owner token. `resolve` reads no secret and has none. `workflow_test.go` requires `environment: release-gate` on those jobs.
 
 ## Verification
 
@@ -58,3 +59,5 @@ The workflow has never run on Actions: the `setup` step on a fresh runner, the L
 ## Outcome
 
 Done as planned. `Result.Subs` kept and set (D1). Added `release-gate merge`, the secrets script, the workflow, its test and docs. `run` of a passing subset now exits 0 (D7). No follow-up issues.
+
+Review round 1 (R1 to R5): added tests for D7's exit codes, the merge paths and the workflow (environment, resolved SHA, docker image, timeouts); the secret jobs now run in the `release-gate` environment (D9); removed a no-op sort in Merge. No pushbacks.

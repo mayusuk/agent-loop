@@ -3,7 +3,6 @@ package releasegate
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 )
 
@@ -95,6 +94,5 @@ func Merge(parts []Result) (Result, error) {
 	}
 	out.Complete = true
 	out.Passed = out.FirstFailure == "" && !out.Dirty
-	slices.Sort(out.Subs)
 	return out, nil
 }
