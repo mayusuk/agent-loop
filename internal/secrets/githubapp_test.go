@@ -585,26 +585,6 @@ func TestAppReadsIDAndSlug(t *testing.T) {
 	}
 }
 
-// TestFR13AC1_AccountReadsAppAndBotIDs: an identity's app ID comes from GET
-// /app with its JWT, and its account ID from its bot user (#23 D6).
-func TestFR13AC1_AccountReadsAppAndBotIDs(t *testing.T) {
-	g, _ := newStore(t)
-	got, err := g.Account(context.Background(), ports.IdentityCoder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (AppAccount{AppID: 1, Slug: "app-1", BotID: 9001, BotLogin: "app-1[bot]"}); got != want {
-		t.Errorf("Account = %+v, want %+v", got, want)
-	}
-	if _, err := g.Account(context.Background(), ports.IdentityReviewer); !errors.Is(err, ports.ErrNotFound) {
-		t.Errorf("missing bot user: %v", err)
-	}
-	g.Refs[ports.IdentityLoop] = "missing"
-	if _, err := g.Account(context.Background(), ports.IdentityLoop); !errors.Is(err, ports.ErrNotFound) {
-		t.Errorf("missing secret: %v", err)
-	}
-}
-
 // countingBackend counts the reads of each secret name.
 type countingBackend struct {
 	b     Backend

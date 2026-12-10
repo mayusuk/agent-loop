@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -125,16 +126,19 @@ func openGitHub(ctx context.Context, lp *localProject) (*projectAdapters, []port
 	}
 	apps.BaseURL = githubAPI
 	var probs []ports.Problem
-	acct := map[ports.Identity]secrets.AppAccount{}
-	for _, id := range []ports.Identity{ports.IdentityCoder, ports.IdentityReviewer, ports.IdentityLoop} {
-		a, err := apps.Account(ctx, id)
+	// Each app's ID and slug come from GET /app with the app's JWT, which
+	// works whether or not the app is installed.
+	idents := []ports.Identity{ports.IdentityCoder, ports.IdentityReviewer, ports.IdentityLoop}
+	info := map[ports.Identity]secrets.AppInfo{}
+	for _, id := range idents {
+		a, err := apps.App(ctx, id)
 		if err != nil {
 			probs = append(probs, ports.Problem{Severity: ports.SeverityError, Code: "identity_unreadable",
 				Message: fmt.Sprintf("can't read the %s identity's GitHub App: %s", id, red.Redact(err.Error())),
 				Hint:    fmt.Sprintf("store the %s app's app_id and private_key in the %s secret store, as agent-loop init does", id, lp.dep.Secrets.Backend)})
 			continue
 		}
-		acct[id] = a
+		info[id] = a
 	}
 	if len(probs) > 0 {
 		return nil, probs, nil
@@ -144,8 +148,8 @@ func openGitHub(ctx context.Context, lp *localProject) (*projectAdapters, []port
 	if err != nil {
 		_ = run.Close(context.WithoutCancel(ctx))
 		return nil, []ports.Problem{{Severity: ports.SeverityError, Code: "identity_unreadable",
-			Message: fmt.Sprintf("can't get a read token for the loop app on %s: %s", p.Tracker.Repo, red.Redact(err.Error())),
-			Hint:    "check the loop app is installed on the repository"}}, nil
+			Message: fmt.Sprintf("can't get a read token for the loop app on %s, so no app's bot user can be read: %s", p.Tracker.Repo, red.Redact(err.Error())),
+			Hint:    fmt.Sprintf("install the loop app (%s) on %s: run agent-loop init", info[ports.IdentityLoop].Slug, p.Tracker.Repo)}}, nil
 	}
 	// The owner's last read of the rulesets, which the host compares the
 	// loop's view with, is in the projection (work plan #101 D4).
@@ -174,11 +178,28 @@ func openGitHub(ctx context.Context, lp *localProject) (*projectAdapters, []port
 		closeRun()
 		return nil, nil, err
 	}
-	actor := func(id ports.Identity) ports.Actor {
-		a := acct[id]
-		return ports.Actor{ID: strconv.FormatInt(a.BotID, 10), Login: a.BotLogin, Kind: ports.ActorBot}
+	// The user API takes any token, not an app JWT, and anonymous calls
+	// share a 60-an-hour IP limit, so the bot users are read with the loop's
+	// read-only token (#310 D2, INTEGRATION-SPEC 12.3). No further token is
+	// minted, and an app without an installation can still be read.
+	actors := map[ports.Identity]ports.Actor{}
+	for _, id := range idents {
+		var u struct {
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+		}
+		if err := c.Get(ctx, ports.IdentityLoop, "/users/"+url.PathEscape(info[id].Slug+"[bot]"), nil, &u); err != nil || u.ID == 0 {
+			closeRun()
+			if err == nil {
+				err = errors.New("the user has no ID")
+			}
+			return nil, []ports.Problem{{Severity: ports.SeverityError, Code: "identity_unreadable",
+				Message: fmt.Sprintf("can't read the %s app's bot user %s[bot]: %s", id, info[id].Slug, red.Redact(err.Error())),
+				Hint:    "check the app's slug and try again; if GitHub rate limited the call, wait for the reset time shown"}}, nil
+		}
+		actors[id] = ports.Actor{ID: strconv.FormatInt(u.ID, 10), Login: u.Login, Kind: ports.ActorBot}
 	}
-	ids := github.Identities{Coder: actor(ports.IdentityCoder), Reviewer: actor(ports.IdentityReviewer), Loop: actor(ports.IdentityLoop)}
+	ids := github.Identities{Coder: actors[ports.IdentityCoder], Reviewer: actors[ports.IdentityReviewer], Loop: actors[ports.IdentityLoop]}
 	labels := map[ports.Marker]string{}
 	for m, mm := range p.Markers {
 		if mm.Label != "" {
@@ -213,7 +234,7 @@ func openGitHub(ctx context.Context, lp *localProject) (*projectAdapters, []port
 	}
 	host, err := github.NewHost(c, github.HostConfig{Labels: labels, Identities: ids, BaseBranch: base,
 		BranchPrefix: p.BranchPrefix, Gates: p.Gates, ManualCommentBots: p.ManualCommentBots, Owners: owners,
-		Apps:        github.AppIDs{Coder: acct[ports.IdentityCoder].AppID, Reviewer: acct[ports.IdentityReviewer].AppID, Loop: acct[ports.IdentityLoop].AppID},
+		Apps:        github.AppIDs{Coder: info[ports.IdentityCoder].ID, Reviewer: info[ports.IdentityReviewer].ID, Loop: info[ports.IdentityLoop].ID},
 		ReleaseApps: p.ReleaseApps, Permissions: apps,
 		Rulesets: projection.Rulesets{DB: db, Project: lp.name}, OwnerClient: owner})
 	if err != nil {

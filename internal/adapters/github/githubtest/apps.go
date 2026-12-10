@@ -44,7 +44,7 @@ type appState struct {
 // botID, and its installation has perms. The stub answers GET /app,
 // GET /repos/{o}/{r}/installation and POST
 // /app/installations/{id}/access_tokens for a JWT whose iss is the app ID
-// (the signature isn't checked), GET /users/<login> without credentials,
+// (the signature isn't checked), GET /users/<login> with credentials (anonymous reads answer 403 rate limited, like GitHub),
 // and DELETE /installation/token.
 func (s *Server) AddApp(id int64, slug string, botID int64, perms map[string]string) *App {
 	s.mu.Lock()
@@ -138,10 +138,20 @@ func (s *Server) jwtApp(r *http.Request) (*App, bool) {
 func (s *Server) handleApps(w http.ResponseWriter, r *http.Request) (status int, login string, ok bool) {
 	path := r.URL.Path
 	if login, isUsers := strings.CutPrefix(path, "/users/"); isUsers && r.Method == http.MethodGet {
-		if u := s.userByLogin(login); u != nil {
-			return s.write(w, r, "", response{body: u.json()}), "", true
+		// Like GitHub, refuse an anonymous read: unauthenticated calls share
+		// a 60-an-hour IP limit (#310).
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			return s.write(w, r, "", errorResponse(http.StatusForbidden, "API rate limit exceeded for 203.0.113.1.")), "", true
 		}
-		return s.write(w, r, "", errorResponse(http.StatusNotFound, "Not Found")), "", true
+		caller := s.users[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		if caller == nil {
+			return s.write(w, r, "", errorResponse(http.StatusUnauthorized, "Bad credentials")), "", true
+		}
+		if u := s.userByLogin(login); u != nil {
+			return s.write(w, r, "", response{body: u.json()}), caller.Login, true
+		}
+		return s.write(w, r, "", errorResponse(http.StatusNotFound, "Not Found")), caller.Login, true
 	}
 	if path == "/installation/token" && r.Method == http.MethodDelete {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

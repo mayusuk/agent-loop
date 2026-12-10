@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -346,6 +347,83 @@ func TestFR1AC2_ValidateUsesReadOnlyLoopToken(t *testing.T) {
 		if r.Method != "GET" && r.Path != "/installation/token" && !strings.HasSuffix(r.Path, "/access_tokens") {
 			t.Errorf("validate wrote: %s %s", r.Method, r.Path)
 		}
+	}
+}
+
+// TestFR1AC2_ValidateReadsBotUsersWithTheLoopToken: all three bot users are
+// read with the loop's read-only token, never anonymously, and no other
+// installation token is minted (#310 D2, INTEGRATION-SPEC 9.1, 12.3).
+func TestFR1AC2_ValidateReadsBotUsersWithTheLoopToken(t *testing.T) {
+	tp, srv := githubProject(t, cleanProfile)
+	if code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets"); strings.Contains(out, "identity_unreadable") || errOut != "" {
+		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
+	}
+	reads, count := map[string]string{}, map[string]int{}
+	for _, r := range srv.Requests() {
+		if strings.HasPrefix(r.Path, "/users/") && strings.HasSuffix(r.Path, "[bot]") {
+			reads[r.Path] = r.Login
+			count[r.Path]++
+			if r.Status != 200 {
+				t.Errorf("%s answered %d", r.Path, r.Status)
+			}
+		}
+	}
+	if len(reads) != 3 {
+		t.Fatalf("bot user reads %v, want the three apps", reads)
+	}
+	for path, n := range count {
+		if n != 1 {
+			t.Errorf("%s was read %d times, want once (#310 review R10)", path, n)
+		}
+	}
+	for path, login := range reads {
+		if login != "loop[bot]" {
+			t.Errorf("%s was read as %q, want the loop's token", path, login)
+		}
+	}
+	if n := len(srv.TokenRequests()); n != 1 {
+		t.Errorf("%d installation tokens minted, want only the loop's", n)
+	}
+}
+
+// TestFR1AC2_ValidateReportsAnUninstalledApp: a coder app that is stored
+// but not installed is reported as not installed, with the install hint,
+// and the other checks still run (#310 R6).
+func TestFR1AC2_ValidateReportsAnUninstalledApp(t *testing.T) {
+	tp, srv := githubProject(t, cleanProfile)
+	srv.AppBySlug("coder").Installation = 0
+	_, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	if strings.Contains(out, "identity_unreadable") || !strings.Contains(out, "app_permissions_unreadable") || !strings.Contains(out, "is installed on") {
+		t.Errorf("want app_permissions_unreadable with an install hint, and no identity_unreadable:\n%s", out)
+	}
+}
+
+// TestFR1AC2_ValidateNamesTheLoopAppToInstall: with no loop installation
+// there is no token to read with, no anonymous fallback, and the problem
+// names the app to install (#310 D1).
+func TestFR1AC2_ValidateNamesTheLoopAppToInstall(t *testing.T) {
+	tp, srv := githubProject(t, cleanProfile)
+	srv.AppBySlug("loop").Installation = 0
+	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	if code != 1 || !strings.Contains(out, "identity_unreadable") || !strings.Contains(out, "install the loop app (loop) on acme/widgets") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	for _, r := range srv.Requests() {
+		if strings.HasPrefix(r.Path, "/users/") {
+			t.Errorf("read %s without a loop token", r.Path)
+		}
+	}
+}
+
+// TestFR1AC2_ValidateBotReadRateLimitKeepsResetTime: a 403 rate limit on a
+// bot user read surfaces with its reset time (#310 R5).
+func TestFR1AC2_ValidateBotReadRateLimitKeepsResetTime(t *testing.T) {
+	tp, srv := githubProject(t, cleanProfile)
+	srv.Fail("GET", `^/users/coder\[bot\]$`, 403, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1795000000"}},
+		`{"message":"API rate limit exceeded"}`, 0)
+	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	if code != 1 || !strings.Contains(out, "identity_unreadable") || !strings.Contains(out, "2026-11-18T11:06:40Z") {
+		t.Errorf("code %d\n%s", code, out)
 	}
 }
 

@@ -456,6 +456,27 @@ func TestFR1AC5_InstallTimesOut(t *testing.T) {
 	}
 }
 
+// TestFR1AC5_RerunInstallsAStoredButUninstalledApp: an app whose install
+// was abandoned on the first run is read on the second, and init offers to
+// install it, with the rulesets still naming its ID (#310 R1, INTEGRATION-SPEC
+// 12.2 step 2).
+func TestFR1AC5_RerunInstallsAStoredButUninstalledApp(t *testing.T) {
+	e := newInitEnv(t)
+	e.browser.noInstall = true
+	if code, _, errOut := e.run(t, "", "--yes"); code != 1 || !strings.Contains(errOut, "wasn't installed on acme/widgets") {
+		t.Fatalf("first run: code %d, %s", code, errOut)
+	}
+	e.browser.noInstall = false
+	e.browser.created, e.browser.install = nil, nil
+	code, out, errOut := e.run(t, "", "--yes")
+	if code != 0 || errOut != "" {
+		t.Fatalf("second run: code %d\n%s\n%s", code, out, errOut)
+	}
+	if len(e.browser.install) == 0 || strings.Contains(errOut+out, "can't be read") {
+		t.Errorf("installs %v\n%s", e.browser.install, out)
+	}
+}
+
 func TestFR1AC5_DeviceFlow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
