@@ -724,3 +724,37 @@ func TestT5_Tier4SubTierRunsOneRunnerAndFitsAJob(t *testing.T) {
 		t.Fatalf("worst case %s, timeout %s", worst, deliveryTimeout)
 	}
 }
+
+// A tier 0 check now carries a failing command's output (issue #307): a
+// secret value anywhere in it, on any line, never reaches the result or the
+// report.
+func TestI307_PreflightCheckOutputIsScrubbed(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Scrub = []string{"hunter2-secret-value"}
+	out := "agent-loop init --check: exit status 1\n"
+	for i := range 30 {
+		out += fmt.Sprintf("line %d\n", i)
+	}
+	out += "error   something: hunter2-secret-value\n"
+	r.Checks = []Check{{Name: "agent-loop init --check on o/r", Do: func(context.Context) error { return errors.New(out) }}}
+	res := r.Execute(context.Background(), []int{0}, "c", map[string]string{"go": "go1.25"})
+	dir := t.TempDir()
+	if err := WriteReport(dir, res, r.Scrub); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, name := range []string{"release-gate-report.md", "release-gate-result.json"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "hunter2-secret-value") {
+			t.Fatalf("%s holds the secret:\n%s", name, b)
+		}
+		found = found || strings.Contains(string(b), "line 29")
+	}
+	if !found {
+		t.Fatal("the check's output isn't in the report at all")
+	}
+}

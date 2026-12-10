@@ -10,6 +10,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -313,6 +314,31 @@ func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, arg
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args[:min(len(args), 2)], " "), err)
 	}
 	return nil
+}
+
+// checkOutputLines is how much of a failed check command's output its error
+// carries into the report.
+const checkOutputLines = 40
+
+// checkCmd runs a preflight command and, when it fails, returns an error
+// carrying the last lines of what it printed, so the report shows why
+// (issue #307) rather than only its exit status.
+func checkCmd(ctx context.Context, name string, args ...string) error {
+	var out bytes.Buffer
+	err := runCmd(ctx, &out, &out, "", name, args...)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w\n%s", err, tailLines(out.String(), checkOutputLines))
+}
+
+// tailLines is the last n lines of s, without trailing blank lines.
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = append([]string{"..."}, lines[len(lines)-n:]...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func writeManifests(dir string) error {
