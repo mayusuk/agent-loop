@@ -66,9 +66,10 @@ func TestT4_GeneratedProfileUsesTheSharedIdentityRefs(t *testing.T) {
 	}
 }
 
-// Issue #309 failure 2: init --check's config must not register the project
-// under the generated profile, which is not the clone's own.
-func TestT4_CheckConfigRegistersNoProjectButKeepsTheSecrets(t *testing.T) {
+// Issue #309 failure 2: init --check's config registers the project under
+// the clone's own profile, not the generated one (init refuses that, and
+// counts a missing registration as drift; review R1).
+func TestT4_CheckConfigRegistersTheProjectUnderTheClonesProfile(t *testing.T) {
 	r := perProjectRunner(t)
 	dep, err := r.CheckConfig(context.Background(), "pre-x", r.Base)
 	if err != nil {
@@ -78,12 +79,39 @@ func TestT4_CheckConfigRegistersNoProjectButKeepsTheSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := d.ProjectNames(); len(n) != 0 {
-		t.Errorf("projects %v", n)
+	reg, ok := d.Projects["agent-loop-sandbox"]
+	if n := d.ProjectNames(); len(n) != 1 || !ok || reg.Profile != r.Base {
+		t.Errorf("projects %v: %+v, want profile %s", n, reg, r.Base)
 	}
 	b, _ := os.ReadFile(dep)
 	if !strings.Contains(string(b), `backend = "keychain"`) || filepath.Base(dep) == "deployment.toml" {
 		t.Errorf("deployment %s at %s", b, dep)
+	}
+}
+
+// Review R2: the starter profile loads and carries the shared refs and the
+// owner.
+func TestT4_StarterProfileLoadsWithTheSharedRefs(t *testing.T) {
+	r := perProjectRunner(t)
+	path := filepath.Join(t.TempDir(), ".agent-loop.toml")
+	if err := os.WriteFile(path, []byte(StarterProfile("o/agent-loop-sandbox", "o", "7")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dep, _, err := r.PlainConfig(context.Background(), "pre-x", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := profile.LoadDeployment(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := profile.LoadProfile(path, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Identities.Coder != "secret://github-app/coder" || len(p.Identities.Owners) != 1 || p.Identities.Owners[0].ID != "7" ||
+		p.Tracker.Repo != "o/agent-loop-sandbox" || p.Stages["review"].Command[1] != "review" {
+		t.Errorf("profile %+v", p)
 	}
 }
 

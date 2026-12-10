@@ -395,21 +395,48 @@ func rewriteIdentities(src string) string {
 }
 
 // CheckConfig writes a deployment config for `init --check` on the clone at
-// base: the same secrets and settings as PlainConfig, with no project
-// registered, since the generated profile is not the clone's own and init
-// refuses a name that is registered for another profile (issue #309). init
-// checks the clone's profile itself.
+// base: the same secrets and settings as PlainConfig, but with the project
+// registered under the clone's own profile (base), not the generated one.
+// init refuses a name registered for another profile, and with no
+// registration it counts "register project" as drift and exits 1 (issue
+// #309, review R1). init checks the clone's own profile.
 func (r *Runner) CheckConfig(ctx context.Context, name, base string) (string, error) {
 	cfg, err := r.writeConfig(ctx, name, base, Variant{})
 	if err != nil {
 		return "", err
 	}
+	d, err := profile.LoadDeployment(cfg.Deployment)
+	if err != nil {
+		return "", err
+	}
+	names := d.ProjectNames()
+	if len(names) != 1 {
+		return "", fmt.Errorf("expected one project, found %v", names)
+	}
 	i := strings.Index(cfg.profile, "\n[projects.")
 	if i < 0 {
 		return "", fmt.Errorf("the deployment config registers no project")
 	}
+	text := cfg.profile[:i] + fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", names[0], base)
 	path := filepath.Join(filepath.Dir(cfg.Deployment), "deployment-check.toml")
-	return path, os.WriteFile(path, []byte(cfg.profile[:i]), 0o600)
+	return path, os.WriteFile(path, []byte(text), 0o600)
+}
+
+// StarterProfile is the profile the gate writes into a fresh clone of a
+// repository before `agent-loop init` runs there: init keeps an existing
+// profile and reads its identity refs, so the apps are looked up, and stored,
+// under SharedIdentityRefs rather than per-project names (issue #309 D2).
+// The handlers are the starter ones, as init would write them.
+func StarterProfile(repo, login, id string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Written by the release gate before agent-loop init; init keeps it as it is.\n")
+	fmt.Fprintf(&b, "[tracker]\nrepo = %q\n\n[code_host]\nrepo = %q\n\n", repo, repo)
+	fmt.Fprintf(&b, "[identities]\ncoder    = %q\nreviewer = %q\nloop     = %q\nowners   = [{ login = %q, id = %s }]\n",
+		SharedIdentityRefs["coder"], SharedIdentityRefs["reviewer"], SharedIdentityRefs["loop"], login, id)
+	for _, st := range []string{"implement", "review", "address"} {
+		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = [\"agent-loop-claude\", %q]\ncontract = \"1.0\"\n", st, st)
+	}
+	return b.String()
 }
 
 // PlainConfig writes a deployment config for the profile at base, with the
