@@ -358,10 +358,11 @@ func TestFR1AC2_ValidateReadsBotUsersWithTheLoopToken(t *testing.T) {
 	if code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets"); strings.Contains(out, "identity_unreadable") || errOut != "" {
 		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
 	}
-	reads := map[string]string{}
+	reads, count := map[string]string{}, map[string]int{}
 	for _, r := range srv.Requests() {
 		if strings.HasPrefix(r.Path, "/users/") && strings.HasSuffix(r.Path, "[bot]") {
 			reads[r.Path] = r.Login
+			count[r.Path]++
 			if r.Status != 200 {
 				t.Errorf("%s answered %d", r.Path, r.Status)
 			}
@@ -369,6 +370,11 @@ func TestFR1AC2_ValidateReadsBotUsersWithTheLoopToken(t *testing.T) {
 	}
 	if len(reads) != 3 {
 		t.Fatalf("bot user reads %v, want the three apps", reads)
+	}
+	for path, n := range count {
+		if n != 1 {
+			t.Errorf("%s was read %d times, want once (#310 review R10)", path, n)
+		}
 	}
 	for path, login := range reads {
 		if login != "loop[bot]" {
