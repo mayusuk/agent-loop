@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err := toml.Unmarshal(raw, &prof); err != nil {
 		return runConfig{}, fmt.Errorf("%s: %w", base, err)
 	}
+	setSharedIdentities(prof)
 	cfg := runConfig{
 		Deployment: filepath.Join(dir, "deployment.toml"),
 		Socket:     filepath.Join(dir, "api.sock"),
@@ -302,6 +304,139 @@ var SecretNames = []string{
 	"github-app/reviewer/app_id", "github-app/reviewer/private_key",
 	"github-app/loop/app_id", "github-app/loop/private_key",
 	"gate/owner_token", "gate/human_token", "gate/bot_token",
+}
+
+// SharedIdentityRefs are the secret references of the three apps, which the
+// gate stores once for every repository it uses (SecretNames). A clone's own
+// profile may name per-project refs, as `agent-loop init` writes them.
+var SharedIdentityRefs = map[string]string{
+	"coder": "secret://github-app/coder", "reviewer": "secret://github-app/reviewer", "loop": "secret://github-app/loop",
+}
+
+// setSharedIdentities points the profile's identities at SharedIdentityRefs
+// and keeps its owners (issue #309).
+func setSharedIdentities(prof map[string]any) {
+	ids, _ := prof["identities"].(map[string]any)
+	if ids == nil {
+		ids = map[string]any{}
+		prof["identities"] = ids
+	}
+	for role, ref := range SharedIdentityRefs {
+		ids[role] = ref
+	}
+}
+
+// UseSharedIdentities rewrites the [identities] coder, reviewer and loop
+// lines of the profile at path to SharedIdentityRefs and leaves the rest of
+// the file as it is, so `agent-loop init` and `init --check` read and store
+// the apps where the gate keeps them. It adds a missing line or block, keeps
+// the owners, and does not touch a file that is already right (issue #309 D2).
+func UseSharedIdentities(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	out := rewriteIdentities(string(raw))
+	if out == string(raw) {
+		return nil
+	}
+	return os.WriteFile(path, []byte(out), 0o600)
+}
+
+var (
+	tableLine = regexp.MustCompile(`^\s*\[+[^\]]+\]+\s*(#.*)?$`)
+	roleLine  = regexp.MustCompile(`^(\s*(coder|reviewer|loop)\s*=)`)
+)
+
+func rewriteIdentities(src string) string {
+	lines := strings.Split(src, "\n")
+	var out []string
+	in, found := false, false
+	seen := map[string]bool{}
+	flush := func() {
+		for _, role := range []string{"coder", "reviewer", "loop"} {
+			if !seen[role] {
+				out = append(out, fmt.Sprintf("%s = %q", role, SharedIdentityRefs[role]))
+			}
+		}
+	}
+	for _, l := range lines {
+		if tableLine.MatchString(l) {
+			if in {
+				flush()
+			}
+			in = strings.TrimSpace(strings.SplitN(l, "#", 2)[0]) == "[identities]"
+			found = found || in
+		} else if m := roleLine.FindStringSubmatch(l); in && m != nil {
+			seen[m[2]] = true
+			l = fmt.Sprintf("%s %q", m[1], SharedIdentityRefs[m[2]])
+		}
+		out = append(out, l)
+	}
+	if in {
+		// The block ran to the end of the file; keep a trailing newline last.
+		if n := len(out); n > 0 && out[n-1] == "" {
+			out = out[:n-1]
+			flush()
+			out = append(out, "")
+		} else {
+			flush()
+		}
+	}
+	if !found {
+		if n := len(out); n > 0 && out[n-1] == "" {
+			out = out[:n-1]
+		}
+		out = append(out, "[identities]")
+		flush()
+		out = append(out, "")
+	}
+	return strings.Join(out, "\n")
+}
+
+// CheckConfig writes a deployment config for `init --check` on the clone at
+// base: the same secrets and settings as PlainConfig, but with the project
+// registered under the clone's own profile (base), not the generated one.
+// init refuses a name registered for another profile, and with no
+// registration it counts "register project" as drift and exits 1 (issue
+// #309, review R1). init checks the clone's own profile.
+func (r *Runner) CheckConfig(ctx context.Context, name, base string) (string, error) {
+	cfg, err := r.writeConfig(ctx, name, base, Variant{})
+	if err != nil {
+		return "", err
+	}
+	d, err := profile.LoadDeployment(cfg.Deployment)
+	if err != nil {
+		return "", err
+	}
+	names := d.ProjectNames()
+	if len(names) != 1 {
+		return "", fmt.Errorf("expected one project, found %v", names)
+	}
+	i := strings.Index(cfg.profile, "\n[projects.")
+	if i < 0 {
+		return "", fmt.Errorf("the deployment config registers no project")
+	}
+	text := cfg.profile[:i] + fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", names[0], base)
+	path := filepath.Join(filepath.Dir(cfg.Deployment), "deployment-check.toml")
+	return path, os.WriteFile(path, []byte(text), 0o600)
+}
+
+// StarterProfile is the profile the gate writes into a fresh clone of a
+// repository before `agent-loop init` runs there: init keeps an existing
+// profile and reads its identity refs, so the apps are looked up, and stored,
+// under SharedIdentityRefs rather than per-project names (issue #309 D2).
+// The handlers are the starter ones, as init would write them.
+func StarterProfile(repo, login, id string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Written by the release gate before agent-loop init; init keeps it as it is.\n")
+	fmt.Fprintf(&b, "[tracker]\nrepo = %q\n\n[code_host]\nrepo = %q\n\n", repo, repo)
+	fmt.Fprintf(&b, "[identities]\ncoder    = %q\nreviewer = %q\nloop     = %q\nowners   = [{ login = %q, id = %s }]\n",
+		SharedIdentityRefs["coder"], SharedIdentityRefs["reviewer"], SharedIdentityRefs["loop"], login, id)
+	for _, st := range []string{"implement", "review", "address"} {
+		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = [\"agent-loop-claude\", %q]\ncontract = \"1.0\"\n", st, st)
+	}
+	return b.String()
 }
 
 // PlainConfig writes a deployment config for the profile at base, with the

@@ -322,7 +322,10 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 		cs = append(cs,
 			releasegate.Check{Name: "apps and accounts on " + full, Do: func(ctx context.Context) error { return g.CheckRepo(ctx, full) }},
 			releasegate.Check{Name: "agent-loop init --check on " + full, Do: func(ctx context.Context) error {
-				dep, _, err := r.PlainConfig(ctx, "pre-"+name, base)
+				if err := releasegate.UseSharedIdentities(base); err != nil {
+					return err
+				}
+				dep, err := r.CheckConfig(ctx, "pre-"+name, base)
 				if err != nil {
 					return err
 				}

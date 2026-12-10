@@ -297,8 +297,36 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 		if err := runCmd(ctx, stdout, stderr, "", "gh", "repo", "clone", full, dir); err != nil {
 			return err
 		}
-	} else if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
+	} else {
+		// A tracked profile (the e2e seed's) is restored before the pull, in
+		// case the rewrite below changed it. The sandbox's is untracked.
+		if runCmd(ctx, io.Discard, io.Discard, dir, "git", "ls-files", "--error-unmatch", ".agent-loop.toml") == nil {
+			if err := runCmd(ctx, stdout, stderr, dir, "git", "checkout", "--", ".agent-loop.toml"); err != nil {
+				return err
+			}
+		}
+		if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
+			return err
+		}
+	}
+	prof := filepath.Join(dir, ".agent-loop.toml")
+	switch _, err := os.Stat(prof); {
+	case os.IsNotExist(err):
+		// A fresh sandbox clone has no profile: write one with the shared
+		// refs, so init reads and stores the apps where the gate keeps them.
+		login, id, err := ownerAccount(ctx)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(prof, []byte(releasegate.StarterProfile(full, login, id)), 0o600); err != nil {
+			return err
+		}
+	case err != nil:
 		return err
+	default:
+		if err := releasegate.UseSharedIdentities(prof); err != nil {
+			return err
+		}
 	}
 	args := []string{"init", "--yes", "--repo-dir", dir}
 	if deployCfg != "" {
