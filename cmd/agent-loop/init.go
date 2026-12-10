@@ -270,8 +270,8 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		if err := o.identity(ctx, red, apps, backend, info, repo, name, id); err != nil {
 			return 0, err
 		}
-		if a, err := apps.Account(ctx, id); err == nil {
-			appIDs[id] = a.AppID
+		if a, err := apps.App(ctx, id); err == nil {
+			appIDs[id] = a.ID
 		}
 	}
 
@@ -522,7 +522,7 @@ func (o *initOptions) identity(ctx context.Context, red *secrets.Redactor, apps 
 	if errID != nil || errKey != nil {
 		return fmt.Errorf("reading the %s app's secrets: %v", id, errors.Join(errID, errKey))
 	}
-	acct, err := apps.Account(ctx, id)
+	acct, err := apps.App(ctx, id)
 	if err != nil {
 		return fmt.Errorf("the %s app stored as %s can't be read: %s", id, secrets.RefScheme+ref, red.Redact(err.Error()))
 	}
@@ -536,7 +536,7 @@ func (o *initOptions) identity(ctx context.Context, red *secrets.Redactor, apps 
 	if err != nil {
 		return fmt.Errorf("reading the %s app's installation: %s", id, red.Redact(err.Error()))
 	}
-	o.note("%s: app %s (ID %d) is installed", id, acct.Slug, acct.AppID)
+	o.note("%s: app %s (ID %d) is installed", id, acct.Slug, acct.ID)
 	want := github.WantPermissions(id)
 	for k, v := range perms {
 		if want[k] != v {

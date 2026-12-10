@@ -7,20 +7,20 @@
 
 ## Summary
 
-`GitHubApps.Account` reads the app's bot user with a short-lived installation token of that app instead of anonymously, and caches the result per process.
+`project validate` and the dry run read each app's bot user with the loop identity's read-only installation token instead of anonymously. No other token is minted.
 
 ## Context
 
-Root cause: `GET /users/<slug>[bot]` was sent with no Authorization, so it shared GitHub's 60-an-hour per-IP limit. The user API rejects app JWTs but accepts installation tokens. `cmd/agent-loop/wire.go` already reads the bot user with the loop token, so only `Account` (project validate, dry run, release gate) needed the fix.
+Root cause: `GET /users/<slug>[bot]` was sent with no Authorization, so it shared GitHub's 60-an-hour per-IP limit. The user API rejects app JWTs but accepts any token. `cmd/agent-loop/wire.go` already reads the bot user with the loop token. `GitHubApps.Account` is removed: `openGitHub` reads each app's ID and slug with `App` (the app's JWT, which works for an uninstalled app, so `agent-loop init` can still offer to install it), then reads the three bot users with the loop's read-only lease.
 
 ## Approach
 
-In `internal/secrets/githubapp.go`: Account checks a per-process cache, reads `/app`, mints an installation token (stored installation ID, else first of `GET /app/installations`), reads the bot user with it, revokes the token, caches the result.
+In `cmd/agent-loop/project.go`: read the three apps with `App`, issue the loop's read-only lease, then read each `<slug>[bot]` with it. `cmd/agent-loop/init.go` uses `App` instead of `Account`. The stub (`githubtest`) refuses anonymous user reads and records the caller.
 
 ## Steps
 
-- [x] Failing tests: token on bot read, cached, no-installation error, rate-limit reset time.
-- [x] Fix Account.
+- [x] Failing tests: bot reads carry the loop token and no other token is minted, no loop installation, uninstalled coder app, rate limit reset time, init re-run with an uninstalled app.
+- [x] Fix openGitHub and init.
 
 ## Acceptance criteria
 
@@ -30,8 +30,8 @@ In `internal/secrets/githubapp.go`: Account checks a per-process cache, reads `/
 
 ## Decisions
 
-- **D1** [gap] INTEGRATION-SPEC 9.1: With no installation, Account fails with an error saying the app has no installation yet (ErrNotFound), with no anonymous fallback. Why: the issue asks for it.
-- **D2** [gap] INTEGRATION-SPEC 9.1: The bot-user read mints a metadata:read-only installation token (an extra token beyond the loop's read-only one named in INTEGRATION-SPEC 12.3) (stored installation ID, else the first listed), revoked right after the read. Why: the user API needs no particular permission and the lookup has no repository to scope to.
+- **D1** [gap] INTEGRATION-SPEC 9.1, 12.3: If no loop token can be obtained (the loop app has no installation on the repository), validate and the dry run report `identity_unreadable` naming the loop app to install, and make no bot-user read: there is no anonymous fallback. Why: the issue asks for it.
+- **D2** [gap] INTEGRATION-SPEC 9.1, 12.3: `GET /users/<slug>[bot]` accepts any token, so validate and the dry run read all three bot users with the loop identity's read-only installation token, the one 12.3 and 9.1 already allow. No token is minted for the coder or reviewer app, so an uninstalled coder or reviewer app is reported by the permission check, not as an unreadable identity. Why: it stays within the specs without an owner ruling.
 
 ## Verification
 
@@ -44,3 +44,5 @@ None.
 ## Outcome
 
 Done as planned.
+
+Review round 1 (R1-R8): the first design (a metadata:read token minted per app) was replaced by reading the bot users with the loop token (D2). That removed the extra tokens, so R3 (revocation), R4, R7 and R8 no longer apply to the code. R1 and R6 are fixed by reading apps with `App`; R5 has a validate test with the reset time.
