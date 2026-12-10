@@ -86,3 +86,62 @@ func TestT4_CheckConfigRegistersNoProjectButKeepsTheSecrets(t *testing.T) {
 		t.Errorf("deployment %s at %s", b, dep)
 	}
 }
+
+// Issue #309 D2: the gate rewrites only the identity refs in its clone's
+// profile, before init and init --check, so existing clones heal.
+func TestT4_UseSharedIdentitiesRewritesOnlyTheRefs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".agent-loop.toml")
+	src := "# my profile\n" + perProjectProfile
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UseSharedIdentities(path); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	want := strings.NewReplacer(
+		"secret://github-app/agent-loop-sandbox/coder", "secret://github-app/coder",
+		"secret://github-app/agent-loop-sandbox/reviewer", "secret://github-app/reviewer",
+		"secret://github-app/agent-loop-sandbox/loop", "secret://github-app/loop",
+	).Replace(src)
+	if string(got) != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if err := UseSharedIdentities(path); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(path); string(again) != want {
+		t.Errorf("not idempotent:\n%s", again)
+	}
+}
+
+func TestT4_UseSharedIdentitiesAddsMissingLinesAndBlock(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"partial": "[identities]\ncoder = \"secret://x\"\nowners = []\n[stages.a]\nx = 1\n",
+		"none":    "[tracker]\nrepo = \"o/r\"\n",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := UseSharedIdentities(p); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(p)
+		for _, r := range []string{"coder", "reviewer", "loop"} {
+			if strings.Count(string(b), r+" = \"secret://github-app/"+r+"\"") != 1 {
+				t.Errorf("%s: %s missing or duplicated:\n%s", name, r, b)
+			}
+		}
+		if strings.Contains(string(b), "secret://x") {
+			t.Errorf("%s: old ref kept:\n%s", name, b)
+		}
+	}
+}
+
+func TestT4_UseSharedIdentitiesMissingFileIsAnError(t *testing.T) {
+	if err := UseSharedIdentities(filepath.Join(t.TempDir(), "none.toml")); !os.IsNotExist(err) {
+		t.Errorf("err %v", err)
+	}
+}

@@ -297,24 +297,22 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 		if err := runCmd(ctx, stdout, stderr, "", "gh", "repo", "clone", full, dir); err != nil {
 			return err
 		}
-	} else if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
+	} else {
+		// The rewrite below is local and repeated on every run; drop the last
+		// one so the pull can't conflict with it.
+		_ = runCmd(ctx, stdout, stderr, dir, "git", "checkout", "--", ".agent-loop.toml")
+		if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
+			return err
+		}
+	}
+	if err := releasegate.UseSharedIdentities(filepath.Join(dir, ".agent-loop.toml")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	args := append([]string{"init", "--yes", "--repo-dir", dir}, identityRefArgs()...)
+	args := []string{"init", "--yes", "--repo-dir", dir}
 	if deployCfg != "" {
 		args = append(args, "--config", deployCfg)
 	}
 	return runCmd(ctx, stdout, stderr, "", binary, args...)
-}
-
-// identityRefArgs make init read and store the apps under the gate's shared
-// names (releasegate.SecretNames), not per project (issue #309).
-func identityRefArgs() []string {
-	var a []string
-	for _, role := range []string{"coder", "reviewer", "loop"} {
-		a = append(a, "--"+role+"-ref", releasegate.SharedIdentityRefs[role])
-	}
-	return a
 }
 
 func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {

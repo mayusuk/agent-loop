@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -323,6 +324,74 @@ func setSharedIdentities(prof map[string]any) {
 	for role, ref := range SharedIdentityRefs {
 		ids[role] = ref
 	}
+}
+
+// UseSharedIdentities rewrites the [identities] coder, reviewer and loop
+// lines of the profile at path to SharedIdentityRefs and leaves the rest of
+// the file as it is, so `agent-loop init` and `init --check` read and store
+// the apps where the gate keeps them. It adds a missing line or block, keeps
+// the owners, and does not touch a file that is already right (issue #309 D2).
+func UseSharedIdentities(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	out := rewriteIdentities(string(raw))
+	if out == string(raw) {
+		return nil
+	}
+	return os.WriteFile(path, []byte(out), 0o600)
+}
+
+var (
+	tableLine = regexp.MustCompile(`^\s*\[+[^\]]+\]+\s*(#.*)?$`)
+	roleLine  = regexp.MustCompile(`^(\s*(coder|reviewer|loop)\s*=)`)
+)
+
+func rewriteIdentities(src string) string {
+	lines := strings.Split(src, "\n")
+	var out []string
+	in, found := false, false
+	seen := map[string]bool{}
+	flush := func() {
+		for _, role := range []string{"coder", "reviewer", "loop"} {
+			if !seen[role] {
+				out = append(out, fmt.Sprintf("%s = %q", role, SharedIdentityRefs[role]))
+			}
+		}
+	}
+	for _, l := range lines {
+		if tableLine.MatchString(l) {
+			if in {
+				flush()
+			}
+			in = strings.TrimSpace(strings.SplitN(l, "#", 2)[0]) == "[identities]"
+			found = found || in
+		} else if m := roleLine.FindStringSubmatch(l); in && m != nil {
+			seen[m[2]] = true
+			l = fmt.Sprintf("%s %q", m[1], SharedIdentityRefs[m[2]])
+		}
+		out = append(out, l)
+	}
+	if in {
+		// The block ran to the end of the file; keep a trailing newline last.
+		if n := len(out); n > 0 && out[n-1] == "" {
+			out = out[:n-1]
+			flush()
+			out = append(out, "")
+		} else {
+			flush()
+		}
+	}
+	if !found {
+		if n := len(out); n > 0 && out[n-1] == "" {
+			out = out[:n-1]
+		}
+		out = append(out, "[identities]")
+		flush()
+		out = append(out, "")
+	}
+	return strings.Join(out, "\n")
 }
 
 // CheckConfig writes a deployment config for `init --check` on the clone at
