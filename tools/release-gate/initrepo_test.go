@@ -80,7 +80,7 @@ func TestI309_SetupWritesTheSharedRefsIntoAFreshClone(t *testing.T) {
 	accounts(t, "me", "me")
 	g := fakeGateBin(t, false)
 	work := t.TempDir()
-	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "", "o/agent-loop-sandbox"); err != nil {
+	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox"); err != nil {
 		t.Fatal(err)
 	}
 	saw, _ := os.ReadFile(g.init)
@@ -106,7 +106,7 @@ func TestI309_SetupHealsAnExistingCloneWithPerProjectRefs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".agent-loop.toml"), []byte(perProjectRefs), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "", "o/agent-loop-sandbox"); err != nil {
+	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox"); err != nil {
 		t.Fatal(err)
 	}
 	saw, _ := os.ReadFile(g.init)
@@ -130,7 +130,7 @@ func TestI309_SetupRestoresATrackedProfileBeforeThePull(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".agent-loop.toml"), []byte(perProjectRefs), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "", "o/agent-loop-e2e-project"); err != nil {
+	if err := initRepo(context.Background(), os.Stderr, os.Stderr, work, "agent-loop", "/gate/deployment.toml", "o/agent-loop-e2e-project"); err != nil {
 		t.Fatal(err)
 	}
 	log := g.log(t)

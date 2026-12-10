@@ -53,7 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		seedDir   = fs.String("seed-dir", "testdata/e2e-project", "the e2e project's seed")
 		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
-		deployCf  = fs.String("config", "", "the deployment config init writes (default init's own)")
+		deployCf  = fs.String("config", "", "the deployment config init uses (default <work-dir>/deployment.toml, the gate's own; never the user's default deployment)")
 		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default all; a subset is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
 		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev")
@@ -123,17 +123,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 		},
 	}
 	if cmd == "setup" {
-		apps, err := openApps(*backend, *envFile, cfg.API)
+		apps, sb, err := openApps(*backend, *envFile, cfg.API)
 		if err != nil {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 1
 		}
 		g.Apps = apps
+		wd, err := defaultWorkDir(*workDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "release-gate: %v\n", err)
+			return 1
+		}
+		if *deployCf == "" {
+			if *deployCf, err = gateDeployment(wd, *backend, *envFile); err != nil {
+				fmt.Fprintf(stderr, "release-gate: %v\n", err)
+				return 1
+			}
+		}
 		if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 1
 		}
 		g.Init = func(ctx context.Context, full string) error {
+			if err := requireSharedApps(ctx, sb); err != nil {
+				return err
+			}
 			return initRepo(ctx, stdout, stderr, *workDir, *binary, *deployCf, full)
 		}
 		return report(stderr, g.Setup(ctx))
@@ -258,33 +272,38 @@ func checkAccounts(ctx context.Context, cfg releasegate.Config, token string) er
 	return nil
 }
 
-func openApps(backend, envFile, api string) (*secrets.GitHubApps, error) {
+func openApps(backend, envFile, api string) (*secrets.GitHubApps, secrets.Backend, error) {
 	s := profile.Secrets{Backend: profile.SecretsKeychain}
 	switch backend {
 	case "keychain":
 	case "env-file":
 		s = profile.Secrets{Backend: profile.SecretsEnvFile, Path: envFile}
 	default:
-		return nil, fmt.Errorf("--secrets must be keychain or env-file, not %q", backend)
+		return nil, nil, fmt.Errorf("--secrets must be keychain or env-file, not %q", backend)
 	}
 	b, err := secrets.Open(s)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	apps, err := secrets.NewGitHubApps(b, profile.Identities{
 		Coder: "secret://github-app/coder", Reviewer: "secret://github-app/reviewer", Loop: "secret://github-app/loop",
 	}, secrets.NewRedactor())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	apps.BaseURL = api
-	return apps, nil
+	return apps, b, nil
 }
 
 // initRepo clones the repository into the work directory (or updates the
 // clone) and runs agent-loop init on it. The clone stays: init registers
 // its profile path in the deployment config.
 func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, deployCfg, full string) error {
+	if deployCfg == "" {
+		// Without --config init uses the user's own deployment and secrets
+		// (issue #317). Refuse before anything is cloned or run.
+		return errors.New("the gate's own deployment config is missing: agent-loop must never run against the default deployment")
+	}
 	workDir, err := defaultWorkDir(workDir)
 	if err != nil {
 		return err
@@ -328,11 +347,7 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 			return err
 		}
 	}
-	args := []string{"init", "--yes", "--repo-dir", dir}
-	if deployCfg != "" {
-		args = append(args, "--config", deployCfg)
-	}
-	return runCmd(ctx, stdout, stderr, "", binary, args...)
+	return runCmd(ctx, stdout, stderr, "", binary, "init", "--yes", "--repo-dir", dir, "--config", deployCfg)
 }
 
 func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {
@@ -381,6 +396,57 @@ func writeManifests(dir string) error {
 		if err := os.WriteFile(filepath.Join(dir, string(id)+".json"), b, 0o644); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// gateDeployment writes the deployment config every agent-loop command the
+// gate runs uses, in the gate's work directory: its own secrets backend and
+// file, projection and API socket, and no projects up front (init registers
+// the clones there). It is never the user's default deployment (issue #317).
+func gateDeployment(workDir, backend, envFile string) (string, error) {
+	kind := backend
+	if backend == "env-file" {
+		kind = string(profile.SecretsEnvFile)
+	}
+	text := fmt.Sprintf("[projection]\npath = %q\n\n[api]\nsocket = %q\n\n[secrets]\nbackend = %q\n",
+		filepath.Join(workDir, "projection.db"), filepath.Join(workDir, "api.sock"), kind)
+	switch backend {
+	case "keychain":
+	case "env-file":
+		if envFile == "" {
+			return "", errors.New("--secrets env-file needs --secrets-file")
+		}
+		abs, err := filepath.Abs(envFile)
+		if err != nil {
+			return "", err
+		}
+		text += fmt.Sprintf("path = %q\n", abs)
+	default:
+		return "", fmt.Errorf("--secrets must be keychain or env-file, not %q", backend)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(workDir, "deployment.toml")
+	return path, os.WriteFile(path, []byte(text), 0o600)
+}
+
+// requireSharedApps fails unless the gate's shared apps are in its secrets,
+// so init never reaches the step that creates apps through the manifest flow
+// and stores their keys under other names (issue #317).
+func requireSharedApps(ctx context.Context, b secrets.Backend) error {
+	var missing []string
+	for _, ref := range []string{"coder", "reviewer", "loop"} {
+		for _, f := range []string{secrets.FieldAppID, secrets.FieldPrivateKey} {
+			name := strings.TrimPrefix(releasegate.SharedIdentityRefs[ref], secrets.RefScheme) + "/" + f
+			if _, err := b.Get(ctx, name); err != nil {
+				missing = append(missing, name)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the gate's apps are not in its secrets (%s); init would create new apps, so setup stops: register them as docs/LIVE-SCENARIO.md says, or run scripts/release-gate-bootstrap.sh", strings.Join(missing, ", "))
 	}
 	return nil
 }

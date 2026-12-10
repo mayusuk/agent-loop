@@ -20,10 +20,14 @@ The gate uses two dummy repositories under the owner's account: `agent-loop-sand
 
 - marks both repositories with the topic `agent-loop-release-gate`, pushes the seed and tags it `seed` (on the e2e project it first moves `main` back to an existing tag, so the tag never covers merged work; `release-gate reset` later puts `main` back to that tag with a force push by the owner);
 - makes `main` require the status check `ci`, with classic protection that lets admins bypass it (release-gate plan D9);
-- runs `agent-loop init` on both, in clones under the user cache directory;
+- runs `agent-loop init` on both, in clones under the user cache directory, always with `--config` pointing at the gate's own deployment config (`<work-dir>/deployment.toml`: the gate's `--secrets` backend and file, and its own projection database and socket under the work directory). The gate never touches your own deployment (`~/.config/agent-loop/deployment.toml`) or its secrets, and never lets `init` create apps: setup stops if the gate's shared apps (`github-app/coder`, `reviewer`, `loop`) are missing from its secrets. Re-running setup repairs rulesets that let another app bypass them (init's "repair ruleset" step);
 - checks that the three apps are installed on both repositories with the permissions INTEGRATION-SPEC §9.1 gives them, and that HUMAN can write and BOT has access. It lists every missing app and account, then stops before it changes anything else (it creates a missing repository first, so the apps can be installed on it).
 
 GitHub can't create apps or accounts by API, so do these by hand first. They are one-time.
+
+### Cleaning up after a setup run before issue #317
+
+Earlier versions ran `agent-loop init` against your own deployment. If yours has the two dummy projects, remove `agent-loop-sandbox` and `agent-loop-e2e-project` from `~/.config/agent-loop/deployment.toml`, delete the `github-app/agent-loop-sandbox/*` and `github-app/agent-loop-e2e-project/*` secrets from your secrets store, and delete the extra GitHub Apps that init created (Settings, Developer settings, GitHub Apps). Then run `scripts/release-gate-setup.sh` again: it repairs the rulesets that let those apps bypass them.
 
 ### The apps
 
