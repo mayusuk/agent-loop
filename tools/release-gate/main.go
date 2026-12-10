@@ -129,26 +129,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		g.Apps = apps
-		wd, err := defaultWorkDir(*workDir)
-		if err != nil {
-			fmt.Fprintf(stderr, "release-gate: %v\n", err)
-			return 1
-		}
-		if *deployCf == "" {
-			if *deployCf, err = gateDeployment(wd, *backend, *envFile); err != nil {
-				fmt.Fprintf(stderr, "release-gate: %v\n", err)
-				return 1
-			}
-		}
 		if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 1
 		}
-		g.Init = func(ctx context.Context, full string) error {
-			if err := requireSharedApps(ctx, sb); err != nil {
-				return err
-			}
-			return initRepo(ctx, stdout, stderr, *workDir, *binary, *deployCf, full)
+		if g.Init, err = setupInit(stdout, stderr, *workDir, *backend, *envFile, *deployCf, *binary, sb); err != nil {
+			fmt.Fprintf(stderr, "release-gate: %v\n", err)
+			return 1
 		}
 		return report(stderr, g.Setup(ctx))
 	}
@@ -398,6 +385,40 @@ func writeManifests(dir string) error {
 		}
 	}
 	return nil
+}
+
+// setupInit builds setup's init step: it makes the work directory absolute,
+// defaults --config to the gate's own deployment, and stops before init
+// unless the shared apps are in the secrets init will read (the --config
+// file's own when one is given, else the --secrets ones).
+func setupInit(stdout, stderr io.Writer, workDir, backend, envFile, deployCfg, binary string, sb secrets.Backend) (func(ctx context.Context, full string) error, error) {
+	wd, err := defaultWorkDir(workDir)
+	if err != nil {
+		return nil, err
+	}
+	if wd, err = filepath.Abs(wd); err != nil {
+		return nil, err
+	}
+	check := sb
+	if deployCfg == "" {
+		if deployCfg, err = gateDeployment(wd, backend, envFile); err != nil {
+			return nil, err
+		}
+	} else {
+		d, err := profile.LoadDeployment(deployCfg)
+		if err != nil {
+			return nil, err
+		}
+		if check, err = secrets.Open(d.Secrets); err != nil {
+			return nil, err
+		}
+	}
+	return func(ctx context.Context, full string) error {
+		if err := requireSharedApps(ctx, check); err != nil {
+			return err
+		}
+		return initRepo(ctx, stdout, stderr, wd, binary, deployCfg, full)
+	}, nil
 }
 
 // gateDeployment writes the deployment config every agent-loop command the

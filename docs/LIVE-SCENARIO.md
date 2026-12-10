@@ -20,7 +20,7 @@ The gate uses two dummy repositories under the owner's account: `agent-loop-sand
 
 - marks both repositories with the topic `agent-loop-release-gate`, pushes the seed and tags it `seed` (on the e2e project it first moves `main` back to an existing tag, so the tag never covers merged work; `release-gate reset` later puts `main` back to that tag with a force push by the owner);
 - makes `main` require the status check `ci`, with classic protection that lets admins bypass it (release-gate plan D9);
-- runs `agent-loop init` on both, in clones under the user cache directory, always with `--config` pointing at the gate's own deployment config (`<work-dir>/deployment.toml`: the gate's `--secrets` backend and file, and its own projection database and socket under the work directory). The gate never touches your own deployment (`~/.config/agent-loop/deployment.toml`) or its secrets, and never lets `init` create apps: setup stops if the gate's shared apps (`github-app/coder`, `reviewer`, `loop`) are missing from its secrets. Re-running setup repairs rulesets that let another app bypass them (init's "repair ruleset" step);
+- runs `agent-loop init` on both, in clones under the user cache directory, always with `--config` pointing at the gate's own deployment config (`<work-dir>/deployment.toml`: the gate's `--secrets` backend and file, and its own projection database and socket under the work directory). The gate never touches your own deployment config (`~/.config/agent-loop/deployment.toml`), and never lets `init` create apps: setup stops if the gate's shared apps (`github-app/coder`, `reviewer`, `loop`) are missing from the secrets the config names. Which secrets those are is your choice: with an env file (`--secrets env-file --secrets-file <path>`, the bootstrap's `release-gate.secrets.env`) the gate reads and writes only that file; with the default `--secrets keychain` it uses the same Keychain service (`agent-loop`) and the same names as a default macOS deployment of your own, so on a Mac where you also run agent-loop, use an env file to keep them apart. Re-running setup repairs rulesets that let another app bypass them (init's "repair ruleset" step);
 - checks that the three apps are installed on both repositories with the permissions INTEGRATION-SPEC §9.1 gives them, and that HUMAN can write and BOT has access. It lists every missing app and account, then stops before it changes anything else (it creates a missing repository first, so the apps can be installed on it).
 
 GitHub can't create apps or accounts by API, so do these by hand first. They are one-time.
@@ -91,7 +91,7 @@ The one variable `release.yml` also reads is `AGENT_LOOP_GATE_OWNER`. The workfl
 ```sh
 export AGENT_LOOP_GATE_OWNER=<you> AGENT_LOOP_GATE_HUMAN=<human> AGENT_LOOP_GATE_BOT=<bot>
 scripts/release-gate-setup.sh                        # keys from the Keychain
-scripts/release-gate-setup.sh --secrets env-file --secrets-file ~/.config/agent-loop/secrets.env
+scripts/release-gate-setup.sh --secrets env-file --secrets-file ~/.config/agent-loop/release-gate.secrets.env
 go run ./tools/release-gate reset                    # close items, delete agent/* branches, main back to seed
 AGENT_LOOP_LIVE=1 go test -count=1 -run TestLiveSetup -v ./tools/release-gate/
 ```

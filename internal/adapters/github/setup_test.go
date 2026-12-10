@@ -295,6 +295,52 @@ func TestFR1AC5_RulesetsRepairDrift(t *testing.T) {
 	}
 }
 
+// Issue #317 AC2: the loop's own base ruleset that lets a foreign app (left
+// by an earlier init that created new apps) bypass is repaired to bypass for
+// the loop app and the admin role only.
+func TestI317_BaseRulesetWithAForeignAppIsRepaired(t *testing.T) {
+	srv, _, c := setupStub(t)
+	srv.AddRuleset(githubtest.Ruleset{Name: github.RulesetNameBase, Target: "branch", Enforcement: "active", Include: []string{"refs/heads/main"},
+		Rules:  []string{"update", "deletion", "non_fast_forward"},
+		Bypass: []githubtest.Bypass{{Type: "Integration", ID: 999}, {Type: "RepositoryRole", ID: githubtest.AdminRole}}})
+	s := newSetup(t, c)
+	req, _, err := s.Rulesets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repairs []string
+	for _, ch := range req {
+		if strings.HasPrefix(ch.Summary, `repair ruleset "agent-loop: base branch"`) {
+			repairs = append(repairs, ch.Summary)
+		}
+	}
+	if len(repairs) != 1 {
+		t.Fatalf("repairs %v from %+v", repairs, req)
+	}
+	apply(t, req)
+	var found bool
+	for _, rs := range srv.Rulesets() {
+		if rs.Name != github.RulesetNameBase {
+			continue
+		}
+		found = true
+		want := []githubtest.Bypass{{Type: "Integration", ID: loopApp}, {Type: "RepositoryRole", ID: githubtest.AdminRole}}
+		if len(rs.Bypass) != 2 || !slices.Contains(rs.Bypass, want[0]) || !slices.Contains(rs.Bypass, want[1]) {
+			t.Errorf("bypass %+v, want %+v", rs.Bypass, want)
+		}
+	}
+	if !found {
+		t.Fatal("base ruleset gone")
+	}
+	if req, _, _ := s.Rulesets(context.Background()); len(req) != 0 {
+		for _, r := range req {
+			if strings.Contains(r.Summary, "base branch") {
+				t.Errorf("second run: %+v", req)
+			}
+		}
+	}
+}
+
 // TestFR1AC5_RulesetsLeaveOwnerBaseRulesets: init never repairs a ruleset
 // of the owner's on the base branch, so the loop app never bypasses the
 // owner's required checks or pull-request rules there (INTEGRATION-SPEC
