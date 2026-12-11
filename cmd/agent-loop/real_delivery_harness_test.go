@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,12 +66,51 @@ func actorOfUser(u *githubtest.User) ports.Actor {
 	return ports.Actor{ID: strconv.FormatInt(u.ID, 10), Login: u.Login, Kind: k}
 }
 
+var (
+	fakeClaudeOnce sync.Once
+	fakeClaudePath string
+	fakeClaudeErr  error
+)
+
+// fakeClaudeBinary builds the fake claude once for the package and runs it
+// once, so the first exec of a fresh binary (which macOS assesses, about
+// 0.15s, longer under a loaded full suite) never lands inside a test's
+// attempt. The directory is removed by TestMain.
+func fakeClaudeBinary(t *testing.T) string {
+	t.Helper()
+	fakeClaudeOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "fakeclaude")
+		if err != nil {
+			fakeClaudeErr = err
+			return
+		}
+		fakeClaudeDir = dir
+		fakeClaudePath = filepath.Join(dir, "claude")
+		if out, err := exec.Command("go", "build", "-o", fakeClaudePath, "github.com/mayusuk/agent-loop/handlers/internal/testing/fakeclaude").CombinedOutput(); err != nil {
+			fakeClaudeErr = fmt.Errorf("building the fake claude: %v\n%s", err, out)
+			return
+		}
+		exec.Command(fakeClaudePath).Run() // warm-up; its exit status does not matter
+	})
+	if fakeClaudeErr != nil {
+		t.Fatal(fakeClaudeErr)
+	}
+	return fakeClaudePath
+}
+
+var fakeClaudeDir string
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if fakeClaudeDir != "" {
+		os.RemoveAll(fakeClaudeDir)
+	}
+	os.Exit(code)
+}
+
 func newDeliveryHarness(t *testing.T, script ...behave) *deliveryHarness {
 	t.Helper()
-	claude := filepath.Join(t.TempDir(), "claude")
-	if out, err := exec.Command("go", "build", "-o", claude, "github.com/mayusuk/agent-loop/handlers/internal/testing/fakeclaude").CombinedOutput(); err != nil {
-		t.Fatalf("building the fake claude: %v\n%s", err, out)
-	}
+	claude := fakeClaudeBinary(t)
 	srv := githubtest.New("acme", "e2e")
 	t.Cleanup(srv.Close)
 	owner := srv.AddUser(1001, "owner", "User")
@@ -109,7 +149,7 @@ func newDeliveryHarness(t *testing.T, script ...behave) *deliveryHarness {
 	h := &deliveryHarness{t: t, srv: srv, claude: claude, script: script, rows: map[string]*apiv1.BoardItem{},
 		coder: actorOfUser(coder), reviewer: actorOfUser(reviewer)}
 	h.d = &delivery{project: "e2e", tracker: tr, host: host, drv: drv, owner: actorOfUser(owner), threshold: 4, gate: "ci",
-		deadline: 3 * time.Second, poll: 20 * time.Millisecond, settle: time.Second, logf: t.Logf,
+		deadline: 30 * time.Second, poll: 20 * time.Millisecond, settle: time.Second, logf: t.Logf,
 		board: func(context.Context) (*apiv1.BoardReply, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -156,11 +196,11 @@ func (h *deliveryHarness) waitSeen() {
 	h.mu.Lock()
 	from := h.seen
 	h.mu.Unlock()
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		h.mu.Lock()
-		n := h.seen
+		n, down := h.seen, h.boardErr
 		h.mu.Unlock()
-		if n > from {
+		if n > from || down { // an unreadable board never shows a row
 			return
 		}
 	}
@@ -258,15 +298,17 @@ func (h *deliveryHarness) loop(item ports.ItemRef, b behave) {
 		t.Errorf("merge: %v", err)
 		return
 	}
+	if b.ciFails {
+		// The stand-in's ci turns red after the merge: only the check
+		// can tell (the stub refuses a merge on a red required check). It
+		// is set before the close, which the delivery waits for, so it
+		// never reads the gate first.
+		drv.SetGate(head, "ci", ports.GateFail)
+	}
 	// GitHub closes the issue the change names; the stub's merge does not.
 	if err := drv.CloseItem(h.d.owner, item, ports.CloseCompleted); err != nil {
 		t.Errorf("close: %v", err)
 		return
-	}
-	if b.ciFails {
-		// The stand-in's ci turns red after the merge: only the check
-		// can tell (the stub refuses a merge on a red required check).
-		drv.SetGate(head, "ci", ports.GateFail)
 	}
 	if !b.badBoard && !b.noRow {
 		h.row(item, "gone", "")
@@ -346,7 +388,7 @@ func TestRealDeliveryHarness_OutcomeChecks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDeliveryHarness(t, tc.b)
-			h.d.deadline = 2 * time.Second
+			h.d.deadline = 30 * time.Second
 			a := h.d.attempt(context.Background(), oneSeed[0], 1)
 			if len(a.Failures) == 0 || !strings.Contains(strings.Join(a.Failures, "|"), tc.want) {
 				t.Fatalf("failures %v, want one with %q", a.Failures, tc.want)

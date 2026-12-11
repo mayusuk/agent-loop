@@ -758,3 +758,25 @@ func TestI307_PreflightCheckOutputIsScrubbed(t *testing.T) {
 		t.Fatal("the check's output isn't in the report at all")
 	}
 }
+
+// Issue #317: the scenario server never starts on the owner's default
+// deployment, so its command gets --config.
+func TestI317_ExecServerPassesConfig(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "api.sock")
+	args := filepath.Join(dir, "args")
+	script := filepath.Join(dir, "fake-server.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" > \""+args+"\"\n: > \"$FAKE_SOCKET\"\nexec sleep 60\n"), 0o755)
+	stop, err := ExecServer{Cmd: []string{script, "server", "start"}, Wait: 20 * time.Second}.Start(context.Background(),
+		ServerSpec{Config: "c.toml", Log: filepath.Join(dir, "log"), Socket: sock, Env: []string{"FAKE_SOCKET=" + sock}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(args)
+	if strings.TrimSpace(string(got)) != "server start --config c.toml" {
+		t.Errorf("server args = %q", got)
+	}
+}
