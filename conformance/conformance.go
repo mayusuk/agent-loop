@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -123,7 +124,17 @@ type Env struct {
 	// resolve of a thread (ErrPermission), as GitHub does for an app
 	// installed without contents: write (C18, product D45).
 	ReviewerCannotResolve bool
+
+	// Settle is how long to wait between reads of state a write has not
+	// reached yet, for a host whose reads lag its writes (GitHub's
+	// feeds). Zero, as for a fake, means read once: no case waits. A case
+	// waits at most settleTries times for the state it asserts on and
+	// then asserts exactly what it asserts without waiting.
+	Settle time.Duration
 }
+
+// settleTries bounds every wait on Env.Settle.
+const settleTries = 15
 
 // Factory returns a fresh Env for each case.
 type Factory func(t *testing.T) Env

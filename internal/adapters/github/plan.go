@@ -63,6 +63,10 @@ func (h *Host) openProposal(ctx context.Context, n ports.NewChange, key ports.Id
 	if base == "" {
 		base = h.base
 	}
+	ck := n.Branch + "\x00" + string(key)
+	if ref, ok := h.changes.get(ck, time.Time{}); ok {
+		return ref, nil
+	}
 	ps, err := h.pullsOn(ctx, n.Branch)
 	if err != nil {
 		return "", err
@@ -85,7 +89,9 @@ func (h *Host) openProposal(ctx context.Context, n ports.NewChange, key ports.Id
 	if err := h.c.Send(ctx, asCoder, http.MethodPost, h.c.RepoPath("/pulls"), in, &p); err != nil {
 		return "", err
 	}
-	return ports.ChangeRef(strconv.Itoa(p.Number)), nil
+	ref := ports.ChangeRef(strconv.Itoa(p.Number))
+	h.changes.put(ck, ref, p.CreatedAt)
+	return ref, nil
 }
 
 // Proposals returns every plan proposal, open, closed or merged, oldest

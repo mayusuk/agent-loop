@@ -102,6 +102,12 @@ type Server struct {
 	// count, as on GitHub.
 	RateLimit int
 
+	// ListLag, when set, hides issues, pull requests and comments from
+	// the list endpoints until the stub's clock is ListLag past their
+	// creation, as GitHub's eventually consistent lists can. Single reads
+	// still see them. Set it with SetListLag.
+	listLag time.Duration
+
 	mu       sync.Mutex
 	now      time.Time
 	nextID   int64
@@ -189,6 +195,19 @@ func (s *Server) Advance(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.now = s.now.Add(d)
+}
+
+// SetListLag makes the list endpoints omit what was created less than d ago
+// by the stub's clock (zero turns it off). Advance the clock to reveal it.
+func (s *Server) SetListLag(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listLag = d
+}
+
+// lagged reports whether the lists still hide something created at t.
+func (s *Server) lagged(t time.Time) bool {
+	return s.listLag > 0 && t.After(s.now.Add(-s.listLag))
 }
 
 // Now is the stub's clock.
@@ -682,7 +701,7 @@ func (s *Server) listIssues(_ *User, _ []string, q url.Values, _ map[string]any)
 	var its []*issue
 	for _, it := range s.issues {
 		if (state != "all" && it.state != state) || (q.Get("creator") != "" && !strings.EqualFold(q.Get("creator"), it.user.Login)) ||
-			it.updatedAt.Before(since) || !hasAll(it.labels, want) {
+			it.updatedAt.Before(since) || !hasAll(it.labels, want) || s.lagged(it.createdAt) {
 			continue
 		}
 		its = append(its, it)
@@ -862,7 +881,7 @@ func (s *Server) listComments(_ *User, m []string, _ url.Values, _ map[string]an
 	}
 	list := []any{}
 	for _, c := range s.comments {
-		if c.issue == it.number {
+		if c.issue == it.number && !s.lagged(c.createdAt) {
 			list = append(list, s.commentJSON(c))
 		}
 	}
@@ -986,7 +1005,7 @@ func (s *Server) listPulls(_ *User, _ []string, q url.Values, _ map[string]any) 
 	}
 	var nums []int
 	for n, it := range s.issues {
-		if !it.pull || (state != "all" && it.state != state) {
+		if !it.pull || (state != "all" && it.state != state) || s.lagged(it.createdAt) {
 			continue
 		}
 		if h := q.Get("head"); h != "" && h != s.Owner+":"+it.head {

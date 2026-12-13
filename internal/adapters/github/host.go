@@ -71,6 +71,8 @@ type Host struct {
 	bots     map[string]bool
 	pageSize int
 
+	changes madeCache[ports.ChangeRef] // pull requests this process opened, by branch and key (#323 D1)
+
 	owners      map[string]bool
 	apps        AppIDs
 	releaseApps []int64
@@ -460,6 +462,10 @@ func (h *Host) OpenChange(ctx context.Context, n ports.NewChange, as ports.Ident
 	if n.Branch == "" || n.Branch == base {
 		return "", fmt.Errorf("github: a change from branch %q onto %q: %w", n.Branch, base, ports.ErrConflict)
 	}
+	ck := n.Branch + "\x00" + string(key)
+	if ref, ok := h.changes.get(ck, time.Time{}); ok {
+		return ref, nil
+	}
 	ps, err := h.pullsOn(ctx, n.Branch)
 	if err != nil {
 		return "", err
@@ -504,7 +510,9 @@ func (h *Host) OpenChange(ctx context.Context, n ports.NewChange, as ports.Ident
 	if err := h.c.Send(ctx, asCoder, http.MethodPost, h.c.RepoPath("/pulls"), in, &p); err != nil {
 		return "", err
 	}
-	return ports.ChangeRef(strconv.Itoa(p.Number)), nil
+	ref := ports.ChangeRef(strconv.Itoa(p.Number))
+	h.changes.put(ck, ref, p.CreatedAt)
+	return ref, nil
 }
 
 // withFields returns rec with its data's JSON object changed by fn.

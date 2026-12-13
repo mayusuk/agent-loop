@@ -1,12 +1,23 @@
 package conformance
 
 import (
+	"errors"
+	"time"
+
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
 func (s *suite) trust(ch ports.ChangeRef) ports.TrustReport {
 	s.t.Helper()
 	r, err := s.env().Host.Trust(s.ctx(), ch)
+	// ErrTransient is the documented answer before the host has read its
+	// change feed: read the feed, as the poller does, and ask again. The
+	// retries are bounded and any other error, or a persistent one, fails.
+	for i := 0; i < settleTries && s.env().Settle > 0 && errors.Is(err, ports.ErrTransient); i++ {
+		s.hostFeed("")
+		time.Sleep(s.env().Settle)
+		r, err = s.env().Host.Trust(s.ctx(), ch)
+	}
 	s.must(err)
 	return r
 }
