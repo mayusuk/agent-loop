@@ -14,7 +14,7 @@ import (
 // written twice. The stub hides what was just created from its lists.
 const lagWindow = time.Hour
 
-func TestFR8_CreateItemRetryInsideListLagIsNotDuplicated(t *testing.T) {
+func TestNFR2AC1_CreateItemRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	p := newStub(t, 100)
 	p.srv.SetListLag(lagWindow)
 	since := p.srv.Now()
@@ -45,7 +45,7 @@ func TestFR8_CreateItemRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	}
 }
 
-func TestFR8_CommentRetryInsideListLagIsNotDuplicated(t *testing.T) {
+func TestNFR2AC1_CommentRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	p := newStub(t, 100)
 	it := p.item(t, actorOf(p.owner))
 	p.srv.SetListLag(lagWindow)
@@ -58,7 +58,7 @@ func TestFR8_CommentRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	}
 }
 
-func TestFR8_OpenChangeRetryInsideListLagIsNotDuplicated(t *testing.T) {
+func TestNFR2AC1_OpenChangeRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	p := newStub(t, 100)
 	it := p.item(t, actorOf(p.owner))
 	branch := "agent/" + string(it) + "-2"
@@ -72,5 +72,27 @@ func TestFR8_OpenChangeRetryInsideListLagIsNotDuplicated(t *testing.T) {
 	must(t, err)
 	if a != b {
 		t.Errorf("OpenChange repeated: %s and %s", a, b)
+	}
+}
+
+func TestNFR2AC1_OpenProposalRetryInsideListLagIsNotDuplicated(t *testing.T) {
+	p := newStub(t, 100)
+	branch := "agent/plan/x"
+	_, err := p.driver.Push(actorOf(p.coder), branch)
+	must(t, err)
+	p.srv.SetListLag(lagWindow)
+	nc := ports.NewChange{Branch: branch, Base: "main", Record: ports.Record{Type: ports.RecordProposal, Key: "k2", Data: []byte(`{"plan":"x"}`)}}
+	a, err := p.host.OpenChange(ctx, nc, ports.IdentityCoder, "k2")
+	must(t, err)
+	b, err := p.host.OpenChange(ctx, nc, ports.IdentityCoder, "k2")
+	must(t, err)
+	if a != b {
+		t.Errorf("OpenChange of a proposal repeated: %s and %s", a, b)
+	}
+	p.srv.Advance(2 * lagWindow)
+	var prs []struct{ Number int }
+	must(t, p.driver.Call(actorOf(p.owner), "GET", "/pulls?state=all", nil, &prs))
+	if len(prs) != 1 {
+		t.Errorf("%d pull requests, want 1", len(prs))
 	}
 }

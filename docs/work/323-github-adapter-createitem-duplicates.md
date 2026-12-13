@@ -34,10 +34,10 @@ Root cause: `CreateItem`, `FindItem`, `Comment` and `OpenChange`/`openProposal` 
 
 ## Decisions
 
-- **D1** [gap] INTEGRATION-SPEC §8 / TECHNICAL-SPEC §9 idempotency: the adapter remembers in memory the issue, comment or pull request it created under a key, and checks that before listing. Why: GET by number is consistent, lists are not; the issue offered "remember in process and/or strongly consistent route" and GitHub has no consistent lookup by marker. Not covered: a retry after a worker restart inside the lag window, or after a POST whose response was lost; the spec does not say how to close that.
+- **D1** [gap] INTEGRATION-SPEC §8 / TECHNICAL-SPEC §9 idempotency: the adapter remembers in memory the issue, comment or pull request it created under a key, and checks that before listing. Why: GET by number is consistent, lists are not; the issue offered "remember in process and/or strongly consistent route" and GitHub has no consistent lookup by marker. The cache is bounded: once it holds 1024 entries a put drops those created more than an hour before the new one (the lag is seconds). Not covered: a retry after a worker restart inside the lag window, or after a POST whose response was lost; the spec does not say how to close that.
 - **D2** [open] TECHNICAL-SPEC §9: durable idempotency across process restarts inside GitHub's list lag is unsolved; the Temporal activity key could be recorded outside GitHub. Not settled here.
 - **D3** [gap] INTEGRATION-SPEC §11 (test driver): POST /git/refs 422 "Reference update failed" is retried up to 8 times with 250ms steps growing; any other error is returned at once. Why: documented transient lag after creating the commit.
-- **D4** [ambiguity] INTEGRATION-SPEC §11 C4: "Changes reports each label change with the right actor". Read as: the item's own creation label (type marker on by the owner) is not one of the changes the case made, so a host whose feed delivers it after the cursor may show it first; the suite drops that single leading event and waits for the case's three. The fake is unchanged. 
+- **D4** [ambiguity] INTEGRATION-SPEC §11 C4: "Changes reports each label change with the right actor". Read as, only for a host with Env.Settle > 0 (the fake and any non-lagging host keep the original assertion): the item's own creation label (type marker on by the owner) is not one of the changes the case made, so a host whose feed delivers it after the cursor may show it first; the suite drops that single leading event and waits for the case's three. The fake is unchanged. 
 - **D5** [ambiguity] INTEGRATION-SPEC §11 C10 / §9.8: Trust returning ErrTransient before the host has read its feed is documented behaviour; the suite reads the feed and retries (only when Env.Settle is set, at most 15 times) rather than fail.
 
 ## Verification
@@ -51,3 +51,5 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 Done as planned. Not fixed: durable idempotency across restarts (D2). The 403 in the tier 2 token scope is a separate issue (#322).
+
+Review round 1 (#327): R1 added the openProposal lag test; R2 gated the creation-label drop on Settle > 0; R3 extracted settleMarkers and retryTransient and unit-tested their Settle paths; R4 added the ref-retry exhaustion test; R5 bounded the cache (D1); R6 renamed the lag tests to NFR2AC1. No pushbacks.

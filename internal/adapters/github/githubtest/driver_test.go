@@ -3,6 +3,7 @@ package githubtest_test
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -79,5 +80,20 @@ func TestIssue323_PushDoesNotRetryOtherRefErrors(t *testing.T) {
 	srv.Fail("POST", `/git/refs$`, 422, nil, `{"message":"Validation Failed"}`, 1)
 	if _, err := d.PushFiles(a, "agent/1-1", map[string]string{"x.txt": "x"}); err == nil {
 		t.Fatal("another 422 was retried away")
+	}
+}
+
+// A reference lag that never clears is returned after the bound, not
+// swallowed and not retried for ever.
+func TestIssue323_PushReturnsRefLagErrorWhenTriesAreExhausted(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	coder := srv.AddUser(2, "coder", "Bot")
+	a := ports.Actor{ID: "2", Login: coder.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+	srv.Fail("POST", `/git/refs$`, 422, nil, `{"message":"Reference update failed"}`, 8)
+	_, err := d.PushFiles(a, "agent/1-1", map[string]string{"x.txt": "x"})
+	if err == nil || !strings.Contains(err.Error(), "Reference update failed") {
+		t.Fatalf("got %v, want the Reference update failed error", err)
 	}
 }

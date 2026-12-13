@@ -15,6 +15,11 @@ type madeCache[V any] struct {
 	m  map[string]made[V]
 }
 
+const (
+	madeMax  = 1024
+	madeKeep = time.Hour
+)
+
 type made[V any] struct {
 	v  V
 	at time.Time // when GitHub says it was created
@@ -25,6 +30,15 @@ func (c *madeCache[V]) put(k string, v V, at time.Time) {
 	defer c.mu.Unlock()
 	if c.m == nil {
 		c.m = map[string]made[V]{}
+	}
+	// Bound the cache in a long-running worker: GitHub's list lag is
+	// seconds, so once it is large, drop what is an hour older than this.
+	if len(c.m) >= madeMax {
+		for k, e := range c.m {
+			if at.Sub(e.at) > madeKeep {
+				delete(c.m, k)
+			}
+		}
 	}
 	c.m[k] = made[V]{v: v, at: at}
 }

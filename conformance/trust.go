@@ -9,20 +9,33 @@ import (
 
 func (s *suite) trust(ch ports.ChangeRef) ports.TrustReport {
 	s.t.Helper()
-	r, err := s.env().Host.Trust(s.ctx(), ch)
+	var r ports.TrustReport
 	// ErrTransient is the documented answer before the host has read its
 	// change feed: read the feed, as the poller does, and ask again. The
 	// retries are bounded and any other error, or a persistent one, fails.
-	for i := 0; i < settleTries && s.env().Settle > 0 && errors.Is(err, ports.ErrTransient); i++ {
-		s.hostFeed("")
-		time.Sleep(s.env().Settle)
+	err := retryTransient(s.env().Settle, func() error {
+		var err error
 		r, err = s.env().Host.Trust(s.ctx(), ch)
-	}
+		return err
+	}, func() { s.hostFeed("") })
 	s.must(err)
 	return r
 }
 
 // untrusted checks that the report names cause and the commit c.
+// retryTransient calls try and, on a host that settles (settle > 0), while
+// it returns ErrTransient, calls between and waits settle and tries again,
+// at most settleTries more times. It returns the last error.
+func retryTransient(settle time.Duration, try func() error, between func()) error {
+	err := try()
+	for i := 0; i < settleTries && settle > 0 && errors.Is(err, ports.ErrTransient); i++ {
+		between()
+		time.Sleep(settle)
+		err = try()
+	}
+	return err
+}
+
 func (s *suite) untrusted(r ports.TrustReport, cause ports.TrustCause, c ports.Commit) {
 	s.t.Helper()
 	found := false
