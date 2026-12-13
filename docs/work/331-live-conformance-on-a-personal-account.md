@@ -3,38 +3,39 @@
 **Issue:** [#331](https://github.com/mayusuk/agent-loop/issues/331) (bug)
 **Branch:** `issue/331-live-conformance-on-a-personal-account`
 **Base:** `origin/main @ ff9816f` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
-_Two or three sentences: what changes and why. This becomes the PR summary._
+Live conformance on a personal-account repository: C10 AdminNotOwner is recorded as impossible there and passes (no t.Skip); C17 adds an installed, non-bypass app (the reviewer app) as the new bypass actor.
 
 ## Context
 
-_The repository knowledge that applies: rules, spec or plan sections, existing code this builds on. For a bug: the root cause, once found._
+Root cause: on a User-owned repository GitHub refuses admin for anyone but the owner (422), and refuses a bypass actor that is not an installed app. The driver did both. Adapter trust logic is unchanged.
 
 ## Approach
 
-_The design, and the modules or files touched._
+`conformance.Env.OwnerIsUser` (set by the live harness from GET /repos owner.type); c10 AdminNotOwner logs and returns when it is set. `githubtest.Driver.BypassAppID` is the app `add_bypass`/`revert` use (default 777777 for the stub); the live harness sets it to the reviewer app ID.
 
 ## Steps
 
-- [ ] _Each step small enough to commit on its own._
-- [ ] _For a bug, the first step is a test that fails because of it._
+- [x] Env.OwnerIsUser and the C10 branch, with a fake test for both owner types.
+- [x] Driver.BypassAppID, live harness wiring, stub test.
 
 ## Acceptance criteria
 
-_One line per criterion this work must meet, from the issue. If the repository's `.wf.toml` defines an `[acceptance]` pattern, each matching reference needs a test named after it._
+- User owner: AdminNotOwner reports not-possible and passes; Organization runs as written.
+- C17 picks an installed, non-bypass app.
+- The fake passes every case; no adapter trust change.
 
 ## Decisions
 
-_Every detail this work needed that its sources (specs, plan, issue) did not settle, and every missing detail found along the way, so the sources can be updated later. Add each entry in the commit that depends on it. One entry per line, citing where the detail belongs:_
-_`- **D1** [gap] FR-4 AC3: <what was decided, or what is missing>. Why: <reason>.`_
-_Kinds: `gap` (the sources are silent and you chose), `ambiguity` (they allow more than one reading and you picked one), `open` (a missing detail you found but did not need to settle), `conflict` (the sources disagree with each other or with what the work needs: block for the owner, then add `Owner: <ruling>`). Write `None.` if there are none. Ship files these in a `spec` issue._
+- **D1** [conflict] INTEGRATION-SPEC §9.8 trust causes: AdminNotOwner cannot occur on a personal-account repository, since only the owner can be admin; the live case records that and passes without t.Skip, and runs as written on an Organization. Why: gate repos stay personal. Owner: owner ruling 2026-12-13, gate repos stay on the personal account; C10 AdminNotOwner is impossible there and passes without t.Skip; C17 uses an installed, non-bypass gate app.
+- **D2** [gap] INTEGRATION-SPEC §11 C17: the added bypass actor is an app installed on the repository and absent from that ruleset's list (the reviewer app, in none of the three rulesets). Why: GitHub refuses an uninstalled integration.
 
 ## Verification
 
-_Anything beyond the repository's standard checks._
+Live tier not run (needs AGENT_LOOP_LIVE=1).
 
 ## Risks and open questions
 
@@ -42,4 +43,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned.
