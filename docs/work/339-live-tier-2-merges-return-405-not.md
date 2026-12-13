@@ -30,7 +30,7 @@ Probed on mayusuk/agent-loop-sandbox (probes cleaned up):
 - [x] Stub lag knob and unit tests (merge retry, logged refusal, ContainsBase, PlanAt).
 - [x] Adapter and driver fixes.
 - [x] Gate `--run` filter with a unit test.
-- [x] Live run of C7, C8, C13, C14, C19, then full tier 2.
+- [x] Live run of C7, C8, C13, C14, C19 (C7, C8, C13 merge, C19 pass; C14 and C13's tag found D7, D8), then full tier 2.
 
 ## Acceptance criteria
 
@@ -46,6 +46,8 @@ Probed on mayusuk/agent-loop-sandbox (probes cleaned up):
 - **D4** [gap] INTEGRATION-SPEC §8.3 (PlanAt, FR-17 AC8): when the commit's pull list has no merged pull, PlanAt looks in the 30 most recently updated closed pulls of the base for one whose merge commit is the commit. Why: `/commits/{sha}/pulls` is empty for about 5s after a merge. A rebase merge, whose commits differ from the merge commit SHA, still waits for GitHub's link.
 - **D5** [gap] TECHNICAL-SPEC §14 (release gate): `release-gate run --run <regexp>` narrows tier 2 to matching conformance cases and is never a pass; the reset before the run still happens. Why: cheap reruns of a few live cases.
 - **D6** [gap] INTEGRATION-SPEC §9.7: GitHub's refusal message of a merge is written to the worker's log at info level (the port returns only an outcome). Why: the cause of a refusal was invisible.
+- **D7** [gap] INTEGRATION-SPEC §11 (C13, coder tag creation): the test driver reads a 422 "Reference update failed" on creating a tag that outlasts its retries as a permission refusal (ErrPermission). Why: probed live, the coder app's tag creation is refused by the tags ruleset with that bare 422 (the owner can create it); GitHub gives no rule text, so the driver's "Repository rule violations" check missed it.
+- **D8** [open] INTEGRATION-SPEC IQ4 (a), C14, FR-4 AC7, FR-13 AC2: probed live on 2026-12-13, the reviewer app's APPROVED review does not satisfy `required_approving_review_count: 1`: the loop's merge stays 405 "At least 1 approving review is required by reviewers with write access" for over 40s (the app has `contents: read`). The spec says that if it doesn't count, FR-4 AC7 can't be met with FR-13 AC2 and `validate` must fail when approvals are required. That needs an owner ruling (which side to change), so C14 is left as it is and still fails live; it is filed as its own issue. Not decided here.
 
 ## Verification
 

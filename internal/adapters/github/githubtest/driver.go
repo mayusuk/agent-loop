@@ -735,7 +735,14 @@ func (d *Driver) CreateTag(as ports.Actor, name string) error {
 	if err != nil {
 		return err
 	}
-	return d.createRef(as, d.Repo, "refs/tags/"+name, sha)
+	err = d.createRef(as, d.Repo, "refs/tags/"+name, sha)
+	// The commit exists, so a 422 "Reference update failed" that outlasts
+	// createRef's retries is the tags ruleset refusing the creation: GitHub
+	// gives no rule text for it (#339 D7).
+	if err != nil && strings.Contains(err.Error(), ": 422 ") && strings.Contains(err.Error(), "Reference update failed") {
+		return fmt.Errorf("githubtest: tag %s refused by a ruleset: %v: %w", name, err, ports.ErrPermission)
+	}
+	return err
 }
 
 // ruleset finds the repository ruleset named r, with its full body.
