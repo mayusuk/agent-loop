@@ -85,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers,
-			out: *outDir, serverCmd: strings.Fields(*serverCmd), dockerImage: *dockerImg}
+			out: *outDir, serverCmd: strings.Fields(*serverCmd), dockerImage: *dockerImg, seedDir: *seedDir, deployCfg: *deployCf}
 		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}
 	if cmd != "setup" && cmd != "reset" {
@@ -122,12 +122,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return runCmd(ctx, stdout, stderr, "", "gh", "repo", "create", full, "--private", "--add-readme")
 		},
 	}
+	apps, sb, err := openApps(*backend, *envFile, cfg.API)
+	if err != nil {
+		fmt.Fprintf(stderr, "release-gate: %v\n", err)
+		return 1
+	}
 	if cmd == "setup" {
-		apps, sb, err := openApps(*backend, *envFile, cfg.API)
-		if err != nil {
-			fmt.Fprintf(stderr, "release-gate: %v\n", err)
-			return 1
-		}
 		g.Apps = apps
 		if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
@@ -157,6 +157,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	// Reset re-pushes a changed seed, whose profile names the owner account.
 	if g.OwnerLogin, g.OwnerID, err = ownerAccount(ctx); err != nil {
+		fmt.Fprintf(stderr, "release-gate: %v\n", err)
+		return 1
+	}
+	// Reset also repairs the rulesets, through agent-loop init (issue #330).
+	if g.Init, err = setupInit(stdout, stderr, *workDir, *backend, *envFile, *deployCf, *binary, sb); err != nil {
 		fmt.Fprintf(stderr, "release-gate: %v\n", err)
 		return 1
 	}

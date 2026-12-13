@@ -301,7 +301,7 @@ func c9(s *suite) {
 // review lets the loop merge (FR-4 AC7, IQ4).
 func c14(s *suite) {
 	e := s.env()
-	s.must(e.Driver.RequireApprovals(1))
+	s.requireApprovals(1)
 	it := s.item()
 	ch, head := s.loopChange(it)
 	s.passGates(head)

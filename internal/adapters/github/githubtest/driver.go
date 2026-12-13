@@ -772,6 +772,26 @@ func (d *Driver) SetRuleset(r, a string) error {
 	case "change":
 		rules, _ := body["rules"].([]any)
 		body["rules"] = append(rules, map[string]any{"type": "required_linear_history"})
+	case "revert":
+		// Undo "change" and "add_bypass": drop the rule and the actor they add.
+		var rules []any
+		old0, _ := body["rules"].([]any)
+		for _, x := range old0 {
+			if m, _ := x.(map[string]any); m != nil && m["type"] == "required_linear_history" {
+				continue
+			}
+			rules = append(rules, x)
+		}
+		body["rules"] = rules
+		var by []any
+		old, _ := body["bypass_actors"].([]any)
+		for _, x := range old {
+			if m, _ := x.(map[string]any); m != nil && m["actor_id"] == float64(777777) {
+				continue
+			}
+			by = append(by, x)
+		}
+		body["bypass_actors"] = by
 	case "disable":
 		body["enforcement"] = "disabled"
 	case "enable":

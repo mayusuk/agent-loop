@@ -125,9 +125,23 @@ func (s *Server) putProtection(u *User, m []string, _ url.Values, in map[string]
 			}
 		}
 	}
+	// Like GitHub, a PUT replaces the whole protection: a null or missing
+	// required_pull_request_reviews clears the required approvals.
+	s.approvals = 0
+	if rr, ok := in["required_pull_request_reviews"].(map[string]any); ok {
+		n, _ := rr["required_approving_review_count"].(float64)
+		s.approvals = int(n)
+	}
 	s.enforceAdmins, _ = in["enforce_admins"].(bool)
 	s.allowForce, _ = in["allow_force_pushes"].(bool)
 	return s.getProtection(u, m, nil, nil)
+}
+
+// RequiredApprovals returns the approving reviews classic protection requires.
+func (s *Server) RequiredApprovals() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.approvals
 }
 
 // Tag returns the SHA a tag names, or "".

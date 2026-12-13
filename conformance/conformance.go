@@ -44,6 +44,9 @@ const (
 	// RulesetAddBypass adds an actor that §9.8 step 1 doesn't allow to its
 	// bypass list; it stays active (C17).
 	RulesetAddBypass RulesetAction = "add_bypass"
+	// RulesetRevert undoes RulesetChange and RulesetAddBypass, so a case can
+	// leave the ruleset as it found it (issue #330).
+	RulesetRevert RulesetAction = "revert"
 )
 
 // Driver acts in the sandbox project as a given account, the way a person or
@@ -259,6 +262,58 @@ func (s *suite) env() *Env {
 // fresh runs fn as a subtest on its own Env.
 func (s *suite) fresh(name string, fn func(*suite)) {
 	s.t.Run(name, func(t *testing.T) { fn(&suite{t: t, f: s.f}) })
+}
+
+// setRuleset changes a ruleset and registers its undo with t.Cleanup before
+// it calls, so the ruleset is put back even when the case fails or the
+// change fails halfway. Rulesets are shared state on a real host: a case that
+// leaves one changed breaks every case after it (issue #330). A failed undo
+// fails the case (D5).
+func (s *suite) setRuleset(r Ruleset, a RulesetAction) {
+	s.t.Helper()
+	d := s.env().Driver
+	var undo RulesetAction
+	switch a {
+	case RulesetRemove:
+		undo = RulesetRestore
+	case RulesetDisable:
+		undo = RulesetEnable
+	case RulesetChange, RulesetAddBypass:
+		undo = RulesetRevert
+	}
+	if undo != "" {
+		s.t.Cleanup(func() {
+			if err := d.SetRuleset(r, undo); err != nil {
+				s.t.Errorf("undoing %s on ruleset %s with %s: %v", a, r, undo, err)
+			}
+		})
+	}
+	s.must(d.SetRuleset(r, a))
+}
+
+// requireApprovals sets the base branch's required approvals and registers
+// turning them off with t.Cleanup.
+func (s *suite) requireApprovals(n int) {
+	s.t.Helper()
+	d := s.env().Driver
+	s.t.Cleanup(func() {
+		if err := d.RequireApprovals(0); err != nil {
+			s.t.Errorf("turning required approvals off: %v", err)
+		}
+	})
+	s.must(d.RequireApprovals(n))
+}
+
+// addAdmin makes an account an admin and registers RemoveAdmin with t.Cleanup.
+func (s *suite) addAdmin(a ports.Actor) {
+	s.t.Helper()
+	d := s.env().Driver
+	s.t.Cleanup(func() {
+		if err := d.RemoveAdmin(a); err != nil {
+			s.t.Errorf("removing admin from %s: %v", a.Login, err)
+		}
+	})
+	s.must(d.AddAdmin(a))
 }
 
 func (s *suite) ctx() context.Context { return context.Background() }

@@ -407,11 +407,16 @@ func (g *Gate) checkAccounts(ctx context.Context, full string) error {
 	return errors.Join(errs...)
 }
 
+// ConformanceBranches are the branches conformance case C10 pushes outside
+// the loop's prefix. Reset deletes them from the repository when present.
+var ConformanceBranches = []string{"conformance-feature", "conformance-fork"}
+
 // ResetResult counts what Reset changed.
 type ResetResult struct {
 	Closed, Branches, Unlabelled int
 	MainReset                    bool
-	Reseeded                     int // seed files pushed because the seed had changed
+	Reseeded                     int  // seed files pushed because the seed had changed
+	Protected, Repaired          bool // main's protection put back; init ran to repair the rulesets
 }
 
 // CheckResettable refuses, without calling GitHub, a repository the config
@@ -452,6 +457,19 @@ func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 			return res, fmt.Errorf("%s has no %s tag: run setup first: %w", full, SeedTag, err)
 		}
 	}
+	// A failed conformance case can leave required approvals on main (C14)
+	// or a missing ruleset (C10, C17): put back setup's protection and let
+	// init repair the rulesets before anything else runs (issue #330).
+	if err := r.Protect(ctx, "main", []string{CIStatus}); err != nil {
+		return res, fmt.Errorf("restoring the protection of main on %s: %w", full, err)
+	}
+	res.Protected = true
+	if g.Init != nil {
+		if err := g.Init(ctx, full); err != nil {
+			return res, fmt.Errorf("repairing the rulesets on %s (agent-loop init): %w", full, err)
+		}
+		res.Repaired = true
+	}
 	open, err := r.Items(ctx, "open")
 	if err != nil {
 		return res, err
@@ -465,6 +483,17 @@ func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 	branches, err := r.Branches(ctx, LoopPrefix)
 	if err != nil {
 		return res, err
+	}
+	// The conformance suite's helper branches (C10) are outside the loop's
+	// prefix; a branch a past run left would make the next OpenChange fail.
+	for _, b := range ConformanceBranches {
+		// GitHub answers 422, not 404, to a delete of a missing ref: look first.
+		if _, err := r.Ref(ctx, "heads/"+b); errors.Is(err, ErrNotFound) {
+			continue
+		} else if err != nil {
+			return res, err
+		}
+		branches = append(branches, b)
 	}
 	for _, b := range branches {
 		if err := r.DeleteBranch(ctx, b); err != nil {
@@ -508,4 +537,20 @@ func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {
 // full with their permissions and that HUMAN and BOT have access.
 func (g *Gate) CheckRepo(ctx context.Context, full string) error {
 	return errors.Join(g.checkApps(ctx, full), g.checkAccounts(ctx, full))
+}
+
+// ResetAll resets every gate repository, in config order, and returns one
+// report line each. It stops at the first failure. `release-gate run` calls
+// it before the live tiers (TECHNICAL-SPEC §14, issue #330).
+func (g *Gate) ResetAll(ctx context.Context) ([]string, error) {
+	var lines []string
+	for _, full := range g.Cfg.Repos() {
+		res, err := g.Reset(ctx, full)
+		if err != nil {
+			return lines, fmt.Errorf("resetting %s: %w", full, err)
+		}
+		lines = append(lines, fmt.Sprintf("%s: closed %d, deleted %d branches, removed %d labels, main reset %v, protection restored %v, rulesets repaired %v",
+			full, res.Closed, res.Branches, res.Unlabelled, res.MainReset, res.Protected, res.Repaired))
+	}
+	return lines, nil
 }
