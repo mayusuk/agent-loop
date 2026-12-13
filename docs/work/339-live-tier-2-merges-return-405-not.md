@@ -48,6 +48,8 @@ Probed on mayusuk/agent-loop-sandbox (probes cleaned up):
 - **D6** [gap] INTEGRATION-SPEC §9.7: GitHub's refusal message of a merge is written to the worker's log at info level (the port returns only an outcome). Why: the cause of a refusal was invisible.
 - **D7** [gap] INTEGRATION-SPEC §11 (C13, coder tag creation): the test driver reads a 422 "Reference update failed" on creating a tag that outlasts its retries as a permission refusal (ErrPermission). Why: probed live, the coder app's tag creation is refused by the tags ruleset with that bare 422 (the owner can create it); GitHub gives no rule text, so the driver's "Repository rule violations" check missed it.
 - **D8** [open] INTEGRATION-SPEC IQ4 (a), C14, FR-4 AC7, FR-13 AC2: probed live on 2026-12-13, the reviewer app's APPROVED review does not satisfy `required_approving_review_count: 1`: the loop's merge stays 405 "At least 1 approving review is required by reviewers with write access" for over 40s (the app has `contents: read`). The spec says that if it doesn't count, FR-4 AC7 can't be met with FR-13 AC2 and `validate` must fail when approvals are required. That needs an owner ruling (which side to change), so C14 is left as it is and still fails live; it is filed as its own issue. Not decided here.
+- **D9** [gap] INTEGRATION-SPEC §11 (conformance driver): `Driver.Push` puts its new line first in the changed file. Why: with merges working, C7 and C19 merge `conformance.txt` into main, and a later branch then appended below line 1, so the cases' inline findings on line 1 were refused (422 "line could not be resolved"; seen as C1, C6, C11, C16, C18 failing in the second live run). Verified by probe that a first-line change is accepted.
+- **D10** [open] Conformance C4 (5 marker events, want 3) and C10 Trusted and PushOutsideBypassList (`ruleset_changed`, `pushed_before_ruleset`) also failed in the second live run. They ran after the C1 failure and may follow from it or from the sandbox state; they are not explained, and the third live run the issue allows was not available. Rerun after this lands.
 
 ## Verification
 
@@ -59,4 +61,4 @@ None found: GitHub's behaviour does not contradict the spec; it only needs time.
 
 ## Outcome
 
-Done as planned.
+C7, C8, C13 and C19 pass live. C14 does not and needs an owner ruling (D8). The second full run found the line-1 problem (D9) and a few failures that are not explained (D10). Follow-up issue for C14 filed.

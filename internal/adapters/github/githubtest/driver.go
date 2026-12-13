@@ -310,7 +310,10 @@ func (d *Driver) Push(as ports.Actor, branch string) (ports.Commit, error) {
 		in["sha"] = cur.SHA
 	}
 	d.pushes++
-	content += fmt.Sprintf("push %d by %s\n", d.pushes, as.Login)
+	// The new line goes first: once an earlier case has merged the file into
+	// the base, a branch's own change must still touch line 1, where the
+	// cases anchor their findings (#339 D9).
+	content = fmt.Sprintf("push %d by %s\n", d.pushes, as.Login) + content
 	in["message"] = "conformance push"
 	in["content"] = base64.StdEncoding.EncodeToString([]byte(content))
 	var out struct {
