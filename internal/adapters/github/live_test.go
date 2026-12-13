@@ -112,7 +112,7 @@ func TestLiveConformance(t *testing.T) {
 			Tracker: tr, Host: h, Driver: d,
 			Owner: actors["OWNER"], Human: actors["HUMAN"], Bot: actors["BOT"],
 			Coder: actors["CODER"], Reviewer: actors["REVIEWER"], Loop: actors["LOOP"],
-			BaseBranch: "main", BranchPrefix: "agent/", Gates: []string{"ci"}, FeedPage: 5,
+			BaseBranch: "main", BranchPrefix: "agent/", Gates: []string{"ci"}, FeedPage: 5, Settle: 2 * time.Second,
 			ReviewerCannotResolve: true,
 		}
 	})

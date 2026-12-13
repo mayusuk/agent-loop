@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -83,6 +84,30 @@ func (d *Driver) call(as ports.Actor, method, path string, in, out any) error {
 // the Driver has no action for. path is relative to /repos/{owner}/{name}.
 func (d *Driver) Call(as ports.Actor, method, path string, in, out any) error {
 	return d.call(as, method, path, in, out)
+}
+
+// refLagTries and refLagStep bound the retries of createRef.
+const (
+	refLagTries = 8
+	refLagStep  = 250 * time.Millisecond
+)
+
+// createRef creates a ref at sha. GitHub can answer 422 "Reference update
+// failed" for a moment after the commit sha was created, before its
+// objects have propagated; that and nothing else is retried, with a
+// bounded, growing backoff (work plan #323 D3).
+func (d *Driver) createRef(as ports.Actor, repo, ref, sha string) error {
+	var err error
+	for i := 0; i < refLagTries; i++ {
+		if i > 0 {
+			time.Sleep(time.Duration(i) * refLagStep)
+		}
+		err = d.callRepo(as, repo, "POST", "/git/refs", map[string]any{"ref": ref, "sha": sha}, nil)
+		if err == nil || !strings.Contains(err.Error(), ": 422 ") || !strings.Contains(err.Error(), "Reference update failed") {
+			return err
+		}
+	}
+	return err
 }
 
 // callRepo calls path on repository repo (another account's fork, say).
@@ -256,7 +281,7 @@ func (d *Driver) Push(as ports.Actor, branch string) (ports.Commit, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := d.callRepo(as, repo, "POST", "/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": base}, nil); err != nil {
+		if err := d.createRef(as, repo, "refs/heads/"+branch, base); err != nil {
 			return "", err
 		}
 	}
@@ -299,7 +324,7 @@ func (d *Driver) PushFiles(as ports.Actor, branch string, files map[string]strin
 		if err != nil {
 			return "", err
 		}
-		if err := d.call(as, "POST", "/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": base}, nil); err != nil {
+		if err := d.createRef(as, d.Repo, "refs/heads/"+branch, base); err != nil {
 			return "", err
 		}
 	}
@@ -687,7 +712,7 @@ func (d *Driver) CreateTag(as ports.Actor, name string) error {
 	if err != nil {
 		return err
 	}
-	return d.call(as, "POST", "/git/refs", map[string]any{"ref": "refs/tags/" + name, "sha": sha}, nil)
+	return d.createRef(as, d.Repo, "refs/tags/"+name, sha)
 }
 
 // ruleset finds the repository ruleset named r, with its full body.

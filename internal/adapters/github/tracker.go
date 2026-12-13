@@ -59,6 +59,9 @@ type Tracker struct {
 
 	mu       sync.Mutex
 	unrolled map[ports.IdemKey]unrolled // claims whose rollback failed (D3)
+
+	items        madeCache[ports.ItemRef]    // issues this process created, by record type and key (#323 D1)
+	madeComments madeCache[ports.CommentRef] // comments this process posted, by issue and key
 }
 
 // unrolled is a refused claim's label writes that its rollback couldn't
@@ -337,6 +340,10 @@ func (t *Tracker) comment(ctx context.Context, n int, rec ports.Record, text str
 	if err != nil {
 		return "", err
 	}
+	ck := fmt.Sprintf("%d\x00%s", n, key)
+	if ref, ok := t.madeComments.get(ck, time.Time{}); ok {
+		return ref, nil
+	}
 	if r, err := t.findComment(ctx, n, key); err != nil || r != nil {
 		if r != nil {
 			return r.Ref, nil
@@ -347,7 +354,9 @@ func (t *Tracker) comment(ctx context.Context, n int, rec ports.Record, text str
 	if err := t.c.Send(ctx, asLoop, http.MethodPost, t.c.RepoPath("/issues/%d/comments", n), map[string]any{"body": withMarker(text, marker)}, &c); err != nil {
 		return "", err
 	}
-	return ports.CommentRef(strconv.FormatInt(c.ID, 10)), nil
+	ref := ports.CommentRef(strconv.FormatInt(c.ID, 10))
+	t.madeComments.put(ck, ref, c.CreatedAt)
+	return ref, nil
 }
 
 // FindRecords returns the records of type rt in the issue's body and
@@ -405,8 +414,12 @@ func (t *Tracker) CreateItem(ctx context.Context, n ports.NewItem, key ports.Ide
 	if err := t.c.Send(ctx, asLoop, http.MethodPost, t.c.RepoPath("/issues"), in, &it); err != nil {
 		return "", err
 	}
-	return ports.ItemRef(strconv.Itoa(it.Number)), nil
+	ref = ports.ItemRef(strconv.Itoa(it.Number))
+	t.items.put(itemKey(n.Record.Type, key), ref, it.CreatedAt)
+	return ref, nil
 }
+
+func itemKey(rt ports.RecordType, key ports.IdemKey) string { return string(rt) + "\x00" + string(key) }
 
 // FindItem returns an issue the loop created since since whose body record
 // has the type and key, or ErrNotFound; it writes nothing (INTEGRATION-SPEC
@@ -423,6 +436,10 @@ func (t *Tracker) FindItem(ctx context.Context, rt ports.RecordType, key ports.I
 }
 
 func (t *Tracker) findItem(ctx context.Context, rt ports.RecordType, key ports.IdemKey, since time.Time) (ports.ItemRef, bool, error) {
+	// An issue this process created is not yet necessarily in the list.
+	if ref, ok := t.items.get(itemKey(rt, key), since); ok {
+		return ref, true, nil
+	}
 	q := url.Values{"creator": {t.ids.Loop.Login}, "state": {"all"}, "sort": {"created"}, "direction": {"asc"}}
 	if !since.IsZero() {
 		q.Set("since", since.UTC().Format(time.RFC3339))

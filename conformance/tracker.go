@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"errors"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -180,6 +181,25 @@ func c3(s *suite) {
 	}
 }
 
+// settleMarkers reads the item's marker events until want of them show, at
+// most settleTries more times, settle apart. On a host whose feed lags
+// (settle > 0), the item's own creation label (type marker on by owner) can
+// arrive after the cursor was taken, ahead of the changes the case made; it
+// is not one of them, so it alone is dropped. With settle zero the feed is
+// read once and nothing is dropped: the case asserts what it always did.
+func settleMarkers(read func() []ports.MarkerChanged, want int, owner ports.Actor, settle time.Duration) []ports.MarkerChanged {
+	for i := 0; ; i++ {
+		got := read()
+		if settle > 0 && len(got) > 0 && got[0].Marker == ports.MarkerTypeFeature && got[0].On && got[0].Actor.ID == owner.ID {
+			got = got[1:]
+		}
+		if len(got) >= want || settle == 0 || i >= settleTries {
+			return got
+		}
+		time.Sleep(settle)
+	}
+}
+
 // c4: Changes reports each label change with the right actor, including a
 // non-owner human's.
 func c4(s *suite) {
@@ -189,19 +209,22 @@ func c4(s *suite) {
 	s.must(e.Driver.SetMarker(e.Owner, it, ports.MarkerReady, true))
 	s.must(e.Driver.SetMarker(e.Human, it, ports.MarkerReady, false))
 	s.must(e.Tracker.SetMarker(s.ctx(), it, ports.MarkerBlocked, true, s.key("m")))
-	evs, _ := s.trackerFeed(cur)
 	type want struct {
 		actor ports.Actor
 		m     ports.Marker
 		on    bool
 	}
 	wants := []want{{e.Owner, ports.MarkerReady, true}, {e.Human, ports.MarkerReady, false}, {e.Loop, ports.MarkerBlocked, true}}
-	var got []ports.MarkerChanged
-	for _, ev := range evs {
-		if mc, ok := ev.Detail.(ports.MarkerChanged); ok && ev.Item == it {
-			got = append(got, mc)
+	got := settleMarkers(func() []ports.MarkerChanged {
+		evs, _ := s.trackerFeed(cur)
+		var mcs []ports.MarkerChanged
+		for _, ev := range evs {
+			if mc, ok := ev.Detail.(ports.MarkerChanged); ok && ev.Item == it {
+				mcs = append(mcs, mc)
+			}
 		}
-	}
+		return mcs
+	}, len(wants), e.Owner, e.Settle)
 	if len(got) != len(wants) {
 		s.t.Fatalf("got %d marker events, want %d: %+v", len(got), len(wants), got)
 	}
