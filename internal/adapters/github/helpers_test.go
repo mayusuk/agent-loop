@@ -47,7 +47,7 @@ func (s staticPerms) InstalledPermissions(_ context.Context, id ports.Identity, 
 func goodPerms() staticPerms {
 	return staticPerms{
 		ports.IdentityCoder:    {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
-		ports.IdentityReviewer: {"contents": "read", "issues": "read", "pull_requests": "write", "metadata": "read"},
+		ports.IdentityReviewer: {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
 		ports.IdentityLoop: {"issues": "write", "pull_requests": "write", "contents": "write", "checks": "read",
 			"statuses": "read", "administration": "read", "metadata": "read"},
 	}

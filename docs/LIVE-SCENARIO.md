@@ -38,6 +38,8 @@ Register one app per identity, from the manifests in `tools/release-gate/manifes
 3. Choose **Install App** and install it on `agent-loop-sandbox` and `agent-loop-e2e-project` only. Create the repositories first with `scripts/release-gate-setup.sh`, which stops at the app check, or with `gh repo create`.
 4. Store the App ID and the key as in the secrets table below.
 
+**Existing REVIEWER app (#343).** The reviewer manifest now asks for `contents: write`, because GitHub counts an approval toward required approving reviews only from an account with write access, and C14 needs it. An app registered earlier has `contents: read`: open the app's settings (Settings, Developer settings, GitHub Apps, the reviewer app, Permissions & events), raise **Contents** to **Read and write**, save, then open the installation on `agent-loop-sandbox` and `agent-loop-e2e-project` and accept the permission update (GitHub emails the owner and shows a banner). Until you accept it, `project validate` reports `app_permission_missing` for the reviewer. Don't add the reviewer app to any ruleset bypass list. Open item: the live C14 run verifies whether a review token narrowed to `contents: read` still counts once the installation has `contents: write`.
+
 ### The HUMAN and BOT accounts
 
 Two more GitHub accounts, which can be free personal accounts:

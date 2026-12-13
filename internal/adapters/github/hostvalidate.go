@@ -21,7 +21,7 @@ var permLevel = map[string]int{"": 0, "none": 0, "read": 1, "write": 2, "admin":
 // union of its rows in INTEGRATION-SPEC §9.1 (work plan #16 D8).
 var wantPermissions = map[ports.Identity]map[string]string{
 	ports.IdentityCoder:    {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
-	ports.IdentityReviewer: {"contents": "read", "issues": "read", "pull_requests": "write", "metadata": "read"},
+	ports.IdentityReviewer: {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
 	ports.IdentityLoop: {"issues": "write", "pull_requests": "write", "contents": "write", "checks": "read",
 		"statuses": "read", "administration": "read", "metadata": "read"},
 }
@@ -357,8 +357,8 @@ func (h *Host) validateBaseRules(ctx context.Context, base string) []ports.Probl
 			"turn on \"Require branches to be up to date before merging\" in the base branch's required status checks")
 	}
 	if approvals > 0 {
-		add(ports.SeverityWarning, "approvals_required", fmt.Sprintf("branch %q requires %d approving review(s); whether the reviewer app's approval counts is unconfirmed (IQ4)", base, approvals),
-			"turn off required approvals, or check that the reviewer app's approval satisfies them (conformance C14)")
+		add(ports.SeverityWarning, "approvals_required", fmt.Sprintf("branch %q requires %d approving review(s); the reviewer app's approval counts only because the app is installed with contents: write (#343), so it must stay installed with it", base, approvals),
+			"if the loop can't merge, raise the reviewer app's Contents permission to write in its GitHub settings and accept the installation update (conformance C14)")
 	}
 	if codeOwners {
 		add(ports.SeverityWarning, "code_owner_review_required", fmt.Sprintf("branch %q requires review from code owners, which the reviewer app can't give unless it is one", base),

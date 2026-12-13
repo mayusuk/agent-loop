@@ -110,11 +110,13 @@ func TestFR13AC2_StageUsesFollowIntegrationSpec34(t *testing.T) {
 	if err != nil || push != "" || read != UseReviewerRead {
 		t.Errorf("review = %q %q %v; want no push token", push, read, err)
 	}
-	for _, u := range []Use{UseReviewerRead, UseReviewerWorker} {
-		_, sc, _ := ScopeFor(u, "o/r")
-		if sc.Permissions["contents"] != "read" {
-			t.Errorf("%s can write contents", u)
-		}
+	// #343: only the use that posts the review carries contents: write,
+	// so its approval counts; the review handler's token stays read-only.
+	if _, sc, _ := ScopeFor(UseReviewerRead, "o/r"); sc.Permissions["contents"] != "read" {
+		t.Error("the review handler's token can write contents")
+	}
+	if _, sc, _ := ScopeFor(UseReviewerWorker, "o/r"); sc.Permissions["contents"] != "write" {
+		t.Error("the reviewer's worker token lacks contents: write, so its approval wouldn't count")
 	}
 	if _, _, err := StageUses("merge"); err == nil {
 		t.Error("merge has no handler")

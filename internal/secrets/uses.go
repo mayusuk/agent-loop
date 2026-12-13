@@ -34,7 +34,11 @@ type useSpec struct {
 	perms    map[string]string
 }
 
-// uses is INTEGRATION-SPEC §9.1. Permission names are GitHub's.
+// uses is INTEGRATION-SPEC §9.1. The reviewer app is installed with contents:
+// write because GitHub counts an approval toward required approving reviews
+// only from an account with write access (owner ruling on #343, FR-13 AC2
+// changed). Only the use that posts the review (reviewer-worker) carries it;
+// the review handler's token stays read-only and the reviewer never pushes. Permission names are GitHub's.
 var uses = map[Use]useSpec{
 	UseCoderPush: {ports.IdentityCoder, map[string]string{
 		"contents": "write", "issues": "read", "pull_requests": "read", "metadata": "read"}},
@@ -45,7 +49,7 @@ var uses = map[Use]useSpec{
 	UseReviewerRead: {ports.IdentityReviewer, map[string]string{
 		"contents": "read", "issues": "read", "pull_requests": "read"}},
 	UseReviewerWorker: {ports.IdentityReviewer, map[string]string{
-		"pull_requests": "write", "contents": "read"}},
+		"pull_requests": "write", "contents": "write"}},
 	UseLoop: {ports.IdentityLoop, map[string]string{
 		"issues": "write", "pull_requests": "write", "contents": "write",
 		"checks": "read", "statuses": "read", "administration": "read"}},

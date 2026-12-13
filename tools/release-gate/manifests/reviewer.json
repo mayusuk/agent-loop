@@ -1,7 +1,7 @@
 {
   "default_events": [],
   "default_permissions": {
-    "contents": "read",
+    "contents": "write",
     "issues": "read",
     "metadata": "read",
     "pull_requests": "write"
