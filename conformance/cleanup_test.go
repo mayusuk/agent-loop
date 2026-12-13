@@ -144,3 +144,46 @@ func TestC10_RulesetsAreBackToNormalOnTheFakeAfterACaseEnds(t *testing.T) {
 		})
 	}
 }
+
+// adminLog passes everything to the fake and notes an AddAdmin.
+type adminLog struct {
+	Driver
+	added bool
+}
+
+func (d *adminLog) AddAdmin(a ports.Actor) error {
+	d.added = true
+	return d.Driver.AddAdmin(a)
+}
+
+// Issue #331: on a personal repository only the owner can be admin, so C10
+// AdminNotOwner records that and passes without adding an admin or skipping;
+// on an organization it adds one and checks the cause.
+func TestC10_AdminNotOwnerIsImpossibleOnAPersonalAccount(t *testing.T) {
+	for _, user := range []bool{true, false} {
+		cfg := fake.DefaultConfig()
+		f := fake.New(cfg)
+		d := &adminLog{Driver: f}
+		factory := func(*testing.T) Env {
+			return Env{Tracker: f.Tracker(), Host: f.Host(), Driver: d, Owner: fake.Owner, Human: fake.Human, Bot: fake.Bot,
+				Coder: cfg.Coder, Reviewer: cfg.Reviewer, Loop: cfg.Loop, BaseBranch: cfg.BaseBranch,
+				BranchPrefix: cfg.BranchPrefix, Gates: cfg.Gates, FeedPage: cfg.PageSize, OwnerIsUser: user}
+		}
+		var skipped bool
+		t.Run("AdminNotOwner", func(t *testing.T) {
+			s := &suite{t: t, f: factory}
+			c10(s)
+			skipped = t.Skipped()
+		})
+		added := d.added
+		if user && added {
+			t.Error("a personal account: C10 added an admin")
+		}
+		if !user && !added {
+			t.Error("an organization: C10 did not add an admin")
+		}
+		if skipped {
+			t.Error("C10 skipped")
+		}
+	}
+}

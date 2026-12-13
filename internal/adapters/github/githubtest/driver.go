@@ -45,6 +45,12 @@ type Driver struct {
 	// so on). A name it leaves out is used as it is.
 	RulesetNames map[string]string
 
+	// BypassAppID is the app ID the "add_bypass" action adds to a ruleset's
+	// bypass list. It must be an app installed on the repository that the
+	// ruleset doesn't already list: GitHub refuses any other. Zero uses an
+	// arbitrary ID, which only the stub accepts.
+	BypassAppID int64
+
 	pushes  int
 	removed map[string]map[string]any // rulesets removed by SetRuleset, to restore
 
@@ -786,7 +792,7 @@ func (d *Driver) SetRuleset(r, a string) error {
 		var by []any
 		old, _ := body["bypass_actors"].([]any)
 		for _, x := range old {
-			if m, _ := x.(map[string]any); m != nil && m["actor_id"] == float64(777777) {
+			if m, _ := x.(map[string]any); m != nil && m["actor_id"] == float64(d.bypassApp()) {
 				continue
 			}
 			by = append(by, x)
@@ -799,7 +805,7 @@ func (d *Driver) SetRuleset(r, a string) error {
 	case "add_bypass":
 		// An app no rule of §9.8 step 1 allows (#101).
 		by, _ := body["bypass_actors"].([]any)
-		body["bypass_actors"] = append(by, map[string]any{"actor_type": "Integration", "actor_id": 777777, "bypass_mode": "always"})
+		body["bypass_actors"] = append(by, map[string]any{"actor_type": "Integration", "actor_id": d.bypassApp(), "bypass_mode": "always"})
 	case "remove":
 		if d.removed == nil {
 			d.removed = map[string]map[string]any{}
@@ -810,6 +816,13 @@ func (d *Driver) SetRuleset(r, a string) error {
 		return fmt.Errorf("githubtest: ruleset action %q: %w", a, ports.ErrConflict)
 	}
 	return d.call(d.Owner, "PUT", path, body, nil)
+}
+
+func (d *Driver) bypassApp() int64 {
+	if d.BypassAppID != 0 {
+		return d.BypassAppID
+	}
+	return 777777
 }
 
 // AddAdmin gives the account admin permission on the repository.

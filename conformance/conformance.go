@@ -123,6 +123,11 @@ type Env struct {
 	Gates        []string // the required gates, at least one
 	FeedPage     int      // the most events one Changes call returns
 
+	// OwnerIsUser says the repository belongs to a personal account. There
+	// only the owner can be an admin, so C10 AdminNotOwner can't happen: it
+	// records that and passes, without t.Skip (issue #331).
+	OwnerIsUser bool
+
 	// ReviewerCannotResolve says the code host refuses the reviewer's own
 	// resolve of a thread (ErrPermission), as GitHub does for an app
 	// installed without contents: write (C18, product D45).

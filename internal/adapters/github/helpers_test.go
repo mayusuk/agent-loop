@@ -142,7 +142,7 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		t.Fatal(err)
 	}
 	srv.RequireChecks("ci")
-	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), Runs: p.runs}
+	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), Runs: p.runs, BypassAppID: reviewerApp}
 	for _, u := range []*githubtest.User{p.owner, p.human, p.bot, p.coder, p.reviewer, p.loop} {
 		p.driver.Tokens[itoa(u.ID)] = u.Token
 	}

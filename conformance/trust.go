@@ -98,6 +98,12 @@ func c10(s *suite) {
 		s.untrusted(s.trust(ch), ports.TrustRulesetChanged, head)
 	})
 	s.fresh("AdminNotOwner", func(s *suite) {
+		if s.env().OwnerIsUser {
+			// On a personal repository an admin who isn't the owner can't
+			// exist, so this trust cause can't occur (issue #331).
+			s.t.Log("AdminNotOwner is impossible on a personal account: only the owner can be admin")
+			return
+		}
 		ch, head := s.loopChange(s.item())
 		s.addAdmin(s.env().Human)
 		s.untrusted(s.trust(ch), ports.TrustAdminNotOwner, head)

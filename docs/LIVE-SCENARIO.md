@@ -132,7 +132,7 @@ The sandbox repository:
 AGENT_LOOP_LIVE=1 go test -count=1 -run TestLiveConformance -v ./internal/adapters/github/
 ```
 
-The trust cases C10, C13 and C15 (deferred from #16) run here too. C10 briefly makes HUMAN an admin and disables, removes and restores rulesets, so the OWNER token must be able to manage rulesets and collaborators. If a case fails because GitHub behaves differently from INTEGRATION-SPEC, file it as a `spec` issue rather than changing the adapter to match (plan D4).
+The trust cases C10, C13 and C15 (deferred from #16) run here too. C10 disables, removes and restores rulesets and, on an organization-owned repository, briefly makes HUMAN an admin. On a personal account only the owner can be an admin, so C10 records that case as impossible there (work plan #331 D1). C17 briefly adds the reviewer app to each ruleset's bypass list and removes it again. The OWNER token must be able to manage rulesets and collaborators. If a case fails because GitHub behaves differently from INTEGRATION-SPEC, file it as a `spec` issue rather than changing the adapter to match (plan D4).
 
 ## 3. The scenario
 

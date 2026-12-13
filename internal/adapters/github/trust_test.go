@@ -753,3 +753,38 @@ func TestFR13AC5_HiddenBypassLists(t *testing.T) {
 		wantTrust(t, "record disagrees", p.trust(t, ch), "ruleset_changed", head)
 	})
 }
+
+// Issue #331: C17 adds an app that is installed but in no bypass list (the
+// reviewer app), not an arbitrary integration, and reverting removes it.
+func TestC17_BypassActorIsAnInstalledAppNotInTheList(t *testing.T) {
+	p := newStub(t, 5)
+	for _, name := range []string{githubtest.RulesetLoopBranches, githubtest.RulesetBaseBranch, githubtest.RulesetTags} {
+		if err := p.driver.SetRuleset(name, "add_bypass"); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, rs := range p.srv.Rulesets() {
+			if rs.Name != name {
+				continue
+			}
+			for _, b := range rs.Bypass {
+				if b.Type == "Integration" && b.ID == reviewerApp {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: the reviewer app is not in the bypass list after add_bypass", name)
+		}
+		if err := p.driver.SetRuleset(name, "revert"); err != nil {
+			t.Fatal(err)
+		}
+		for _, rs := range p.srv.Rulesets() {
+			for _, b := range rs.Bypass {
+				if rs.Name == name && b.ID == reviewerApp {
+					t.Errorf("%s: revert left the reviewer app in the list", name)
+				}
+			}
+		}
+	}
+}
