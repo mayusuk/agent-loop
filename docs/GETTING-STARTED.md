@@ -78,7 +78,7 @@ agent-loop init
 `init` asks before each change. Here's what it does:
 
 1. **Detect**: checks that you're an admin on the repository and that it supports rulesets.
-2. **Identities**: creates three GitHub Apps, `my-project-coder` (writes code), `my-project-reviewer` (reviews, can't push) and `my-project-loop` (labels and merges), each installed on this repository only. For each app your browser opens twice: once to create it (click **Create**), then once to install it on the repository. Their keys go into your macOS Keychain (on Linux, into `~/.config/agent-loop/secrets.env`).
+2. **Identities**: creates three GitHub Apps, `my-project-coder` (writes code), `my-project-reviewer` (reviews and approves; it never pushes, though GitHub only counts an approval from an app with `contents: write`, so it has that permission) and `my-project-loop` (labels and merges), each installed on this repository only. For each app your browser opens twice: once to create it (click **Create**), then once to install it on the repository. Their keys go into your macOS Keychain (on Linux, into `~/.config/agent-loop/secrets.env`).
 3. **Profile**: writes `.agent-loop.toml` with sensible defaults and you as the owner, and registers the project in `~/.config/agent-loop/deployment.toml`. It offers to add the repository's other admins as owners, and asks for each stage's handler: press Enter to accept the starter handler (`agent-loop-claude implement`, `review`, `address`). If your default branch has no required checks, it asks which checks merges should wait for.
 4. **Labels**: creates `ready`, `in-progress`, `needs-owner`, `blocked`, `paused`, `aborted`, `follow-up`, `plan`, `plan-proposal`, `feature` and `bug`.
 5. **Push rules**: creates rulesets so that only the coder app and repository admins (you) can push to `agent/*`, only the loop app and admins can update your default branch (so the agents can't push to it or merge into it), and only admins can create tags. It offers an optional ruleset that keeps the coder app off every other branch and, if your default branch has required checks, offers to turn on "require branches to be up to date before merging".
@@ -86,6 +86,8 @@ agent-loop init
 7. **Gates**: shows your required checks, and warns if there are none.
 8. **Validate**: checks everything and lists anything left to fix.
 9. **Next steps**: tells you what to run next.
+
+**Upgrading an install made before this change.** The reviewer app now needs `contents: write` (GitHub counts an approval toward required approving reviews only from an app with write access). In GitHub, open the reviewer app's settings (Settings, Developer settings, GitHub Apps), set Contents to Read and write, save, then accept the installation's permission update on the repository. `project validate` reports the missing permission until you do. The reviewer still never pushes and is in no bypass list.
 
 `init` doesn't touch your issues or pull requests, and doesn't commit anything. Review the profile, then commit it:
 

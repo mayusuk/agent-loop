@@ -113,6 +113,18 @@ func TestFR13AC4_ValidateReportsEachProblem(t *testing.T) {
 	}
 }
 
+// #343: the reviewer app installed with contents: read (the old manifest)
+// can't have its approval counted, so validate reports it missing.
+func TestFR4AC7_ValidateReportsReviewerWithoutContentsWrite(t *testing.T) {
+	p := newStub(t, 100)
+	p.cleanRepo(t)
+	p.perms[ports.IdentityReviewer]["contents"] = "read"
+	ps := p.host.Validate(ctx, goodHostProfile())
+	if got := problems(t, ps); got != "error:app_permission_missing" || !strings.Contains(ps[0].Message, "contents") {
+		t.Fatalf("got %q %v", got, ps)
+	}
+}
+
 // TestNFR4AC1_ValidateReportsExtraPermissions: a permission beyond §9.1,
 // or a higher level than it gives, is reported for each app; metadata:
 // read, which every app has, isn't (work plan #16 D8).
@@ -120,13 +132,13 @@ func TestNFR4AC1_ValidateReportsExtraPermissions(t *testing.T) {
 	p := newStub(t, 100)
 	p.cleanRepo(t)
 	p.perms[ports.IdentityCoder]["workflows"] = "write"
-	p.perms[ports.IdentityReviewer]["contents"] = "write"
+	p.perms[ports.IdentityReviewer]["administration"] = "write"
 	p.perms[ports.IdentityLoop]["administration"] = "write"
 	ps := p.host.Validate(ctx, goodHostProfile())
 	if got := problems(t, ps); got != "error:app_permission_extra error:app_permission_extra error:app_permission_extra" {
 		t.Fatalf("got %q", got)
 	}
-	for i, want := range []string{"coder app has workflows: write", "reviewer app has contents: write", "loop app has administration: write"} {
+	for i, want := range []string{"coder app has workflows: write", "reviewer app has administration: write", "loop app has administration: write"} {
 		if !strings.Contains(ps[i].Message, want) {
 			t.Errorf("problem %d: %q doesn't say %q", i, ps[i].Message, want)
 		}

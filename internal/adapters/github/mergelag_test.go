@@ -98,3 +98,29 @@ func TestFR17AC8_PlanAtFindsAMergeBeforeTheCommitLinksToIt(t *testing.T) {
 		t.Fatalf("PlanAt = %+v, want change %s merged by the loop (head %s)", v, ch, head)
 	}
 }
+
+// GitHub counts an approval toward required approving reviews only from an
+// account with write access: an app installed with contents: read doesn't
+// count (#343). The approval counts once the installation has contents:
+// write.
+func TestFR4AC7_ReviewerApprovalNeedsContentsWrite(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	ref, head := p.open(t, it, "agent/"+string(it))
+	must(t, p.driver.SetGate(head, "ci", ports.GatePass))
+	must(t, p.driver.RequireApprovals(1))
+	read := goodPerms()[ports.IdentityReviewer]
+	read["contents"] = "read"
+	p.srv.SetInstallPermissions(reviewerApp, read)
+	_, err := p.host.PostReview(ctx, ref, ports.ReviewPost{Commit: head, Approve: true, Record: reviewRec("a1", nil)}, "a1")
+	must(t, err)
+	out, err := p.host.Merge(ctx, ref, head, ports.MergeMethodSquash, "k1")
+	if err != nil || out != ports.MergeNotMergeable {
+		t.Fatalf("Merge with a contents: read reviewer = %s, %v, want not_mergeable", out, err)
+	}
+	p.srv.SetInstallPermissions(reviewerApp, goodPerms()[ports.IdentityReviewer])
+	out, err = p.host.Merge(ctx, ref, head, ports.MergeMethodSquash, "k2")
+	if err != nil || out != ports.MergeMerged {
+		t.Fatalf("Merge with a contents: write reviewer = %s, %v, want merged", out, err)
+	}
+}

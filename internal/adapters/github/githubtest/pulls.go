@@ -188,10 +188,15 @@ func (s *Server) patchPull(u *User, m []string, _ url.Values, in map[string]any)
 
 // approvals counts the approvals GitHub would count for a merge: the latest
 // approving or changes-requested review of each user other than the author.
+// An approval from an app whose installation lacks contents: write isn't
+// counted, as on GitHub (#343).
 func (s *Server) approvalCount(it *issue) int {
 	latest := map[int64]string{}
 	for _, r := range it.pr.reviews {
 		if r.user.ID == it.user.ID {
+			continue
+		}
+		if p, ok := s.installPerms(r.user); ok && p["contents"] != "write" && r.state == "APPROVED" {
 			continue
 		}
 		switch r.state {

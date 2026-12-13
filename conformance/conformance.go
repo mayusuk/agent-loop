@@ -128,11 +128,6 @@ type Env struct {
 	// records that and passes, without t.Skip (issue #331).
 	OwnerIsUser bool
 
-	// ReviewerCannotResolve says the code host refuses the reviewer's own
-	// resolve of a thread (ErrPermission), as GitHub does for an app
-	// installed without contents: write (C18, product D45).
-	ReviewerCannotResolve bool
-
 	// Settle is how long to wait between reads of state a write has not
 	// reached yet, for a host whose reads lag its writes (GitHub's
 	// feeds). Zero, as for a fake, means read once: no case waits. A case
