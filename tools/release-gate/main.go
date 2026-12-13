@@ -3,7 +3,7 @@
 //
 //	release-gate setup
 //	release-gate reset [owner/name ...]
-//	release-gate run [--tiers 0,1,2,3]
+//	release-gate run [--tiers 0,1,2,3] [--run <tier 2 case regexp>]
 //	release-gate manifests <dir>
 //	release-gate merge --out <dir> <result.json | dir>...
 //	release-gate status --post | --check <tag>
@@ -55,6 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
 		deployCf  = fs.String("config", "", "the deployment config init uses (default <work-dir>/deployment.toml, the gate's own; never the user's default deployment)")
 		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default all; a subset is never a pass)")
+		filter    = fs.String("run", "", "run only: a regular expression that narrows tier 2 to the conformance cases it matches, such as '^C(7|14)_' (a filtered run is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
 		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev")
 		serverCmd = fs.String("server-cmd", "agent-loop server start", "run only: the server command, to which --config is added")
@@ -84,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 2
 		}
-		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers,
+		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers, filter: *filter,
 			out: *outDir, serverCmd: strings.Fields(*serverCmd), dockerImage: *dockerImg, seedDir: *seedDir, deployCfg: *deployCf}
 		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}

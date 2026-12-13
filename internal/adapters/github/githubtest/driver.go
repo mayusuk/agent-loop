@@ -33,6 +33,9 @@ type Driver struct {
 	// Labels maps markers to labels; DefaultLabels fills the rest.
 	Labels map[ports.Marker]string
 	HTTP   *http.Client
+	// MergeWait is how long MergeChange retries GitHub's bare "not
+	// mergeable" while it computes mergeability; 20s when zero.
+	MergeWait time.Duration
 	// Base is the base branch ("main" when empty).
 	Base string
 	// Owner is the account that changes repository settings.
@@ -613,7 +616,21 @@ func (d *Driver) DismissReview(as ports.Actor, change ports.ChangeRef, review po
 }
 
 func (d *Driver) MergeChange(as ports.Actor, change ports.ChangeRef) error {
-	return d.call(as, "PUT", "/pulls/"+string(change)+"/merge", map[string]any{"merge_method": "squash"}, nil)
+	// While GitHub computes mergeability after a push or a status it answers
+	// 405 "Pull Request is not mergeable" whatever the real reason (a
+	// permission refusal included); ask again until it gives one (#339 D1).
+	wait := d.MergeWait
+	if wait == 0 {
+		wait = 20 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := d.call(as, "PUT", "/pulls/"+string(change)+"/merge", map[string]any{"merge_method": "squash"}, nil)
+		if err == nil || !strings.Contains(err.Error(), ": 405 ") || !strings.Contains(err.Error(), "Pull Request is not mergeable") || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(min(time.Second, max(wait/20, time.Millisecond)))
+	}
 }
 
 func (d *Driver) CloseChange(as ports.Actor, change ports.ChangeRef) error {

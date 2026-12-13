@@ -843,3 +843,32 @@ func TestT3_RunResetsForALiveSubsetAndAFailedTier0StillFollowsTheReset(t *testin
 		t.Fatalf("events %s", got)
 	}
 }
+
+// Work plan #339 D5: --run narrows tier 2's go test -run to the matching
+// conformance cases, leaves other tiers alone, and is never a pass.
+func TestT4_RunFilterNarrowsTier2AndIsNeverAPass(t *testing.T) {
+	f := passing(t)
+	f.results["^TestLiveConformance$/^C(7|14)_"] = [][2]string{{"TestLiveConformance", "pass"}, {"TestLiveConformance/C7_x", "pass"}}
+	var patterns []string
+	r := f.runner()
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		patterns = append(patterns, run.Pattern)
+		return inner(ctx, run, env)
+	}
+	r.Filter = "^C(7|14)_"
+	res := r.Execute(context.Background(), []int{1, 2}, "c", nil)
+	if res.FirstFailure != "" || res.Complete || res.Passed {
+		t.Fatalf("filtered result %+v", res)
+	}
+	want := []string{"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$", "^TestLiveConformance$/^C(7|14)_"}
+	if strings.Join(patterns, "|") != strings.Join(want, "|") {
+		t.Fatalf("patterns %q, want %q", patterns, want)
+	}
+	// A full run with the filter set is still not complete.
+	r2 := passing(t).runner()
+	r2.Filter = "C1_"
+	if res := r2.Execute(context.Background(), nil, "c", nil); res.Complete || res.Passed {
+		t.Fatalf("filtered full run must not pass: %+v", res)
+	}
+}

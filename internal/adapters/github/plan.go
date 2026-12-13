@@ -198,6 +198,16 @@ func (h *Host) broughtIn(ctx context.Context, sha string) (*pullRequest, error) 
 		}
 	}
 	if best == nil {
+		// GitHub takes a few seconds to link a new merge commit to its pull
+		// request in /commits/{sha}/pulls, but the pull request list shows
+		// the merge at once: look there (work plan #339 D4).
+		recent, err := h.recentlyMerged(ctx, sha)
+		if err != nil {
+			return nil, err
+		}
+		best = recent
+	}
+	if best == nil {
 		return nil, nil
 	}
 	full, err := h.pull(ctx, ports.ChangeRef(strconv.Itoa(best.Number)))
@@ -205,6 +215,22 @@ func (h *Host) broughtIn(ctx context.Context, sha string) (*pullRequest, error) 
 		return nil, err
 	}
 	return &full, nil
+}
+
+// recentlyMerged returns the pull request among the base's most recently
+// updated closed ones whose merge commit is sha, or nil.
+func (h *Host) recentlyMerged(ctx context.Context, sha string) (*pullRequest, error) {
+	var ps []pullRequest
+	q := url.Values{"state": {"closed"}, "base": {h.base}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"30"}}
+	if err := h.c.Get(ctx, asLoop, h.c.RepoPath("/pulls"), q, &ps); err != nil {
+		return nil, err
+	}
+	for i := range ps {
+		if p := &ps[i]; p.merged() && p.MergedAt != nil && p.MergeCommitSHA == sha {
+			return p, nil
+		}
+	}
+	return nil, nil
 }
 
 // planFiles returns the regular files under path at sha, recursively, with

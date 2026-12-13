@@ -237,6 +237,10 @@ type Runner struct {
 	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker");
 	// empty runs them all. A limited run is never Complete.
 	Subs []string
+	// Filter narrows tier 2 to the conformance cases whose name matches this
+	// regular expression (go test's -run syntax for a subtest), to rerun a
+	// few live cases cheaply. A filtered run is never Complete (#339 D5).
+	Filter string
 	// Dirty is true when the work tree has uncommitted changes.
 	Dirty bool
 	// Secrets says where the servers read the apps' keys.
@@ -343,7 +347,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		res.FirstFailure = fmt.Sprintf("tier %d (%s): %s", t.N, t.Name, tr.Failure)
 		break
 	}
-	res.Complete = subset == nil && len(r.Subs) == 0
+	res.Complete = subset == nil && len(r.Subs) == 0 && r.Filter == ""
 	for _, n := range RequiredTiers {
 		if !ran[n] {
 			res.Complete = false
@@ -471,6 +475,9 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		return nil, nil, fmt.Errorf("credentials: %w", err)
 	}
 	env = append(env, "AGENT_LOOP_LIVE=1")
+	if tier == 2 && r.Filter != "" {
+		run.Pattern += "/" + r.Filter
+	}
 	var reportPath string
 	if tier == 1 {
 		env = append(env, "AGENT_LOOP_COMPOSE=1")

@@ -166,6 +166,9 @@ func (s *Server) moveBranch(branch string, c *commit) {
 		if !it.pull || it.pr == nil || it.head != branch || it.state != "open" {
 			continue
 		}
+		if s.pullLag && it.pr.staleSHA == "" {
+			it.pr.staleSHA = it.pr.headSHA
+		}
 		it.pr.headSHA = c.sha
 		it.updatedAt = s.now
 		// The new commits, oldest first, as PullRequestCommit items.

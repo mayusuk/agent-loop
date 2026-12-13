@@ -1,0 +1,60 @@
+# Work plan: Live tier 2: merges return 405 not_mergeable (C7, C13, C14), and C8/C19 don't see the merge
+
+**Issue:** [#339](https://github.com/mayusuk/agent-loop/issues/339) (bug)
+**Branch:** `issue/339-live-tier-2-merges-return-405-not`
+**Base:** `origin/main @ 7a35a31` (checked before branching)
+**Status:** Done
+
+## Summary
+
+Live tier 2 failed C7, C8, C13, C14 and C19 because GitHub's reads lag its writes, not because merges are really refused. The adapter and the test driver now tolerate three lags found by probing the sandbox, the adapter logs GitHub's merge refusal message, and the gate gets `--run` to rerun chosen conformance cases.
+
+## Context
+
+Probed on mayusuk/agent-loop-sandbox (probes cleaned up):
+- Merge right after a push or a status: GitHub answers `405 {"message":"Pull Request is not mergeable"}` for about 2 seconds, whatever the real state (stale pin, missing approval, coder permission). After that it answers 409 "Head branch was modified" for a stale pin, 200 for a good merge, and a 405 with "Repository rule violations found ..." for a real refusal (the coder token: "Cannot update this protected ref"). `mergeOutcome` mapped every 405 to not_mergeable, so C7 and C14 saw not_mergeable, and C13's coder merge (the driver) got the bare 405 instead of the permission refusal. The issue's "branch behind main" lead is real too (405 `Required status check "ci" is expected`) but not what the cases hit: each case branches from the current tip.
+- A pull request's `head.sha` trails the branch tip for about 2 seconds after a push or a merge of the base into it; the compare by branch name is current. `ContainsBase` compared the pull's stale SHA (C8).
+- `/commits/{sha}/pulls` is empty for about 5 seconds after a merge, while `GET /pulls?state=closed` shows the merge at once. `PlanAt` found no change and no merger (C19).
+
+## Approach
+
+- `Host.Merge` retries while the 405 message is exactly GitHub's bare one, up to `HostConfig.MergeWait` (20s default), then maps as before. A 405 with a reason is final. Every non-success refusal is logged with GitHub's message (`slog`).
+- `Host.ContainsBase` compares base...head branch (`owner:branch` for a fork).
+- `Host.broughtIn` falls back to the 30 most recently updated closed pulls on the base, matched by merge commit SHA.
+- `githubtest.Driver.MergeChange` retries the same bare 405 (`Driver.MergeWait`); the stub gets `SetPullLag`.
+- `release-gate run --run <regexp>` narrows tier 2's `-run` to `^TestLiveConformance$/<regexp>`.
+
+## Steps
+
+- [x] Probe the sandbox; record the causes above.
+- [x] Stub lag knob and unit tests (merge retry, logged refusal, ContainsBase, PlanAt).
+- [x] Adapter and driver fixes.
+- [x] Gate `--run` filter with a unit test.
+- [x] Live run of C7, C8, C13, C14, C19, then full tier 2.
+
+## Acceptance criteria
+
+- Unit tests reproduce each behaviour: `mergelag_test.go`.
+- GitHub's merge refusal message is logged.
+- The live run of the affected cases passes (see the PR).
+
+## Decisions
+
+- **D1** [gap] INTEGRATION-SPEC §9.7 (Merge outcomes): a 405 whose message is exactly "Pull Request is not mergeable" is GitHub still computing mergeability, so Merge asks again for up to 20s (`MergeWait`) before answering not_mergeable; any other 405 is final at once. The test driver does the same. Why: probed live, the bare 405 appears for about 2s after a push or a status for every kind of refusal, and the spec does not say how long a merge may wait.
+- **D2** [gap] INTEGRATION-SPEC §9.7 (ContainsBase): the compare uses the pull request's head branch, not the SHA in the pull request. Why: GitHub's pull `head.sha` trails the branch for about 2s after a push.
+- **D3** [gap] TECHNICAL-SPEC §14 (conformance driver): the stub models that lag with `SetPullLag`. Why: a unit test must fail without the fix.
+- **D4** [gap] INTEGRATION-SPEC §8.3 (PlanAt, FR-17 AC8): when the commit's pull list has no merged pull, PlanAt looks in the 30 most recently updated closed pulls of the base for one whose merge commit is the commit. Why: `/commits/{sha}/pulls` is empty for about 5s after a merge. A rebase merge, whose commits differ from the merge commit SHA, still waits for GitHub's link.
+- **D5** [gap] TECHNICAL-SPEC §14 (release gate): `release-gate run --run <regexp>` narrows tier 2 to matching conformance cases and is never a pass; the reset before the run still happens. Why: cheap reruns of a few live cases.
+- **D6** [gap] INTEGRATION-SPEC §9.7: GitHub's refusal message of a merge is written to the worker's log at info level (the port returns only an outcome). Why: the cause of a refusal was invisible.
+
+## Verification
+
+Live commands are in the PR.
+
+## Risks and open questions
+
+None found: GitHub's behaviour does not contradict the spec; it only needs time.
+
+## Outcome
+
+Done as planned.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -56,6 +57,12 @@ type HostConfig struct {
 	// PollInterval is how long the ruleset and admin state is cached; 60s
 	// when zero (§9.8 step 3).
 	PollInterval time.Duration
+	// MergeWait is how long Merge keeps trying while GitHub is still
+	// computing mergeability; 20s when zero, and negative for no retry.
+	MergeWait time.Duration
+	// Logger gets GitHub's message when it refuses a merge; slog.Default()
+	// when nil.
+	Logger *slog.Logger
 }
 
 // Host is the GitHub CodeHost over pull requests (INTEGRATION-SPEC §8.3,
@@ -79,6 +86,9 @@ type Host struct {
 	runs        RunLog
 	perms       AppPermissions
 	poll        time.Duration
+	mergeWait   time.Duration
+	mergeEvery  time.Duration
+	logr        *slog.Logger
 	records     RulesetRecords
 	owner       *Client
 
@@ -114,6 +124,7 @@ func NewHost(c *Client, cfg HostConfig) (*Host, error) {
 		records:     cfg.Rulesets,
 		owner:       cfg.OwnerClient,
 		poll:        cfg.PollInterval,
+		logr:        cfg.Logger,
 		pushers:     map[string]pushObs{},
 		seen:        map[string][2]time.Time{},
 	}
@@ -123,6 +134,13 @@ func NewHost(c *Client, cfg HostConfig) (*Host, error) {
 	if h.poll <= 0 {
 		h.poll = time.Minute
 	}
+	switch {
+	case cfg.MergeWait == 0:
+		h.mergeWait = 20 * time.Second
+	case cfg.MergeWait > 0:
+		h.mergeWait = cfg.MergeWait
+	}
+	h.mergeEvery = min(time.Second, max(h.mergeWait/20, time.Millisecond))
 	if h.ids.Loop.ID == "" || h.ids.Coder.ID == "" || h.ids.Reviewer.ID == "" {
 		return nil, errors.New("github: host needs the IDs of all three identities")
 	}
@@ -571,7 +589,21 @@ func (h *Host) ContainsBase(ctx context.Context, ref ports.ChangeRef) (bool, err
 	if err != nil {
 		return false, err
 	}
-	c, err := h.compare(ctx, p.Base.Ref, p.Head.SHA)
+	// Compare by the head's branch, not p.Head.SHA: for a moment after a
+	// push GitHub's pull request still shows the old head, and the branch
+	// tip is current (work plan #339 D2).
+	head := p.Head.SHA
+	if p.Head.Ref != "" {
+		head = p.Head.Ref
+		if p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, h.c.Repo()) {
+			if p.Head.Repo == nil {
+				head = p.Head.SHA
+			} else {
+				head = strings.Split(p.Head.Repo.FullName, "/")[0] + ":" + p.Head.Ref
+			}
+		}
+	}
+	c, err := h.compare(ctx, p.Base.Ref, head)
 	if err != nil {
 		return false, err
 	}
@@ -594,10 +626,38 @@ func (h *Host) Merge(ctx context.Context, ref ports.ChangeRef, pinned ports.Comm
 	if m == "" {
 		m = ports.MergeMethodSquash
 	}
-	err = h.c.Send(ctx, asLoop, http.MethodPut, h.c.RepoPath("/pulls/%d/merge", p.Number),
-		map[string]any{"sha": string(pinned), "merge_method": string(m)}, nil)
-	return mergeOutcome(err)
+	path := h.c.RepoPath("/pulls/%d/merge", p.Number)
+	body := map[string]any{"sha": string(pinned), "merge_method": string(m)}
+	// For a moment after a push or a status, GitHub is still working out
+	// whether the pull request is mergeable and answers 405 with this bare
+	// message. Try again until it says why, or the wait is over (#339 D1).
+	deadline := time.Now().Add(h.mergeWait)
+	for {
+		err = h.c.Send(ctx, asLoop, http.MethodPut, path, body, nil)
+		var se *StatusError
+		if !errors.As(err, &se) || se.Code != http.StatusMethodNotAllowed || se.Message != mergeUnsettled || !time.Now().Before(deadline) {
+			if errors.As(err, &se) {
+				h.logger().Info("github: merge refused", "change", p.Number, "status", se.Code, "message", strings.TrimSpace(se.Message))
+			}
+			return mergeOutcome(err)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(h.mergeEvery):
+		}
+	}
 }
+
+func (h *Host) logger() *slog.Logger {
+	if h.logr != nil {
+		return h.logr
+	}
+	return slog.Default()
+}
+
+// mergeUnsettled is GitHub's 405 message while mergeability is computed.
+const mergeUnsettled = "Pull Request is not mergeable"
 
 // mergeOutcome maps the merge call's result (work plan D15).
 func mergeOutcome(err error) (ports.MergeOutcome, error) {
