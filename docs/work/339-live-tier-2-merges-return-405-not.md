@@ -53,7 +53,9 @@ Probed on mayusuk/agent-loop-sandbox (probes cleaned up):
 
 ## Verification
 
-Live commands are in the PR.
+Live, on mayusuk/agent-loop-sandbox:
+- `scripts/release-gate-bootstrap.sh run --tiers 2 --run '^TestC(7|8|13|14|19)_'`: C7, C8, C19 pass; C13 failed on the tag step (fixed, D7); C14 fails (D8, needs an owner ruling).
+- `scripts/release-gate-bootstrap.sh run --tiers 0,1,2` (tiers 0 and 1 pass): C7, C8, C13, C19 pass, and so do C2, C3, C5, C9, C12, C15, C17, C20 to C24. C14 fails (D8). C1, C6, C11, C16, C18 failed on the line-1 problem (D9, fixed after the run and verified by a probe, not by a live run); C4 and C10 are unexplained (D10). Live tier 2 has therefore not passed as a whole, and no third live run was made.
 
 ## Risks and open questions
 
