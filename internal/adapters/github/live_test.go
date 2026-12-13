@@ -76,6 +76,18 @@ func TestLiveConformance(t *testing.T) {
 		}
 		*a.id = n
 	}
+	// C17 adds an app that is installed but in no ruleset's bypass list: the
+	// reviewer app (GitHub refuses an app that isn't installed).
+	d.BypassAppID = apps.Reviewer
+	var repoInfo struct {
+		Owner struct {
+			Type string `json:"type"`
+		} `json:"owner"`
+	}
+	if code := liveCall(t, "GET", api+"/repos/"+repo, tokens["OWNER"], nil, &repoInfo); code != 200 {
+		t.Fatalf("GET /repos/%s: %d", repo, code)
+	}
+	ownerIsUser := repoInfo.Owner.Type == "User"
 	for _, l := range github.DefaultLabels {
 		liveLabel(t, api, repo, tokens["OWNER"], l)
 	}
@@ -113,7 +125,7 @@ func TestLiveConformance(t *testing.T) {
 			Owner: actors["OWNER"], Human: actors["HUMAN"], Bot: actors["BOT"],
 			Coder: actors["CODER"], Reviewer: actors["REVIEWER"], Loop: actors["LOOP"],
 			BaseBranch: "main", BranchPrefix: "agent/", Gates: []string{"ci"}, FeedPage: 5, Settle: 2 * time.Second,
-			ReviewerCannotResolve: true,
+			ReviewerCannotResolve: true, OwnerIsUser: ownerIsUser,
 		}
 	})
 }
