@@ -43,7 +43,7 @@ func TestC4_SettleDropsLateCreationLabelAndWaits(t *testing.T) {
 	}
 }
 
-// Only the owner's own type label on is dropped, and only once, first.
+// Only the owner's own type label on is dropped.
 func TestC4_SettleKeepsOtherLeadingEvents(t *testing.T) {
 	other := creation
 	other.Actor = otherA
@@ -96,5 +96,44 @@ func TestC10_OtherErrorsAreNotRetried(t *testing.T) {
 	err = retryTransient(0, func() error { calls++; return ports.ErrTransient }, func() {})
 	if !errors.Is(err, ports.ErrTransient) || calls != 1 {
 		t.Errorf("settle zero: err %v, calls %d; want one call", err, calls)
+	}
+}
+
+// The late creation label can arrive between the case's changes (issue
+// #348); it is dropped wherever it sits, and only when the host settles.
+func TestC4_SettleDropsCreationLabelArrivingOutOfOrder(t *testing.T) {
+	off := change
+	off.On = false
+	feed := []ports.MarkerChanged{change, creation, off}
+	got := settleMarkers(func() []ports.MarkerChanged { return feed }, 2, ownerA, time.Millisecond)
+	if len(got) != 2 || got[0] != change || got[1] != off {
+		t.Errorf("got %+v, want the two changes without the creation label", got)
+	}
+	got = settleMarkers(func() []ports.MarkerChanged { return feed }, 3, ownerA, 0)
+	if len(got) != 3 {
+		t.Errorf("with settle zero got %+v, want all three kept", got)
+	}
+}
+
+// C17 waits for a commit the host hasn't named yet (issue #348), without
+// loosening the assertion, and asks once when the host doesn't settle.
+func TestC17_SettleTrustWaitsUntilEveryCommitIsNamed(t *testing.T) {
+	first, second := ports.Commit("a"), ports.Commit("b")
+	full := ports.TrustReport{Commits: []ports.Commit{first, second}}
+	partial := ports.TrustReport{Commits: []ports.Commit{first}}
+	asks := 0
+	got := settleTrust(time.Millisecond, partial, func() ports.TrustReport { asks++; return full }, []ports.Commit{first, second})
+	if asks != 1 || !names(got, []ports.Commit{first, second}) {
+		t.Errorf("asks %d, got %+v; want one more ask and both commits", asks, got)
+	}
+	asks = 0
+	got = settleTrust(0, partial, func() ports.TrustReport { asks++; return full }, []ports.Commit{first, second})
+	if asks != 0 || names(got, []ports.Commit{first, second}) {
+		t.Errorf("settle zero: asks %d, got %+v; want the first report unchanged", asks, got)
+	}
+	asks = 0
+	got = settleTrust(time.Microsecond, partial, func() ports.TrustReport { asks++; return partial }, []ports.Commit{first, second})
+	if asks != settleTries || names(got, []ports.Commit{first, second}) {
+		t.Errorf("asks %d, got %+v; want a bounded wait that still fails the assertion", asks, got)
 	}
 }

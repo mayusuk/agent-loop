@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -20,6 +21,37 @@ func (s *suite) trust(ch ports.ChangeRef) ports.TrustReport {
 	}, func() { s.hostFeed("") })
 	s.must(err)
 	return r
+}
+
+// trustNaming is trust for a case that expects the report to name every
+// commit in want: a commit just pushed can be missing from the host's first
+// answer while it catches up (issue #348), so on a host that settles the
+// call is repeated, settle apart, until the report names them all or the
+// tries run out. The caller's assertion is unchanged; this only waits.
+func (s *suite) trustNaming(ch ports.ChangeRef, want ...ports.Commit) ports.TrustReport {
+	s.t.Helper()
+	r := s.trust(ch)
+	return settleTrust(s.env().Settle, r, func() ports.TrustReport { return s.trust(ch) }, want)
+}
+
+// settleTrust asks again, settle apart, while r doesn't name every commit in
+// want, at most settleTries more times, and returns the last report. With
+// settle zero it asks once: it returns r.
+func settleTrust(settle time.Duration, r ports.TrustReport, again func() ports.TrustReport, want []ports.Commit) ports.TrustReport {
+	for i := 0; i < settleTries && settle > 0 && !names(r, want); i++ {
+		time.Sleep(settle)
+		r = again()
+	}
+	return r
+}
+
+func names(r ports.TrustReport, want []ports.Commit) bool {
+	for _, w := range want {
+		if !slices.Contains(r.Commits, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // untrusted checks that the report names cause and the commit c.
@@ -149,7 +181,7 @@ func c17(s *suite) {
 				second, err = e.Driver.Push(e.Coder, s.getChange(ch).Branch)
 				s.must(err)
 			})
-			r := s.trust(ch)
+			r := s.trustNaming(ch, first, second)
 			s.untrusted(r, ports.TrustRulesetChanged, first)
 			s.untrusted(r, ports.TrustRulesetChanged, second)
 		})
