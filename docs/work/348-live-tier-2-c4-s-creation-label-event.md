@@ -11,11 +11,11 @@ Fix two live tier 2 failures. C4's settle drops the creation-label event whereve
 
 ## Context
 
-C4: settleMarkers dropped the late creation label only when first. C17 root cause (probed live on the sandbox): the first Trust call after the second push names only the first commit; every call 3s later names both. So it is host/GitHub lag (option a), not the trust logic (b): later calls name the post-change commit as #101 D5 wants.
+C4: settleMarkers dropped the late creation label only when first. C4 second cause, found with a direct probe on the sandbox: a label added right after an issue is created with a label gets its own event twice (a creation race); waiting 5s avoids it. So C4 waits for the creation label's event before its first change. C17 root cause (probed live on the sandbox): the first Trust call after the second push names only the first commit; every call 3s later names both. So it is host/GitHub lag (option a), not the trust logic (b): later calls name the post-change commit as #101 D5 wants.
 
 ## Approach
 
-conformance/tracker.go (dropCreationLabel), conformance/trust.go (trustNaming, settleTrust), tests in conformance/settle_test.go. No adapter change.
+conformance/tracker.go (dropCreationLabel, awaitCreationLabel), conformance/trust.go (trustNaming, settleTrust), tests in conformance/settle_test.go. No adapter change.
 
 ## Steps
 
@@ -29,7 +29,7 @@ conformance/tracker.go (dropCreationLabel), conformance/trust.go (trustNaming, s
 
 ## Decisions
 
-None.
+- **D1** [open] INTEGRATION-SPEC §11 C4: on GitHub, adding a label right after an issue is created with a label can report the added label's event twice (observed on the sandbox, 2026-12-13). The adapter reports what GitHub's events feed says and does not dedupe; the suite avoids the race by waiting for the creation label's event. Whether the adapter should drop such duplicates is not settled. Why: it is a GitHub feed quirk the spec does not cover.
 
 ## Verification
 

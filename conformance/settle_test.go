@@ -137,3 +137,24 @@ func TestC17_SettleTrustWaitsUntilEveryCommitIsNamed(t *testing.T) {
 		t.Errorf("asks %d, got %+v; want a bounded wait that still fails the assertion", asks, got)
 	}
 }
+
+// C4 waits for the creation label's event before it changes a label, so
+// GitHub doesn't deliver the first change twice (issue #348); a host that
+// doesn't settle isn't asked.
+func TestC4_AwaitCreationLabelWaitsAndIsBounded(t *testing.T) {
+	calls := 0
+	awaitCreationLabel(func() bool { calls++; return calls == 3 }, time.Microsecond)
+	if calls != 3 {
+		t.Errorf("seen called %d times, want 3", calls)
+	}
+	calls = 0
+	awaitCreationLabel(func() bool { calls++; return false }, time.Microsecond)
+	if calls != settleTries+1 {
+		t.Errorf("seen called %d times, want a bound of %d", calls, settleTries+1)
+	}
+	calls = 0
+	awaitCreationLabel(func() bool { calls++; return false }, 0)
+	if calls != 0 {
+		t.Errorf("settle zero: seen called %d times, want none", calls)
+	}
+}

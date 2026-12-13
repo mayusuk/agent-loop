@@ -196,6 +196,15 @@ func dropCreationLabel(got []ports.MarkerChanged, owner ports.Actor) []ports.Mar
 	return out
 }
 
+// awaitCreationLabel calls seen until the item's creation label event shows,
+// at most settleTries more times, settle apart. With settle zero it does
+// nothing: a host with no lag has the event already.
+func awaitCreationLabel(seen func() bool, settle time.Duration) {
+	for i := 0; i <= settleTries && settle > 0 && !seen(); i++ {
+		time.Sleep(settle)
+	}
+}
+
 // settleMarkers reads the item's marker events until want of them show, at
 // most settleTries more times, settle apart. On a host whose feed lags
 // (settle > 0), the item's own creation label (type marker on by owner) can
@@ -221,6 +230,17 @@ func c4(s *suite) {
 	e := s.env()
 	it := s.item(ports.MarkerTypeFeature)
 	_, cur := s.trackerFeed("")
+	// GitHub writes the creation label's event late, and a label added
+	// before it is written gets its event twice (issue #348). Wait for it.
+	awaitCreationLabel(func() bool {
+		evs, _ := s.trackerFeed(cur)
+		for _, ev := range evs {
+			if mc, ok := ev.Detail.(ports.MarkerChanged); ok && ev.Item == it && mc.Marker == ports.MarkerTypeFeature && mc.On {
+				return true
+			}
+		}
+		return false
+	}, e.Settle)
 	s.must(e.Driver.SetMarker(e.Owner, it, ports.MarkerReady, true))
 	s.must(e.Driver.SetMarker(e.Human, it, ports.MarkerReady, false))
 	s.must(e.Tracker.SetMarker(s.ctx(), it, ports.MarkerBlocked, true, s.key("m")))
