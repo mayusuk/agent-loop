@@ -44,6 +44,10 @@ func (c runConfig) setTemporal(addr string) error {
 // Step 9's daily limit (docs/LIVE-SCENARIO.md §3).
 const step9Limit = 4
 
+// scenarioDailyRuns is the daily limit of steps 1 to 8 (at least 100, and 1000
+// is the most the profile allows).
+const scenarioDailyRuns = 1000
+
 // writeConfig writes the profile and deployment config of one run into its
 // own directory under r.Dir, and loads both with internal/profile so a
 // config the loop would reject fails here.
@@ -81,6 +85,21 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			st["runner"] = "local-unsandboxed"
 			stages[s] = st
 		}
+	}
+	if v.Scripted {
+		// The scenario's own profile check (cmd/agent-loop/scenario_live_test.go
+		// checkProfile) needs these; the init-written profile has a gate from the
+		// base branch, a daily limit of 20 and values that may have been edited.
+		prof["gates"] = []string{CIStatus}
+		prof["wip"], prof["max_rounds"], prof["resume_rounds"], prof["blocking_threshold"] = int64(2), int64(3), int64(1), int64(4)
+		// The loop always has a daily limit (default 20, FR-16 AC3), so steps 1
+		// to 8 get the largest one; step 9 lowers it below.
+		limits, _ := prof["limits"].(map[string]any)
+		if limits == nil {
+			limits = map[string]any{}
+			prof["limits"] = limits
+		}
+		limits["daily_agent_runs"] = int64(scenarioDailyRuns)
 	}
 	if v.Claude != "" {
 		if err := r.claudeStages(prof, v.Claude); err != nil {
@@ -134,8 +153,16 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err != nil {
 		return runConfig{}, fmt.Errorf("the written deployment config: %w", err)
 	}
-	if _, err := profile.LoadProfile(profPath, d); err != nil {
+	loaded, err := profile.LoadProfile(profPath, d)
+	if err != nil {
 		return runConfig{}, fmt.Errorf("the written profile: %w", err)
+	}
+	// Before any wait (step 9's is 35 minutes), fail a profile the scenario
+	// would refuse (issue #351).
+	if v.Scripted {
+		if err := scenarioProfileCheck(loaded, v, cfg.Handler, cfg.HandlerSocket); err != nil {
+			return runConfig{}, fmt.Errorf("the written profile does not fit the scenario: %w", err)
+		}
 	}
 	return cfg, nil
 }
@@ -456,4 +483,36 @@ func (r *Runner) PlainConfig(ctx context.Context, name, base string) (deployment
 		return "", "", fmt.Errorf("expected one project, found %v", names)
 	}
 	return cfg.Deployment, names[0], nil
+}
+
+// scenarioProfileCheck is a variable so a test can make the check fail.
+var scenarioProfileCheck = CheckScenarioProfile
+
+// CheckScenarioProfile reports what is wrong with a scripted tier 3 profile.
+// It makes the checks of checkProfile in cmd/agent-loop/scenario_live_test.go
+// (docs/LIVE-SCENARIO.md §3), which a test keeps in step.
+func CheckScenarioProfile(prof *profile.Profile, v Variant, handler, socket string) error {
+	hasCap := slices.Contains(prof.Stages["review"].Capabilities, "x")
+	if want := len(v.ReviewCapabilities) > 0; want != hasCap {
+		return fmt.Errorf("[stages.review] capability x is %v, the variant needs %v", hasCap, want)
+	}
+	for _, st := range []string{"implement", "review", "address"} {
+		sc := prof.Stages[st]
+		if !slices.Equal(sc.Command, []string{handler, socket}) || sc.Runner != profile.RunnerLocalUnsandboxed {
+			return fmt.Errorf("stage %s runs %v with runner %q; the scenario needs [%q %q] and %q", st, sc.Command, sc.Runner, handler, socket, profile.RunnerLocalUnsandboxed)
+		}
+	}
+	if len(prof.Gates) != 1 || prof.Gates[0] != CIStatus {
+		return fmt.Errorf("the profile has gates %v; the scenario needs exactly [%q]", prof.Gates, CIStatus)
+	}
+	if prof.WIP != 2 || prof.MaxRounds != 3 || prof.ResumeRounds != 1 || prof.BlockingThreshold != 4 {
+		return fmt.Errorf("wip %d, max_rounds %d, resume_rounds %d, blocking_threshold %d; the scenario needs 2, 3, 1, 4", prof.WIP, prof.MaxRounds, prof.ResumeRounds, prof.BlockingThreshold)
+	}
+	switch n := prof.Limits.DailyAgentRuns; {
+	case v.Step9 && n != step9Limit:
+		return fmt.Errorf("step 9 needs limits.daily_agent_runs = %d, not %d", step9Limit, n)
+	case !v.Step9 && n != 0 && n < 100:
+		return fmt.Errorf("steps 1 to 8 need limits.daily_agent_runs of at least 100 (or none), not %d", n)
+	}
+	return nil
 }

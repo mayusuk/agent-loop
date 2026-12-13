@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mayusuk/agent-loop/internal/profile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -274,7 +275,7 @@ func TestT4_Tier3WritesEachRunsProfile(t *testing.T) {
 		}
 		return string(b)
 	}
-	if p := read("tier3-0"); !strings.Contains(p, "local-unsandboxed") || strings.Contains(p, "daily_agent_runs") {
+	if p := read("tier3-0"); !strings.Contains(p, "local-unsandboxed") || !strings.Contains(p, "daily_agent_runs = 1000") {
 		t.Fatalf("steps 1-8 profile: %s", p)
 	}
 	if p := read("tier3-1"); !strings.Contains(p, "daily_agent_runs = 4") || !strings.Contains(p, "timezone") {
@@ -870,5 +871,82 @@ func TestT4_RunFilterNarrowsTier2AndIsNeverAPass(t *testing.T) {
 	r2.Filter = "C1_"
 	if res := r2.Execute(context.Background(), nil, "c", nil); res.Complete || res.Passed {
 		t.Fatalf("filtered full run must not pass: %+v", res)
+	}
+}
+
+// initDefaultProfile is what `agent-loop init` leaves in a clone: a daily
+// limit of 20, a bigger WIP, and no gates (they come from the base branch).
+const initDefaultProfile = `wip = 5
+[tracker]
+repo = "o/agent-loop-sandbox"
+[code_host]
+repo = "o/agent-loop-sandbox"
+[identities]
+coder = "secret://github-app/coder"
+reviewer = "secret://github-app/reviewer"
+loop = "secret://github-app/loop"
+owners = [{ login = "o", id = "1" }]
+[limits]
+daily_agent_runs = 20
+[stages.implement]
+command = ["agent-loop-claude", "implement"]
+contract = "1.0"
+[stages.review]
+command = ["agent-loop-claude", "review"]
+contract = "1.0"
+[stages.address]
+command = ["agent-loop-claude", "address"]
+contract = "1.0"
+`
+
+func TestI351_EveryTier3ProfilePassesTheScenarioCheck(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range []Variant{{Scripted: true}, {Scripted: true, Step9: true}, {Scripted: true, ReviewCapabilities: []string{"x", "agent"}}} {
+		cfg, err := r.writeConfig(context.Background(), fmt.Sprintf("v%d", i), r.Base, v)
+		if err != nil {
+			t.Fatalf("variant %d: %v", i, err)
+		}
+		d, _ := profile.LoadDeployment(cfg.Deployment)
+		prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckScenarioProfile(prof, v, cfg.Handler, cfg.HandlerSocket); err != nil {
+			t.Errorf("variant %d: %v", i, err)
+		}
+		if len(prof.Gates) != 1 || prof.Gates[0] != "ci" {
+			t.Errorf("variant %d: gates %v", i, prof.Gates)
+		}
+	}
+	// The check itself refuses the init defaults.
+	d, _ := profile.LoadDeployment(mustPlain(t, r))
+	prof, _ := profile.LoadProfile(r.Base, d)
+	if err := CheckScenarioProfile(prof, Variant{Scripted: true}, "h", "s"); err == nil {
+		t.Fatal("the init-default profile passed the scenario check")
+	}
+}
+
+func mustPlain(t *testing.T, r *Runner) string {
+	dep, _, err := r.PlainConfig(context.Background(), "plain", r.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dep
+}
+
+func TestI351_AStep9ProfileThatFailsTheCheckDoesNotWait(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 45, 0, 0, time.UTC) }
+	old := scenarioProfileCheck
+	t.Cleanup(func() { scenarioProfileCheck = old })
+	scenarioProfileCheck = func(*profile.Profile, Variant, string, string) error { return fmt.Errorf("bad profile") }
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	if res.Tiers[0].Status == Pass || len(f.sleeps) != 0 || len(f.started) != 0 {
+		t.Fatalf("result %+v, sleeps %v, servers %d", res, f.sleeps, len(f.started))
 	}
 }
