@@ -311,6 +311,15 @@ func (h *Host) legacyIncludes(k rulesetKind) []string {
 	return nil
 }
 
+// staleOthers reports whether d, a ruleset for other branches, still
+// excludes the loop's branches with the old pattern, which on GitHub misses
+// nested ones such as <prefix>plan/<key>: the coder stays blocked from
+// them, so d isn't trusted and init repairs it (work plan #329 D5).
+func (h *Host) staleOthers(d rulesetDetail) bool {
+	return slices.Contains(d.Conditions.RefName.Exclude, h.legacyIncludes(rulesetLoop)[0]) &&
+		!slices.Contains(d.Conditions.RefName.Exclude, loopInclude(h.prefix))
+}
+
 // aimsAt reports whether d is meant to be the ruleset of kind k: its target
 // and an include pattern are k's.
 func (h *Host) aimsAt(d rulesetDetail, k rulesetKind, base string) bool {
@@ -343,7 +352,11 @@ func (h *Host) misfit(d rulesetDetail, k rulesetKind, base string) string {
 		return fmt.Sprintf("ruleset %q doesn't target %s", d.Name, strings.Join(h.includes(k, base), " or "))
 	}
 	if old := h.legacyIncludes(k); len(old) > 0 && !slices.ContainsFunc(d.Conditions.RefName.Include, func(p string) bool { return slices.Contains(h.includes(k, base), p) }) {
-		return fmt.Sprintf("ruleset %q uses the pattern %s, which on GitHub stops at one path segment and misses nested branches such as %splan/<key>; use %s", d.Name, old[0], h.prefix, h.includes(k, base)[0])
+		miss := fmt.Sprintf("nested branches such as %splan/<key>", h.prefix)
+		if k == rulesetTags {
+			miss = "nested tags such as rel/v1"
+		}
+		return fmt.Sprintf("ruleset %q uses the pattern %s, which on GitHub stops at one path segment and misses %s; use %s", d.Name, old[0], miss, h.includes(k, base)[0])
 	}
 	if d.Enforcement != "active" {
 		return fmt.Sprintf("ruleset %q is %s, not active", d.Name, d.Enforcement)

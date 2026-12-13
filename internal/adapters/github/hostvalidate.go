@@ -373,7 +373,7 @@ func (h *Host) othersCovered(ds []rulesetDetail, fit [3]*rulesetDetail) bool {
 	for i := range ds {
 		d := &ds[i]
 		if d == fit[rulesetLoop] || d == fit[rulesetBase] || d.Target != "branch" || d.Enforcement != "active" || !d.hasRule("update") ||
-			d.BypassActors == nil || d.bypasses("Integration", h.apps.Coder) {
+			d.BypassActors == nil || d.bypasses("Integration", h.apps.Coder) || h.staleOthers(*d) {
 			continue
 		}
 		for _, p := range d.Conditions.RefName.Include {
