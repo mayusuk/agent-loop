@@ -15,6 +15,7 @@ import (
 type pullState struct {
 	base      string
 	headSHA   string
+	staleSHA  string // what pull reads show while SetPullLag is on
 	mergedBy  *User
 	mergedSHA string // the merge commit on the base
 	timeline  []*tlItem
@@ -83,6 +84,9 @@ func (s *Server) pullJSON(it *issue) map[string]any {
 	head := ""
 	if it.pr != nil {
 		base, head = it.pr.base, it.pr.headSHA
+		if it.pr.staleSHA != "" {
+			head = it.pr.staleSHA
+		}
 		if it.pr.mergedBy != nil {
 			m["merged_by"] = it.pr.mergedBy.json()
 		}
