@@ -775,7 +775,8 @@ func (d *Driver) SetRuleset(r, a string) error {
 	case "revert":
 		// Undo "change" and "add_bypass": drop the rule and the actor they add.
 		var rules []any
-		for _, x := range body["rules"].([]any) {
+		old0, _ := body["rules"].([]any)
+		for _, x := range old0 {
 			if m, _ := x.(map[string]any); m != nil && m["type"] == "required_linear_history" {
 				continue
 			}

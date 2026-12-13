@@ -284,7 +284,7 @@ func (s *suite) setRuleset(r Ruleset, a RulesetAction) {
 	if undo != "" {
 		s.t.Cleanup(func() {
 			if err := d.SetRuleset(r, undo); err != nil {
-				s.t.Logf("undoing %s on ruleset %s with %s: %v", a, r, undo, err)
+				s.t.Errorf("undoing %s on ruleset %s with %s: %v", a, r, undo, err)
 			}
 		})
 	}
