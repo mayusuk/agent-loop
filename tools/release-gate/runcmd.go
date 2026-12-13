@@ -229,6 +229,20 @@ func toolVersions(ctx context.Context, bin string) map[string]string {
 	}
 }
 
+// tier2Uses is the token use each tier 2 identity gets. The live harness hands
+// the adapter one token per identity, so each gets its worker scope (INTEGRATION-SPEC
+// §9.1): CODER opens the change and pushes, which the push use (pull_requests
+// read) cannot do (#322).
+var tier2Uses = []struct {
+	id   ports.Identity
+	use  secrets.Use
+	role string
+}{
+	{ports.IdentityCoder, secrets.UseCoderWorker, "CODER"},
+	{ports.IdentityReviewer, secrets.UseReviewerWorker, "REVIEWER"},
+	{ports.IdentityLoop, secrets.UseLoop, "LOOP"},
+}
+
 // liveEnv builds the variables the live tests read (docs/LIVE-SCENARIO.md),
 // from the secrets. It returns every secret value too, for scrubbing.
 func liveEnv(ctx context.Context, cfg releasegate.Config, repo string, b secrets.Backend, apps *secrets.GitHubApps) (env, values []string, err error) {
@@ -254,15 +268,7 @@ func liveEnv(ctx context.Context, cfg releasegate.Config, repo string, b secrets
 		"AGENT_LOOP_GITHUB_HUMAN_TOKEN=" + human, "AGENT_LOOP_GITHUB_HUMAN_LOGIN=" + cfg.Human, "AGENT_LOOP_GITHUB_HUMAN_ID=" + humanID,
 		"AGENT_LOOP_GITHUB_BOT_TOKEN=" + bot, "AGENT_LOOP_GITHUB_BOT_LOGIN=" + cfg.Bot,
 	}
-	for _, a := range []struct {
-		id   ports.Identity
-		use  secrets.Use
-		role string
-	}{
-		{ports.IdentityCoder, secrets.UseCoderPush, "CODER"},
-		{ports.IdentityReviewer, secrets.UseReviewerWorker, "REVIEWER"},
-		{ports.IdentityLoop, secrets.UseLoop, "LOOP"},
-	} {
+	for _, a := range tier2Uses {
 		_, scope, e := secrets.ScopeFor(a.use, repo)
 		if e != nil {
 			return nil, values, e
