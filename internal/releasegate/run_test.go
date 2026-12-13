@@ -782,7 +782,7 @@ func TestI317_ExecServerPassesConfig(t *testing.T) {
 }
 
 // Issue #330: every run starts from reset repositories, recorded in the report.
-func TestT3_RunResetsTheRepositoriesAfterTier0AndBeforeTier1(t *testing.T) {
+func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { f.events = append(f.events, "tier0"); return nil }}}
@@ -797,8 +797,8 @@ func TestT3_RunResetsTheRepositoriesAfterTier0AndBeforeTier1(t *testing.T) {
 	if resets != 1 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
-	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); i < 0 || j < i {
-		t.Fatalf("reset ran before tier 0: %v", f.events)
+	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {
+		t.Fatalf("reset must run before tier 0: %v", f.events)
 	}
 	if !strings.Contains(Report(res), "Reset before the live tiers") || !strings.Contains(Report(res), "o/a: closed 2") {
 		t.Fatalf("the report does not record the reset:\n%s", Report(res))
@@ -818,8 +818,29 @@ func TestT3_AFailedResetStopsTheRunBeforeAnyLiveTier(t *testing.T) {
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
 	r.Reset = func(context.Context) ([]string, error) { return nil, errors.New("boom") }
+	tier0 := false
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { tier0 = true; return nil }}}
 	res := r.Execute(context.Background(), nil, "c", nil)
-	if res.Passed || !strings.Contains(res.FirstFailure, "reset before tier 1: boom") || len(f.ran) != 0 {
+	if res.Passed || !strings.Contains(res.FirstFailure, "reset before the run: boom") || len(f.ran) != 0 || tier0 {
+		t.Fatalf("result %+v, ran %v, tier 0 ran %v", res, f.ran, tier0)
+	}
+}
+
+// A subset with a live tier resets too; a failed tier 0 comes after the reset,
+// so a missing ruleset that fails init --check is repaired first.
+func TestT3_RunResetsForALiveSubsetAndAFailedTier0StillFollowsTheReset(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { f.events = append(f.events, "tier0"); return errors.New("drift") }}}
+	r.Reset = func(context.Context) ([]string, error) {
+		f.events = append(f.events, "reset")
+		return []string{"o/a"}, nil
+	}
+	res := r.Execute(context.Background(), []int{0, 2}, "c", nil)
+	if res.Passed || !strings.Contains(res.FirstFailure, "drift") || len(res.Resets) != 1 || len(f.ran) != 0 {
 		t.Fatalf("result %+v, ran %v", res, f.ran)
+	}
+	if got := strings.Join(f.events, ","); !strings.HasPrefix(got, "reset,tier0") {
+		t.Fatalf("events %s", got)
 	}
 }

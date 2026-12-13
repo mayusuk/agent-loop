@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
@@ -247,8 +246,8 @@ type Runner struct {
 	AgentVar string
 
 	// Reset resets every gate repository and returns one line per
-	// repository for the report. Execute calls it once, after tier 0 and
-	// before the first live tier, so a run never starts on what an earlier
+	// repository for the report. Execute calls it once, before tier 0 when
+	// the run includes any live tier, so a run never starts on what an earlier
 	// run or a failed case left behind (issue #330).
 	Reset func(ctx context.Context) ([]string, error)
 
@@ -311,19 +310,27 @@ func (r *Runner) say(format string, a ...any) {
 func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools map[string]string) Result {
 	res := Result{Commit: commit, Tools: tools, Started: r.now()}
 	ran := map[int]bool{}
-	reset := false
+	// A run with any live tier (1 to 4) resets the repositories first, before
+	// tier 0: tier 0's init --check counts a missing ruleset as drift, and the
+	// reset is what repairs it. A tier 0 only run changes nothing.
+	skipRest := false
 	for _, t := range Tiers() {
-		if subset != nil && !containsInt(subset, t.N) {
-			continue
-		}
-		if t.N > 0 && !reset && r.Reset != nil {
-			reset = true
+		if t.N > 0 && (subset == nil || containsInt(subset, t.N)) && r.Reset != nil {
 			lines, err := r.Reset(ctx)
 			res.Resets = lines
 			if err != nil {
-				res.FirstFailure = "reset before tier " + strconv.Itoa(t.N) + ": " + r.scrub(err.Error())
-				break
+				res.FirstFailure = "reset before the run: " + r.scrub(err.Error())
+				skipRest = true
 			}
+			break
+		}
+	}
+	for _, t := range Tiers() {
+		if skipRest {
+			break
+		}
+		if subset != nil && !containsInt(subset, t.N) {
+			continue
 		}
 		r.say("tier %d: %s", t.N, t.Name)
 		tr := r.runTier(ctx, t)
