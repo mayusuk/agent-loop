@@ -3,6 +3,7 @@ package githubtest
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,10 +158,7 @@ func (s *Server) refMatches(rs *Ruleset, ref string) bool {
 		case "~DEFAULT_BRANCH":
 			return ref == "refs/heads/"+s.defaultBranch
 		}
-		if pre, ok := strings.CutSuffix(p, "**"); ok {
-			return strings.HasPrefix(ref, pre)
-		}
-		return p == ref
+		return p == ref || globMatch(p, ref)
 	}
 	in := false
 	for _, p := range rs.Include {
@@ -538,12 +536,41 @@ const (
 // role) and tags (the admin role).
 func (s *Server) AddRequiredRulesets(prefix, base string, coderApp, loopApp int64) {
 	admin := Bypass{Type: "RepositoryRole", ID: AdminRole}
-	s.AddRuleset(Ruleset{Name: RulesetLoopBranches, Target: "branch", Include: []string{"refs/heads/" + prefix + "**"},
+	s.AddRuleset(Ruleset{Name: RulesetLoopBranches, Target: "branch", Include: []string{"refs/heads/" + prefix + "**/*"},
 		Rules:  []string{"creation", "update", "deletion", "non_fast_forward"},
 		Bypass: []Bypass{{Type: "Integration", ID: coderApp}, admin}})
 	s.AddRuleset(Ruleset{Name: RulesetBaseBranch, Target: "branch", Include: []string{"refs/heads/" + base},
 		Rules:  []string{"update", "deletion", "non_fast_forward"},
 		Bypass: []Bypass{{Type: "Integration", ID: loopApp}, admin}})
-	s.AddRuleset(Ruleset{Name: RulesetTags, Target: "tag", Include: []string{"refs/tags/**"},
+	s.AddRuleset(Ruleset{Name: RulesetTags, Target: "tag", Include: []string{"refs/tags/**/*"},
 		Rules: []string{"creation", "update", "deletion"}, Bypass: []Bypass{admin}})
+}
+
+// globMatch follows GitHub's ruleset patterns: * and a ** not followed by /
+// match within one path segment, **/ zero or more whole segments.
+func globMatch(p, ref string) bool {
+	if !strings.ContainsAny(p, "*?") {
+		return false
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(p); i++ {
+		switch {
+		case strings.HasPrefix(p[i:], "**/"):
+			b.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(p[i:], "**"):
+			b.WriteString("[^/]*")
+			i++
+		case p[i] == '*':
+			b.WriteString("[^/]*")
+		case p[i] == '?':
+			b.WriteString("[^/]")
+		default:
+			b.WriteString(regexp.QuoteMeta(p[i : i+1]))
+		}
+	}
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	return err == nil && re.MatchString(ref)
 }
