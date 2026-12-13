@@ -282,12 +282,33 @@ func (h *Host) loopBypasses(d rulesetDetail) bool {
 func (h *Host) includes(k rulesetKind, base string) []string {
 	switch k {
 	case rulesetLoop:
-		return []string{"refs/heads/" + h.prefix + "**"}
+		return []string{loopInclude(h.prefix)}
 	case rulesetBase:
 		// ~DEFAULT_BRANCH was resolved by rulesets (work plan #16 D3).
 		return []string{"refs/heads/" + base}
 	}
-	return []string{"refs/tags/**", "~ALL"}
+	return []string{tagsInclude, "~ALL"}
+}
+
+// tagsInclude and loopInclude are the ref patterns of the tags and loop
+// rulesets. On GitHub a trailing ** doesn't cross /, only **/ does, so
+// refs/heads/agent/** misses agent/plan/<key>; the patterns end in **/* to
+// reach every depth (work plan #329 D1).
+const tagsInclude = "refs/tags/**/*"
+
+func loopInclude(prefix string) string { return "refs/heads/" + prefix + "**/*" }
+
+// legacyIncludes are the patterns earlier versions of init wrote for k.
+// They reach only one segment below the prefix or the tags root, so a
+// ruleset that still has one is repaired, not trusted (work plan #329 D2).
+func (h *Host) legacyIncludes(k rulesetKind) []string {
+	switch k {
+	case rulesetLoop:
+		return []string{"refs/heads/" + h.prefix + "**"}
+	case rulesetTags:
+		return []string{"refs/tags/**"}
+	}
+	return nil
 }
 
 // aimsAt reports whether d is meant to be the ruleset of kind k: its target
@@ -301,7 +322,7 @@ func (h *Host) aimsAt(d rulesetDetail, k rulesetKind, base string) bool {
 		return false
 	}
 	for _, p := range d.Conditions.RefName.Include {
-		if slices.Contains(h.includes(k, base), p) {
+		if slices.Contains(h.includes(k, base), p) || slices.Contains(h.legacyIncludes(k), p) {
 			return true
 		}
 	}
@@ -320,6 +341,9 @@ func (h *Host) misfit(d rulesetDetail, k rulesetKind, base string) string {
 	}
 	if !h.aimsAt(d, k, base) {
 		return fmt.Sprintf("ruleset %q doesn't target %s", d.Name, strings.Join(h.includes(k, base), " or "))
+	}
+	if old := h.legacyIncludes(k); len(old) > 0 && !slices.ContainsFunc(d.Conditions.RefName.Include, func(p string) bool { return slices.Contains(h.includes(k, base), p) }) {
+		return fmt.Sprintf("ruleset %q uses the pattern %s, which on GitHub stops at one path segment and misses nested branches such as %splan/<key>; use %s", d.Name, old[0], h.prefix, h.includes(k, base)[0])
 	}
 	if d.Enforcement != "active" {
 		return fmt.Sprintf("ruleset %q is %s, not active", d.Name, d.Enforcement)

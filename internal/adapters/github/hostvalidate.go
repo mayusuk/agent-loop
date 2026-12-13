@@ -377,7 +377,7 @@ func (h *Host) othersCovered(ds []rulesetDetail, fit [3]*rulesetDetail) bool {
 			continue
 		}
 		for _, p := range d.Conditions.RefName.Include {
-			if p == "~ALL" || p == "refs/heads/**" {
+			if p == "~ALL" || p == "refs/heads/**/*" {
 				return true
 			}
 		}
@@ -430,9 +430,10 @@ func (h *Host) loopBypassProblems(ds []rulesetDetail, baseRS *rulesetDetail, bas
 }
 
 // refMatches reports whether the ruleset ref pattern p selects ref: ~ALL,
-// or an fnmatch-style pattern where * matches within one path segment,
-// ** across segments, and **/ zero or more whole segments (work plan #71
-// D2). ~DEFAULT_BRANCH was resolved by rulesets.
+// or an fnmatch-style pattern where * matches within one path segment and
+// **/ zero or more whole segments. A ** not followed by / behaves like *,
+// as GitHub's rulesets do (live probes, work plan #329 D3, which corrects
+// #71 D2). ~DEFAULT_BRANCH was resolved by rulesets.
 func refMatches(p, ref string) bool {
 	if p == "~ALL" || p == ref {
 		return true
@@ -448,7 +449,7 @@ func refMatches(p, ref string) bool {
 			b.WriteString("(?:.*/)?")
 			i += 2
 		case strings.HasPrefix(p[i:], "**"):
-			b.WriteString(".*")
+			b.WriteString("[^/]*")
 			i++
 		case p[i] == '*':
 			b.WriteString("[^/]*")

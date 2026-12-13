@@ -275,9 +275,9 @@ func (s *Setup) wantRuleset(k rulesetKind) (target string, include, exclude, rul
 		for _, a := range s.cfg.ReleaseApps {
 			by = append(by, app(a))
 		}
-		return "tag", []string{"refs/tags/**"}, nil, []string{"creation", "update", "deletion"}, by
+		return "tag", []string{tagsInclude}, nil, []string{"creation", "update", "deletion"}, by
 	}
-	return "branch", []string{"~ALL"}, []string{"refs/heads/" + s.cfg.BranchPrefix + "**", "refs/heads/" + s.base},
+	return "branch", []string{"~ALL"}, []string{loopInclude(s.cfg.BranchPrefix), "refs/heads/" + s.base},
 		[]string{"creation", "update", "deletion", "non_fast_forward"}, []map[string]any{admin}
 }
 
@@ -332,8 +332,8 @@ func (s *Setup) Rulesets(ctx context.Context) (required, other []SetupChange, er
 	if !s.h.othersCovered(ds, fit) {
 		target, include, exclude, rules, bypass := s.wantRuleset(rulesetKind(3))
 		other = append(other, SetupChange{
-			Summary: fmt.Sprintf("create the optional ruleset %q: every branch outside %s** and %s gets %s, bypassed only by repository admins (keeps the coder app off them; other collaborators can't push them either)",
-				RulesetNameOther, s.cfg.BranchPrefix, s.base, strings.Join(rules, ", ")),
+			Summary: fmt.Sprintf("create the optional ruleset %q: every branch outside %s and %s gets %s, bypassed only by repository admins (keeps the coder app off them; other collaborators can't push them either)",
+				RulesetNameOther, loopInclude(s.cfg.BranchPrefix), s.base, strings.Join(rules, ", ")),
 			Apply: func(ctx context.Context) error {
 				return s.c.Send(ctx, AsOwner, http.MethodPost, s.c.RepoPath("/rulesets"),
 					rulesetBody(RulesetNameOther, target, include, exclude, ruleList(nil, rules), bypass), nil)

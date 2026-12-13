@@ -216,7 +216,7 @@ func TestFR1AC5_RulesetsCreatedPassValidate(t *testing.T) {
 	var names []string
 	for _, rs := range srv.Rulesets() {
 		names = append(names, rs.Name)
-		if rs.Name == github.RulesetNameOther && !slices.Equal(rs.Exclude, []string{"refs/heads/agent/**", "refs/heads/main"}) {
+		if rs.Name == github.RulesetNameOther && !slices.Equal(rs.Exclude, []string{"refs/heads/agent/**/*", "refs/heads/main"}) {
 			t.Errorf("other branches exclude %v", rs.Exclude)
 		}
 	}
