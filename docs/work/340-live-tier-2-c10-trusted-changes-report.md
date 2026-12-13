@@ -39,7 +39,9 @@ C13's tag: probed on the sandbox, the coder's `POST /git/refs` for a tag is refu
 
 ## Verification
 
-Live commands are in the PR.
+Live, on mayusuk/agent-loop-sandbox, from a throwaway merge of this branch with #339's branch (C13's tag needs #339 D7, `--run` is also from #339):
+- First run `scripts/release-gate-bootstrap.sh run --tiers 2 --run '^TestC(10|13)_'`: C13 passed; C10 Trusted and PushOutsideBypassList still reported `ruleset_changed` (no `pushed_before_ruleset`), which led to the ruleset records (D4).
+- Second run, same command: C10 (all subcases) and C13 pass; the gate says "a partial run is not a pass".
 
 ## Risks and open questions
 
