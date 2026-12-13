@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
@@ -188,6 +189,9 @@ type Result struct {
 	Started  time.Time         `json:"started"`
 	Duration time.Duration     `json:"duration_ns"`
 	Tiers    []TierResult      `json:"tiers"`
+	// Resets records the reset of every gate repository that ran before
+	// the first live tier (TECHNICAL-SPEC §14, issue #330).
+	Resets []string `json:"resets,omitempty"`
 	// Complete is true when every required tier ran; a --tiers subset never
 	// is. Passed is Complete with every tier passing: the only value the
 	// commit status may use (T6).
@@ -241,6 +245,12 @@ type Runner struct {
 	// AgentVar is the variable tier 4's agent_secrets lists, chosen from
 	// AgentCredentials by ChooseAgentCredential (work plan #300 D1).
 	AgentVar string
+
+	// Reset resets every gate repository and returns one line per
+	// repository for the report. Execute calls it once, after tier 0 and
+	// before the first live tier, so a run never starts on what an earlier
+	// run or a failed case left behind (issue #330).
+	Reset func(ctx context.Context) ([]string, error)
 
 	// Checks are tier 0's checks, in order. The server start is added.
 	Checks []Check
@@ -301,9 +311,19 @@ func (r *Runner) say(format string, a ...any) {
 func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools map[string]string) Result {
 	res := Result{Commit: commit, Tools: tools, Started: r.now()}
 	ran := map[int]bool{}
+	reset := false
 	for _, t := range Tiers() {
 		if subset != nil && !containsInt(subset, t.N) {
 			continue
+		}
+		if t.N > 0 && !reset && r.Reset != nil {
+			reset = true
+			lines, err := r.Reset(ctx)
+			res.Resets = lines
+			if err != nil {
+				res.FirstFailure = "reset before tier " + strconv.Itoa(t.N) + ": " + r.scrub(err.Error())
+				break
+			}
 		}
 		r.say("tier %d: %s", t.N, t.Name)
 		tr := r.runTier(ctx, t)
@@ -689,6 +709,12 @@ func Report(res Result) string {
 	}
 	if res.FirstFailure != "" {
 		fmt.Fprintf(&b, "\n## First failure\n\n%s\n", res.FirstFailure)
+	}
+	if len(res.Resets) > 0 {
+		b.WriteString("\n## Reset before the live tiers\n\n")
+		for _, l := range res.Resets {
+			fmt.Fprintf(&b, "- %s\n", strings.ReplaceAll(l, "\n", " "))
+		}
 	}
 	for _, t := range res.Tiers {
 		fmt.Fprintf(&b, "\n## Tier %d: %s: %s (%s)\n\n| Test | Result | Duration |\n|---|---|---|\n", t.N, t.Name, t.Status, t.Duration.Round(time.Second))
