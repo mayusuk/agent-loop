@@ -282,12 +282,42 @@ func (h *Host) loopBypasses(d rulesetDetail) bool {
 func (h *Host) includes(k rulesetKind, base string) []string {
 	switch k {
 	case rulesetLoop:
-		return []string{"refs/heads/" + h.prefix + "**"}
+		return []string{loopInclude(h.prefix)}
 	case rulesetBase:
 		// ~DEFAULT_BRANCH was resolved by rulesets (work plan #16 D3).
 		return []string{"refs/heads/" + base}
 	}
-	return []string{"refs/tags/**", "~ALL"}
+	return []string{tagsInclude, "~ALL"}
+}
+
+// tagsInclude and loopInclude are the ref patterns of the tags and loop
+// rulesets. On GitHub a trailing ** doesn't cross /, only **/ does, so
+// refs/heads/agent/** misses agent/plan/<key>; the patterns end in **/* to
+// reach every depth (work plan #329 D1).
+const tagsInclude = "refs/tags/**/*"
+
+func loopInclude(prefix string) string { return "refs/heads/" + prefix + "**/*" }
+
+// legacyIncludes are the patterns earlier versions of init wrote for k.
+// They reach only one segment below the prefix or the tags root, so a
+// ruleset that still has one is repaired, not trusted (work plan #329 D2).
+func (h *Host) legacyIncludes(k rulesetKind) []string {
+	switch k {
+	case rulesetLoop:
+		return []string{"refs/heads/" + h.prefix + "**"}
+	case rulesetTags:
+		return []string{"refs/tags/**"}
+	}
+	return nil
+}
+
+// staleOthers reports whether d, a ruleset for other branches, still
+// excludes the loop's branches with the old pattern, which on GitHub misses
+// nested ones such as <prefix>plan/<key>: the coder stays blocked from
+// them, so d isn't trusted and init repairs it (work plan #329 D5).
+func (h *Host) staleOthers(d rulesetDetail) bool {
+	return slices.Contains(d.Conditions.RefName.Exclude, h.legacyIncludes(rulesetLoop)[0]) &&
+		!slices.Contains(d.Conditions.RefName.Exclude, loopInclude(h.prefix))
 }
 
 // aimsAt reports whether d is meant to be the ruleset of kind k: its target
@@ -301,7 +331,7 @@ func (h *Host) aimsAt(d rulesetDetail, k rulesetKind, base string) bool {
 		return false
 	}
 	for _, p := range d.Conditions.RefName.Include {
-		if slices.Contains(h.includes(k, base), p) {
+		if slices.Contains(h.includes(k, base), p) || slices.Contains(h.legacyIncludes(k), p) {
 			return true
 		}
 	}
@@ -320,6 +350,13 @@ func (h *Host) misfit(d rulesetDetail, k rulesetKind, base string) string {
 	}
 	if !h.aimsAt(d, k, base) {
 		return fmt.Sprintf("ruleset %q doesn't target %s", d.Name, strings.Join(h.includes(k, base), " or "))
+	}
+	if old := h.legacyIncludes(k); len(old) > 0 && !slices.ContainsFunc(d.Conditions.RefName.Include, func(p string) bool { return slices.Contains(h.includes(k, base), p) }) {
+		miss := fmt.Sprintf("nested branches such as %splan/<key>", h.prefix)
+		if k == rulesetTags {
+			miss = "nested tags such as rel/v1"
+		}
+		return fmt.Sprintf("ruleset %q uses the pattern %s, which on GitHub stops at one path segment and misses %s; use %s", d.Name, old[0], miss, h.includes(k, base)[0])
 	}
 	if d.Enforcement != "active" {
 		return fmt.Sprintf("ruleset %q is %s, not active", d.Name, d.Enforcement)
