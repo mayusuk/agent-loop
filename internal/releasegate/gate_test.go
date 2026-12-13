@@ -695,6 +695,14 @@ func TestT3_ResetRestoresProtectionRepairsRulesetsAndDeletesConformanceBranches(
 			}, nil); err != nil {
 				t.Fatal(err)
 			}
+			// C14's leftover, set the way C14 sets it.
+			if err := e.call(ctx, "PATCH", "/branches/main/protection/required_pull_request_reviews",
+				map[string]any{"required_approving_review_count": 1}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if s.RequiredApprovals() != 1 {
+				t.Fatal("the leftover approvals were not set")
+			}
 			for _, b := range ConformanceBranches {
 				if err := e.SetRef(ctx, "heads/"+b, s.Branch("main")); err != nil {
 					t.Fatal(err)
@@ -706,6 +714,9 @@ func TestT3_ResetRestoresProtectionRepairsRulesetsAndDeletesConformanceBranches(
 			}
 			if checks, enforce := s.ClassicChecks(); len(checks) != 1 || checks[0] != CIStatus || enforce {
 				t.Fatalf("protection after reset: checks %v, enforce admins %v", checks, enforce)
+			}
+			if n := s.RequiredApprovals(); n != 0 {
+				t.Fatalf("required approvals after reset: %d, want 0", n)
 			}
 			if !res.Protected || !res.Repaired || !slices.Equal(r.inits, []string{full}) {
 				t.Fatalf("result %+v, init runs %v: the rulesets were not repaired", res, r.inits)
@@ -741,5 +752,54 @@ func TestT3_ResetAllResetsEveryRepositoryAndReportsEach(t *testing.T) {
 	}
 	if open, _ := r.g.Open("owner/agent-loop-sandbox").Items(ctx, "open"); len(open) != 0 {
 		t.Fatalf("open items: %v", open)
+	}
+}
+
+// Issue #330 (review R3): ResetAll stops at the first failure and leaves the
+// repositories after it alone.
+func TestT3_ResetAllStopsAtTheFirstRepositoryThatFailsToRepair(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	human := r.e2e.AddUser(2, "human", "User")
+	r.e2e.AddPull(human, "conformance-feature", "body")
+	r.g.Init = func(_ context.Context, full string) error { return errors.New("init broke on " + full) }
+	lines, err := r.g.ResetAll(ctx)
+	if err == nil || !strings.Contains(err.Error(), "repairing the rulesets on owner/agent-loop-sandbox") {
+		t.Fatalf("err %v", err)
+	}
+	if len(lines) != 0 {
+		t.Fatalf("lines %q, want none", lines)
+	}
+	if open, _ := r.g.Open("owner/agent-loop-e2e-project").Items(ctx, "open"); len(open) != 1 {
+		t.Fatalf("the second repository was reset: open items %v", open)
+	}
+}
+
+// Issue #330 (review R3): a refused protection PUT fails the reset before it
+// closes anything.
+func TestT3_ResetFailsWhenProtectionCannotBeRestored(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	human := r.sandbox.AddUser(2, "human", "User")
+	r.sandbox.AddPull(human, "conformance-feature", "body")
+	r.sandbox.SetPermission(human, "read")
+	open := r.g.Open
+	r.g.Open = func(full string) *Repo { rp := open(full); rp.Token = "tok-human"; return rp }
+	r.inits = nil
+	_, err := r.g.Reset(ctx, "owner/agent-loop-sandbox")
+	if err == nil || !strings.Contains(err.Error(), "restoring the protection of main on owner/agent-loop-sandbox") {
+		t.Fatalf("err %v", err)
+	}
+	if len(r.inits) != 0 {
+		t.Fatalf("init ran after the protection failed: %v", r.inits)
+	}
+	if items, _ := open("owner/agent-loop-sandbox").Items(ctx, "open"); len(items) != 1 {
+		t.Fatalf("items were closed: %v", items)
 	}
 }
