@@ -29,6 +29,7 @@ type runOptions struct {
 	envFile   string
 	workDir   string
 	tiers     string
+	filter    string
 	out       string
 	serverCmd []string
 	// dockerImage is tier 4's image for the docker runner.
@@ -206,6 +207,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		fmt.Fprintln(stderr, "the work tree has uncommitted changes: this run is recorded as dirty and can never be a pass")
 	}
 	r.Subs = subs
+	r.Filter = o.filter
 	res := r.Execute(ctx, subset, commit, tools)
 	if err := releasegate.WriteReport(o.out, res, r.Scrub); err != nil {
 		return err

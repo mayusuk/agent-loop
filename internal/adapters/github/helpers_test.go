@@ -3,8 +3,11 @@ package github_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
@@ -13,6 +16,8 @@ import (
 
 // stubProject is a fresh stub repository with the conformance actors.
 type stubProject struct {
+	log strings.Builder // the host's log
+
 	srv                                      *githubtest.Server
 	owner, human, bot, coder, reviewer, loop *githubtest.User
 	client                                   *github.Client
@@ -130,6 +135,8 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		Runs:              p.runs,
 		Permissions:       p.perms,
 		Rulesets:          p.records,
+		MergeWait:         300 * time.Millisecond,
+		Logger:            slog.New(slog.NewTextHandler(&p.log, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +149,7 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		t.Fatal(err)
 	}
 	srv.RequireChecks("ci")
-	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), Runs: p.runs, BypassAppID: reviewerApp}
+	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), Runs: p.runs, BypassAppID: reviewerApp, MergeWait: 300 * time.Millisecond}
 	for _, u := range []*githubtest.User{p.owner, p.human, p.bot, p.coder, p.reviewer, p.loop} {
 		p.driver.Tokens[itoa(u.ID)] = u.Token
 	}

@@ -1,6 +1,8 @@
 package githubtest_test
 
 import (
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -174,5 +176,50 @@ func TestIssue330_RulesetRevertUndoesChangeAndAddBypass(t *testing.T) {
 	}
 	if rs := state(); rs.Enforcement != "active" || len(rs.Rules) != 1 {
 		t.Fatalf("after restore: %+v", rs)
+	}
+}
+
+// Issue #339 D7: GitHub refuses a tag creation by a ruleset with a bare 422
+// "Reference update failed"; once the retries are over, CreateTag reports
+// it as a permission refusal, and other failures stay what they are.
+func TestIssue339_CreateTagReadsAPersistentReferenceFailureAsARefusal(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	coder := srv.AddUser(2, "coder", "Bot")
+	a := ports.Actor{ID: "2", Login: coder.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+	srv.Fail("POST", `/git/refs$`, 422, nil, `{"message":"Reference update failed"}`, 8)
+	if err := d.CreateTag(a, "v1"); !errors.Is(err, ports.ErrPermission) {
+		t.Fatalf("got %v, want ErrPermission", err)
+	}
+	srv.Fail("POST", `/git/refs$`, 422, nil, `{"message":"Validation Failed"}`, 1)
+	if err := d.CreateTag(a, "v2"); err == nil || errors.Is(err, ports.ErrPermission) {
+		t.Fatalf("got %v, want a plain failure", err)
+	}
+}
+
+// Issue #339 D9: after a case has merged ChangedFile into the base, the next
+// branch's push still changes its line 1 (findings are anchored there).
+func TestIssue339_PushChangesLineOneOfAFileTheBaseAlreadyHas(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	owner := srv.AddUser(1, "owner", "User")
+	a := ports.Actor{ID: "1", Login: owner.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"1": owner.Token}}
+	if _, err := d.PushFiles(a, "main", map[string]string{githubtest.ChangedFile: "old\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Push(a, "agent/1"); err != nil {
+		t.Fatal(err)
+	}
+	var cur struct {
+		Content string `json:"content"`
+	}
+	if err := d.Call(a, "GET", "/contents/"+githubtest.ChangedFile+"?ref=agent/1", nil, &cur); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
+	if !strings.HasPrefix(string(raw), "push 1 by owner\n") || !strings.HasSuffix(string(raw), "old\n") {
+		t.Fatalf("file is %q: the push must be the first line", raw)
 	}
 }

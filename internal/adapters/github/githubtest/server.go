@@ -108,6 +108,10 @@ type Server struct {
 	// still see them. Set it with SetListLag.
 	listLag time.Duration
 
+	// pullLag makes a pull request's head.sha trail a push to its branch
+	// (as GitHub's does for a moment) until SetPullLag(false).
+	pullLag bool
+
 	mu       sync.Mutex
 	now      time.Time
 	nextID   int64
@@ -203,6 +207,21 @@ func (s *Server) SetListLag(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listLag = d
+}
+
+// SetPullLag makes pull requests report the head they had before the next
+// push to their branch until it is turned off (work plan #339 D3).
+func (s *Server) SetPullLag(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pullLag = on
+	if !on {
+		for _, it := range s.issues {
+			if it.pr != nil {
+				it.pr.staleSHA = ""
+			}
+		}
+	}
 }
 
 // lagged reports whether the lists still hide something created at t.
