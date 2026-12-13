@@ -3,34 +3,32 @@
 **Issue:** [#322](https://github.com/mayusuk/agent-loop/issues/322) (bug)
 **Branch:** `issue/322-release-gate-tier-2-the-coder-token-is`
 **Base:** `origin/main @ 5bc05de` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
-_Two or three sentences: what changes and why. This becomes the PR summary._
+Tier 2 minted the CODER token with UseCoderPush (pull_requests read), so OpenChange got 403. It now uses UseCoderWorker; the use table is a variable a unit test checks.
 
 ## Context
 
-_The repository knowledge that applies: rules, spec or plan sections, existing code this builds on. For a bug: the root cause, once found._
+Root cause: tools/release-gate/runcmd.go liveEnv used UseCoderPush for CODER. The conformance suite calls OpenChange as coder (needs pull_requests write) and the driver pushes (contents write); INTEGRATION-SPEC §9.1 coder worker has both.
 
 ## Approach
 
-_The design, and the modules or files touched._
+Move the identity/use/role list into package var tier2Uses; liveEnv ranges over it. Test in tools/release-gate/tier2uses_test.go.
 
 ## Steps
 
-- [ ] _Each step small enough to commit on its own._
-- [ ] _For a bug, the first step is a test that fails because of it._
+- [x] Extract tier2Uses, switch CODER to UseCoderWorker, add tests.
 
 ## Acceptance criteria
 
-_One line per criterion this work must meet, from the issue. If the repository's `.wf.toml` defines an `[acceptance]` pattern, each matching reference needs a test named after it._
+- Unit test asserts the use per identity and fails if CODER uses UseCoderPush.
+- Decisions record the use per identity.
 
 ## Decisions
 
-_Every detail this work needed that its sources (specs, plan, issue) did not settle, and every missing detail found along the way, so the sources can be updated later. Add each entry in the commit that depends on it. One entry per line, citing where the detail belongs:_
-_`- **D1** [gap] FR-4 AC3: <what was decided, or what is missing>. Why: <reason>.`_
-_Kinds: `gap` (the sources are silent and you chose), `ambiguity` (they allow more than one reading and you picked one), `open` (a missing detail you found but did not need to settle), `conflict` (the sources disagree with each other or with what the work needs: block for the owner, then add `Owner: <ruling>`). Write `None.` if there are none. Ship files these in a `spec` issue._
+- **D1** [ambiguity] INTEGRATION-SPEC §9.1 tier 2 tokens: CODER gets coder-worker (pull_requests write, contents write; OpenChange and driver pushes), REVIEWER keeps reviewer-worker (pull_requests write for reviews, contents read), LOOP keeps loop (issues/pull_requests/contents write, checks/statuses/administration read; covers its adapter writes and status reads). Why: the live harness passes one token per identity to the adapter, so each needs its worker scope, not the handler scope.
 
 ## Verification
 
@@ -42,4 +40,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. No follow-up issues.
