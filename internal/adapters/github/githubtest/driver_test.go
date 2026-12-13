@@ -97,3 +97,82 @@ func TestIssue323_PushReturnsRefLagErrorWhenTriesAreExhausted(t *testing.T) {
 		t.Fatalf("got %v, want the Reference update failed error", err)
 	}
 }
+
+// Issue #330 (review R1): a PUT of classic protection replaces the required
+// approvals, as on GitHub; a null required_pull_request_reviews clears them.
+func TestIssue330_ProtectionPutClearsRequiredApprovals(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	owner := srv.AddUser(1, "owner", "User")
+	srv.SetPermission(owner, "admin")
+	a := ports.Actor{ID: "1", Login: "owner"}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"1": owner.Token}}
+	if err := d.RequireApprovals(1); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.RequiredApprovals(); n != 1 {
+		t.Fatalf("approvals %d, want 1", n)
+	}
+	put := func(rr any) {
+		t.Helper()
+		if err := d.Call(a, http.MethodPut, "/branches/main/protection", map[string]any{
+			"required_status_checks": nil, "enforce_admins": false, "required_pull_request_reviews": rr, "restrictions": nil}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(map[string]any{"required_approving_review_count": 2})
+	if n := srv.RequiredApprovals(); n != 2 {
+		t.Fatalf("approvals %d, want 2 from the PUT", n)
+	}
+	put(nil)
+	if n := srv.RequiredApprovals(); n != 0 {
+		t.Fatalf("approvals %d after a null required_pull_request_reviews, want 0", n)
+	}
+}
+
+// Issue #330 (review R2): the revert action undoes change and add_bypass on
+// the stub, and the undo of a removal brings the ruleset back.
+func TestIssue330_RulesetRevertUndoesChangeAndAddBypass(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	owner := srv.AddUser(1, "owner", "User")
+	srv.SetPermission(owner, "admin")
+	srv.AddRuleset(githubtest.Ruleset{Name: "loop", Target: "branch", Include: []string{"refs/heads/agent/*"},
+		Rules: []string{"creation"}, Bypass: []githubtest.Bypass{{Type: "Integration", ID: 5}}})
+	a := ports.Actor{ID: "1", Login: "owner"}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"1": owner.Token}}
+	state := func() githubtest.Ruleset {
+		t.Helper()
+		rs := srv.Rulesets()
+		if len(rs) != 1 {
+			t.Fatalf("rulesets %+v", rs)
+		}
+		return rs[0]
+	}
+	for _, act := range []string{"change", "add_bypass"} {
+		if err := d.SetRuleset("loop", act); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rs := state(); len(rs.Rules) != 2 || len(rs.Bypass) != 2 {
+		t.Fatalf("after change and add_bypass: %+v", rs)
+	}
+	if err := d.SetRuleset("loop", "revert"); err != nil {
+		t.Fatal(err)
+	}
+	if rs := state(); len(rs.Rules) != 1 || rs.Rules[0] != "creation" || len(rs.Bypass) != 1 || rs.Bypass[0].ID != 5 {
+		t.Fatalf("after revert: %+v", rs)
+	}
+	if err := d.SetRuleset("loop", "remove"); err != nil {
+		t.Fatal(err)
+	}
+	if len(srv.Rulesets()) != 0 {
+		t.Fatal("remove left the ruleset")
+	}
+	if err := d.SetRuleset("loop", "restore"); err != nil {
+		t.Fatal(err)
+	}
+	if rs := state(); rs.Enforcement != "active" || len(rs.Rules) != 1 {
+		t.Fatalf("after restore: %+v", rs)
+	}
+}

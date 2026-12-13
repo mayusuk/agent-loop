@@ -25,6 +25,8 @@ const (
 	// RulesetAddBypass adds an actor §9.8 step 1 doesn't allow to its
 	// bypass list (C17).
 	RulesetAddBypass = "add_bypass"
+	// RulesetRevert undoes RulesetChange and RulesetAddBypass.
+	RulesetRevert = "revert"
 )
 
 // Trust checks the change as INTEGRATION-SPEC §9.8 step 3 says, with the
@@ -268,6 +270,11 @@ func (f *Fake) setRuleset(name, action string) bool {
 		rs.exists = false
 	case RulesetRestore:
 		rs.exists, rs.active, rs.createdAt, rs.extraBypass = true, true, now, false
+	case RulesetRevert:
+		if !rs.exists {
+			return false
+		}
+		rs.extraBypass = false
 	case RulesetAddBypass:
 		if !rs.exists {
 			return false

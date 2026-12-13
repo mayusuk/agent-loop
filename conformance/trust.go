@@ -87,19 +87,19 @@ func c10(s *suite) {
 	} {
 		s.fresh(c.name, func(s *suite) {
 			ch, head := s.loopChange(s.item())
-			s.must(s.env().Driver.SetRuleset(RulesetLoopBranches, c.action))
+			s.setRuleset(RulesetLoopBranches, c.action)
 			s.untrusted(s.trust(ch), c.cause, head)
 		})
 	}
 	s.fresh("RulesetDisabledAndEnabled", func(s *suite) { // I9: strict
 		ch, head := s.loopChange(s.item())
-		s.must(s.env().Driver.SetRuleset(RulesetBaseBranch, RulesetDisable))
+		s.setRuleset(RulesetBaseBranch, RulesetDisable)
 		s.must(s.env().Driver.SetRuleset(RulesetBaseBranch, RulesetEnable))
 		s.untrusted(s.trust(ch), ports.TrustRulesetChanged, head)
 	})
 	s.fresh("AdminNotOwner", func(s *suite) {
 		ch, head := s.loopChange(s.item())
-		s.must(s.env().Driver.AddAdmin(s.env().Human))
+		s.addAdmin(s.env().Human)
 		s.untrusted(s.trust(ch), ports.TrustAdminNotOwner, head)
 	})
 	s.fresh("BranchOutsidePrefix", func(s *suite) {
@@ -136,7 +136,7 @@ func c17(s *suite) {
 			e := s.env()
 			it := s.item()
 			ch, first := s.loopChange(it)
-			s.must(e.Driver.SetRuleset(r, RulesetAddBypass))
+			s.setRuleset(r, RulesetAddBypass)
 			var second ports.Commit
 			s.coderRun(it, func() {
 				var err error

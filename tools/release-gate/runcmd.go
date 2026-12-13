@@ -33,6 +33,9 @@ type runOptions struct {
 	serverCmd []string
 	// dockerImage is tier 4's image for the docker runner.
 	dockerImage string
+	// seedDir and deployCfg are what reset needs: the e2e seed, and the
+	// deployment config agent-loop init repairs the rulesets with.
+	seedDir, deployCfg string
 }
 
 func defaultWorkDir(workDir string) (string, error) {
@@ -177,6 +180,23 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	g := &releasegate.Gate{Cfg: cfg, Apps: apps, Open: func(full string) *releasegate.Repo {
 		return &releasegate.Repo{API: cfg.API, Full: full, Token: ""}
 	}}
+	// Every run starts from reset repositories (issue #330). The gate is
+	// built when the reset runs, so tier 0 failures never reach it.
+	r.Reset = func(ctx context.Context) ([]string, error) {
+		tok, err := backend.Get(ctx, "gate/owner_token")
+		if err != nil {
+			return nil, fmt.Errorf("the owner token for reset: %w", err)
+		}
+		rg := &releasegate.Gate{Cfg: cfg, Out: stdout, Seed: os.DirFS(orDefault(o.seedDir, "testdata/e2e-project")),
+			Open: func(full string) *releasegate.Repo { return &releasegate.Repo{API: cfg.API, Full: full, Token: tok} }}
+		if rg.OwnerLogin, rg.OwnerID, err = ownerAccount(ctx); err != nil {
+			return nil, err
+		}
+		if rg.Init, err = setupInit(stdout, stderr, o.workDir, o.backend, o.envFile, o.deployCfg, bin, backend); err != nil {
+			return nil, err
+		}
+		return rg.ResetAll(ctx)
+	}
 	r.Checks = preflightChecks(ctx, o, r, g, backend, apps, bin, workDir, stdout, stderr)
 
 	tools := toolVersions(ctx, bin)
