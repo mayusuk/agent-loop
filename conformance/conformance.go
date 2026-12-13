@@ -260,6 +260,16 @@ func (s *suite) env() *Env {
 		if len(s.e.Gates) == 0 || s.e.FeedPage <= 0 {
 			s.t.Fatal("conformance: Env needs at least one gate and a FeedPage")
 		}
+		// The worker reads the code host's feed when it starts, before any
+		// change exists, so a host dates a later push by that read. A host
+		// whose first read came after a case's push would take the head for
+		// one that was already there, pushed at any time, and report it
+		// pushed before every ruleset (issue #340).
+		if s.e.Host != nil {
+			if _, _, err := s.e.Host.Changes(s.ctx(), ""); err != nil {
+				s.t.Fatalf("conformance: the host's first feed read: %v", err)
+			}
+		}
 	}
 	return &s.e
 }

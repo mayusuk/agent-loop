@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -93,6 +94,7 @@ func TestLiveConformance(t *testing.T) {
 	}
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		runs := &githubtest.RunLog{}
+		records := &githubtest.RulesetRecords{}
 		d.Runs = runs
 		c, err := github.NewClient(github.ClientConfig{
 			BaseURL: api, Repo: repo,
@@ -115,11 +117,24 @@ func TestLiveConformance(t *testing.T) {
 			Owners:            []string{actors["OWNER"].ID},
 			Apps:              apps,
 			Runs:              runs,
+			Rulesets:          records,
 			// The trust cases change rulesets and admins and check at
 			// once; the stub's clock moves past the cache, GitHub's doesn't.
 			PollInterval: time.Millisecond,
 		})
 		must(t, err)
+		// `agent-loop init` reads the rulesets with the owner's token and
+		// records them, because the loop's token can't see bypass lists;
+		// without a record every ruleset is unverified and no change is
+		// trusted (issue #340). The case's host starts from those records.
+		oc, err := github.NewOwnerClient(api, repo, tokens["OWNER"])
+		must(t, err)
+		oh, err := github.NewHost(c, github.HostConfig{
+			Identities: github.Identities{Coder: actors["CODER"], Reviewer: actors["REVIEWER"], Loop: actors["LOOP"]},
+			Owners:     []string{actors["OWNER"].ID}, Apps: apps, Rulesets: records, OwnerClient: oc,
+		})
+		must(t, err)
+		must(t, oh.RecordRulesets(context.Background()))
 		return conformance.Env{
 			Tracker: tr, Host: h, Driver: d,
 			Owner: actors["OWNER"], Human: actors["HUMAN"], Bot: actors["BOT"],
