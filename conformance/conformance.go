@@ -267,8 +267,8 @@ func (s *suite) fresh(name string, fn func(*suite)) {
 // setRuleset changes a ruleset and registers its undo with t.Cleanup before
 // it calls, so the ruleset is put back even when the case fails or the
 // change fails halfway. Rulesets are shared state on a real host: a case that
-// leaves one changed breaks every case after it (issue #330). An undo that
-// finds nothing to undo is not an error.
+// leaves one changed breaks every case after it (issue #330). A failed undo
+// fails the case (D5).
 func (s *suite) setRuleset(r Ruleset, a RulesetAction) {
 	s.t.Helper()
 	d := s.env().Driver

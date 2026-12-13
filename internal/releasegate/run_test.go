@@ -816,7 +816,6 @@ func TestT3_RunDoesNotResetForTier0Alone(t *testing.T) {
 func TestT3_AFailedResetStopsTheRunBeforeAnyLiveTier(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
-	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
 	r.Reset = func(context.Context) ([]string, error) { return nil, errors.New("boom") }
 	tier0 := false
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { tier0 = true; return nil }}}
