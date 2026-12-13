@@ -32,7 +32,9 @@ None.
 
 ## Verification
 
-Live test run with the owner's stack holding 7233.
+Live command run with the owner's stack holding 7233:
+`AGENT_LOOP_LIVE=1 AGENT_LOOP_COMPOSE=1 go test -race -count=1 -run TestLiveTemporal_ComposeStack ./internal/workflows/`
+Result: `ok ... 13.082s`; no `agent-loop-livetest` containers left. Re-run after review round 1. The live test does not run in CI (it needs Docker and AGENT_LOOP_COMPOSE=1); the release gate's tier 1 runs it.
 
 ## Risks and open questions
 
@@ -41,3 +43,5 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 Done as planned.
+
+Review round 1: R1 fixed (one shared port helper for mapping and dial address, unit test asserts the exact mapping and dial address); R2 fixed (live command and result recorded above). No pushbacks.

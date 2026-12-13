@@ -103,7 +103,7 @@ func TestLiveTemporal_ComposeStack(t *testing.T) {
 	if out, err := compose("up", "-d"); err != nil {
 		t.Fatalf("docker compose up -d: %v\n%s", err, out)
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addr := composeDialAddr(port)
 
 	var c client.Client
 	deadline := time.Now().Add(3 * time.Minute)
@@ -133,6 +133,13 @@ func TestLiveTemporal_ComposeStack(t *testing.T) {
 // composeTemporalPort is the host port mapping in the product compose.yaml.
 const composeTemporalPort = `"127.0.0.1:7233:7233"`
 
+// composeDialAddr is the address the client dials for the stack on port.
+func composeDialAddr(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
+
+// composeHostMapping is the compose.yaml port entry for the stack on port. It
+// publishes the same port composeDialAddr dials.
+func composeHostMapping(port int) string { return fmt.Sprintf(`"%s:7233"`, composeDialAddr(port)) }
+
 // freeLoopbackPort returns a loopback TCP port nothing is listening on.
 func freeLoopbackPort(t *testing.T) int {
 	t.Helper()
@@ -158,7 +165,7 @@ func prepareComposeStack(t *testing.T, dir string, port int) {
 	if !strings.Contains(y, composeTemporalPort) {
 		t.Fatalf("compose.yaml no longer has the port mapping %s; update the live test", composeTemporalPort)
 	}
-	y = strings.Replace(y, composeTemporalPort, fmt.Sprintf(`"127.0.0.1:%d:7233"`, port), 1)
+	y = strings.Replace(y, composeTemporalPort, composeHostMapping(port), 1)
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(y), 0o644); err != nil {
 		t.Fatal(err)
 	}
