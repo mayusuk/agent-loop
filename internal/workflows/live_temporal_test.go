@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
@@ -75,54 +77,46 @@ func liveDevClient(t *testing.T) client.Client {
 }
 
 // TestLiveTemporal_ComposeStack brings up the Compose stack that `agent-loop
-// server init` writes (Temporal on Postgres, 127.0.0.1:7233) under its own
+// server init` writes (Temporal on Postgres) under its own
 // Compose project, runs the live check on it, and takes it down with its
-// volume. It needs AGENT_LOOP_LIVE=1, AGENT_LOOP_COMPOSE=1, Docker, and port
-// 7233 free.
+// volume. It publishes Temporal on a free loopback port, not 7233, so it never
+// collides with the owner's real stack. It needs AGENT_LOOP_LIVE=1,
+// AGENT_LOOP_COMPOSE=1 and Docker.
 func TestLiveTemporal_ComposeStack(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_COMPOSE") != "1" {
 		t.Skip("the Compose check runs only with AGENT_LOOP_LIVE=1 and AGENT_LOOP_COMPOSE=1")
 	}
 	dir := t.TempDir()
-	for _, f := range []string{"compose.yaml", "dynamicconfig.yaml"} {
-		b, err := os.ReadFile(filepath.Join("..", "..", "cmd", "agent-loop", "compose", f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dst := filepath.Join(dir, f)
-		if f == "dynamicconfig.yaml" { // compose.yaml mounts ./dynamicconfig
-			os.MkdirAll(filepath.Join(dir, "dynamicconfig"), 0o755)
-			dst = filepath.Join(dir, "dynamicconfig", "agent-loop.yaml")
-		}
-		if err := os.WriteFile(dst, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pw := make([]byte, 16)
-	rand.Read(pw)
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("POSTGRES_PASSWORD="+hex.EncodeToString(pw)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	compose := func(args ...string) {
-		t.Helper()
+	port := freeLoopbackPort(t)
+	prepareComposeStack(t, dir, port)
+	compose := func(args ...string) ([]byte, error) {
 		cmd := exec.Command("docker", append([]string{"compose", "-p", "agent-loop-livetest", "-f", filepath.Join(dir, "compose.yaml")}, args...)...)
 		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("docker compose %v: %v\n%s", args, err, out)
-		}
+		return cmd.CombinedOutput()
 	}
-	compose("up", "-d")
-	t.Cleanup(func() { compose("down", "-v") })
+	// Registered before up, so a failed up is cleaned up too.
+	t.Cleanup(func() {
+		if out, err := compose("down", "-v"); err != nil {
+			t.Errorf("docker compose down -v: %v\n%s", err, out)
+		}
+	})
+	if out, err := compose("up", "-d"); err != nil {
+		t.Fatalf("docker compose up -d: %v\n%s", err, out)
+	}
+	addr := composeDialAddr(port)
 
 	var c client.Client
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
-		conn, err := net.DialTimeout("tcp", "127.0.0.1:7233", time.Second)
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
 		if err == nil {
 			conn.Close()
-			if c, err = client.Dial(client.Options{HostPort: "127.0.0.1:7233"}); err == nil {
+			if c, err = client.Dial(client.Options{HostPort: addr}); err == nil {
+				// auto-setup registers the default namespace after the port opens.
 				if _, err = c.CheckHealth(context.Background(), nil); err == nil {
-					break
+					if _, err = c.ListOpenWorkflow(context.Background(), &workflowservice.ListOpenWorkflowExecutionsRequest{}); err == nil {
+						break
+					}
 				}
 				c.Close()
 			}
@@ -134,6 +128,63 @@ func TestLiveTemporal_ComposeStack(t *testing.T) {
 	}
 	defer c.Close()
 	liveItemThroughMerge(t, c)
+}
+
+// composeTemporalPort is the host port mapping in the product compose.yaml.
+const composeTemporalPort = `"127.0.0.1:7233:7233"`
+
+// composeDialAddr is the address the client dials for the stack on port.
+func composeDialAddr(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
+
+// composeHostMapping is the compose.yaml port entry for the stack on port. It
+// publishes the same port composeDialAddr dials.
+func composeHostMapping(port int) string { return fmt.Sprintf(`"%s:7233"`, composeDialAddr(port)) }
+
+// freeLoopbackPort returns a loopback TCP port nothing is listening on.
+func freeLoopbackPort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// prepareComposeStack writes the product Compose files into dir, with
+// Temporal published on 127.0.0.1:port instead of 7233, plus a .env with a
+// random Postgres password. The product compose.yaml is not changed.
+func prepareComposeStack(t *testing.T, dir string, port int) {
+	t.Helper()
+	src := filepath.Join("..", "..", "cmd", "agent-loop", "compose")
+	b, err := os.ReadFile(filepath.Join(src, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := string(b)
+	if !strings.Contains(y, composeTemporalPort) {
+		t.Fatalf("compose.yaml no longer has the port mapping %s; update the live test", composeTemporalPort)
+	}
+	y = strings.Replace(y, composeTemporalPort, composeHostMapping(port), 1)
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(y), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dc, err := os.ReadFile(filepath.Join(src, "dynamicconfig.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// compose.yaml mounts ./dynamicconfig
+	if err := os.MkdirAll(filepath.Join(dir, "dynamicconfig"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dynamicconfig", "agent-loop.yaml"), dc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pw := make([]byte, 16)
+	rand.Read(pw)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("POSTGRES_PASSWORD="+hex.EncodeToString(pw)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // liveWorkers starts versioned workers for build on the core queue and the
