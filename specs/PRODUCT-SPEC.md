@@ -54,7 +54,7 @@ The loop uses three identities from the profile (FR-13): **coder**, **reviewer**
 | Update the branch for a moved base | Yes | No | No | Without conflicts, deterministic code merges the base in as the coder identity, with no agent run. With conflicts, an address run. Never the loop identity (FR-5 AC6, D41) |
 | Post the structured review result and finding comments | No | Yes | No | |
 | Change a finding's status | No | Yes | No | Only the reviewer rules on findings (FR-4 AC5) |
-| Resolve a finding's thread | No | No | Yes | Deterministic code, once the reviewer's review record rules the finding `addressed` or `withdrawn` (§6.3 of the integration spec). The status comes only from that record. GitHub refuses the resolve to the reviewer app, which has `contents: read` only (D45) |
+| Resolve a finding's thread | No | No | Yes | Deterministic code, once the reviewer's review record rules the finding `addressed` or `withdrawn` (§6.3 of the integration spec). The status comes only from that record. The loop resolves by design, not because GitHub refuses the reviewer app (D45, D46) |
 | Approve the change, where branch protection requires it | No | Yes | No | Only when its review has no blocking finding (FR-4 AC7) |
 | Reply to findings and to manual review comments | Yes | No | No | |
 | Rule on a reply to a manual review comment | No | Yes | No | In the review after the reply (FR-4 AC8) |

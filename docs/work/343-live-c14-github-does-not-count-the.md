@@ -33,10 +33,11 @@ Probed 2026-12-13: an app with `contents: read` and `pull_requests: write` has i
 
 - **D1** [conflict] PRODUCT-SPEC FR-13 AC2, D45; INTEGRATION-SPEC §9.1, IQ4(a): the reviewer must stay read-only, yet its approval can't count without write access. Owner: ruled option 2 on #343 (comment 2026-12-13): the reviewer app gets `contents: write`; FR-13 AC2 changes and D45's rejection of it no longer stands.
 - **D2** [gap] INTEGRATION-SPEC §9.1: only `reviewer-worker` (posts the review) gets `contents: write`; `reviewer-read` (review handler, GH_TOKEN) stays `contents: read`. Why: least privilege per token; the narrowing of the posting token is unverified (D3).
-- **D3** [open] INTEGRATION-SPEC IQ4(a): whether an approval made with a token narrowed to `contents: read` still counts when the installation has `contents: write` is not probed. The sandbox app still has `contents: read`. The live C14 run verifies it; if it counts, narrow reviewer-worker to read.
+- **D3** [open] INTEGRATION-SPEC IQ4(a): whether an approval made with a token narrowed to `contents: read` still counts when the installation has `contents: write` is not probed and stays open. Live C14 does not settle it: it approves with the `reviewer-worker` token, which has `contents: write`. Probe it once by hand (narrowed token, approve, check the merge); if it counts, narrow reviewer-worker to read.
 - **D4** [gap] INTEGRATION-SPEC §9.7, `validate`: a reviewer app without `contents: write` is already `app_permission_missing` (error) via §9.1. The `approvals_required` warning stays, reworded as a reminder that the approval depends on that permission.
 - **D5** [gap] INTEGRATION-SPEC §11 C18: with `contents: write` the reviewer app can resolve a thread, so C18 no longer asserts the reviewer's own resolve is refused (`Env.ReviewerCannotResolve` removed). The loop still resolves (D45 stands otherwise).
 - **D6** [gap] PRODUCT-SPEC D46: added to record the ruling in the specs; FR-13 AC2 reworded (never pushes by design, no write token to a handler, no bypass, untrusted).
+- **D7** [gap] Offline: the githubtest stub counts an approval only from an app whose installation has `contents: write` (as GitHub does), so C14 offline fails if the reviewer permission is dropped back to read (`TestFR4AC7_ReviewerApprovalNeedsContentsWrite`).
 
 ## Verification
 
@@ -44,8 +45,8 @@ Probed 2026-12-13: an app with `contents: read` and `pull_requests: write` has i
 
 ## Risks and open questions
 
-D3: live C14 must verify narrowed-token behaviour. Existing installs must raise the permission and accept the update (documented).
+D3: the narrowed-token behaviour stays open; live C14 does not verify it. Existing installs must raise the permission and accept the update (documented).
 
 ## Outcome
 
-Done as planned. Spec edits made (FR-13 AC2, D46, §9.1, §9.7, IQ4a) so the spec-reading tests pass; the spec follow-up issue carries the rest. No follow-ups filed.
+Done as planned. Review round 1: R1 (C18 row and §4.1 row reworded), R2 (stub counts approvals only with contents: write, D7, new test), R3 (D3, IQ4a, LIVE-SCENARIO say the narrowed-token question stays open). No pushbacks. Spec edits made (FR-13 AC2, D46, §9.1, §9.7, IQ4a) so the spec-reading tests pass; the spec follow-up issue carries the rest. No follow-ups filed.
