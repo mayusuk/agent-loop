@@ -181,17 +181,41 @@ func c3(s *suite) {
 	}
 }
 
+// dropCreationLabel removes the item's creation label event (type marker on
+// by the item's creator) wherever it sits: GitHub can deliver it after the
+// first change the case made, not only before it (issue #348). The cases'
+// wants never include it, and none of them turns the type marker on.
+func dropCreationLabel(got []ports.MarkerChanged, owner ports.Actor) []ports.MarkerChanged {
+	out := make([]ports.MarkerChanged, 0, len(got))
+	for _, mc := range got {
+		if mc.Marker == ports.MarkerTypeFeature && mc.On && mc.Actor.ID == owner.ID {
+			continue
+		}
+		out = append(out, mc)
+	}
+	return out
+}
+
+// awaitCreationLabel calls seen until the item's creation label event shows,
+// at most settleTries more times, settle apart. With settle zero it does
+// nothing: a host with no lag has the event already.
+func awaitCreationLabel(seen func() bool, settle time.Duration) {
+	for i := 0; i <= settleTries && settle > 0 && !seen(); i++ {
+		time.Sleep(settle)
+	}
+}
+
 // settleMarkers reads the item's marker events until want of them show, at
 // most settleTries more times, settle apart. On a host whose feed lags
 // (settle > 0), the item's own creation label (type marker on by owner) can
-// arrive after the cursor was taken, ahead of the changes the case made; it
-// is not one of them, so it alone is dropped. With settle zero the feed is
+// arrive after the cursor was taken, ahead of or between the changes the case
+// made; it is not one of them, so it alone is dropped, wherever it is. With settle zero the feed is
 // read once and nothing is dropped: the case asserts what it always did.
 func settleMarkers(read func() []ports.MarkerChanged, want int, owner ports.Actor, settle time.Duration) []ports.MarkerChanged {
 	for i := 0; ; i++ {
 		got := read()
-		if settle > 0 && len(got) > 0 && got[0].Marker == ports.MarkerTypeFeature && got[0].On && got[0].Actor.ID == owner.ID {
-			got = got[1:]
+		if settle > 0 {
+			got = dropCreationLabel(got, owner)
 		}
 		if len(got) >= want || settle == 0 || i >= settleTries {
 			return got
@@ -206,6 +230,17 @@ func c4(s *suite) {
 	e := s.env()
 	it := s.item(ports.MarkerTypeFeature)
 	_, cur := s.trackerFeed("")
+	// GitHub writes the creation label's event late, and a label added
+	// before it is written gets its event twice (issue #348). Wait for it.
+	awaitCreationLabel(func() bool {
+		evs, _ := s.trackerFeed(cur)
+		for _, ev := range evs {
+			if mc, ok := ev.Detail.(ports.MarkerChanged); ok && ev.Item == it && mc.Marker == ports.MarkerTypeFeature && mc.On {
+				return true
+			}
+		}
+		return false
+	}, e.Settle)
 	s.must(e.Driver.SetMarker(e.Owner, it, ports.MarkerReady, true))
 	s.must(e.Driver.SetMarker(e.Human, it, ports.MarkerReady, false))
 	s.must(e.Tracker.SetMarker(s.ctx(), it, ports.MarkerBlocked, true, s.key("m")))
