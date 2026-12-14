@@ -102,25 +102,32 @@ func (h *Host) keep(sha string, o pushObs) pushObs {
 	return o
 }
 
+// afterPoll is the start of the push window of a commit that wasn't there
+// at the previous poll: just after it (work plan #16 D2).
+func afterPoll(poll time.Time) time.Time { return poll.Add(time.Nanosecond) }
+
 // pusherIn applies §9.8 step 6 to a push of sha in [from, to] (work plan
 // #16 D2). Coder when any run of item recorded sha as its head, in the
 // window or not, or when every part of the window outside item's runs had
 // no other run's token live; Owner when no run's token was live in the
-// window; Unknown otherwise.
+// window; Unknown otherwise. For the lag in GitHub's listing, the window
+// reaches back ports.PushWindowMargin before from for other items' runs
+// (#360 D1); item's own runs count only from from, so an owner's push
+// shortly after the item's run is still the owner's.
 func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Time) ports.Pusher {
 	for _, r := range runs {
 		if item != "" && r.Item == item && r.Head != "" && string(r.Head) == sha {
 			return ports.PusherCoder
 		}
 	}
+	wide := from.Add(-ports.PushWindowMargin)
 	var own, other []CoderRun
 	for _, r := range runs {
-		if !r.overlaps(from, to) {
-			continue
-		}
 		if item != "" && r.Item == item {
-			own = append(own, r)
-		} else {
+			if r.overlaps(from, to) {
+				own = append(own, r)
+			}
+		} else if r.overlaps(wide, to) {
 			other = append(other, r)
 		}
 	}
@@ -130,10 +137,10 @@ func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Tim
 	case len(own) == 0:
 		return ports.PusherUnknown
 	}
-	// The parts of [from, to] that no run of item covers.
+	// The parts of [wide, to] that no run of item covers.
 	slices.SortFunc(own, func(a, b CoderRun) int { return a.Start.Compare(b.Start) })
 	var gaps [][2]time.Time
-	cur, covered := from, false
+	cur, covered := wide, false
 	for _, r := range own {
 		if r.Start.After(cur) {
 			gaps = append(gaps, [2]time.Time{cur, r.Start.Add(-time.Nanosecond)})
@@ -158,10 +165,6 @@ func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Tim
 	}
 	return ports.PusherCoder
 }
-
-// afterPoll is the start of the push window of a commit that wasn't there
-// at the previous poll: just after it (work plan #16 D2).
-func afterPoll(poll time.Time) time.Time { return poll.Add(time.Nanosecond) }
 
 // The rulesets INTEGRATION-SPEC §9.8 step 1 requires.
 type rulesetKind int

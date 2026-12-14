@@ -788,3 +788,54 @@ func TestC17_BypassActorIsAnInstalledAppNotInTheList(t *testing.T) {
 		}
 	}
 }
+
+// TestC15_PushWindowStartsAtThePreviousPollLessTheMargin: the window of a
+// head move starts at the previous Changes poll, whether or not it returned
+// events, less ports.PushWindowMargin (§9.8 step 6, #360 D1).
+func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
+	// run sets up: a's change, a poll, another item's (b) run that ends
+	// gap before the next, busy poll (one that returns events), then the
+	// owner's push. It returns the pusher of that push's head move.
+	run := func(t *testing.T, gap time.Duration) string {
+		p := newStub(t, 100)
+		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
+		ch, _ := p.coderChange(t, a)
+		_, cur := p.feed(t, "")
+		p.srv.Advance(10 * time.Second)
+		endB := p.runs.Start(b)
+		p.srv.Advance(2 * time.Second)
+		endB()
+		p.srv.Advance(gap)
+		// A busy poll: a's own coder push is listed, so it returns events.
+		end := p.runs.Start(a)
+		_, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
+		must(t, err)
+		end()
+		evs, cur, err := p.host.Changes(ctx, cur)
+		must(t, err)
+		if len(evs) == 0 {
+			t.Fatal("the poll returned no events")
+		}
+		p.srv.Advance(5 * time.Second)
+		_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
+		must(t, err)
+		evs, _ = p.feed(t, cur)
+		for _, s := range describe(evs) {
+			if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
+				return s
+			}
+		}
+		t.Fatalf("no head move: %v", describe(evs))
+		return ""
+	}
+	t.Run("OtherRunEndedBeforeABusyPollIsOwner", func(t *testing.T) {
+		if got, want := run(t, 5*time.Minute), "ports.HeadMoved owner"; !strings.HasSuffix(got, want) {
+			t.Errorf("got %q, want the push to count as Owner", got)
+		}
+	})
+	t.Run("OtherRunInsideTheMarginIsUnknown", func(t *testing.T) {
+		if got, want := run(t, 5*time.Second), "ports.HeadMoved unknown"; !strings.HasSuffix(got, want) {
+			t.Errorf("got %q, want Unknown", got)
+		}
+	})
+}

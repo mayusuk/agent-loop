@@ -821,3 +821,71 @@ func TestCoverageGaps(t *testing.T) {
 		t.Errorf("close with reason open: %v", err)
 	}
 }
+
+// TestC15_PushWindowStartsAtThePreviousPollLessTheMargin: the window starts
+// at the previous Changes poll even if it returned events, less
+// ports.PushWindowMargin: another item's run that ended well before that
+// poll doesn't make an owner's push Unknown; one inside the margin does
+// (§9.8 step 6, #360 D1).
+func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gap  time.Duration
+		want ports.Pusher
+	}{
+		{"OtherRunEndedWellBeforeABusyPoll", 5 * time.Minute, ports.PusherOwner},
+		{"OtherRunInsideTheMargin", 5 * time.Second, ports.PusherUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fake.New(fake.DefaultConfig())
+			a, _ := f.NewItem(fake.Owner, "a", "a")
+			b, _ := f.NewItem(fake.Owner, "b", "b")
+			endA, _ := f.StartCoderRun(a)
+			head, err := f.Push(fake.Coder, "agent/"+string(a))
+			must(t, err)
+			endA()
+			ch, err := f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
+			must(t, err)
+			cur := ports.Cursor("")
+			for { // read the feed to its end
+				evs, next, err := f.Host().Changes(ctx, cur)
+				must(t, err)
+				cur = next
+				if len(evs) == 0 && cur != "" {
+					break
+				}
+			}
+			endB, _ := f.StartCoderRun(b)
+			f.Advance(2 * time.Second)
+			endB()
+			f.Advance(tc.gap)
+			must(t, f.SetGate(head, "ci", ports.GatePending)) // a busy poll
+			evs, cur, err := f.Host().Changes(ctx, cur)
+			must(t, err)
+			if len(evs) == 0 {
+				t.Fatal("the poll returned no events")
+			}
+			f.Advance(5 * time.Second)
+			pushed, err := f.Push(fake.Owner, "agent/"+string(a))
+			must(t, err)
+			var got ports.Pusher
+			for {
+				evs, next, err := f.Host().Changes(ctx, cur)
+				must(t, err)
+				cur = next
+				if len(evs) == 0 {
+					break
+				}
+				for _, ev := range evs {
+					if hm, ok := ev.Detail.(ports.HeadMoved); ok && hm.Commit == pushed {
+						got = hm.Pusher
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("pusher %q, want %q", got, tc.want)
+			}
+			_ = ch
+		})
+	}
+}

@@ -306,3 +306,8 @@ type PlanFile struct {
 
 // MaxPlanFile is the largest plan file PlanAt returns the content of.
 const MaxPlanFile = 1 << 20
+
+// PushWindowMargin is how far before the previous poll a head move's push
+// window starts (INTEGRATION-SPEC §9.8 step 6): the lag with which GitHub
+// lists a push, which was 2 to 5 seconds when observed.
+const PushWindowMargin = 30 * time.Second
