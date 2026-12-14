@@ -578,6 +578,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 			env = append(env, "AGENT_LOOP_LIVE_DELIVERY_REPORT="+reportPath)
 		}
 		env = append(env, "AGENT_LOOP_LIVE_CONFIG="+cfg.Deployment, "AGENT_LOOP_LIVE_SERVER_LOG="+log,
+			"AGENT_LOOP_LIVE_LOG_DIR="+filepath.Dir(cfg.Deployment),
 			"AGENT_LOOP_LIVE_HANDLER="+cfg.Handler, "AGENT_LOOP_LIVE_HANDLER_SOCKET="+cfg.HandlerSocket)
 	}
 	out, goErr := r.GoTest(ctx, run, env)

@@ -2,6 +2,7 @@ package releasegate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,5 +77,47 @@ func TestIssue359_AFailedScenarioRunStopsTheTier(t *testing.T) {
 	}
 	if !slices.Equal(f.ran, []string{"11.1 steps 1-8"}) {
 		t.Fatalf("ran %v, want only the failed run", f.ran)
+	}
+}
+
+// Issue #359 part 2: a run that fails keeps its logs, whether it fails on
+// the server start or in its tests; they say why it failed.
+func TestIssue359_AFailedRunKeepsItsLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(f *fakeGate)
+	}{
+		{"server does not start", func(f *fakeGate) { f.startErr = errors.New("boom") }},
+		{"test fails", func(f *fakeGate) {
+			f.results["^TestScenario11_1_Live$"] = [][2]string{{"TestScenario11_1_Live", "fail"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := passing(t)
+			tc.fail(f)
+			r := f.runner()
+			inner := r.StartServer
+			r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+				dir := filepath.Dir(s.Config)
+				os.WriteFile(filepath.Join(dir, "server.log"), []byte("why it failed s3cret\n"), 0o600)
+				return inner(ctx, s)
+			}
+			r.Scrub = []string{"s3cret"}
+			out := t.TempDir()
+			r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+			res := r.Execute(context.Background(), []int{3}, "c", nil)
+			if res.FirstFailure == "" {
+				t.Fatalf("no failure: %+v", res)
+			}
+			tier := res.Tiers[len(res.Tiers)-1]
+			want := "release-gate-logs/tier3-0/server.log"
+			if !slices.Contains(tier.Logs, want) {
+				t.Fatalf("tier logs %v lack %s", tier.Logs, want)
+			}
+			b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(want)))
+			if err != nil || strings.Contains(string(b), "s3cret") || !strings.Contains(string(b), "why it failed") {
+				t.Errorf("server.log = %q, %v: want it kept and scrubbed", b, err)
+			}
+		})
 	}
 }

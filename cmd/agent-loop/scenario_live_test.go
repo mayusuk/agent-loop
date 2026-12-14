@@ -667,8 +667,13 @@ func (lv *live) startWorker() error {
 // startHost runs an agent-loop worker with the capabilities (and the host
 // name, when given), logging to a file the credential check reads.
 func (lv *live) startHost(name, caps string) (*watchedProc, error) {
-	// In the run directory, which the gate keeps the logs of (issue #359).
-	f, err := os.CreateTemp(filepath.Dir(lv.cfg), "worker-*.log")
+	// In the gate's run directory, which it keeps the logs of (issue #359);
+	// a manual run leaves nothing beside the owner's config.
+	logDir := os.Getenv("AGENT_LOOP_LIVE_LOG_DIR")
+	if logDir == "" {
+		logDir = lv.t.TempDir()
+	}
+	f, err := os.CreateTemp(logDir, "worker-*.log")
 	if err != nil {
 		return nil, err
 	}
