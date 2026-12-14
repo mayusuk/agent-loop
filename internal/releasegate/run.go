@@ -499,7 +499,7 @@ func (r *Runner) keepLogs(dir, name string, goTest *[]byte) {
 		return
 	}
 	keep := func(file string, data []byte) {
-		if err := os.WriteFile(filepath.Join(dst, file), []byte(r.scrub(string(data))), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, file), []byte(Redact(string(data), r.Scrub)), 0o644); err != nil {
 			r.say("keeping %s of %s: %v", file, name, err)
 			return
 		}
@@ -733,6 +733,16 @@ func (r *Runner) scrub(s string) string { return Scrub(s, r.Scrub) }
 
 // Scrub is r.scrub for a given list of secret values.
 func Scrub(s string, values []string) string {
+	s = Redact(s, values)
+	if len(s) > 4000 {
+		s = s[len(s)-4000:]
+	}
+	return s
+}
+
+// Redact removes secrets exactly as Scrub does but keeps the whole text; the
+// kept gate logs use it so a log is never cut to the 4000-byte tail.
+func Redact(s string, values []string) string {
 	for _, v := range values {
 		if len(v) >= 6 {
 			s = strings.ReplaceAll(s, v, redacted)
@@ -741,9 +751,6 @@ func Scrub(s string, values []string) string {
 	s = pemBlock.ReplaceAllString(s, redacted)
 	s = TokenShape.ReplaceAllString(s, redacted)
 	s = anthropicKey.ReplaceAllString(s, redacted)
-	if len(s) > 4000 {
-		s = s[len(s)-4000:]
-	}
 	return s
 }
 

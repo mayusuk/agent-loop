@@ -121,3 +121,22 @@ func TestIssue359_AFailedRunKeepsItsLogs(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue365_AKeptLogIsNotTruncated(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	long := strings.Repeat("first line\n", 1000) + "last s3cret line\n"
+	inner := r.StartServer
+	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+		os.WriteFile(filepath.Join(filepath.Dir(s.Config), "server.log"), []byte(long), 0o600)
+		return inner(ctx, s)
+	}
+	r.Scrub = []string{"s3cret"}
+	out := t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+	r.Execute(context.Background(), []int{3}, "c", nil)
+	b, err := os.ReadFile(filepath.Join(r.LogDir, "tier3-0", "server.log"))
+	if err != nil || !strings.HasPrefix(string(b), "first line\n") || strings.Contains(string(b), "s3cret") || len(b) < len(long)-20 {
+		t.Errorf("server.log has %d bytes (want about %d, head intact, secret gone), %v", len(b), len(long), err)
+	}
+}
