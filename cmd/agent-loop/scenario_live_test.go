@@ -50,14 +50,16 @@ func TestScenario11_1_Live(t *testing.T) {
 		t.Skip("the live scenario runs only with AGENT_LOOP_LIVE=1")
 	}
 	lv := newLive(t, false)
-	t.Run("Step1_ManualCommentsHoldTheMerge", lv.step1)
-	t.Run("Step2_BaseUpdateAndFollowUp", lv.step2)
-	t.Run("Step3_RoundLimitEscalationAndResume", lv.step3)
-	t.Run("Step4_WorkerKilledDuringReview", lv.step4)
-	t.Run("Step5_OwnerPushBeforeMerge", lv.step5)
-	t.Run("Step6_UntrustedCommitEscalates", lv.step6)
-	t.Run("Step7_AbortKeepsTheSlotUntilClosed", lv.step7)
-	t.Run("Step8_BoardAndNoCredentials", lv.step8)
+	lv.steps(t, []liveStep{
+		{"Step1_ManualCommentsHoldTheMerge", lv.step1},
+		{"Step2_BaseUpdateAndFollowUp", lv.step2},
+		{"Step3_RoundLimitEscalationAndResume", lv.step3},
+		{"Step4_WorkerKilledDuringReview", lv.step4},
+		{"Step5_OwnerPushBeforeMerge", lv.step5},
+		{"Step6_UntrustedCommitEscalates", lv.step6},
+		{"Step7_AbortKeepsTheSlotUntilClosed", lv.step7},
+		{"Step8_BoardAndNoCredentials", lv.step8},
+	})
 }
 
 func TestScenario11_1_Live_Step9(t *testing.T) {
@@ -65,7 +67,7 @@ func TestScenario11_1_Live_Step9(t *testing.T) {
 		t.Skip("the live scenario runs only with AGENT_LOOP_LIVE=1")
 	}
 	lv := newLive(t, true)
-	t.Run("Step9_DailyLimitHoldsUntilTheDayBoundary", lv.step9)
+	lv.steps(t, []liveStep{{"Step9_DailyLimitHoldsUntilTheDayBoundary", lv.step9}})
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
 }
 
@@ -83,7 +85,7 @@ func TestScenario11_2_Live(t *testing.T) {
 			"the fake run (TestScenario11_2_Step10_MintMaterialiseAndFix) proves mint, materialise, the worker kill and the plan fix")
 	})
 	lv := newLiveMode(t, false, true)
-	t.Run("Step11_CapabilityHosts", lv.step11)
+	lv.steps(t, []liveStep{{"Step11_CapabilityHosts", lv.step11}})
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
 }
 
@@ -281,6 +283,9 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 		t.Fatal(err)
 	}
 	lv.tracker, lv.host = gh.Tracker, gh.Host
+	if err := recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerTok, name, db, setup); err != nil {
+		t.Fatalf("recording the rulesets as the owner reads them: %v", err)
+	}
 	if len(prof.Identities.Owners) == 0 {
 		t.Fatal("the profile names no owner account")
 	}
@@ -328,6 +333,65 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 	})
 	return lv
 }
+
+// liveStep is one step of a scenario.
+type liveStep struct {
+	name string
+	run  func(t *testing.T)
+}
+
+// steps runs the steps in order. The steps share the project's slots and the
+// worker, so once one fails the rest can't be trusted to start from a clean
+// state: each later step fails at once, saying which step failed first,
+// instead of waiting out its own timeout (issue #359 part 3).
+func (lv *live) steps(t *testing.T, steps []liveStep) {
+	t.Helper()
+	runSteps(func(name string, body func(*testing.T), notRun string) bool {
+		if notRun != "" {
+			return t.Run(name, func(t *testing.T) { t.Fatal(notRun) })
+		}
+		return t.Run(name, body)
+	}, steps)
+}
+
+// runSteps hands each step to run, which runs it as a subtest and reports
+// whether it passed. After the first failure the rest get a notRun reason
+// instead of running.
+func runSteps(run func(name string, body func(*testing.T), notRun string) bool, steps []liveStep) {
+	first := ""
+	for _, s := range steps {
+		if first != "" {
+			run(s.name, nil, "not run: "+first+" failed first, and the steps share the project's slots")
+			continue
+		}
+		if !run(s.name, s.run, "") {
+			first = s.name
+		}
+	}
+}
+
+// recordOwnerRulesets saves the rulesets as the owner's login reads them in
+// db, as `agent-loop init` and `project validate --owner-login` do. The
+// loop app's token can't see a ruleset's bypass list, so without this
+// record the server's host marks every ruleset unverified and every commit
+// untrusted (ruleset_changed): each item escalates at its first trust
+// check (issue #359).
+func recordOwnerRulesets(ctx context.Context, apiBase, repo, ownerToken, project string, db *projection.DB, setup githubSetup) error {
+	oc, err := github.NewOwnerClient(apiBase, repo, ownerToken)
+	if err != nil {
+		return err
+	}
+	oh, err := github.NewHost(oc, github.HostConfig{Identities: setup.Identities, Apps: setup.Apps,
+		Rulesets: projection.Rulesets{DB: db, Project: project}, OwnerClient: oc})
+	if err != nil {
+		return err
+	}
+	return oh.RecordRulesets(ctx)
+}
+
+// stillOpen is whether the tracker reports the item as not closed. An open
+// item's reason is ports.CloseOpen, never "" (issue #359).
+func stillOpen(r ports.CloseReason) bool { return r == ports.CloseOpen || r == "" }
 
 func (lv *live) problem(format string, args ...any) {
 	lv.mu.Lock()
@@ -603,7 +667,8 @@ func (lv *live) startWorker() error {
 // startHost runs an agent-loop worker with the capabilities (and the host
 // name, when given), logging to a file the credential check reads.
 func (lv *live) startHost(name, caps string) (*watchedProc, error) {
-	f, err := os.CreateTemp(lv.t.TempDir(), "worker-*.log")
+	// In the run directory, which the gate keeps the logs of (issue #359).
+	f, err := os.CreateTemp(filepath.Dir(lv.cfg), "worker-*.log")
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +721,7 @@ func (lv *live) newItem(t *testing.T, title string) ports.ItemRef {
 	lv.items = append(lv.items, ref)
 	lv.mu.Unlock()
 	t.Cleanup(func() {
-		if it, err := lv.tracker.Item(context.Background(), ref); err == nil && it.CloseReason == "" {
+		if it, err := lv.tracker.Item(context.Background(), ref); err == nil && stillOpen(it.CloseReason) {
 			lv.drv.CloseItem(lv.owner, ref, ports.CloseNotDone)
 		}
 		lv.release(ref)

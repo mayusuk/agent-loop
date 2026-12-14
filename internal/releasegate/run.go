@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -179,6 +180,10 @@ type TierResult struct {
 	Failure  string        `json:"failure,omitempty"`
 	// Delivery is tier 4's per-issue record (work plan #274 D8).
 	Delivery []DeliveryRun `json:"delivery,omitempty"`
+	// Logs are the files kept from the tier's runs (server, Temporal and
+	// worker logs, the go test output), as paths relative to the report's
+	// directory (issue #359).
+	Logs []string `json:"logs,omitempty"`
 }
 
 // Result is what a run writes to release-gate-result.json.
@@ -254,6 +259,13 @@ type Runner struct {
 	// the run includes any live tier, so a run never starts on what an earlier
 	// run or a failed case left behind (issue #330).
 	Reset func(ctx context.Context) ([]string, error)
+
+	// LogDir, when set, is where each live run's logs are kept, in a
+	// directory per run: the run directory is removed when the gate ends.
+	// LogRel is LogDir's path relative to the report's directory, as the
+	// report names the files.
+	LogDir, LogRel string
+	logs           []string
 
 	// Checks are tier 0's checks, in order. The server start is added.
 	Checks []Check
@@ -378,8 +390,16 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 			tr.Failure = r.scrub(fmt.Sprintf(format, a...))
 		}
 	}
+	failTests := func(tests []TestResult) {
+		for _, tt := range tests {
+			if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
+				fail("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
+			}
+		}
+	}
 	if t.N == 0 {
 		tr.Tests = r.preflight(ctx)
+		failTests(tr.Tests)
 	}
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
@@ -391,14 +411,13 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		tests, delivery, err := r.runOne(ctx, t.N, i, run)
 		tr.Tests = append(tr.Tests, tests...)
 		tr.Delivery = append(tr.Delivery, delivery...)
+		tr.Logs = append(tr.Logs, r.takeLogs()...)
 		if err != nil {
 			fail("%s: %v", run.Name, err)
 		}
-	}
-	for _, tt := range tr.Tests {
-		if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
-			fail("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
-		}
+		// A run that failed stops the tier: the runs after it start from
+		// what it left behind, and a scenario run costs hours (issue #359).
+		failTests(tests)
 	}
 	tr.Duration = r.now().Sub(start)
 	return tr
@@ -465,6 +484,45 @@ func (r *Runner) startServer(ctx context.Context, cfg runConfig, env []string) (
 	return func() error { return errors.Join(stop(), stopTemporal()) }, nil
 }
 
+// keepLogs copies the run directory's logs (server.log, temporal.log and the
+// scenario worker's worker-*.log) and the run's go test output into
+// LogDir/<name>, scrubbed, and notes them for the tier's result (issue
+// #359 part 2). The run directory is removed when the gate ends, and a
+// failed run's logs are what says why it failed.
+func (r *Runner) keepLogs(dir, name string, goTest *[]byte) {
+	if r.LogDir == "" {
+		return
+	}
+	dst := filepath.Join(r.LogDir, name)
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		r.say("keeping the logs of %s: %v", name, err)
+		return
+	}
+	keep := func(file string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dst, file), []byte(r.scrub(string(data))), 0o644); err != nil {
+			r.say("keeping %s of %s: %v", file, name, err)
+			return
+		}
+		r.logs = append(r.logs, path.Join(r.LogRel, name, file))
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.log"))
+	for _, f := range files {
+		if data, err := os.ReadFile(f); err == nil {
+			keep(filepath.Base(f), data)
+		}
+	}
+	if goTest != nil && len(*goTest) > 0 {
+		keep("go-test.json", *goTest)
+	}
+}
+
+// takeLogs returns the files kept since the last call.
+func (r *Runner) takeLogs() []string {
+	out := r.logs
+	r.logs = nil
+	return out
+}
+
 // StateEnv puts the state of everything a run starts (the server, and the
 // worker the scenario test starts: the Docker instance lock) in the run's
 // own directory, never the owner's ~/.local/state (issue #354).
@@ -477,6 +535,7 @@ func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 // runOne writes the run's config, starts its server, runs its tests and
 // stops the server.
 func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, []DeliveryRun, error) {
+	var goTestOut []byte
 	env, err := r.Env(ctx, tier)
 	if err != nil {
 		return nil, nil, fmt.Errorf("credentials: %w", err)
@@ -506,6 +565,9 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
 		env = append(env, StateEnv(cfg.Deployment)...)
+		// Registered before the stop below, so it runs after the server
+		// and Temporal have stopped and written their last lines.
+		defer r.keepLogs(filepath.Dir(cfg.Deployment), fmt.Sprintf("tier%d-%d", tier, i), &goTestOut)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)
@@ -519,6 +581,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 			"AGENT_LOOP_LIVE_HANDLER="+cfg.Handler, "AGENT_LOOP_LIVE_HANDLER_SOCKET="+cfg.HandlerSocket)
 	}
 	out, goErr := r.GoTest(ctx, run, env)
+	goTestOut = out
 	tests, perr := ParseTestJSON(out, r.Scrub)
 	for i := range tests {
 		tests[i].Detail = r.scrub(tests[i].Detail)
@@ -761,6 +824,12 @@ func Report(res Result) string {
 						fmt.Fprintf(&b, "\n- %s, attempt %d (item %s): %s\n", strings.ReplaceAll(is.Title, "|", "/"), n+1, a.Item, strings.ReplaceAll(f, "\n", " "))
 					}
 				}
+			}
+		}
+		if len(t.Logs) > 0 {
+			b.WriteString("\nLogs kept from this tier's runs:\n\n")
+			for _, l := range t.Logs {
+				fmt.Fprintf(&b, "- `%s`\n", l)
 			}
 		}
 		for _, tt := range t.Tests {

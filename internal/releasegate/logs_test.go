@@ -1,0 +1,80 @@
+package releasegate
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Issue #359 part 2: the run directory is removed when the gate ends, so
+// each run's logs are copied out, scrubbed, and the report names them.
+func TestIssue359_EveryLiveRunsLogsAreKeptScrubbedAndNamedInTheReport(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	inner := r.StartServer
+	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+		dir := filepath.Dir(s.Config)
+		os.WriteFile(filepath.Join(dir, "server.log"), []byte("server line with s3cret\n"), 0o600)
+		os.WriteFile(filepath.Join(dir, "worker-1.log"), []byte("worker line\n"), 0o600)
+		os.WriteFile(filepath.Join(dir, "deployment.toml.bak"), []byte("not a log"), 0o600)
+		return inner(ctx, s)
+	}
+	r.Scrub = []string{"s3cret"}
+	out := t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	if res.FirstFailure != "" {
+		t.Fatalf("%+v", res)
+	}
+	tier := res.Tiers[len(res.Tiers)-1]
+	for _, name := range []string{"tier3-0", "tier3-1", "tier3-2"} {
+		for _, file := range []string{"server.log", "worker-1.log", "go-test.json"} {
+			want := "release-gate-logs/" + name + "/" + file
+			if !slices.Contains(tier.Logs, want) {
+				t.Errorf("tier logs %v lack %s", tier.Logs, want)
+			}
+			if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(want))); err != nil {
+				t.Errorf("%s not kept: %v", want, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(r.LogDir, name, "deployment.toml.bak")); err == nil {
+			t.Errorf("%s: a file that is not a log was kept", name)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(r.LogDir, "tier3-0", "server.log"))
+	if err != nil || strings.Contains(string(b), "s3cret") || !strings.Contains(string(b), "server line") {
+		t.Errorf("server.log = %q, %v: want the line with the secret scrubbed", b, err)
+	}
+	if md := Report(res); !strings.Contains(md, "`release-gate-logs/tier3-0/server.log`") {
+		t.Errorf("the report does not name the logs:\n%s", md)
+	}
+}
+
+func TestIssue359_NoLogDirKeepsNothing(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	for _, tr := range res.Tiers {
+		if len(tr.Logs) != 0 {
+			t.Fatalf("logs %v with no LogDir", tr.Logs)
+		}
+	}
+}
+
+// Issue #359 part 3: a failed scenario run stops the tier. The runs after
+// it would start from what it left behind and cost hours each.
+func TestIssue359_AFailedScenarioRunStopsTheTier(t *testing.T) {
+	f := passing(t)
+	f.results["^TestScenario11_1_Live$"] = [][2]string{{"TestScenario11_1_Live", "fail"}}
+	r := f.runner()
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	if res.FirstFailure == "" || !strings.Contains(res.FirstFailure, "TestScenario11_1_Live") {
+		t.Fatalf("first failure %q", res.FirstFailure)
+	}
+	if !slices.Equal(f.ran, []string{"11.1 steps 1-8"}) {
+		t.Fatalf("ran %v, want only the failed run", f.ran)
+	}
+}
