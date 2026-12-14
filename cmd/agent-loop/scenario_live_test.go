@@ -169,6 +169,7 @@ type live struct {
 	gate    string
 	timeout time.Duration
 	quiet   time.Duration // how long "has no effect" is watched
+	pollGap time.Duration // long enough for a feed poll to start and finish
 	drv     *githubtest.Driver
 	owner   ports.Actor
 	human   ports.Actor
@@ -249,6 +250,7 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 	checkProfile(t, prof, handler, socket, step9, caps)
 	lv.project, lv.prof, lv.gate = name, prof, prof.Gates[0]
 	lv.quiet = 2*prof.Intervals.Poll + 30*time.Second
+	lv.pollGap = prof.Intervals.Poll + 30*time.Second
 	apiBase := os.Getenv("AGENT_LOOP_GITHUB_API")
 	if apiBase == "" {
 		apiBase = "https://api.github.com"
@@ -1236,6 +1238,10 @@ func (lv *live) step5(t *testing.T) {
 	lv.on(b, contract.StageReview, lv.clean(), lv.clean())
 	lv.await(t, "B5 merging on its held gate", func() bool { return lv.inState(b, core.StateMerging) })
 	ch := lv.change(t, b)
+	// A push is dated by the poll that first sees it, from the previous
+	// poll on (INTEGRATION-SPEC 9.8 step 6, #366). Let a poll start and
+	// finish after B5's runs ended, so no run of B5 lies in the window.
+	time.Sleep(lv.pollGap)
 	pushed, err := lv.drv.Push(lv.owner, ch.Branch)
 	lv.must(t, err)
 	lv.release(b)
