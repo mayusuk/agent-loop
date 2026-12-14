@@ -420,7 +420,7 @@ func (r *Runner) preflight(ctx context.Context) []TestResult {
 		if err != nil {
 			return err
 		}
-		stop, err := r.startServer(ctx, cfg, nil)
+		stop, err := r.startServer(ctx, cfg, StateEnv(cfg.Deployment))
 		if err != nil {
 			return err
 		}
@@ -465,6 +465,13 @@ func (r *Runner) startServer(ctx context.Context, cfg runConfig, env []string) (
 	return func() error { return errors.Join(stop(), stopTemporal()) }, nil
 }
 
+// StateEnv puts the state of everything a run starts (the server, and the
+// worker the scenario test starts: the Docker instance lock) in the run's
+// own directory, never the owner's ~/.local/state (issue #354).
+func StateEnv(deployment string) []string {
+	return []string{"XDG_STATE_HOME=" + filepath.Join(filepath.Dir(deployment), "state")}
+}
+
 func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 
 // runOne writes the run's config, starts its server, runs its tests and
@@ -498,6 +505,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 			}
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
+		env = append(env, StateEnv(cfg.Deployment)...)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)
