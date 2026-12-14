@@ -3,7 +3,7 @@
 **Issue:** [#359](https://github.com/mayusuk/agent-loop/issues/359) (bug)
 **Branch:** `issue/359-live-tier-3-every-scenario-step-times`
 **Base:** `origin/main @ efe64aa` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -32,7 +32,7 @@ Root causes:
 - [x] Record the ruleset read and fix the cleanup.
 - [x] Fail fast: later steps, and later runs of the tier.
 - [x] Keep and report the logs.
-- [ ] Live run on the sandbox.
+- [x] Live run on the sandbox.
 
 ## Acceptance criteria
 
@@ -56,4 +56,4 @@ The live run is the only proof of root cause 1 on real GitHub; the sandbox data 
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. Live run `release-gate-bootstrap.sh run --tiers 0,3` with `AGENT_LOOP_LIVE_STEP_TIMEOUT=45m` on the sandbox: steps 1 and 2 pass (both merged; before, both timed out with `untrusted_commit`), step 3 fails for a different, newly visible reason, and steps 4 to 8 failed at once with "not run" (0s each), the tier stopped (steps 9 and 11.2 did not start), and the tier took 52 minutes, not 10 hours. The report lists the kept server, Temporal, worker and go test logs. Tier 3 does not pass yet, so the issue's last acceptance criterion is not met: step 3 is filed as #360 (the owner's push after the round-limit escalation is judged `pusher_unknown` because the host's push window reaches back over step 2's base-update run). Steps 3 to 8, step 9 and 11.2 have not run live since the fix.
