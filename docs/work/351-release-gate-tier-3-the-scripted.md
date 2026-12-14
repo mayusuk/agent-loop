@@ -15,7 +15,7 @@ Root cause: `writeConfig` set only stage commands, review capabilities and step 
 
 ## Approach
 
-In `internal/releasegate/runconfig.go`: for scripted variants set `gates = ["ci"]`, wip 2, max_rounds 3, resume_rounds 1, blocking_threshold 4 and daily_agent_runs 1000 (step 9 then overrides to 4). `CheckScenarioProfile` repeats `checkProfile` on the loaded profile at the end of `writeConfig`, which runs before step 9's sleep and before its server starts. Tier 4 is unchanged.
+In `internal/releasegate/runconfig.go`: for scripted variants set `gates = ["ci"]`, wip 2, max_rounds 3, resume_rounds 1, blocking_threshold 4 and daily_agent_runs 1000 (step 9 then overrides to 4). `CheckScenarioProfile` (also called by the live test's `checkProfile`) checks the loaded profile at the end of `writeConfig`, which runs before step 9's sleep and before its server starts. Tier 4 is unchanged.
 
 ## Steps
 
@@ -30,7 +30,7 @@ In `internal/releasegate/runconfig.go`: for scripted variants set `gates = ["ci"
 ## Decisions
 
 - **D1** [gap] docs/LIVE-SCENARIO.md §3 step 4: "leave `limits.daily_agent_runs` unset or at least 100" cannot be met by leaving it unset, since the default is 20 (FR-16 AC3). The gate sets 1000, the largest allowed. Why: the check needs at least 100.
-- **D2** [gap] release-gate plan: the gate checks the scenario profile itself (`CheckScenarioProfile`, a copy of the test's `checkProfile`) in `writeConfig`, before step 9's wait, instead of importing the test. Why: a `_test.go` function can't be shared; the gate's own function is the up-front check.
+- **D2** [gap] release-gate plan: the gate checks the scenario profile itself (`releasegate.CheckScenarioProfile`) in `writeConfig`, before step 9's wait, and the live scenario test's `checkProfile` calls the same function. Why: one copy of the checks, so they can't drift. The gate name must be `ci` (the gate writes it), which is stricter than the test's old "one gate".
 
 ## Verification
 
@@ -38,8 +38,10 @@ Live tier 3 result is in the PR.
 
 ## Risks and open questions
 
-The two checks are copies; they must change together.
+A manual live run whose one gate is not named `ci` now fails the check.
 
 ## Outcome
 
 Done as in the approach; no deviations. No follow-up issues.
+
+Review round 1: R1 (the step 9 no-wait stub now fails only the step 9 config), R2 (one shared `CheckScenarioProfile`, D2 updated) and R3 (negative tests for every check) led to changes; none pushed back.

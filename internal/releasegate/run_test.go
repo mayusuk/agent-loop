@@ -944,9 +944,94 @@ func TestI351_AStep9ProfileThatFailsTheCheckDoesNotWait(t *testing.T) {
 	r.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 45, 0, 0, time.UTC) }
 	old := scenarioProfileCheck
 	t.Cleanup(func() { scenarioProfileCheck = old })
-	scenarioProfileCheck = func(*profile.Profile, Variant, string, string) error { return fmt.Errorf("bad profile") }
+	step9Checked := 0
+	scenarioProfileCheck = func(p *profile.Profile, v Variant, h, s string) error {
+		if v.Step9 {
+			step9Checked++
+			return fmt.Errorf("bad profile")
+		}
+		return old(p, v, h, s)
+	}
 	res := r.Execute(context.Background(), []int{3}, "c", nil)
-	if res.Tiers[0].Status == Pass || len(f.sleeps) != 0 || len(f.started) != 0 {
-		t.Fatalf("result %+v, sleeps %v, servers %d", res, f.sleeps, len(f.started))
+	if step9Checked == 0 {
+		t.Fatalf("the step 9 config was never checked: %+v", res)
+	}
+	if res.Tiers[0].Status == Pass || len(f.sleeps) != 0 {
+		t.Fatalf("result %+v, sleeps %v", res, f.sleeps)
+	}
+	if len(f.started) == 0 {
+		t.Fatal("steps 1-8 should have run before step 9's config failed")
+	}
+}
+
+func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(name string, v Variant) (*profile.Profile, runConfig) {
+		cfg, err := r.writeConfig(context.Background(), name, r.Base, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := profile.LoadDeployment(cfg.Deployment)
+		prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prof, cfg
+	}
+	caps := Variant{Scripted: true, ReviewCapabilities: []string{"x", "agent"}}
+	cases := []struct {
+		name string
+		v    Variant
+		mut  func(*profile.Profile)
+		want string
+	}{
+		{"no gates", Variant{Scripted: true}, func(p *profile.Profile) { p.Gates = nil }, "gates"},
+		{"two gates", Variant{Scripted: true}, func(p *profile.Profile) { p.Gates = []string{"ci", "lint"} }, "gates"},
+		{"other gate", Variant{Scripted: true}, func(p *profile.Profile) { p.Gates = []string{"lint"} }, "gates"},
+		{"wip", Variant{Scripted: true}, func(p *profile.Profile) { p.WIP = 5 }, "wip"},
+		{"max rounds", Variant{Scripted: true}, func(p *profile.Profile) { p.MaxRounds = 4 }, "max_rounds"},
+		{"resume rounds", Variant{Scripted: true}, func(p *profile.Profile) { p.ResumeRounds = 2 }, "resume_rounds"},
+		{"threshold", Variant{Scripted: true}, func(p *profile.Profile) { p.BlockingThreshold = 3 }, "blocking_threshold"},
+		{"daily limit 99", Variant{Scripted: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 99 }, "at least 100"},
+		{"step 9 limit 5", Variant{Scripted: true, Step9: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 5 }, "step 9 needs"},
+		{"step 9 limit 1000", Variant{Scripted: true, Step9: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 1000 }, "step 9 needs"},
+		{"capability missing", caps, func(p *profile.Profile) {
+			sc := p.Stages["review"]
+			sc.Capabilities = nil
+			p.Stages["review"] = sc
+		}, "capability x"},
+		{"capability present but not wanted", Variant{Scripted: true}, func(p *profile.Profile) {
+			sc := p.Stages["review"]
+			sc.Capabilities = []string{"x"}
+			p.Stages["review"] = sc
+		}, "capability x"},
+		{"wrong runner", Variant{Scripted: true}, func(p *profile.Profile) {
+			sc := p.Stages["address"]
+			sc.Runner = ""
+			p.Stages["address"] = sc
+		}, "stage address"},
+	}
+	for i, c := range cases {
+		prof, cfg := load(fmt.Sprintf("neg%d", i), c.v)
+		if err := CheckScenarioProfile(prof, c.v, cfg.Handler, cfg.HandlerSocket); err != nil {
+			t.Fatalf("%s: the unmodified profile fails: %v", c.name, err)
+		}
+		c.mut(prof)
+		err := CheckScenarioProfile(prof, c.v, cfg.Handler, cfg.HandlerSocket)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %v, want one naming %q", c.name, err, c.want)
+		}
+	}
+	// Edges that pass: 100 and an unset daily limit for steps 1 to 8, 4 for step 9.
+	prof, cfg := load("edge", Variant{Scripted: true})
+	for _, n := range []int{0, 100, 1000} {
+		prof.Limits.DailyAgentRuns = n
+		if err := CheckScenarioProfile(prof, Variant{Scripted: true}, cfg.Handler, cfg.HandlerSocket); err != nil {
+			t.Errorf("daily_agent_runs %d refused: %v", n, err)
+		}
 	}
 }

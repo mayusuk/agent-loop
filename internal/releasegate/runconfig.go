@@ -87,8 +87,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		}
 	}
 	if v.Scripted {
-		// The scenario's own profile check (cmd/agent-loop/scenario_live_test.go
-		// checkProfile) needs these; the init-written profile has a gate from the
+		// The scenario's profile check (CheckScenarioProfile) needs these; the init-written profile has a gate from the
 		// base branch, a daily limit of 20 and values that may have been edited.
 		prof["gates"] = []string{CIStatus}
 		prof["wip"], prof["max_rounds"], prof["resume_rounds"], prof["blocking_threshold"] = int64(2), int64(3), int64(1), int64(4)
@@ -489,8 +488,8 @@ func (r *Runner) PlainConfig(ctx context.Context, name, base string) (deployment
 var scenarioProfileCheck = CheckScenarioProfile
 
 // CheckScenarioProfile reports what is wrong with a scripted tier 3 profile.
-// It makes the checks of checkProfile in cmd/agent-loop/scenario_live_test.go
-// (docs/LIVE-SCENARIO.md §3), which a test keeps in step.
+// It is the one copy of the scenario's profile checks (docs/LIVE-SCENARIO.md
+// §3): the live scenario test calls it too.
 func CheckScenarioProfile(prof *profile.Profile, v Variant, handler, socket string) error {
 	hasCap := slices.Contains(prof.Stages["review"].Capabilities, "x")
 	if want := len(v.ReviewCapabilities) > 0; want != hasCap {
