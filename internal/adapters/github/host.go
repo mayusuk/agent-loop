@@ -95,7 +95,7 @@ type Host struct {
 	mu        sync.Mutex
 	obs       map[string]threadObs    // what was seen of each review thread (work plan D9)
 	pushers   map[string]pushObs      // who pushed each commit seen (#16 D2)
-	lastPoll  time.Time               // the last Changes call that returned no events
+	lastPoll  time.Time               // the last Changes call that read the feed to its end
 	feedStart time.Time               // the window start of this host's first Changes cursor
 	seen      map[string][2]time.Time // heads a feed read saw with no head move, and their push window
 	trust     *trustState             // cached for one poll interval (#16 D6)

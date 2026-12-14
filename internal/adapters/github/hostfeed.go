@@ -207,14 +207,17 @@ func (h *Host) Changes(ctx context.Context, since ports.Cursor) ([]ports.ChangeE
 			}
 		}
 	}
-	if len(out) == 0 {
+	if drained {
 		h.polled(now)
 	}
 	return out, next.encode(), nil
 }
 
-// polled records a Changes call that returned no events: the previous poll
-// for the next head moves (work plan #16 D2).
+// polled records a Changes call that read the feed to its end, whether or
+// not it returned events: the previous poll for the next head moves (issue
+// #360 Owner ruling, work plan #360 D1; it replaces #16 D2's "last poll that
+// returned no events"). A call that stopped at a full page isn't one: the
+// head moves past the page were pushed before it.
 func (h *Host) polled(at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -244,7 +247,8 @@ func (h *Host) seeHeads(ds map[int]*prDetail, now time.Time) {
 }
 
 // windowStart is the earliest a push not seen yet can have happened (work
-// plan #16 D2): just after the previous poll; before this host has polled,
+// plan #16 D2, #360 D1): just after the previous poll (attribute widens it
+// by ports.PushWindowMargin for who pushed, never for the ruleset checks); before this host has polled,
 // its first cursor's window start; before it has read the feed at all, the
 // earliest time there is (only a first feed read's own heads use it, as
 // Trust waits for a read). Callers hold h.mu.
@@ -258,8 +262,8 @@ func (h *Host) windowStart() time.Time {
 	return time.Time{}
 }
 
-// hasRead reports whether this host has read the feed: a Changes call
-// that returned no events, or one with a cursor. Callers hold h.mu.
+// hasRead reports whether this host has read the feed to its end, or has
+// a cursor. Callers hold h.mu.
 func (h *Host) hasRead() bool {
 	return !h.lastPoll.IsZero() || !h.feedStart.IsZero()
 }

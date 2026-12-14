@@ -788,3 +788,101 @@ func TestC17_BypassActorIsAnInstalledAppNotInTheList(t *testing.T) {
 		}
 	}
 }
+
+// TestC15_PushWindowStartsAtThePreviousPollLessTheMargin: the window of a
+// head move starts at the previous Changes poll, whether or not it returned
+// events, less ports.PushWindowMargin (§9.8 step 6, #360 D1).
+func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
+	// run sets up: a's change, a poll, another item's (b) run that ends
+	// gap before the next, busy poll (one that returns events), then the
+	// owner's push. It returns the pusher of that push's head move.
+	run := func(t *testing.T, gap time.Duration) string {
+		p := newStub(t, 100)
+		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
+		ch, _ := p.coderChange(t, a)
+		_, cur := p.feed(t, "")
+		p.srv.Advance(10 * time.Second)
+		endB := p.runs.Start(b)
+		p.srv.Advance(2 * time.Second)
+		endB()
+		p.srv.Advance(gap)
+		// A busy poll: a's own coder push is listed, so it returns events.
+		end := p.runs.Start(a)
+		_, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
+		must(t, err)
+		end()
+		evs, cur, err := p.host.Changes(ctx, cur)
+		must(t, err)
+		if len(evs) == 0 {
+			t.Fatal("the poll returned no events")
+		}
+		p.srv.Advance(5 * time.Second)
+		_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
+		must(t, err)
+		evs, _ = p.feed(t, cur)
+		for _, s := range describe(evs) {
+			if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
+				return s
+			}
+		}
+		t.Fatalf("no head move: %v", describe(evs))
+		return ""
+	}
+	t.Run("OtherRunEndedBeforeABusyPollIsOwner", func(t *testing.T) {
+		if got, want := run(t, 5*time.Minute), "ports.HeadMoved owner"; !strings.HasSuffix(got, want) {
+			t.Errorf("got %q, want the push to count as Owner", got)
+		}
+	})
+	t.Run("OtherRunInsideTheMarginIsUnknown", func(t *testing.T) {
+		if got, want := run(t, 5*time.Second), "ports.HeadMoved unknown"; !strings.HasSuffix(got, want) {
+			t.Errorf("got %q, want Unknown", got)
+		}
+	})
+}
+
+// TestC15_PageLimitedChangesCallIsNotAPoll: a Changes call that stops at a
+// full page doesn't move the previous poll (#360 D2), so a head move
+// first seen by the next call still has another item's run in its window, however
+// much later than the margin the call is made.
+func TestC15_PageLimitedChangesCallIsNotAPoll(t *testing.T) {
+	p := newStub(t, 2)
+	a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
+	ch, _ := p.coderChange(t, a)
+	_, cur := p.feed(t, "") // the previous poll, which read the feed to its end
+	p.srv.Advance(time.Second)
+	for i := 0; i < 3; i++ { // more events than a page
+		p.coderChange(t, p.item(t, actorOf(p.owner)))
+		p.srv.Advance(time.Second)
+	}
+	endB := p.runs.Start(b)
+	p.srv.Advance(2 * time.Second)
+	endB()
+	p.srv.Advance(2 * ports.PushWindowMargin)
+	evs, next, err := p.host.Changes(ctx, cur) // stops at the page
+	must(t, err)
+	if len(evs) != 2 {
+		t.Fatalf("the first call returned %d events, want a full page of 2", len(evs))
+	}
+	// The head moves after that call, so it is first seen on the next one.
+	p.srv.Advance(time.Second)
+	_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
+	must(t, err)
+	var got string
+	for {
+		more, n, err := p.host.Changes(ctx, next)
+		must(t, err)
+		next = n
+		if len(more) == 0 {
+			break
+		}
+		evs = append(evs, more...)
+	}
+	for _, s := range describe(evs) {
+		if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
+			got = s
+		}
+	}
+	if !strings.HasSuffix(got, "ports.HeadMoved unknown") {
+		t.Errorf("got %q, want the push to count as Unknown", got)
+	}
+}

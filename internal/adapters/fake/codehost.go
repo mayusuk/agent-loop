@@ -198,9 +198,10 @@ func (h *Host) Changes(ctx context.Context, since ports.Cursor) ([]ports.ChangeE
 			out[i].Detail = hm
 		}
 	}
-	if len(evs) == 0 {
-		// A call that returns nothing ends the poll (D2); the next poll's
-		// window starts after it.
+	if rest, _, _ := page(f.hostLog, next, 1); len(rest) == 0 {
+		// A call that reads the log to its end ends the poll, with or
+		// without events (#360 D1); the next poll's window starts a margin
+		// before it.
 		f.lastHostPoll = f.tick()
 	}
 	return out, next, nil

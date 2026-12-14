@@ -293,4 +293,38 @@ func c15(s *suite) {
 		s.t.Errorf("head move on a later page of the poll: %s, want unknown", p)
 	}
 	s.untrusted(s.trust(ch), ports.TrustPusherUnknown, later)
+
+	// The push window starts at the previous poll whether or not it returned
+	// events, less ports.PushWindowMargin for the lag in listing a push
+	// (#360). These cases need no waiting: a run that ended before the
+	// previous poll is always inside the margin here. Another item's run
+	// that ended long before the poll is Owner; that case needs a clock the
+	// driver doesn't have, and is in the adapters' own tests
+	// (TestC15_PushWindowStartsAtThePreviousPollLessTheMargin). So are D3
+	// (the margin does not widen the item's own runs) and D2 (a page-limited
+	// call is not a poll): after the runs of b above, every owner push here
+	// is within the margin of one, so only a clock can tell them apart.
+	poll := func() {
+		s.t.Helper()
+		_, cur = s.hostFeed(cur)
+	}
+	// Another item's run that ended just before the previous poll: Unknown.
+	s.coderRun(b, func() {})
+	poll()
+	margin, err := e.Driver.Push(e.Owner, branch)
+	s.must(err)
+	if p := pusher(margin); p != ports.PusherUnknown {
+		s.t.Errorf("push after another item's run that ended inside the margin: %s, want unknown", p)
+	}
+	// This item's run is live at the previous poll and another item's run
+	// ended just before it: the item's push during its run is Coder.
+	s.coderRun(b, func() {})
+	s.coderRun(a, func() {
+		poll()
+		live, err := e.Driver.Push(e.Coder, branch)
+		s.must(err)
+		if p := pusher(live); p != ports.PusherCoder {
+			s.t.Errorf("push during the item's run live at the poll, after another item's run: %s, want coder", p)
+		}
+	})
 }

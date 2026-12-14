@@ -136,7 +136,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 }
 
 // attribute decides who pushed cm, once, at its first observation (D4).
-// The previous poll is the last Changes call that returned no events.
+// The previous poll is the last Changes call that read the log to its end.
 func (f *Fake) attribute(cm *commit) ports.Pusher {
 	if cm == nil {
 		return ports.PusherUnknown
@@ -146,10 +146,19 @@ func (f *Fake) attribute(cm *commit) ports.Pusher {
 	}
 	item := f.itemOfBranch(cm.branch)
 	// The window is [previous poll, now], and never starts after the push,
-	// so a run live at the push always counts.
+	// so a run live at the push always counts. Another item's run counts
+	// from a margin earlier (#360 D1).
 	from := f.lastHostPoll
 	if cm.at.Before(from) {
 		from = cm.at
+	}
+	// The margin only decides Owner or Unknown, when no run of this item
+	// overlaps the window (#360 D3).
+	ownLive := false
+	for _, r := range f.runs {
+		if r.item == item && item != "" && r.iv.overlaps(from, f.now) {
+			ownLive = true
+		}
 	}
 	cm.attr = ports.PusherOwner
 	for _, r := range f.runs {
@@ -157,7 +166,11 @@ func (f *Fake) attribute(cm *commit) ports.Pusher {
 			cm.attr = ports.PusherCoder
 			break
 		}
-		if r.iv.overlaps(from, f.now) {
+		start := from
+		if (r.item != item || item == "") && !ownLive {
+			start = from.Add(-ports.PushWindowMargin)
+		}
+		if r.iv.overlaps(start, f.now) {
 			cm.attr = ports.PusherUnknown
 		}
 	}
