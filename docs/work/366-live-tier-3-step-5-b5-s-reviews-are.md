@@ -3,7 +3,7 @@
 **Issue:** [#366](https://github.com/mayusuk/agent-loop/issues/366) (bug)
 **Branch:** `issue/366-live-tier-3-step-5-b5-s-reviews-are`
 **Base:** `origin/main @ 76af323` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -42,4 +42,4 @@ Real owners who push within a minute of the coder run get a counted round, not `
 
 ## Outcome
 
-_Filled before shipping._
+Root cause found from the run's logs (a scenario timing fault, not a product bug); step 5 now waits a poll interval plus 30 s before the owner pushes. The live re-run could not reach tier 3: the gate's reset of mayusuk/agent-loop-e2e-project failed (`agent-loop init --yes` exit 1), a repository outside this issue's live approval, so it was not retried. Open question for the owner is in D1.
