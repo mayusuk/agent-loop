@@ -55,3 +55,5 @@ Done as planned. Live evidence: gate run `20261214-120041-def478e` on this branc
 Step 5 failed with `B5's reviews [round/1 round/2]`, which is #366, not this issue. Steps 6 to 8 did not run because step 5 failed first.
 
 Review round 1: R1 (live evidence added here and to the PR body), R2 (the test now checks exactly one review and the body order), R3 (threads are found by the review just made, with a new stub route `GET /pulls/{n}/reviews/{id}/comments`), R4 (D1 cites TECHNICAL-SPEC §14; kept logs are capped at 8 MB keeping the tail, read by seeking). No pushbacks.
+
+Review round 2: R5 (kept logs were cut before redaction) now reads the cap plus a 64 KB margin, redacts, drops the partial first line (and the tail of a PEM key whose BEGIN was cut) and trims to the cap at a line boundary; R6 (`ReviewComments` checks each returned body against the posted one) fixed. No pushbacks.

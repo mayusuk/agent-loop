@@ -559,14 +559,12 @@ func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path str
 	}
 	// The review's own comments, in the order they were made, so a thread
 	// with the same text from before is never taken for a new one.
-	var made []struct {
-		ID int64 `json:"id"`
-	}
+	var made []madeComment
 	if err := d.call(as, "GET", "/pulls/"+string(change)+"/reviews/"+strconv.FormatInt(rv.ID, 10)+"/comments", nil, &made); err != nil {
 		return nil, err
 	}
-	if len(made) != len(bodies) {
-		return nil, fmt.Errorf("githubtest: review %d has %d comments, want %d", rv.ID, len(made), len(bodies))
+	if err := checkMade(rv.ID, made, bodies); err != nil {
+		return nil, err
 	}
 	ts, err := d.threads(as, change)
 	if err != nil {
@@ -586,6 +584,26 @@ func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path str
 		}
 	}
 	return out, nil
+}
+
+// madeComment is one comment of a review as GitHub lists it.
+type madeComment struct {
+	ID   int64  `json:"id"`
+	Body string `json:"body"`
+}
+
+// checkMade fails unless the review's comments are the ones posted: the same
+// count, and each body equal to the body posted at that position.
+func checkMade(review int64, made []madeComment, bodies []string) error {
+	if len(made) != len(bodies) {
+		return fmt.Errorf("githubtest: review %d has %d comments, want %d", review, len(made), len(bodies))
+	}
+	for i, c := range made {
+		if c.Body != bodies[i] {
+			return fmt.Errorf("githubtest: review %d comment %d has body %q, want %q", review, i, c.Body, bodies[i])
+		}
+	}
+	return nil
 }
 
 // FirstCommentBody is the body of the comment that started the thread.

@@ -223,3 +223,19 @@ func TestIssue339_PushChangesLineOneOfAFileTheBaseAlreadyHas(t *testing.T) {
 		t.Fatalf("file is %q: the push must be the first line", raw)
 	}
 }
+
+// TestIssue365R6_ReviewCommentsFailOnAMismatchedBody: the driver's batch
+// fails when a returned comment's body differs from the one posted at that
+// position, or the count differs.
+func TestIssue365R6_ReviewCommentsFailOnAMismatchedBody(t *testing.T) {
+	ok := []githubtest.MadeComment{{ID: 1, Body: "a"}, {ID: 2, Body: "b"}}
+	if err := githubtest.CheckMade(1, ok, []string{"a", "b"}); err != nil {
+		t.Errorf("matching bodies: %v", err)
+	}
+	if err := githubtest.CheckMade(1, []githubtest.MadeComment{{ID: 1, Body: "b"}, {ID: 2, Body: "a"}}, []string{"a", "b"}); err == nil {
+		t.Error("swapped bodies were accepted")
+	}
+	if err := githubtest.CheckMade(1, ok[:1], []string{"a", "b"}); err == nil {
+		t.Error("a missing comment was accepted")
+	}
+}
