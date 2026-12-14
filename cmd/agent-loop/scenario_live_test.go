@@ -28,6 +28,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/releasegate"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workspace"
 )
@@ -203,35 +204,16 @@ func liveEnv(t *testing.T, name string) string {
 }
 
 // checkProfile fails unless the profile is the one the scenario needs
-// (docs/LIVE-SCENARIO.md): scripthandler on every stage, one gate, and the
-// default WIP, rounds and threshold the steps count with.
+// (docs/LIVE-SCENARIO.md). The checks are releasegate.CheckScenarioProfile,
+// the one copy, which the release gate also runs before step 9's wait.
 func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, step9, caps bool) {
 	t.Helper()
-	if caps && !slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
-		t.Fatalf("the §11.2 run needs [stages.review] capabilities = [%q, \"agent\"]", liveCapability)
+	v := releasegate.Variant{Scripted: true, Step9: step9}
+	if caps {
+		v.ReviewCapabilities = []string{liveCapability, "agent"}
 	}
-	if !caps && slices.Contains(prof.Stages[string(contract.StageReview)].Capabilities, liveCapability) {
-		t.Fatalf("[stages.review] lists capability %q, which only the §11.2 run needs; remove it from capabilities (docs/LIVE-SCENARIO.md) or the review waits for a host that has it", liveCapability)
-	}
-	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
-		sc := prof.Stages[string(st)]
-		if !slices.Equal(sc.Command, []string{handler, socket}) || sc.Runner != profile.RunnerLocalUnsandboxed {
-			t.Fatalf("stage %s runs %v with runner %q; the scenario needs command = [%q, %q] and runner = %q",
-				st, sc.Command, sc.Runner, handler, socket, profile.RunnerLocalUnsandboxed)
-		}
-	}
-	if len(prof.Gates) != 1 {
-		t.Fatalf("the profile has gates %v; the scenario reports one gate itself", prof.Gates)
-	}
-	if prof.WIP != 2 || prof.MaxRounds != 3 || prof.ResumeRounds != 1 || prof.BlockingThreshold != 4 {
-		t.Fatalf("wip %d, max_rounds %d, resume_rounds %d, blocking_threshold %d; the scenario needs the defaults 2, 3, 1, 4",
-			prof.WIP, prof.MaxRounds, prof.ResumeRounds, prof.BlockingThreshold)
-	}
-	switch n := prof.Limits.DailyAgentRuns; {
-	case step9 && n != step9Limit:
-		t.Fatalf("step 9 needs limits.daily_agent_runs = %d, not %d", step9Limit, n)
-	case !step9 && n != 0 && n < 100:
-		t.Fatalf("steps 1 to 8 need limits.daily_agent_runs of at least 100 (or none), not %d", n)
+	if err := releasegate.CheckScenarioProfile(prof, v, handler, socket); err != nil {
+		t.Fatal(err)
 	}
 }
 
