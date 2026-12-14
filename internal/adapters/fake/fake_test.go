@@ -985,7 +985,7 @@ func TestC15_PageLimitedChangesCallIsNotAPoll(t *testing.T) {
 	_, cur := drain(t, f, "") // the previous poll
 	endB, _ := f.StartCoderRun(b)
 	endB()
-	f.Advance(2 * ports.PushWindowMargin) // the push is past the margin of that run
+	f.Advance(2 * ports.PushWindowMargin)          // the push is past the margin of that run
 	for _, g := range []string{"g1", "g2", "g3"} { // more events than a page
 		must(t, f.SetGate(head, g, ports.GatePending))
 	}
