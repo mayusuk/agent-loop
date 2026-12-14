@@ -51,3 +51,5 @@ None beyond the accepted risk in D1.
 ## Outcome
 
 Done as in Approach. No follow-up issues.
+
+Review round 1 (#364): all five findings fixed. R1 changed the code (the margin no longer reaches the gap walk, D3 revised to [ambiguity], spec sentence amended); R2 to R5 added tests, C15 cases and these steps. No pushbacks.
