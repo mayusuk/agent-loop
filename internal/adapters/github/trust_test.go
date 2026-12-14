@@ -839,3 +839,50 @@ func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
 		}
 	})
 }
+
+// TestC15_PageLimitedChangesCallIsNotAPoll: a Changes call that stops at a
+// full page doesn't move the previous poll (#360 D2), so a head move
+// first seen by the next call still has another item's run in its window, however
+// much later than the margin the call is made.
+func TestC15_PageLimitedChangesCallIsNotAPoll(t *testing.T) {
+	p := newStub(t, 2)
+	a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
+	ch, _ := p.coderChange(t, a)
+	_, cur := p.feed(t, "") // the previous poll, which read the feed to its end
+	p.srv.Advance(time.Second)
+	for i := 0; i < 3; i++ { // more events than a page
+		p.coderChange(t, p.item(t, actorOf(p.owner)))
+		p.srv.Advance(time.Second)
+	}
+	endB := p.runs.Start(b)
+	p.srv.Advance(2 * time.Second)
+	endB()
+	p.srv.Advance(2 * ports.PushWindowMargin)
+	evs, next, err := p.host.Changes(ctx, cur) // stops at the page
+	must(t, err)
+	if len(evs) != 2 {
+		t.Fatalf("the first call returned %d events, want a full page of 2", len(evs))
+	}
+	// The head moves after that call, so it is first seen on the next one.
+	p.srv.Advance(time.Second)
+	_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
+	must(t, err)
+	var got string
+	for {
+		more, n, err := p.host.Changes(ctx, next)
+		must(t, err)
+		next = n
+		if len(more) == 0 {
+			break
+		}
+		evs = append(evs, more...)
+	}
+	for _, s := range describe(evs) {
+		if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
+			got = s
+		}
+	}
+	if !strings.HasSuffix(got, "ports.HeadMoved unknown") {
+		t.Errorf("got %q, want the push to count as Unknown", got)
+	}
+}

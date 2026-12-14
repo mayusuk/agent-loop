@@ -110,10 +110,13 @@ func afterPoll(poll time.Time) time.Time { return poll.Add(time.Nanosecond) }
 // #16 D2). Coder when any run of item recorded sha as its head, in the
 // window or not, or when every part of the window outside item's runs had
 // no other run's token live; Owner when no run's token was live in the
-// window; Unknown otherwise. For the lag in GitHub's listing, the window
-// reaches back ports.PushWindowMargin before from for other items' runs
-// (#360 D1); item's own runs count only from from, so an owner's push
-// shortly after the item's run is still the owner's.
+// window; Unknown otherwise. For the lag in GitHub's listing, the Owner or
+// Unknown choice reaches back ports.PushWindowMargin before from for other
+// items' runs (#360 D1), but only when no run of item overlaps [from, to];
+// once one does, the gaps are worked out on [from, to] as before, so the
+// item's own live run is never undone by another item's run that ended
+// just before the window (#360 D3). item's own runs count only from from, so
+// an owner's push shortly after the item's run is still the owner's.
 func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Time) ports.Pusher {
 	for _, r := range runs {
 		if item != "" && r.Item == item && r.Head != "" && string(r.Head) == sha {
@@ -137,10 +140,10 @@ func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Tim
 	case len(own) == 0:
 		return ports.PusherUnknown
 	}
-	// The parts of [wide, to] that no run of item covers.
+	// The parts of [from, to] that no run of item covers.
 	slices.SortFunc(own, func(a, b CoderRun) int { return a.Start.Compare(b.Start) })
 	var gaps [][2]time.Time
-	cur, covered := wide, false
+	cur, covered := from, false
 	for _, r := range own {
 		if r.Start.After(cur) {
 			gaps = append(gaps, [2]time.Time{cur, r.Start.Add(-time.Nanosecond)})

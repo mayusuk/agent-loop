@@ -152,6 +152,14 @@ func (f *Fake) attribute(cm *commit) ports.Pusher {
 	if cm.at.Before(from) {
 		from = cm.at
 	}
+	// The margin only decides Owner or Unknown, when no run of this item
+	// overlaps the window (#360 D3).
+	ownLive := false
+	for _, r := range f.runs {
+		if r.item == item && item != "" && r.iv.overlaps(from, f.now) {
+			ownLive = true
+		}
+	}
 	cm.attr = ports.PusherOwner
 	for _, r := range f.runs {
 		if r.item == item && item != "" && r.iv.contains(cm.at) {
@@ -159,7 +167,7 @@ func (f *Fake) attribute(cm *commit) ports.Pusher {
 			break
 		}
 		start := from
-		if r.item != item || item == "" {
+		if (r.item != item || item == "") && !ownLive {
 			start = from.Add(-ports.PushWindowMargin)
 		}
 		if r.iv.overlaps(start, f.now) {
