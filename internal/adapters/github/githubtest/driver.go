@@ -531,6 +531,48 @@ func (d *Driver) ReviewComment(as ports.Actor, change ports.ChangeRef, path stri
 	return "", fmt.Errorf("githubtest: no thread for comment %d", c.ID)
 }
 
+// ReviewComments starts one thread per body on path and line in a single
+// review, so a poll never sees some of them without the rest (issue #365).
+// The threads come back in the order of the bodies, which must differ.
+func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path string, line int, bodies ...string) ([]ports.ThreadRef, error) {
+	head, err := d.head(as, change)
+	if err != nil {
+		return nil, err
+	}
+	var cs []any
+	for _, b := range bodies {
+		c := map[string]any{"body": b, "path": path}
+		if line > 0 {
+			c["line"], c["side"] = line, "RIGHT"
+		} else {
+			c["subject_type"] = "file"
+		}
+		cs = append(cs, c)
+	}
+	in := map[string]any{"event": "COMMENT", "commit_id": head, "comments": cs}
+	if err := d.call(as, "POST", "/pulls/"+string(change)+"/reviews", in, nil); err != nil {
+		return nil, err
+	}
+	ts, err := d.threads(as, change)
+	if err != nil {
+		return nil, err
+	}
+	var out []ports.ThreadRef
+	for _, b := range bodies {
+		found := false
+		for _, t := range ts {
+			if len(t.Comments.Nodes) > 0 && t.Comments.Nodes[0].Body == b {
+				out, found = append(out, ports.ThreadRef(t.ID)), true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("githubtest: no thread for the comment %q", b)
+		}
+	}
+	return out, nil
+}
+
 func (d *Driver) ReplyInThread(as ports.Actor, change ports.ChangeRef, ref ports.ThreadRef, body string) error {
 	t, err := d.thread(as, change, ref)
 	if err != nil {

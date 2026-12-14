@@ -345,3 +345,29 @@ func TestStubEmptyReviewBody(t *testing.T) {
 		t.Errorf("driver's empty changes-requested review isn't an EmptyChangesRequested manual comment: %+v", mcs)
 	}
 }
+
+// TestIssue365_ReviewCommentsMakeThreadsInOneReview: the driver's batch
+// creates every thread in one review, in the bodies' order, each a manual
+// comment.
+func TestIssue365_ReviewCommentsMakeThreadsInOneReview(t *testing.T) {
+	p := newStub(t, 100)
+	human, owner := actorOf(p.human), actorOf(p.owner)
+	it := p.item(t, owner)
+	ch, _ := p.open(t, it, "agent/"+string(it))
+	ths, err := p.driver.ReviewComments(human, ch, "conformance.txt", 1, "one", "two", "three")
+	must(t, err)
+	if len(ths) != 3 || ths[0] == ths[1] || ths[1] == ths[2] {
+		t.Fatalf("threads %v", ths)
+	}
+	mcs, err := p.host.ManualComments(ctx, ch)
+	must(t, err)
+	var n int
+	for _, mc := range mcs {
+		if mc.Kind == ports.ManualCommentThread {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Fatalf("manual thread comments %d, want 3: %+v", n, mcs)
+	}
+}

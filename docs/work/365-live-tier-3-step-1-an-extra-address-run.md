@@ -3,7 +3,7 @@
 **Issue:** [#365](https://github.com/mayusuk/agent-loop/issues/365) (bug)
 **Branch:** `issue/365-live-tier-3-step-1-an-extra-address-run`
 **Base:** `origin/main @ 76af323` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -11,16 +11,16 @@ Kept gate logs stop being cut to 4000 bytes (new `releasegate.Redact`, scrub wit
 
 ## Context
 
-`Scrub` caps every string at 4000 bytes; `keepLogs` (#362) used it. Part 2 root cause: to be found with untruncated logs from a live run.
+`Scrub` caps every string at 4000 bytes; `keepLogs` (#362) used it. Part 2 root cause (a scenario race, not a product bug): `step1` made the three owner comments one API call at a time, about 2s apart (19:49:00, :02, :04 on the live PR). The merge check ran right after the first (decision log: `merge_checked` at 19:49:00, cause 4), so the address run's `answer_manual` held only that comment (one thread reply on the PR; the review record rules only `MC-...2390`). Comments 2 and 3 arrived later. The owner then cleared the third; the second still blocked, and cause 4 started a second address run, which the script has no entry for ("unscripted"). The fake adapter creates all three in one instant, so its test passes. #364 touched only the push window (hostfeed.go, trust.go), not threads or resolves.
 
 ## Approach
 
-`Redact` does the secret removal; `Scrub` = `Redact` + tail cap; `keepLogs` calls `Redact`.
+`Redact` does the secret removal; `Scrub` = `Redact` + tail cap; `keepLogs` calls `Redact`. `githubtest.Driver.ReviewComments` creates N threads in one review; `step1` uses it. A core test pins the spec behaviour.
 
 ## Steps
 
-- [ ] Test and fix: kept logs not truncated.
-- [ ] Find the step 1 root cause (live logs) and fix or report.
+- [x] Test and fix: kept logs not truncated.
+- [x] Step 1 root cause: scenario race; fix with one-review comments, core test.
 
 ## Acceptance criteria
 
@@ -42,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. Live result is in the PR description.
