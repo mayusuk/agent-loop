@@ -507,13 +507,42 @@ func (r *Runner) keepLogs(dir, name string, goTest *[]byte) {
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.log"))
 	for _, f := range files {
-		if data, err := os.ReadFile(f); err == nil {
+		if data, err := readTail(f, keptLogCap); err == nil {
 			keep(filepath.Base(f), data)
 		}
 	}
 	if goTest != nil && len(*goTest) > 0 {
-		keep("go-test.json", *goTest)
+		d := *goTest
+		if len(d) > keptLogCap {
+			d = d[len(d)-keptLogCap:]
+		}
+		keep("go-test.json", d)
 	}
+}
+
+// keptLogCap bounds one kept log; a longer one keeps its last keptLogCap
+// bytes, where a failure shows (TECHNICAL-SPEC §14, issue #365 D1). A var so
+// a test can lower it.
+var keptLogCap = 8 << 20
+
+// readTail reads at most the last max bytes of the file, seeking past the
+// rest instead of reading it.
+func readTail(name string, max int) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > int64(max) {
+		if _, err := f.Seek(st.Size()-int64(max), io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(f)
 }
 
 // takeLogs returns the files kept since the last call.

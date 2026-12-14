@@ -533,7 +533,8 @@ func (d *Driver) ReviewComment(as ports.Actor, change ports.ChangeRef, path stri
 
 // ReviewComments starts one thread per body on path and line in a single
 // review, so a poll never sees some of them without the rest (issue #365).
-// The threads come back in the order of the bodies, which must differ.
+// The threads come back in the order of the bodies; they are found by the
+// review just made, not by their text.
 func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path string, line int, bodies ...string) ([]ports.ThreadRef, error) {
 	head, err := d.head(as, change)
 	if err != nil {
@@ -550,27 +551,53 @@ func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path str
 		cs = append(cs, c)
 	}
 	in := map[string]any{"event": "COMMENT", "commit_id": head, "comments": cs}
-	if err := d.call(as, "POST", "/pulls/"+string(change)+"/reviews", in, nil); err != nil {
+	var rv struct {
+		ID int64 `json:"id"`
+	}
+	if err := d.call(as, "POST", "/pulls/"+string(change)+"/reviews", in, &rv); err != nil {
 		return nil, err
+	}
+	// The review's own comments, in the order they were made, so a thread
+	// with the same text from before is never taken for a new one.
+	var made []struct {
+		ID int64 `json:"id"`
+	}
+	if err := d.call(as, "GET", "/pulls/"+string(change)+"/reviews/"+strconv.FormatInt(rv.ID, 10)+"/comments", nil, &made); err != nil {
+		return nil, err
+	}
+	if len(made) != len(bodies) {
+		return nil, fmt.Errorf("githubtest: review %d has %d comments, want %d", rv.ID, len(made), len(bodies))
 	}
 	ts, err := d.threads(as, change)
 	if err != nil {
 		return nil, err
 	}
 	var out []ports.ThreadRef
-	for _, b := range bodies {
+	for _, c := range made {
 		found := false
 		for _, t := range ts {
-			if len(t.Comments.Nodes) > 0 && t.Comments.Nodes[0].Body == b {
+			if len(t.Comments.Nodes) > 0 && t.Comments.Nodes[0].DatabaseID == c.ID {
 				out, found = append(out, ports.ThreadRef(t.ID)), true
 				break
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("githubtest: no thread for the comment %q", b)
+			return nil, fmt.Errorf("githubtest: no thread for comment %d", c.ID)
 		}
 	}
 	return out, nil
+}
+
+// FirstCommentBody is the body of the comment that started the thread.
+func (d *Driver) FirstCommentBody(as ports.Actor, change ports.ChangeRef, ref ports.ThreadRef) (string, error) {
+	t, err := d.thread(as, change, ref)
+	if err != nil {
+		return "", err
+	}
+	if len(t.Comments.Nodes) == 0 {
+		return "", fmt.Errorf("githubtest: thread %s has no comments", ref)
+	}
+	return t.Comments.Nodes[0].Body, nil
 }
 
 func (d *Driver) ReplyInThread(as ports.Actor, change ports.ChangeRef, ref ports.ThreadRef, body string) error {

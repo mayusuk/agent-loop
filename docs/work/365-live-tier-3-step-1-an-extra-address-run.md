@@ -30,7 +30,7 @@ Kept gate logs stop being cut to 4000 bytes (new `releasegate.Redact`, scrub wit
 
 ## Decisions
 
-- **D1** [gap] INTEGRATION-SPEC gate logs: kept logs have no size cap. Why: the issue allows a generous cap but the logs are local files; scrubbing is the only requirement.
+- **D1** [gap] TECHNICAL-SPEC §14 gate logs: a kept log is scrubbed and not cut to the 4000-byte detail cap; a log over 8 MB keeps its last 8 MB (read by seeking, not whole). Why: the issue allows a generous cap; a failure shows at the end of a log, and a runaway log must not fill the disk.
 
 ## Verification
 
@@ -42,4 +42,16 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as planned. Live result is in the PR description.
+Done as planned. Live evidence: gate run `20261214-120041-def478e` on this branch's head (`def478e`, 20m step timeout; report `~/.config/agent-loop/runs/20261214-120041-def478e/release-gate-report.md`). Tier 0 passed (42s, all 11 rows). Tier 3 failed (16m34s) but passed steps 1 to 4:
+
+| Test | Result | Duration |
+|---|---|---|
+| TestScenario11_1_Live/Step1_ManualCommentsHoldTheMerge | pass | 1m27.67s |
+| TestScenario11_1_Live/Step2_BaseUpdateAndFollowUp | pass | 3m35.79s |
+| TestScenario11_1_Live/Step3_RoundLimitEscalationAndResume | pass | 5m48.44s |
+| TestScenario11_1_Live/Step4_WorkerKilledDuringReview | pass | 2m57.96s |
+| TestScenario11_1_Live/Step5_OwnerPushBeforeMerge | fail | 2m27.23s |
+
+Step 5 failed with `B5's reviews [round/1 round/2]`, which is #366, not this issue. Steps 6 to 8 did not run because step 5 failed first.
+
+Review round 1: R1 (live evidence added here and to the PR body), R2 (the test now checks exactly one review and the body order), R3 (threads are found by the review just made, with a new stub route `GET /pulls/{n}/reviews/{id}/comments`), R4 (D1 cites TECHNICAL-SPEC §14; kept logs are capped at 8 MB keeping the tail, read by seeking). No pushbacks.
