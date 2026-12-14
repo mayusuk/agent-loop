@@ -360,3 +360,20 @@ func TestT7_WorkflowEveryJobHasATimeoutUnderSixHours(t *testing.T) {
 		}
 	}
 }
+
+// Issue #359 part 2: the report names the kept logs, so every tier job must
+// upload them with the report.
+func TestIssue359_WorkflowTierJobsUploadTheKeptLogs(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	for _, name := range tierJobs {
+		found := false
+		for _, s := range w.Jobs[name].Steps {
+			if p, _ := s.With["path"].(string); strings.HasPrefix(s.Uses, "actions/upload-artifact@") && strings.Contains(p, "gate/release-gate-logs/") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s does not upload release-gate-logs/", name)
+		}
+	}
+}

@@ -171,12 +171,13 @@ Setup:
 | `AGENT_LOOP_GITHUB_API` | As in tier 2 |
 | `AGENT_LOOP_LIVE_STEP_TIMEOUT` | How long one wait in a step may take, default `1h` |
 | `AGENT_LOOP_LIVE_SERVER_LOG` | The server's log file, if you redirect it, so the credential check reads it too |
+| `AGENT_LOOP_LIVE_LOG_DIR` | Where the test's worker logs (`worker-*.log`) go. The gate sets it to the run's directory, which it keeps the logs of. Unset, they go to a temporary directory the test removes |
 
 ```sh
 AGENT_LOOP_LIVE=1 go test -count=1 -timeout 12h -run 'TestScenario11_1_Live$' -v ./cmd/agent-loop/
 ```
 
-The steps run in order, 1 to 8, each with its own items, as each fake step is its own run. A step closes whatever it leaves open, so the next one starts with both WIP slots. A step that can't complete fails; none is skipped. What differs from the fake run:
+The steps run in order, 1 to 8, each with its own items, as each fake step is its own run. A step closes whatever it leaves open, so the next one starts with both WIP slots. A step that can't complete fails; none is skipped. After a failed step, the later steps fail at once with "not run", so a failure does not cost hours of waits. At the start the test records the owner's ruleset read in the deployment's projection (as `init` or `project validate --owner-login` does), so the coder's commits are trusted. Under the gate, the server, Temporal and worker logs and the `go test` output of each run are kept in `release-gate-logs/<run>/` beside the report (and uploaded by the GitHub Actions gate), scrubbed of secrets. What differs from the fake run:
 
 - **Step 4.** The worker is killed while B's review is in its handler (on the fake, after the review was posted), and restarted 30 seconds later. The test checks for one round-1 review, the rerun, and a `worker_lost` run.
 - **Step 6.** The loop-branch ruleset refuses HUMAN's push, and the test checks that it does. It then disables and re-enables the ruleset, which makes D's commits untrusted (D40), and does it again for the second escalation. This is the one difference §11.1 itself names.
