@@ -106,7 +106,7 @@ func (lv *live) step11(t *testing.T) {
 	}
 	h2, err := lv.startHost("scenario-h2", "agent,"+liveCapability)
 	lv.must(t, err)
-	defer func() { h2.Process.Signal(syscall.SIGTERM); h2.Wait() }()
+	defer h2.stop(syscall.SIGTERM)
 	lv.await(t, "A11 merged", func() bool { return lv.merged(a) })
 	runs, err := lv.db.Runs(context.Background(), lv.project, string(a))
 	lv.must(t, err)
@@ -183,7 +183,8 @@ type live struct {
 	rows    map[ports.ItemRef]*apiv1.BoardItem
 
 	mu       sync.Mutex
-	worker   *exec.Cmd
+	worker   *watchedProc
+	procs    []*watchedProc // every worker started, for the early-exit check
 	scripts  map[ports.ItemRef]map[contract.Stage][]liveHandler
 	ins      map[ports.ItemRef][]contract.Input // every run handed to a handler
 	at       map[string]time.Time               // when each run reached its handler
@@ -619,7 +620,7 @@ func (lv *live) startWorker() error {
 
 // startHost runs an agent-loop worker with the capabilities (and the host
 // name, when given), logging to a file the credential check reads.
-func (lv *live) startHost(name, caps string) (*exec.Cmd, error) {
+func (lv *live) startHost(name, caps string) (*watchedProc, error) {
 	f, err := os.CreateTemp(lv.t.TempDir(), "worker-*.log")
 	if err != nil {
 		return nil, err
@@ -629,14 +630,15 @@ func (lv *live) startHost(name, caps string) (*exec.Cmd, error) {
 		args = append(args, "--name", name)
 	}
 	w := exec.Command(lv.bin, args...)
-	w.Stdout, w.Stderr = f, f
-	if err := w.Start(); err != nil {
+	p, err := startWatched(w, f)
+	if err != nil {
 		return nil, err
 	}
 	lv.mu.Lock()
 	defer lv.mu.Unlock()
 	lv.logs = append(lv.logs, f.Name())
-	return w, nil
+	lv.procs = append(lv.procs, p)
+	return p, nil
 }
 
 // killWorker kills the worker process outright, as a lost host.
@@ -645,9 +647,8 @@ func (lv *live) killWorker() {
 	w := lv.worker
 	lv.worker = nil
 	lv.mu.Unlock()
-	if w != nil && w.Process != nil {
-		w.Process.Signal(syscall.SIGKILL)
-		w.Wait()
+	if w != nil {
+		w.stop(syscall.SIGKILL)
 	}
 }
 
@@ -655,9 +656,8 @@ func (lv *live) stopWorker() {
 	lv.mu.Lock()
 	w := lv.worker
 	lv.mu.Unlock()
-	if w != nil && w.Process != nil {
-		w.Process.Signal(syscall.SIGTERM)
-		w.Wait()
+	if w != nil {
+		w.stop(syscall.SIGTERM)
 	}
 }
 
@@ -695,11 +695,27 @@ func (lv *live) await(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(lv.timeout)
 	for !cond() {
+		if err := lv.workerDied(); err != nil {
+			t.Fatalf("while waiting for %s: %v", what, err)
+		}
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(10 * time.Second)
 	}
+}
+
+// workerDied returns the first worker that exited without being stopped.
+func (lv *live) workerDied() error {
+	lv.mu.Lock()
+	procs := slices.Clone(lv.procs)
+	lv.mu.Unlock()
+	for _, p := range procs {
+		if err := p.diedEarly(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readBoard reads the project's board, checking every row has a state
