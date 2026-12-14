@@ -100,6 +100,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   tier1:
     name: tier 1 (Temporal)
@@ -147,6 +148,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   tier2:
     name: tier 2 (GitHub adapter)
@@ -194,6 +196,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   tier3:
     name: tier 3 (scenario)
@@ -241,6 +244,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   tier4local:
     name: tier 4 (real delivery, local runner)
@@ -293,6 +297,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   tier4docker:
     name: tier 4 (real delivery, docker runner)
@@ -342,6 +347,7 @@ jobs:
           path: |
             ${{ runner.temp }}/gate/release-gate-result.json
             ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
   post:
     name: merge and post the release-gate status

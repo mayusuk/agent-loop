@@ -565,6 +565,9 @@ func TestT4_EachTierPassesItsEnvironment(t *testing.T) {
 		if envValue(env, "AGENT_LOOP_COMPOSE") != "" || envValue(env, "AGENT_LOOP_LIVE_SERVER_LOG") != filepath.Join(dir, "server.log") {
 			t.Errorf("%s: env %v", name, env)
 		}
+		if got := envValue(env, "AGENT_LOOP_LIVE_LOG_DIR"); got != dir {
+			t.Errorf("%s: log dir %q, want the run directory %q", name, got, dir)
+		}
 		handler := envValue(env, "AGENT_LOOP_LIVE_HANDLER")
 		prof, _ := os.ReadFile(filepath.Join(dir, "profile.toml"))
 		if handler == "" || !strings.Contains(string(prof), handler) || envValue(env, "AGENT_LOOP_LIVE_HANDLER_SOCKET") != handler+".sock" && !strings.HasSuffix(envValue(env, "AGENT_LOOP_LIVE_HANDLER_SOCKET"), "h.sock") {

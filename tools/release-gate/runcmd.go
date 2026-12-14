@@ -207,6 +207,9 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		fmt.Fprintln(stderr, "the work tree has uncommitted changes: this run is recorded as dirty and can never be a pass")
 	}
 	r.Subs = subs
+	// The run directory is removed on return; the logs are kept beside the
+	// report (issue #359 part 2).
+	r.LogDir, r.LogRel = filepath.Join(o.out, "release-gate-logs"), "release-gate-logs"
 	r.Filter = o.filter
 	res := r.Execute(ctx, subset, commit, tools)
 	if err := releasegate.WriteReport(o.out, res, r.Scrub); err != nil {
