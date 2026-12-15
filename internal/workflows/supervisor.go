@@ -312,6 +312,17 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 	return rep, nil
 }
 
+// HeadBeforeResume is the activity form of headBeforeResume, for a resume by
+// command, which reaches the item workflow without passing Poll. Its Commit
+// is empty when the item has no open change.
+func (a *Activities) HeadBeforeResume(ctx context.Context, item string) (core.HeadMoved, error) {
+	hm, err := a.headBeforeResume(ctx, ports.ItemRef(item), core.At{Time: a.now()})
+	if err != nil || hm == nil {
+		return core.HeadMoved{}, err
+	}
+	return *hm, nil
+}
+
 // headBeforeResume is the item's change head as the code host reports it
 // now, as a HeadMoved to route ahead of the resume; the core ignores it when
 // the head is the one it knows. Nil when the item has no open change.

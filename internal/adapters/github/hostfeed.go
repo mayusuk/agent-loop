@@ -245,7 +245,7 @@ func (h *Host) seeHeads(ds map[int]*prDetail, now time.Time) {
 }
 
 // windowStart is the earliest a push not seen yet can have happened (work
-// plan #16 D2, #360 D1): just after the previous poll ; before this host has polled,
+// plan #16 D2, #360 D1): just after the previous poll; before this host has polled,
 // its first cursor's window start; before it has read the feed at all, the
 // earliest time there is (only a first feed read's own heads use it, as
 // Trust waits for a read). Callers hold h.mu.

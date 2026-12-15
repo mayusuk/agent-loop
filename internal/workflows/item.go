@@ -218,6 +218,16 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		if next == nil {
 			continue
 		}
+		if c, ok := next.(core.OwnerCommand); ok && c.Command == core.CommandResume {
+			// Read the head before the resume, as Poll does for a marker
+			// removal, so a push made while stopped is the owner's however
+			// late the feed lists it (D47).
+			var hm core.HeadMoved
+			if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.HeadBeforeResume, w.in.Item).Get(ctx, &hm); err == nil && hm.Commit != "" {
+				hm.At = c.At
+				w.decide(hm)
+			}
+		}
 		w.detail = detail
 		w.decide(next)
 		w.detail = ""

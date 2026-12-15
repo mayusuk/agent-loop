@@ -295,6 +295,7 @@ func (d *decision) held(e Event) {
 	hold, under := d.s.State, d.under()
 	before, hadChange := d.flight(), d.s.Change != nil
 	d.s.State, d.s.Running = under, ""
+	d.holdState, d.holdUnder = hold, under
 	mark := len(d.actions)
 	d.plain(e)
 	started := slices.ContainsFunc(d.actions[mark:], isStart)

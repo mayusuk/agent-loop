@@ -55,6 +55,7 @@ func TestScenario11_1_Live(t *testing.T) {
 		{"Step2_BaseUpdateAndFollowUp", lv.step2},
 		{"Step3_RoundLimitEscalationAndResume", lv.step3},
 		{"Step4_WorkerKilledDuringReview", lv.step4},
+		{"Step5_OwnerPushBeforeMerge", lv.step5},
 		{"Step6_UntrustedCommitEscalates", lv.step6},
 		{"Step7_AbortKeepsTheSlotUntilClosed", lv.step7},
 		{"Step8_BoardAndNoCredentials", lv.step8},
@@ -1227,6 +1228,36 @@ func (lv *live) step4(t *testing.T) {
 	}
 	if !lost {
 		t.Fatalf("B4's runs %v: the killed run isn't recorded as worker_lost", runs)
+	}
+}
+
+// Step 5 (D47): between B's review and its merge the owner escalates B,
+// pushes to B's branch, and resumes B. The merge stops and an owner-push
+// review follows, which doesn't use the round allowance.
+func (lv *live) step5(t *testing.T) {
+	b := lv.newItem(t, "B5")
+	lv.hold(b)
+	lv.on(b, contract.StageImplement, lv.impl())
+	lv.on(b, contract.StageReview, lv.clean(), lv.clean())
+	lv.await(t, "B5 merging on its held gate", func() bool { return lv.inState(b, core.StateMerging) })
+	ch := lv.change(t, b)
+	lv.must(t, lv.drv.SetMarker(lv.owner, b, ports.MarkerNeedsOwner, true))
+	lv.await(t, "B5 escalated by the owner", func() bool { return lv.inState(b, core.StateEscalated) })
+	pushed, err := lv.drv.Push(lv.owner, ch.Branch)
+	lv.must(t, err)
+	lv.must(t, lv.drv.SetMarker(lv.owner, b, ports.MarkerNeedsOwner, false))
+	lv.release(b)
+	lv.await(t, "B5 merged", func() bool { return lv.merged(b) })
+
+	recs := lv.reviews(t, ch.Ref)
+	if got := kinds(recs); !slices.Equal(got, []string{"round/1", "owner_push"}) {
+		t.Fatalf("B5's reviews %v", got)
+	}
+	if recs[1].Commit != string(pushed) {
+		t.Fatalf("owner-push review of %s, want the owner's head %s", recs[1].Commit, pushed)
+	}
+	if r := lv.rows[b]; r == nil || r.Round != 1 {
+		t.Fatalf("B5's last board row %v: want round 1", r)
 	}
 }
 

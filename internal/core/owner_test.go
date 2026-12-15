@@ -450,14 +450,44 @@ func TestFR12AC4_OwnerPushes(t *testing.T) {
 	})
 }
 
-// D47: a coder run still in flight under the owner's pause may push, so its
-// head move is the coder's, not the owner's.
-func TestFR12AC4_HeadMovedUnderAPauseWithACoderRunInFlightIsTheCoders(t *testing.T) {
-	h := inReview(t, Policy{}).reviewed([]Finding{open4}).cmd(CommandPause)
-	h.state(StatePaused)
-	h.do(HeadMoved{At: h.at(), Commit: "h2"})
-	if h.s.OwnerPushed {
-		t.Fatal("a push under a pause with an address run in flight was taken as the owner's")
+// D47: a head that moved while the owner holds the item (paused or
+// escalated) is the owner's, whatever is in flight under the hold, except a
+// coder run (implement or address), which may still push and is the coder's.
+func TestFR12AC4_HeadMovedUnderAHoldIsTheOwnersUnlessACoderRunIsInFlight(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func(*testing.T) *harness
+		owner bool
+	}{
+		{"review in flight", func(t *testing.T) *harness { return inReview(t, Policy{}) }, true},
+		{"merge check pending", func(t *testing.T) *harness { return inReview(t, Policy{}).reviewed(nil) }, true},
+		{"merge call in flight", func(t *testing.T) *harness { return merging(t, Policy{}).check(clean()) }, true},
+		{"blocked on a dependency", func(t *testing.T) *harness {
+			h := inReview(t, Policy{}).reviewed([]Finding{open4})
+			return h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeBlocked,
+				Blocked: &BlockedOutcome{Dependency: "61", State: DependencyOpen}})
+		}, true},
+		{"address run in flight", func(t *testing.T) *harness { return inReview(t, Policy{}).reviewed([]Finding{open4}) }, false},
+		{"implement run in flight", func(t *testing.T) *harness { return newHarness(t, Policy{}).start(nil) }, false},
+	}
+	holds := map[string]func(*harness){
+		"paused":    func(h *harness) { h.cmd(CommandPause).state(StatePaused) },
+		"escalated": func(h *harness) { h.owner(MarkerNeedsOwner, true).state(StateEscalated) },
+	}
+	for _, c := range cases {
+		for name, hold := range holds {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				h := c.build(t)
+				if c.name == "implement run in flight" {
+					h.s.Change = &Change{Ref: "57", Head: "h1"}
+				}
+				hold(h)
+				h.do(HeadMoved{At: h.at(), Commit: "h2"})
+				if h.s.OwnerPushed != c.owner {
+					t.Fatalf("OwnerPushed = %v, want %v (rule %q)", h.s.OwnerPushed, c.owner, h.record().Rule)
+				}
+			})
+		}
 	}
 }
 

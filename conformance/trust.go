@@ -251,8 +251,7 @@ func c15(s *suite) {
 	if n := moved(owner); n != 1 {
 		s.t.Errorf("owner push: %d HeadMoved, want 1", n)
 	}
-	// A repeat read reports none again, and an owner push is trusted: the
-	// ruleset vouches for it.
+	// A repeat read reports none again.
 	if n := moved(owner); n != 0 {
 		s.t.Errorf("owner push read again: %d HeadMoved, want 0", n)
 	}

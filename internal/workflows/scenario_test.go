@@ -340,6 +340,46 @@ func TestScenario11_1_Step5_OwnerPushBeforeMerge(t *testing.T) {
 	}
 }
 
+// D47: the owner pauses B, pushes, and resumes by command at once, before
+// any poll lists the push. The resume reads the head first, so the push is
+// still the owner's and gets an owner-push review, not a counted round.
+func TestFR10AC2_ResumeByCommandReadsTheHeadFirst(t *testing.T) {
+	s := newScenario(t)
+	s.cfg.Item.Policy.MaxRounds = 1
+	b := s.newItem("B")
+	s.hold(b)
+	s.on(b, contract.StageImplement, s.impl())
+	s.on(b, contract.StageReview, s.clean(), s.clean())
+	var ref ports.ChangeRef
+	var pushed ports.Commit
+	signal := func(c core.Command) {
+		s.must(s.env.SignalWorkflowByID("item/p/"+string(b), SignalEvent,
+			MustSignal(core.OwnerCommand{At: core.At{Time: s.env.Now()}, Command: c})))
+	}
+	s.at(10*time.Minute, func() {
+		ref = s.change(b).Ref
+		signal(core.CommandPause)
+	})
+	s.at(12*time.Minute, func() {
+		var err error
+		pushed, err = s.f.Push(fake.Owner, branchOf(b))
+		s.must(err)
+		signal(core.CommandResume)
+		s.release(b)
+	})
+	s.runProject()
+
+	if !slices.Contains(s.itemStates(b), core.StateMerged) {
+		t.Fatalf("B states %v", s.itemStates(b))
+	}
+	if got := s.reviewKinds(ref); !slices.Equal(got, []string{"round/1", "owner_push"}) {
+		t.Fatalf("B's reviews %v", got)
+	}
+	if recs := s.reviews(ref); recs[1].Commit != string(pushed) {
+		t.Fatalf("owner-push review of %s, want %s", recs[1].Commit, pushed)
+	}
+}
+
 // outsidePush pushes a commit to the branch as an account that is neither
 // the coder identity nor an owner account: on the fake, a human made a
 // (non-owner) admin for the push, so the loop-branch ruleset lets it by
