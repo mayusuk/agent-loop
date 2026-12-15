@@ -226,7 +226,10 @@ func TestI371_FailedCloneCarriesItsOutputAndTheTailIsCut(t *testing.T) {
 func TestI371_TailCutInsideAKeyLeaksNothing(t *testing.T) {
 	accounts(t, "me", "me")
 	g := fakeGateBin(t, false)
-	body := "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----'\ni=1\nwhile [ $i -le 60 ]; do echo \"KEYBODY$i\"; i=$((i+1)); done\necho '-----END RSA PRIVATE KEY-----'\necho 'fatal: clone failed' >&2\nexit 1\n"
+	// Everything goes to stdout: stdout and stderr are separate pipes, so a
+	// stderr line can land inside the key block, where redaction (rightly)
+	// removes it.
+	body := "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----'\ni=1\nwhile [ $i -le 60 ]; do echo \"KEYBODY$i\"; i=$((i+1)); done\necho '-----END RSA PRIVATE KEY-----'\necho 'fatal: clone failed'\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +247,7 @@ func TestI371_TailIsCappedAt4000Bytes(t *testing.T) {
 	accounts(t, "me", "me")
 	g := fakeGateBin(t, false)
 	long := strings.Repeat("x", 200)
-	body := "#!/bin/sh\ni=1\nwhile [ $i -le 30 ]; do echo \"" + long + "$i\"; i=$((i+1)); done\necho 'fatal: the end' >&2\nexit 1\n"
+	body := "#!/bin/sh\ni=1\nwhile [ $i -le 30 ]; do echo \"" + long + "$i\"; i=$((i+1)); done\necho 'fatal: the end'\nexit 1\n" // one stream, so the last line is last
 	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
