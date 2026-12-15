@@ -42,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-Done as planned. No follow-up issues.
+Done as planned. No follow-up issues. Review round 1: the tail is now redacted before it is cut (R1); D2's cap and the checkout and pull paths are tested (R2, R3).
