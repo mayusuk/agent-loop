@@ -70,3 +70,17 @@ func TestC15_PusherInOwnRunInsideTheMarginIsOwner(t *testing.T) {
 		t.Errorf("pusher %q, want owner", got)
 	}
 }
+
+// TestC15_PusherInOwnEndedRunInWindowIsCoder: an owner push first seen in a
+// window that holds this item's own coder run, already ended, with no other
+// run, is attributed to the coder. This is the accepted gap of §9.8 step 6
+// that the owner kept (#366 D1, B5's timeline: run 11 s to 25 s into a 69 s
+// window).
+func TestC15_PusherInOwnEndedRunInWindowIsCoder(t *testing.T) {
+	from := time.Date(2026, 12, 14, 12, 16, 50, 0, time.UTC)
+	to := from.Add(69 * time.Second)
+	runs := []CoderRun{{Item: "a", Start: from.Add(11 * time.Second), End: from.Add(25 * time.Second), Head: "other"}}
+	if got := pusherIn(runs, "sha", "a", from, to); got != ports.PusherCoder {
+		t.Errorf("pusher %q, want coder", got)
+	}
+}

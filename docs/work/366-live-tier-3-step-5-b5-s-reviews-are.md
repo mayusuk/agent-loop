@@ -13,7 +13,7 @@ Live tier 3 step 5 pushes as the owner right after B5's implement and review run
 
 Evidence (run 20261214-120041-def478e, B5 = item 500): the project polls at 12:16:50 (claim) and 12:17:59. B5's implement run ran 12:17:01-08 and its review 12:17:08-15, then CheckMerge held. The owner's push was first seen by the 12:17:59 poll, so its window is [12:16:50, 12:17:59], which overlaps B5's own implement run. `pusherIn` (trust.go) with an own run overlapping judges only the gaps for other items' runs; there were none, so the result is Coder. The next review, 12:18:25, was `round/2`. No test log records the push time, but any push after 12:17:15 and before 12:17:59 gives the same result. The fake adapter step passes because its feed polls between the run and the push.
 
-Spec: section 9.8 step 6 says the own run's window is [t - delta, t], and that once a run of this item overlaps it the gaps are judged without it. It accepts one gap: a push during the implement run. A push after the run, inside the same poll window, is not named. The product follows the written rule, so this is not a defect. Whether a push after the item's own run ended, in the same window, should be `Owner` instead needs an owner ruling (open question below); this change does not touch the product.
+Spec: section 9.8 step 6 says the own run's window is [t - delta, t], and that once a run of this item overlaps it the gaps are judged without it. It accepts one gap: a push during the implement run. A push after the run, inside the same poll window, is not named. The product follows the written rule, so this is not a defect. Whether a push after the item's own run ended, in the same window, should be `Owner` instead was ruled on by the owner (D1: keep as is, so it is attributed Coder); this change does not touch the product.
 
 ## Approach
 
@@ -43,3 +43,5 @@ Real owners who push within a minute of the coder run get a counted round, not `
 ## Outcome
 
 Root cause found from the run's logs (a scenario timing fault, not a product bug); step 5 now waits a poll interval plus 30 s before the owner pushes. The live re-run could not reach tier 3: the gate's reset of mayusuk/agent-loop-e2e-project failed (`agent-loop init --yes` exit 1), a repository outside this issue's live approval, so it was not retried. The owner ruled on D1 (keep as is).
+
+Review round 1 (PR #370): R3 fixed with `TestC15_PusherInOwnEndedRunInWindowIsCoder` (github) and `TestC15_OwnerPushAfterOwnEndedRunInTheSameWindowIsCoder` (fake); the test showed the fake attributed this case Unknown while the GitHub adapter says Coder, so the fake now matches `pusherIn`. R2 fixed (stale open-question text). R1 declined: the owner limited the spec change to INTEGRATION-SPEC 9.8 step 6.

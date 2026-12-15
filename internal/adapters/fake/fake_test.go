@@ -967,6 +967,33 @@ func TestC15_OwnLiveRunIsNotUndoneByAnotherRunBeforeTheWindow(t *testing.T) {
 	}
 }
 
+// TestC15_OwnerPushAfterOwnEndedRunInTheSameWindowIsCoder: an owner push first
+// seen in a poll window that also holds this item's own coder run, already
+// ended, with no other run, is attributed to the coder: the accepted gap of
+// INTEGRATION-SPEC 9.8 step 6 that the owner kept (#366 D1).
+func TestC15_OwnerPushAfterOwnEndedRunInTheSameWindowIsCoder(t *testing.T) {
+	f := fake.New(fake.DefaultConfig())
+	a, _ := f.NewItem(fake.Owner, "a", "a")
+	endA, _ := f.StartCoderRun(a)
+	_, err := f.Push(fake.Coder, "agent/"+string(a))
+	must(t, err)
+	endA()
+	_, err = f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
+	must(t, err)
+	_, cur := drain(t, f, "") // the previous poll, before the run below
+	endA, _ = f.StartCoderRun(a)
+	f.Advance(14 * time.Second)
+	endA()
+	f.Advance(30 * time.Second)
+	pushed, err := f.Push(fake.Owner, "agent/"+string(a))
+	must(t, err)
+	f.Advance(25 * time.Second)
+	evs, _ := drain(t, f, cur)
+	if got := headMovePusher(t, evs, pushed); got != ports.PusherCoder {
+		t.Errorf("pusher %q, want coder", got)
+	}
+}
+
 // TestC15_PageLimitedChangesCallIsNotAPoll: a Changes call that stops at a full
 // page doesn't move the previous poll (#360 D2), so a head move on a later page
 // still has another item's run in its window, however late the call is.
