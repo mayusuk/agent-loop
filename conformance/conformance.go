@@ -186,7 +186,7 @@ func RunTracker(t *testing.T, f Factory) {
 var trustCases = map[string]bool{
 	"TestC10_TrustReportsEachCause":               true,
 	"TestC13_CoderTokenRefusedOnBaseMergeAndTags": true,
-	"TestC15_HeadMovedForEveryPush":                   true,
+	"TestC15_HeadMovedForEveryPush":               true,
 	"TestC17_BypassActorAddedIsUntrusted":         true,
 }
 

@@ -104,7 +104,7 @@ func TestFR6AC8_PreStageCheck1_CountedRoundRefusedWhenAllowanceUsedUp(t *testing
 	// Without the resume rule, a round would now be refused: force a wait
 	// that comes back through rule 4.
 	h.s.Escalation.AfterBlockingRound = false
-	h.s.Change.Head = "h3" // the coder pushed it
+	h.s.Change.Head = "h3"                                   // the coder pushed it
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound) // allowance 3 after the resume
 	h.reviewed([]Finding{open4})
 	h.escalation(ReasonRoundLimit)
