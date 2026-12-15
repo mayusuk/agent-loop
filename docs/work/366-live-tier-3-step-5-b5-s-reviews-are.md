@@ -30,7 +30,7 @@ Spec: section 9.8 step 6 says the own run's window is [t - delta, t], and that o
 
 ## Decisions
 
-- **D1** [ambiguity] INTEGRATION-SPEC 9.8 step 6: an owner push after the item's own coder run ended, inside a poll window that also holds that run, is attributed Coder (the written rule: Owner needs no token live in the window). I read it literally and fixed the scenario. Why: the spec accepts only a push during the implement run; a different rule (for example, starting the item's window at the run's end, which the loop knows) is a product change that needs an owner ruling.
+- **D1** [ambiguity] INTEGRATION-SPEC 9.8 step 6: an owner push after the item's own coder run ended, inside a poll window that also holds that run, is attributed Coder (the written rule: Owner needs no token live in the window). I read it literally and fixed the scenario. Why: the spec accepts only a push during the implement run; a different rule (for example, starting the item's window at the run's end, which the loop knows) is a product change that needs an owner ruling. Owner: "Keep as is" (#366 comment by mayusuk, 2026-12-14): an owner push first seen in a poll window that also contains the item's own ended coder run counts as Coder, so the next review is a counted `round`, not `owner_push`. No product change; INTEGRATION-SPEC 9.8 step 6's accepted gap is widened to say so.
 
 ## Verification
 
@@ -38,8 +38,8 @@ Standard checks, then live tiers 0,3 against mayusuk/agent-loop-sandbox.
 
 ## Risks and open questions
 
-Real owners who push within a minute of the coder run get a counted round, not `owner_push`. Owner may want the window for an item's own runs to start at the run's end (options in the PR).
+Real owners who push within a minute of the coder run get a counted round, not `owner_push`. The owner ruled to keep this (D1).
 
 ## Outcome
 
-Root cause found from the run's logs (a scenario timing fault, not a product bug); step 5 now waits a poll interval plus 30 s before the owner pushes. The live re-run could not reach tier 3: the gate's reset of mayusuk/agent-loop-e2e-project failed (`agent-loop init --yes` exit 1), a repository outside this issue's live approval, so it was not retried. Open question for the owner is in D1.
+Root cause found from the run's logs (a scenario timing fault, not a product bug); step 5 now waits a poll interval plus 30 s before the owner pushes. The live re-run could not reach tier 3: the gate's reset of mayusuk/agent-loop-e2e-project failed (`agent-loop init --yes` exit 1), a repository outside this issue's live approval, so it was not retried. The owner ruled on D1 (keep as is).
