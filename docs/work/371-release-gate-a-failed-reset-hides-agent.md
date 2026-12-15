@@ -3,34 +3,34 @@
 **Issue:** [#371](https://github.com/mayusuk/agent-loop/issues/371) (bug)
 **Branch:** `issue/371-release-gate-a-failed-reset-hides-agent`
 **Base:** `origin/main @ 97f145e` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
-_Two or three sentences: what changes and why. This becomes the PR summary._
+A failed reset command now reports its output (scrubbed with `releasegate.Redact`, last 40 lines, at most 4000 bytes) in the error. `Repo.Protect` sent `strict: false`, so every setup and reset PUT turned off "require branches to be up to date" on main; it now sends `strict: true`.
 
 ## Context
 
-_The repository knowledge that applies: rules, spec or plan sections, existing code this builds on. For a bug: the root cause, once found._
+Reset runs `gh repo clone`, `git checkout`, `git pull` and `agent-loop init --yes` via `initRepo`; `runCmd` wrote their output to the terminal only. Root cause of the lost `strict`: `Protect` (used by setup and `Reset`) PUT `strict:false`, and a PUT replaces the whole protection. Reset ran Protect then init; init turns strict on, so a failed init (the reported run) left it off. Nothing else in the code touches protection: tier 4 and conformance only PATCH required reviews (C14) or the test fake; init only edits rulesets. Read-only `gh api` shows both repos now have strict true and required `ci`.
 
 ## Approach
 
-_The design, and the modules or files touched._
+`runCmdTail` in tools/release-gate/main.go wraps `runCmd` for the four reset commands. `Protect` in internal/releasegate/repo.go sends strict true.
 
 ## Steps
 
-- [ ] _Each step small enough to commit on its own._
-- [ ] _For a bug, the first step is a test that fails because of it._
+- [x] Tests for init and clone output in the error; strict after setup and reset.
+- [x] runCmdTail; Protect strict true.
 
 ## Acceptance criteria
 
-_One line per criterion this work must meet, from the issue. If the repository's `.wf.toml` defines an `[acceptance]` pattern, each matching reference needs a test named after it._
+- A unit test shows a failed init during reset puts init's output in the error.
+- Reset restores strict and the required `ci` check on both repos.
 
 ## Decisions
 
-_Every detail this work needed that its sources (specs, plan, issue) did not settle, and every missing detail found along the way, so the sources can be updated later. Add each entry in the commit that depends on it. One entry per line, citing where the detail belongs:_
-_`- **D1** [gap] FR-4 AC3: <what was decided, or what is missing>. Why: <reason>.`_
-_Kinds: `gap` (the sources are silent and you chose), `ambiguity` (they allow more than one reading and you picked one), `open` (a missing detail you found but did not need to settle), `conflict` (the sources disagree with each other or with what the work needs: block for the owner, then add `Owner: <ruling>`). Write `None.` if there are none. Ship files these in a `spec` issue._
+- **D1** [gap] INTEGRATION-SPEC §9.7 / release-gate plan D9: setup and reset restore classic protection with strict on, because init turns it on and the spec wants it for the base branch. Why: the earlier strict:false undid it on every restore.
+- **D2** [gap] release-gate plan: a failed reset command's error carries the last 40 lines of its output, redacted, capped at 4000 bytes. Why: the issue asks for a kept tail; the size matches `Scrub`.
 
 ## Verification
 
@@ -42,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. No follow-up issues.

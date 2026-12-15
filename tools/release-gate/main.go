@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -357,7 +358,7 @@ func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, arg
 // the last lines of it, scrubbed with releasegate.Redact (issue #371). The
 // reset's commands (clone, pull, init) run through it.
 func runCmdTail(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {
-	var out bytes.Buffer
+	var out lockedBuffer
 	err := runCmd(ctx, io.MultiWriter(stdout, &out), io.MultiWriter(stderr, &out), dir, name, args...)
 	if err == nil {
 		return nil
@@ -367,6 +368,25 @@ func runCmdTail(ctx context.Context, stdout, stderr io.Writer, dir, name string,
 		tail = tail[len(tail)-4000:]
 	}
 	return fmt.Errorf("%w\n%s", err, tail)
+}
+
+// lockedBuffer is a bytes.Buffer safe for the two copiers exec starts when
+// stdout and stderr are different writers.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // checkOutputLines is how much of a failed check command's output its error
