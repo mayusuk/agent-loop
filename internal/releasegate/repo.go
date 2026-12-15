@@ -168,10 +168,13 @@ func (r *Repo) Branches(ctx context.Context, prefix string) ([]string, error) {
 }
 
 // Protect puts classic protection on the default branch: it requires the
-// status checks and leaves admins free to bypass it (release-gate plan D9).
+// status checks, requires branches to be up to date (strict, INTEGRATION-SPEC
+// §9.7, the setting init turns on) and leaves admins free to bypass it
+// (release-gate plan D9). A PUT replaces the whole protection, so strict must
+// be sent as true or every restore turns it off (issue #371).
 func (r *Repo) Protect(ctx context.Context, branch string, checks []string) error {
 	return r.call(ctx, http.MethodPut, "/branches/"+url.PathEscape(branch)+"/protection", map[string]any{
-		"required_status_checks":        map[string]any{"strict": false, "contexts": checks},
+		"required_status_checks":        map[string]any{"strict": true, "contexts": checks},
 		"enforce_admins":                false,
 		"allow_force_pushes":            false,
 		"required_pull_request_reviews": nil,

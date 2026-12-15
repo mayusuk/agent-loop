@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -306,18 +307,18 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 		if err := os.MkdirAll(workDir, 0o755); err != nil {
 			return err
 		}
-		if err := runCmd(ctx, stdout, stderr, "", "gh", "repo", "clone", full, dir); err != nil {
+		if err := runCmdTail(ctx, stdout, stderr, "", "gh", "repo", "clone", full, dir); err != nil {
 			return err
 		}
 	} else {
 		// A tracked profile (the e2e seed's) is restored before the pull, in
 		// case the rewrite below changed it. The sandbox's is untracked.
 		if runCmd(ctx, io.Discard, io.Discard, dir, "git", "ls-files", "--error-unmatch", ".agent-loop.toml") == nil {
-			if err := runCmd(ctx, stdout, stderr, dir, "git", "checkout", "--", ".agent-loop.toml"); err != nil {
+			if err := runCmdTail(ctx, stdout, stderr, dir, "git", "checkout", "--", ".agent-loop.toml"); err != nil {
 				return err
 			}
 		}
-		if err := runCmd(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
+		if err := runCmdTail(ctx, stdout, stderr, dir, "git", "pull", "--ff-only"); err != nil {
 			return err
 		}
 	}
@@ -340,7 +341,7 @@ func initRepo(ctx context.Context, stdout, stderr io.Writer, workDir, binary, de
 			return err
 		}
 	}
-	return runCmd(ctx, stdout, stderr, "", binary, "init", "--yes", "--repo-dir", dir, "--config", deployCfg)
+	return runCmdTail(ctx, stdout, stderr, "", binary, "init", "--yes", "--repo-dir", dir, "--config", deployCfg)
 }
 
 func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {
@@ -350,6 +351,47 @@ func runCmd(ctx context.Context, stdout, stderr io.Writer, dir, name string, arg
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args[:min(len(args), 2)], " "), err)
 	}
 	return nil
+}
+
+// runCmdTail is runCmd for a command whose failure must be explainable: the
+// output still goes to stdout and stderr, and a failure's error also carries
+// the last lines of it, scrubbed with releasegate.Redact (issue #371). The
+// reset's commands (clone, pull, init) run through it.
+func runCmdTail(ctx context.Context, stdout, stderr io.Writer, dir, name string, args ...string) error {
+	var out lockedBuffer
+	err := runCmd(ctx, io.MultiWriter(stdout, &out), io.MultiWriter(stderr, &out), dir, name, args...)
+	if err == nil {
+		return nil
+	}
+	// Redact the whole output first, so a key whose BEGIN line falls outside
+	// the window is still scrubbed, then take the tail.
+	full := strings.TrimRight(releasegate.Redact(out.String(), nil), "\n")
+	lines := strings.Split(full, "\n")
+	cut := len(lines) > checkOutputLines
+	if cut {
+		lines = lines[len(lines)-checkOutputLines:]
+	}
+	tail := releasegate.RedactTail(strings.Join(lines, "\n"), 4000, cut, nil)
+	return fmt.Errorf("%w\n%s", err, tail)
+}
+
+// lockedBuffer is a bytes.Buffer safe for the two copiers exec starts when
+// stdout and stderr are different writers.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // checkOutputLines is how much of a failed check command's output its error
