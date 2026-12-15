@@ -1002,13 +1002,14 @@ func (lv *live) step1(t *testing.T) {
 	}))
 	lv.await(t, "A merging on its held gate", func() bool { return lv.inState(a, core.StateMerging) })
 	ch := lv.change(t, a)
-	for _, body := range []string{"Please rename this.", "Why this way?", "Split this file."} {
-		tr, err := lv.drv.ReviewComment(lv.owner, ch.Ref, itemFile(string(a)), 1, body)
-		lv.must(t, err)
-		lv.mu.Lock()
-		threads = append(threads, tr)
-		lv.mu.Unlock()
-	}
+	// One review holds all three: comments made one by one, seconds apart,
+	// let a merge check run after the first and send an address run for it
+	// alone (issue #365). The fake adapter makes them in one instant.
+	trs, err := lv.drv.ReviewComments(lv.owner, ch.Ref, itemFile(string(a)), 1, "Please rename this.", "Why this way?", "Split this file.")
+	lv.must(t, err)
+	lv.mu.Lock()
+	threads = append(threads, trs...)
+	lv.mu.Unlock()
 	lv.release(a)
 	lv.await(t, "A merged", func() bool { return lv.merged(a) })
 

@@ -476,3 +476,26 @@ func TestFR10AC8_ProjectResumeOutsideMergingHasNoEffect(t *testing.T) {
 	}
 	h.noRunStage()
 }
+
+// TestFR7AC9_ACommentThatArrivesAfterTheAddressRunStartedNeedsItsOwnRun is
+// issue #365's live step 1: the first of three owner comments reached a
+// merge check alone, so the address run answered only it. Comments 2 and 3
+// were not in answer_manual, and clearing the third left the second blocking:
+// the loop must run another address run for it, as the spec says.
+func TestFR7AC9_ACommentThatArrivesAfterTheAddressRunStartedNeedsItsOwnRun(t *testing.T) {
+	h := merging(t, Policy{})
+	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
+	h.check(clean()).addressMode(contract.ModeManual)
+	if got := h.runStage().Address.AnswerManual; !slices.Equal(got, []string{"MC-1"}) {
+		t.Fatalf("answer_manual = %v, want only the comment that existed", got)
+	}
+	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-2"})
+	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-3"})
+	h.addressed("h1").reviewKind(contract.KindManualReply)
+	h.reviewed(nil, ManualRuling{Comment: "MC-1", Ruling: contract.RulingAddressed}).state(StateMerging)
+	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-3", HumanCleared: true})
+	h.check(clean()).addressMode(contract.ModeManual)
+	if got := h.runStage().Address.AnswerManual; !slices.Equal(got, []string{"MC-2"}) {
+		t.Fatalf("answer_manual = %v, want MC-2 alone", got)
+	}
+}

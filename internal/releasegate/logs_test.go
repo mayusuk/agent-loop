@@ -121,3 +121,88 @@ func TestIssue359_AFailedRunKeepsItsLogs(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue365_AKeptLogIsNotTruncated(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	long := strings.Repeat("first line\n", 1000) + "last s3cret line\n"
+	inner := r.StartServer
+	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+		os.WriteFile(filepath.Join(filepath.Dir(s.Config), "server.log"), []byte(long), 0o600)
+		return inner(ctx, s)
+	}
+	r.Scrub = []string{"s3cret"}
+	out := t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+	r.Execute(context.Background(), []int{3}, "c", nil)
+	b, err := os.ReadFile(filepath.Join(r.LogDir, "tier3-0", "server.log"))
+	if err != nil || !strings.HasPrefix(string(b), "first line\n") || strings.Contains(string(b), "s3cret") || len(b) < len(long)-20 {
+		t.Errorf("server.log has %d bytes (want about %d, head intact, secret gone), %v", len(b), len(long), err)
+	}
+}
+
+// Issue #365 R4: a kept log over the cap keeps its tail, not its head.
+func TestIssue365_AKeptLogOverTheCapKeepsItsTail(t *testing.T) {
+	defer func(c int) { keptLogCap = c }(keptLogCap)
+	keptLogCap = 100
+	f := passing(t)
+	r := f.runner()
+	long := strings.Repeat("early line\n", 50) + "the failure s3cret\n"
+	inner := r.StartServer
+	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+		os.WriteFile(filepath.Join(filepath.Dir(s.Config), "server.log"), []byte(long), 0o600)
+		return inner(ctx, s)
+	}
+	r.Scrub = []string{"s3cret"}
+	out := t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+	r.Execute(context.Background(), []int{3}, "c", nil)
+	b, err := os.ReadFile(filepath.Join(r.LogDir, "tier3-0", "server.log"))
+	if err != nil || len(b) > 100+len(redacted) || !strings.HasSuffix(string(b), "the failure "+redacted+"\n") {
+		t.Errorf("server.log = %q (%d bytes), %v: want the last 100 bytes (before scrubbing), scrubbed", b, len(b), err)
+	}
+}
+
+// Issue #365 R5: the tail is redacted before it is cut, so a secret that
+// straddles either cut leaves nothing behind.
+func TestIssue365R5_ACutInsideASecretLeavesNothingSecret(t *testing.T) {
+	value := "hunter2-super-secret-value"
+	token := "ghp_" + strings.Repeat("A1b2C3d4", 5)
+	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\nKUpRKfFLfRYC9AIKjbJTWit+CqvjWYzvQwECAwEAAQJAIJLixBy2qpFoS4DSmoEm\n-----END RSA PRIVATE KEY-----\n"
+	cases := []struct {
+		name, secret string
+		leaks        []string
+	}{
+		{"known value", "key=" + value + " end\n", []string{value, "super-secret", "r2-super"}},
+		{"token", "auth " + token + " end\n", []string{token, "A1b2C3d4A1b2", "C3d4A1b2C3d4"}},
+		{"pem block", pem, []string{"MIIBOg", "KUpRKf", "Kjbj", "CqvjWY", "END RSA PRIVATE"}},
+	}
+	for _, c := range cases {
+		log := "head line\n" + c.secret + "tail line\n"
+		start, end := len("head line\n"), len("head line\n")+len(c.secret)
+		// The head is cut at every offset inside the secret.
+		for off := start; off < end; off++ {
+			got := redactTail(log[off:], 1<<20, true, []string{value})
+			for _, l := range c.leaks {
+				if strings.Contains(got, l) {
+					t.Fatalf("%s: head cut at %d leaves %q in %q", c.name, off, l, got)
+				}
+			}
+			if !strings.HasSuffix(got, "tail line\n") {
+				t.Fatalf("%s: head cut at %d lost the tail: %q", c.name, off, got)
+			}
+		}
+		// The cap cut lands at every offset inside the secret.
+		for keep := len(log) - start - 1; keep > len(log)-end; keep-- {
+			got := redactTail(log, keep, false, []string{value})
+			for _, l := range c.leaks {
+				if strings.Contains(got, l) {
+					t.Fatalf("%s: cap %d leaves %q in %q", c.name, keep, l, got)
+				}
+			}
+			if len(got) > keep {
+				t.Fatalf("%s: cap %d kept %d bytes", c.name, keep, len(got))
+			}
+		}
+	}
+}
