@@ -666,12 +666,8 @@ func (w *itemWF) checkMerge(ctx workflow.Context, id string, a core.CheckMerge) 
 	if _, ok := w.admit(ctx, id, false); !ok {
 		return nil
 	}
-	var pusher core.Pusher
-	if w.s.Change != nil {
-		pusher = w.s.Change.Pusher
-	}
 	var mc core.MergeChecked
-	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.CheckMerge, MergeCheckRequest{Action: a, Pusher: pusher}).Get(ctx, &mc); err != nil {
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.CheckMerge, MergeCheckRequest{Action: a}).Get(ctx, &mc); err != nil {
 		return nil
 	}
 	return mc

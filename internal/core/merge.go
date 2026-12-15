@@ -39,15 +39,14 @@ type Gate struct {
 }
 
 // MergeChecked is the workflow's answer to CheckMerge: the facts read right
-// before merging (FR-7, work plan #11 D1). Head and Pusher are the change's
-// current head and who pushed it. Gates are the required gates on Head.
+// before merging (FR-7, work plan #11 D1). Head is the change's current
+// head. Gates are the required gates on Head.
 // Manual is every manual comment on the change as read with them, so a
 // comment added or cleared since the last poll counts at this check
 // (TECHNICAL-SPEC §8.1 "right before merging", work plan #25 D3).
 type MergeChecked struct {
 	At
 	Head         string
-	Pusher       Pusher
 	Trust        TrustReport
 	ContainsBase bool
 	Gates        []Gate
@@ -108,7 +107,7 @@ func (d *decision) mergeChecked(e MergeChecked) {
 		return
 	}
 	if e.Head != "" && e.Head != d.s.Change.Head {
-		d.headMoved(HeadMoved{At: e.At, Commit: e.Head, Pusher: e.Pusher})
+		d.headMoved(HeadMoved{At: e.At, Commit: e.Head})
 	}
 	d.freshManual(e.Manual)
 	head := d.s.Change.Head

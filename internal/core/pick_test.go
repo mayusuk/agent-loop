@@ -174,7 +174,7 @@ func TestFR12AC4_UnclaimedItemRows(t *testing.T) {
 		}
 	})
 	t.Run("owner opens a change: adopted when picked", func(t *testing.T) {
-		h := newHarness(t, Policy{}).start(&Change{Ref: "58", Head: "o1", Pusher: PusherOwner})
+		h := newHarness(t, Policy{}).start(&Change{Ref: "58", Head: "o1"})
 		h.reviewKind("round")
 	})
 }

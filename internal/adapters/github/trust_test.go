@@ -19,16 +19,12 @@ import (
 // its change, as the worker does.
 func (p *stubProject) coderChange(t *testing.T, item ports.ItemRef) (ports.ChangeRef, ports.Commit) {
 	t.Helper()
-	end := p.runs.Start(item)
-	defer end()
 	return p.open(t, item, "agent/"+string(item))
 }
 
 // coderPush pushes one commit to branch during a coder run for item.
 func (p *stubProject) coderPush(t *testing.T, item ports.ItemRef, branch string) ports.Commit {
 	t.Helper()
-	end := p.runs.Start(item)
-	defer end()
 	c, err := p.driver.Push(actorOf(p.coder), branch)
 	must(t, err)
 	return c
@@ -81,9 +77,7 @@ func TestFR13AC5_TrustCauses(t *testing.T) {
 		// the worker's base merge: only the loop branch's commits count.
 		_, err := p.driver.Push(actorOf(p.owner), "main")
 		must(t, err)
-		end := p.runs.Start(it)
 		merge, err := p.driver.MergeBaseInto(actorOf(p.coder), "agent/"+string(it))
-		end()
 		must(t, err)
 		must(t, p.driver.SetRuleset(githubtest.RulesetTags, "change"))
 		wantTrust(t, "after a tag ruleset change", p.trust(t, ch), "ruleset_changed", head, merge)
@@ -177,34 +171,6 @@ func TestFR13AC5_TrustCauses(t *testing.T) {
 		p.coderPush(t, it, "agent/"+string(it))
 		wantTrust(t, "admin removed", p.trust(t, ch), "admin_not_owner", head)
 	})
-	t.Run("PusherUnknown", func(t *testing.T) {
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, cur := p.feed(t, "")
-		end := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-		must(t, err)
-		evs, _ := p.feed(t, cur)
-		end()
-		if got := describe(evs); !slices.Contains(got, string(ch)+" ports.HeadMoved unknown") {
-			t.Errorf("feed: %v", got)
-		}
-		// Decided at first sight: the run has ended, the push is still
-		// unknown.
-		wantTrust(t, "push during another item's run", p.trust(t, ch), "pusher_unknown", pushed)
-	})
-	t.Run("FirstSeenByTrust", func(t *testing.T) {
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, _ = p.feed(t, "")
-		end := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-		must(t, err)
-		end()
-		wantTrust(t, "unknown push seen by Trust", p.trust(t, ch), "pusher_unknown", pushed)
-	})
 	t.Run("MissingChange", func(t *testing.T) {
 		p := newStub(t, 100)
 		if _, err := p.host.Trust(ctx, "999"); !errors.Is(err, ports.ErrNotFound) {
@@ -252,26 +218,6 @@ func TestTrustStateCachedForOnePollInterval(t *testing.T) {
 		t.Errorf("failed admin read: %v", err)
 	}
 	wantTrust(t, "after a failed read", p.trust(t, ch), "ruleset_missing", head)
-}
-
-// TestC15_PusherWithoutRunLog: a host with no run records attributes every
-// push to Unknown, so nothing it can't vouch for is trusted (D1).
-func TestC15_PusherWithoutRunLog(t *testing.T) {
-	p := newStub(t, 100)
-	h, err := github.NewHost(p.client, github.HostConfig{
-		Identities: github.Identities{Coder: actorOf(p.coder), Reviewer: actorOf(p.reviewer), Loop: actorOf(p.loop)},
-		Owners:     []string{itoa(p.owner.ID)},
-		Apps:       github.AppIDs{Coder: coderApp, Reviewer: reviewerApp, Loop: loopApp},
-		Rulesets:   p.records,
-	})
-	must(t, err)
-	_, _, err = h.Changes(ctx, "")
-	must(t, err)
-	it := p.item(t, actorOf(p.owner))
-	ch, head := p.coderChange(t, it)
-	r, err := h.Trust(ctx, ch)
-	must(t, err)
-	wantTrust(t, "no run log", r, "pusher_unknown", head)
 }
 
 // TestFR13AC6_OwnerApprovalTrustsCommits: after the owner's resume writes
@@ -348,7 +294,7 @@ func coreReport(r ports.TrustReport) core.TrustReport {
 	return c
 }
 
-// restartHost returns a new Host on p's repository and run log, as after a
+// restartHost returns a new Host on p's repository, as after a
 // restart: it has seen no poll. base is the profile's base branch.
 func (p *stubProject) restartHost(t *testing.T, base string) *github.Host {
 	t.Helper()
@@ -357,7 +303,6 @@ func (p *stubProject) restartHost(t *testing.T, base string) *github.Host {
 		BaseBranch:  base,
 		Owners:      []string{itoa(p.owner.ID)},
 		Apps:        github.AppIDs{Coder: coderApp, Reviewer: reviewerApp, Loop: loopApp},
-		Runs:        p.runs,
 		Permissions: p.perms,
 		Rulesets:    p.records,
 	})
@@ -365,120 +310,9 @@ func (p *stubProject) restartHost(t *testing.T, base string) *github.Host {
 	return h
 }
 
-// TestC15_PusherWindowEdges: the push window of §9.8 step 6 never comes
-// from commit data, and a run of this item in the window doesn't vouch for
-// the part of the window outside it while another item's token was live
-// (work plan #16 D2).
-func TestC15_PusherWindowEdges(t *testing.T) {
-	t.Run("OtherRunAfterOwnRunInOneWindow", func(t *testing.T) {
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(10 * time.Second)
-		endA := p.runs.Start(a)
-		p.srv.Advance(10 * time.Second)
-		endA()
-		p.srv.Advance(10 * time.Second)
-		endB := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-		must(t, err)
-		evs, _ := p.feed(t, cur)
-		endB()
-		if got := describe(evs); !slices.Contains(got, string(ch)+" ports.HeadMoved unknown") {
-			t.Errorf("feed: %v", got)
-		}
-		wantTrust(t, "push after own run, during another's", p.trust(t, ch), "pusher_unknown", pushed)
-	})
-	t.Run("WindowInsideOwnRun", func(t *testing.T) {
-		// The push happened during this item's run: Coder, even though
-		// another item's run was live too (§9.8 step 6's accepted gap).
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		endA := p.runs.Start(a)
-		p.srv.Advance(time.Second)
-		_, cur := p.feed(t, "")
-		endB := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		evs, _ := p.feed(t, cur)
-		endB()
-		endA()
-		if got := describe(evs); !slices.Contains(got, string(ch)+" ports.HeadMoved coder") {
-			t.Errorf("feed: %v", got)
-		}
-		_ = pushed
-		wantTrust(t, "push inside own run", p.trust(t, ch), "")
-	})
-	t.Run("RunHeadRecorded", func(t *testing.T) {
-		// The window also covers another item's run, but the head is the
-		// one this item's run recorded at its end: Coder.
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(10 * time.Second)
-		endB := p.runs.Start(b)
-		p.srv.Advance(10 * time.Second)
-		endA := p.runs.StartWithHead(a)
-		pushed, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		p.srv.Advance(10 * time.Second)
-		endA(pushed)
-		p.srv.Advance(10 * time.Second)
-		evs, _ := p.feed(t, cur)
-		endB()
-		if got := describe(evs); !slices.Contains(got, string(ch)+" ports.HeadMoved coder") {
-			t.Errorf("feed: %v", got)
-		}
-		wantTrust(t, "the run's recorded head", p.trust(t, ch), "")
-	})
-	t.Run("AfterRestartOldCursor", func(t *testing.T) {
-		// A new Host with no poll and a cursor two hours old: the window
-		// starts at the cursor, this item's run lies inside it, and
-		// another item's token was live at the push.
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(time.Hour)
-		p.coderPush(t, a, "agent/"+string(a))
-		p.srv.Advance(time.Hour)
-		endB := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-		must(t, err)
-		endB()
-		h := p.restartHost(t, "")
-		evs, _, err := h.Changes(ctx, cur)
-		must(t, err)
-		if got := describe(evs); !slices.Contains(got, string(ch)+" ports.HeadMoved unknown") {
-			t.Errorf("feed: %v", got)
-		}
-		r, err := h.Trust(ctx, ch)
-		must(t, err)
-		if !slices.Contains(r.Causes, ports.TrustPusherUnknown) || !slices.Contains(r.Commits, pushed) {
-			t.Errorf("after a restart: %+v, want pusher_unknown naming %s", r, pushed)
-		}
-	})
-	t.Run("BackdatedCommitterDate", func(t *testing.T) {
-		// Another item's run pushes to this item's branch with a committer
-		// date inside this item's earlier run. Trust sees it before the
-		// next poll: the window starts at the previous poll, not the date.
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		runStart := p.srv.Now()
-		ch, _ := p.coderChange(t, a)
-		p.srv.Advance(10 * time.Minute)
-		_, _ = p.feed(t, "")
-		p.srv.Advance(5 * time.Minute)
-		endB := p.runs.Start(b)
-		pushed, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		p.srv.SetCommitDate(string(pushed), runStart)
-		wantTrust(t, "backdated", p.trust(t, ch), "pusher_unknown", pushed)
-		endB()
-	})
+// TestFR13AC5_PushWindowEdges: the window that dates a push, for the ruleset
+// checks of §9.8 step 3, never comes from commit data (work plan #16 D2).
+func TestFR13AC5_PushWindowEdges(t *testing.T) {
 	t.Run("FutureCommitterDateAfterRestart", func(t *testing.T) {
 		// After a restart, a commit pushed while the loop ruleset was
 		// disabled claims a date in 2099. Trust still reports the ruleset
@@ -524,48 +358,6 @@ func TestC15_PusherWindowEdges(t *testing.T) {
 		r, err := h.Trust(ctx, ch)
 		must(t, err)
 		wantTrust(t, "after the first feed read", r, "")
-	})
-	t.Run("RestartRunHeadOutsideTheWindow", func(t *testing.T) {
-		// Item A's run pushes H and ends with Head=H. After a restart the
-		// window starts at a later cursor, where only item B's run is live:
-		// A's recorded head still makes H the coder's (review R6).
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		end := p.runs.StartWithHead(a)
-		ch, head := p.open(t, a, "agent/"+string(a))
-		p.srv.Advance(time.Minute)
-		end(head)
-		p.srv.Advance(time.Hour)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(time.Minute)
-		endB := p.runs.Start(b)
-		h := p.restartHost(t, "")
-		_, _, err := h.Changes(ctx, cur)
-		must(t, err)
-		r, err := h.Trust(ctx, ch)
-		must(t, err)
-		endB()
-		wantTrust(t, "recorded head after a restart", r, "")
-	})
-	t.Run("EarlierCommitsTakeTheHeadsWindow", func(t *testing.T) {
-		// Two commits pushed together: the feed sees the head, and Trust
-		// gives the earlier commit the head's window, whatever its date.
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		runStart := p.srv.Now()
-		ch, _ := p.coderChange(t, a)
-		p.srv.Advance(10 * time.Minute)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(time.Minute)
-		endB := p.runs.Start(b)
-		first, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		second, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		p.srv.SetCommitDate(string(first), runStart)
-		_, _ = p.feed(t, cur)
-		endB()
-		wantTrust(t, "pushed together", p.trust(t, ch), "pusher_unknown", first, second)
 	})
 }
 
@@ -687,7 +479,6 @@ func TestFR13AC5_HiddenBypassLists(t *testing.T) {
 			Identities: github.Identities{Coder: actorOf(p.coder), Reviewer: actorOf(p.reviewer), Loop: actorOf(p.loop)},
 			Owners:     []string{itoa(p.owner.ID)},
 			Apps:       github.AppIDs{Coder: coderApp, Reviewer: reviewerApp, Loop: loopApp},
-			Runs:       p.runs,
 		})
 		must(t, err)
 		_, _, err = h.Changes(ctx, "")
@@ -786,103 +577,5 @@ func TestC17_BypassActorIsAnInstalledAppNotInTheList(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-// TestC15_PushWindowStartsAtThePreviousPollLessTheMargin: the window of a
-// head move starts at the previous Changes poll, whether or not it returned
-// events, less ports.PushWindowMargin (§9.8 step 6, #360 D1).
-func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
-	// run sets up: a's change, a poll, another item's (b) run that ends
-	// gap before the next, busy poll (one that returns events), then the
-	// owner's push. It returns the pusher of that push's head move.
-	run := func(t *testing.T, gap time.Duration) string {
-		p := newStub(t, 100)
-		a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-		ch, _ := p.coderChange(t, a)
-		_, cur := p.feed(t, "")
-		p.srv.Advance(10 * time.Second)
-		endB := p.runs.Start(b)
-		p.srv.Advance(2 * time.Second)
-		endB()
-		p.srv.Advance(gap)
-		// A busy poll: a's own coder push is listed, so it returns events.
-		end := p.runs.Start(a)
-		_, err := p.driver.Push(actorOf(p.coder), "agent/"+string(a))
-		must(t, err)
-		end()
-		evs, cur, err := p.host.Changes(ctx, cur)
-		must(t, err)
-		if len(evs) == 0 {
-			t.Fatal("the poll returned no events")
-		}
-		p.srv.Advance(5 * time.Second)
-		_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-		must(t, err)
-		evs, _ = p.feed(t, cur)
-		for _, s := range describe(evs) {
-			if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
-				return s
-			}
-		}
-		t.Fatalf("no head move: %v", describe(evs))
-		return ""
-	}
-	t.Run("OtherRunEndedBeforeABusyPollIsOwner", func(t *testing.T) {
-		if got, want := run(t, 5*time.Minute), "ports.HeadMoved owner"; !strings.HasSuffix(got, want) {
-			t.Errorf("got %q, want the push to count as Owner", got)
-		}
-	})
-	t.Run("OtherRunInsideTheMarginIsUnknown", func(t *testing.T) {
-		if got, want := run(t, 5*time.Second), "ports.HeadMoved unknown"; !strings.HasSuffix(got, want) {
-			t.Errorf("got %q, want Unknown", got)
-		}
-	})
-}
-
-// TestC15_PageLimitedChangesCallIsNotAPoll: a Changes call that stops at a
-// full page doesn't move the previous poll (#360 D2), so a head move
-// first seen by the next call still has another item's run in its window, however
-// much later than the margin the call is made.
-func TestC15_PageLimitedChangesCallIsNotAPoll(t *testing.T) {
-	p := newStub(t, 2)
-	a, b := p.item(t, actorOf(p.owner)), p.item(t, actorOf(p.owner))
-	ch, _ := p.coderChange(t, a)
-	_, cur := p.feed(t, "") // the previous poll, which read the feed to its end
-	p.srv.Advance(time.Second)
-	for i := 0; i < 3; i++ { // more events than a page
-		p.coderChange(t, p.item(t, actorOf(p.owner)))
-		p.srv.Advance(time.Second)
-	}
-	endB := p.runs.Start(b)
-	p.srv.Advance(2 * time.Second)
-	endB()
-	p.srv.Advance(2 * ports.PushWindowMargin)
-	evs, next, err := p.host.Changes(ctx, cur) // stops at the page
-	must(t, err)
-	if len(evs) != 2 {
-		t.Fatalf("the first call returned %d events, want a full page of 2", len(evs))
-	}
-	// The head moves after that call, so it is first seen on the next one.
-	p.srv.Advance(time.Second)
-	_, err = p.driver.Push(actorOf(p.owner), "agent/"+string(a))
-	must(t, err)
-	var got string
-	for {
-		more, n, err := p.host.Changes(ctx, next)
-		must(t, err)
-		next = n
-		if len(more) == 0 {
-			break
-		}
-		evs = append(evs, more...)
-	}
-	for _, s := range describe(evs) {
-		if strings.HasPrefix(s, string(ch)+" ports.HeadMoved") {
-			got = s
-		}
-	}
-	if !strings.HasSuffix(got, "ports.HeadMoved unknown") {
-		t.Errorf("got %q, want the push to count as Unknown", got)
 	}
 }

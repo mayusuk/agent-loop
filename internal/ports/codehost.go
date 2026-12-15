@@ -111,19 +111,10 @@ type ChangeEvent struct {
 // ReviewDismissed or GateChanged.
 type ChangeEventDetail interface{ changeEvent() }
 
-// Pusher is who moved a change's head, worked out as §9.8 step 6 says (I11).
-type Pusher string
-
-const (
-	PusherCoder   Pusher = "coder"
-	PusherOwner   Pusher = "owner"
-	PusherUnknown Pusher = "unknown"
-)
-
-// HeadMoved: the head moved to Commit.
+// HeadMoved: the head moved to Commit. It doesn't say who pushed: the core
+// decides that from the item's state (§9.8 step 6, D47).
 type HeadMoved struct {
 	Commit Commit
-	Pusher Pusher
 }
 
 // Merged: Actor merged the change.
@@ -177,7 +168,6 @@ const (
 	TrustRulesetChanged      TrustCause = "ruleset_changed" // also disabled and re-enabled (I9)
 	TrustAdminNotOwner       TrustCause = "admin_not_owner"
 	TrustPushedBeforeRuleset TrustCause = "pushed_before_ruleset"
-	TrustPusherUnknown       TrustCause = "pusher_unknown" // I11
 )
 
 // TrustReport is the result of the pre-stage trust check. A change with no
@@ -306,8 +296,3 @@ type PlanFile struct {
 
 // MaxPlanFile is the largest plan file PlanAt returns the content of.
 const MaxPlanFile = 1 << 20
-
-// PushWindowMargin is how far before the previous poll a head move's push
-// window starts (INTEGRATION-SPEC §9.8 step 6): the lag with which GitHub
-// lists a push, which was 2 to 5 seconds when observed.
-const PushWindowMargin = 30 * time.Second

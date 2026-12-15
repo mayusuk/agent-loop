@@ -122,11 +122,11 @@ func TestFR7_CheckMergeAndMerge(t *testing.T) {
 	h := newHarness(t)
 	item := h.item()
 	ch := h.implemented(item)
-	mc, err := h.a.CheckMerge(context.Background(), MergeCheckRequest{Action: core.CheckMerge{Change: string(ch.Ref), Head: string(ch.Head)}, Pusher: core.PusherCoder})
+	mc, err := h.a.CheckMerge(context.Background(), MergeCheckRequest{Action: core.CheckMerge{Change: string(ch.Ref), Head: string(ch.Head)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mc.Head != string(ch.Head) || !mc.ContainsBase || len(mc.Gates) != 1 || mc.Gates[0].State != core.GateMissing || mc.Pusher != core.PusherCoder {
+	if mc.Head != string(ch.Head) || !mc.ContainsBase || len(mc.Gates) != 1 || mc.Gates[0].State != core.GateMissing {
 		t.Fatalf("checked = %+v", mc)
 	}
 	h.f.SetGate(ch.Head, "ci", ports.GatePass)

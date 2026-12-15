@@ -588,7 +588,7 @@ func (d *decision) dropChange() {
 	d.s.RoundsUsed, d.s.BaseUpdates = 0, 0
 	d.s.Findings, d.s.LatestReview = nil, nil
 	d.s.ManualComments, d.s.PendingRulings = nil, nil
-	d.s.NextKind, d.s.OwnerPushed, d.s.UnknownPushes = "", false, nil
+	d.s.NextKind, d.s.OwnerPushed = "", false
 }
 
 // changeClosed escalates "change closed by hand"; on resume, implement

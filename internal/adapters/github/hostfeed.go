@@ -154,9 +154,7 @@ func (h *Host) Changes(ctx context.Context, since ports.Cursor) ([]ports.ChangeE
 		}
 		seqs = append(seqs, h.steps(ds[n], pc, item, w, now))
 	}
-	if err := h.attributeHeadMoves(ctx, nums, seqs, w); err != nil {
-		return nil, since, err
-	}
+	h.dateHeadMoves(seqs, w)
 	h.seeHeads(ds, now)
 	next := hostCursor{W: cur.W, P: map[string]*pullCursor{}}
 	for k, v := range cur.P {
@@ -247,8 +245,7 @@ func (h *Host) seeHeads(ds map[int]*prDetail, now time.Time) {
 }
 
 // windowStart is the earliest a push not seen yet can have happened (work
-// plan #16 D2, #360 D1): just after the previous poll (attribute widens it
-// by ports.PushWindowMargin for who pushed, never for the ruleset checks); before this host has polled,
+// plan #16 D2, #360 D1): just after the previous poll ; before this host has polled,
 // its first cursor's window start; before it has read the feed at all, the
 // earliest time there is (only a first feed read's own heads use it, as
 // Trust waits for a read). Callers hold h.mu.
@@ -268,43 +265,26 @@ func (h *Host) hasRead() bool {
 	return !h.lastPoll.IsZero() || !h.feedStart.IsZero()
 }
 
-// attributeHeadMoves sets the Pusher of each HeadMoved in seqs (work plan
-// #16 D2). A commit new since the cursor was pushed after the previous
-// poll, or after the cursor's window start when this host hasn't polled.
-func (h *Host) attributeHeadMoves(ctx context.Context, nums []int, seqs [][]pending, w time.Time) error {
+// dateHeadMoves dates each HeadMoved in seqs (work plan #16 D2). A commit
+// new since the cursor was pushed after the previous poll, or after the
+// cursor's window start when this host hasn't polled.
+func (h *Host) dateHeadMoves(seqs [][]pending, w time.Time) {
 	h.mu.Lock()
 	if h.feedStart.IsZero() {
 		h.feedStart = w
 	}
 	from := h.windowStart()
 	h.mu.Unlock()
-	for i, seq := range seqs {
-		var item ports.ItemRef
-		known := false
+	for _, seq := range seqs {
 		for _, st := range seq {
 			if st.ev == nil {
 				continue
 			}
-			hm, ok := st.ev.Detail.(ports.HeadMoved)
-			if !ok {
-				continue
+			if hm, ok := st.ev.Detail.(ports.HeadMoved); ok {
+				h.pushedFrom(string(hm.Commit), from, time.Time{})
 			}
-			if !known {
-				c, err := h.Change(ctx, ports.ChangeRef(strconv.Itoa(nums[i])))
-				if err != nil {
-					return err
-				}
-				item, known = c.Item, true
-			}
-			o, err := h.attribute(ctx, string(hm.Commit), item, from, time.Time{})
-			if err != nil {
-				return err
-			}
-			hm.Pusher = o.pusher
-			st.ev.Detail = hm
 		}
 	}
-	return nil
 }
 
 // feedEnd is the cursor at the current end: every open pull request as it
@@ -373,7 +353,7 @@ func (h *Host) steps(d *prDetail, pc *pullCursor, item ports.ItemRef, w, now tim
 		switch x.Typename {
 		case "PullRequestCommit":
 			if x.Commit != nil {
-				det = ports.HeadMoved{Commit: ports.Commit(x.Commit.OID), Pusher: ports.PusherUnknown}
+				det = ports.HeadMoved{Commit: ports.Commit(x.Commit.OID)}
 			}
 		case "PullRequestReview":
 			det = ports.ReviewSubmitted{Actor: x.Author.actor()}

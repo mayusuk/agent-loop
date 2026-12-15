@@ -112,7 +112,6 @@ var reasonText = map[string]string{
 	core.ReasonBaseUpdateLimit:           "the base-update limit is used up",
 	core.ReasonUntrustedCommit:           "the change has commits the loop can't trust",
 	core.ReasonBranchOutsidePrefix:       "the change's branch isn't under the loop's branch prefix; push it to the item's loop branch instead, or approve its commits by resuming",
-	core.ReasonPusherUnknown:             "the head moved while another item's coder run held a push token, so the pusher is unknown",
 	core.ReasonForkChange:                "the change is from a fork, which the loop never trusts",
 	core.ReasonEmptyReviewNeedsDismissal: "an empty \"changes requested\" review blocks the merge; only dismissing it clears it",
 	core.ReasonGateFailed:                "a required gate failed",
@@ -243,11 +242,9 @@ func trustReport(tr ports.TrustReport) core.TrustReport {
 	return r
 }
 
-// MergeCheckRequest is a CheckMerge action. Pusher is who pushed the head,
-// as the workflow last saw it.
+// MergeCheckRequest is a CheckMerge action.
 type MergeCheckRequest struct {
 	Action core.CheckMerge
-	Pusher core.Pusher
 }
 
 // CheckMerge reads the merge facts right before merging (FR-7): the head,
@@ -273,7 +270,7 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 		return core.MergeChecked{}, err
 	}
 	at := core.At{Time: a.now()}
-	out := core.MergeChecked{At: at, Head: string(ch.Head), Pusher: req.Pusher, Trust: trustReport(tr), ContainsBase: hasBase}
+	out := core.MergeChecked{At: at, Head: string(ch.Head), Trust: trustReport(tr), ContainsBase: hasBase}
 	mcs, err := a.manualEvents(ctx, ref, at)
 	if err != nil {
 		return core.MergeChecked{}, err

@@ -12,49 +12,43 @@ import (
 // FR-13 AC5, AC6, #11 D6, work plan D12: an unknown pusher's head move
 // reaches the item with every untrusted commit of the push, so it is
 // escalated and approved as a whole.
-func TestFR13AC6_UnknownPushCarriesItsCommits(t *testing.T) {
+// D47: the owner pushes while the item is stopped and resumes after, so a
+// resume is routed after the head as the host reports it now, however late
+// the change feed lists the push.
+func TestFR12AC4_ResumeIsRoutedAfterTheCurrentHead(t *testing.T) {
 	w := newWF(t)
 	ctx := context.Background()
 	item := w.item()
 	ch := w.implemented(item)
-	other := w.item()
 	rep, err := w.a.Poll(ctx, PollRequest{Items: []string{string(item)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	end, err := w.f.StartCoderRun(other) // another item's coder token is live
+	if err := w.f.SetMarker(fake.Owner, ports.ItemRef(item), ports.MarkerNeedsOwner, true); err != nil {
+		t.Fatal(err)
+	}
+	pushed, err := w.f.Push(fake.Owner, ch.Branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c1, _ := w.f.Push(fake.Owner, ch.Branch)
-	c2, _ := w.f.Push(fake.Owner, ch.Branch)
-	end()
+	if err := w.f.SetMarker(fake.Owner, ports.ItemRef(item), ports.MarkerNeedsOwner, false); err != nil {
+		t.Fatal(err)
+	}
 	rep, err = w.a.Poll(ctx, PollRequest{Cursors: rep.Cursors, Items: []string{string(item)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var moved *core.HeadMoved
-	for _, r := range rep.Events {
-		if r.Signal.HeadMoved != nil && r.Signal.HeadMoved.Commit == string(c2) {
-			moved = r.Signal.HeadMoved
+	moved, resumed := -1, -1
+	for i, r := range rep.Events {
+		if r.Signal.HeadMoved != nil && r.Signal.HeadMoved.Commit == string(pushed) && moved < 0 {
+			moved = i
+		}
+		if m := r.Signal.MarkerChanged; m != nil && m.Marker == core.MarkerNeedsOwner && !m.Added {
+			resumed = i
 		}
 	}
-	if moved == nil {
-		t.Fatalf("no head move to %s in %+v", c2, rep.Events)
-	}
-	if moved.Pusher != core.PusherUnknown {
-		t.Fatalf("pusher %s, want unknown", moved.Pusher)
-	}
-	has := func(c ports.Commit) bool {
-		for _, x := range moved.Commits {
-			if x == string(c) {
-				return true
-			}
-		}
-		return false
-	}
-	if !has(c1) || !has(c2) {
-		t.Fatalf("commits %v, want %s and %s", moved.Commits, c1, c2)
+	if moved < 0 || resumed < 0 || moved > resumed {
+		t.Fatalf("head move at %d, resume at %d in %+v; want the head first", moved, resumed, rep.Events)
 	}
 }
 

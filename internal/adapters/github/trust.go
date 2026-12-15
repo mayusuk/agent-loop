@@ -14,25 +14,6 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
-// CoderRun is one coder run from the worker's run records: the item it was
-// for, and when its push token was live (INTEGRATION-SPEC §9.8 step 6). The
-// worker's conflict-free base merge is one too.
-type CoderRun struct {
-	Item  ports.ItemRef
-	Start time.Time
-	End   time.Time // zero while the run is live
-	// Head is the run's head at its end: its done.head, or the branch head
-	// after failed. Empty while the run is live, or when none was recorded.
-	Head ports.Commit
-}
-
-// RunLog is the worker's coder-run records (work plan #16 D1).
-type RunLog interface {
-	// CoderRuns returns the project's coder runs whose token was live at
-	// any time in [from, to].
-	CoderRuns(ctx context.Context, from, to time.Time) ([]CoderRun, error)
-}
-
 // AppPermissions reads the permissions each identity's GitHub App
 // installation has on a repository (work plan #16 D8).
 type AppPermissions interface {
@@ -45,31 +26,11 @@ type AppIDs struct {
 	Coder, Reviewer, Loop int64
 }
 
-// pushObs is what was decided about one commit at its first observation:
-// who pushed it, and the start of the window its push lies in (work plan
-// #16 D2).
-type pushObs struct {
-	pusher ports.Pusher
-	from   time.Time
-}
-
-// overlaps reports whether the run's token was live at some time in
-// [from, to].
-func (r CoderRun) overlaps(from, to time.Time) bool {
-	return !r.Start.After(to) && (r.End.IsZero() || !r.End.Before(from))
-}
-
-// attribute decides who pushed sha, a commit on item's change, once (work
-// plan #16 D2). The push lies in [from, to]: from is the earliest it can
-// have happened, never taken from commit data, and to is when it was first
-// seen (now when zero).
-func (h *Host) attribute(ctx context.Context, sha string, item ports.ItemRef, from, to time.Time) (pushObs, error) {
-	h.mu.Lock()
-	o, ok := h.pushers[sha]
-	h.mu.Unlock()
-	if ok {
-		return o, nil
-	}
+// pushedFrom dates a commit: the earliest its push can have happened, from
+// the first poll that saw it, never from commit data (work plan #16 D2). Trust
+// compares it with when the rulesets changed. It says nothing about who
+// pushed: the core decides that from the item's state (D47).
+func (h *Host) pushedFrom(sha string, from, to time.Time) time.Time {
 	now := to
 	if now.IsZero() {
 		now = h.c.now()
@@ -77,97 +38,18 @@ func (h *Host) attribute(ctx context.Context, sha string, item ports.ItemRef, fr
 	if from.After(now) {
 		from = now
 	}
-	o = pushObs{pusher: ports.PusherUnknown, from: from}
-	if h.runs != nil {
-		// Every run up to now: a run that recorded sha as its head vouches
-		// for it wherever the window lies (review R6).
-		runs, err := h.runs.CoderRuns(ctx, time.Time{}, now)
-		if err != nil {
-			return pushObs{}, err
-		}
-		o.pusher = pusherIn(runs, sha, item, from, now)
-	}
-	return h.keep(sha, o), nil
-}
-
-// keep records o as sha's observation unless one was recorded first, and
-// returns the one recorded.
-func (h *Host) keep(sha string, o pushObs) pushObs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if prev, ok := h.pushers[sha]; ok {
 		return prev
 	}
-	h.pushers[sha] = o
-	return o
+	h.pushers[sha] = from
+	return from
 }
 
 // afterPoll is the start of the push window of a commit that wasn't there
 // at the previous poll: just after it (work plan #16 D2).
 func afterPoll(poll time.Time) time.Time { return poll.Add(time.Nanosecond) }
-
-// pusherIn applies §9.8 step 6 to a push of sha in [from, to] (work plan
-// #16 D2). Coder when any run of item recorded sha as its head, in the
-// window or not, or when every part of the window outside item's runs had
-// no other run's token live; Owner when no run's token was live in the
-// window; Unknown otherwise. For the lag in GitHub's listing, the Owner or
-// Unknown choice reaches back ports.PushWindowMargin before from for other
-// items' runs (#360 D1), but only when no run of item overlaps [from, to];
-// once one does, the gaps are worked out on [from, to] as before, so the
-// item's own live run is never undone by another item's run that ended
-// just before the window (#360 D3). item's own runs count only from from, so
-// an owner's push shortly after the item's run is still the owner's.
-func pusherIn(runs []CoderRun, sha string, item ports.ItemRef, from, to time.Time) ports.Pusher {
-	for _, r := range runs {
-		if item != "" && r.Item == item && r.Head != "" && string(r.Head) == sha {
-			return ports.PusherCoder
-		}
-	}
-	wide := from.Add(-ports.PushWindowMargin)
-	var own, other []CoderRun
-	for _, r := range runs {
-		if item != "" && r.Item == item {
-			if r.overlaps(from, to) {
-				own = append(own, r)
-			}
-		} else if r.overlaps(wide, to) {
-			other = append(other, r)
-		}
-	}
-	switch {
-	case len(own) == 0 && len(other) == 0:
-		return ports.PusherOwner
-	case len(own) == 0:
-		return ports.PusherUnknown
-	}
-	// The parts of [from, to] that no run of item covers.
-	slices.SortFunc(own, func(a, b CoderRun) int { return a.Start.Compare(b.Start) })
-	var gaps [][2]time.Time
-	cur, covered := from, false
-	for _, r := range own {
-		if r.Start.After(cur) {
-			gaps = append(gaps, [2]time.Time{cur, r.Start.Add(-time.Nanosecond)})
-		}
-		if r.End.IsZero() {
-			covered = true
-			break
-		}
-		if e := r.End.Add(time.Nanosecond); e.After(cur) {
-			cur = e
-		}
-	}
-	if !covered && !cur.After(to) {
-		gaps = append(gaps, [2]time.Time{cur, to})
-	}
-	for _, o := range other {
-		for _, g := range gaps {
-			if o.overlaps(g[0], g[1]) {
-				return ports.PusherUnknown
-			}
-		}
-	}
-	return ports.PusherCoder
-}
 
 // The rulesets INTEGRATION-SPEC §9.8 step 1 requires.
 type rulesetKind int
@@ -732,8 +614,8 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	// commit no read saw takes the window of the nearest later commit one
 	// did, the push it came with; failing that, the window since the
 	// previous poll (work plan #16 D2).
-	obs := make([]pushObs, len(own))
-	var later *pushObs
+	obs := make([]time.Time, len(own))
+	var later *time.Time
 	for i := len(own) - 1; i >= 0; i-- {
 		sha := own[i].SHA
 		h.mu.Lock()
@@ -743,15 +625,11 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		switch {
 		case seen:
 		case old:
-			if o, err = h.attribute(ctx, sha, v.Item, w[0], w[1]); err != nil {
-				return ports.TrustReport{}, err
-			}
+			o = h.pushedFrom(sha, w[0], w[1])
 		case later != nil:
-			o = h.keep(sha, *later)
+			o = h.pushedFrom(sha, *later, time.Time{})
 		default:
-			if o, err = h.attribute(ctx, sha, v.Item, from, time.Time{}); err != nil {
-				return ports.TrustReport{}, err
-			}
+			o = h.pushedFrom(sha, from, time.Time{})
 		}
 		obs[i] = o
 		later = &obs[i]
@@ -773,15 +651,14 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	// A ruleset whose bypass list no one has checked since it changed
 	// leaves every commit untrusted, also those pushed after the change,
 	// until the owner checks it again (#101 D1).
-	add(ports.TrustRulesetChanged, func(i int) bool { return st.unverified || obs[i].from.Before(changed) })
+	add(ports.TrustRulesetChanged, func(i int) bool { return st.unverified || obs[i].Before(changed) })
 	if loop := st.found[rulesetLoop]; loop != nil {
-		add(ports.TrustPushedBeforeRuleset, func(i int) bool { return obs[i].from.Before(loop.CreatedAt) })
+		add(ports.TrustPushedBeforeRuleset, func(i int) bool { return obs[i].Before(loop.CreatedAt) })
 	}
 	if len(st.nonOwner) > 0 {
 		add(ports.TrustAdminNotOwner, all)
 	} else {
-		add(ports.TrustAdminNotOwner, func(i int) bool { return obs[i].from.Before(adminSeen) })
+		add(ports.TrustAdminNotOwner, func(i int) bool { return obs[i].Before(adminSeen) })
 	}
-	add(ports.TrustPusherUnknown, func(i int) bool { return obs[i].pusher == ports.PusherUnknown })
 	return finish(), nil
 }

@@ -23,7 +23,7 @@ func merging(t *testing.T, p Policy, fs ...Finding) *harness {
 
 // clean is a merge check where every condition holds on h1.
 func clean() MergeChecked {
-	return MergeChecked{Head: "h1", Pusher: PusherCoder, ContainsBase: true,
+	return MergeChecked{Head: "h1", ContainsBase: true,
 		Gates: []Gate{{Name: "lint", State: GatePass}, {Name: "test", State: GatePass}}}
 }
 
@@ -79,7 +79,7 @@ func TestFR7AC6_EachCauseIsChosenFirst(t *testing.T) {
 			c.Trust = TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h1"}}
 		}
 		if f.headMoved {
-			c.Head, c.Pusher = "h2", PusherOwner
+			c.Head = "h2"
 		}
 		c.ContainsBase = !f.noBase
 		c.Gates = nil
@@ -104,7 +104,7 @@ func TestFR7AC6_EachCauseIsChosenFirst(t *testing.T) {
 			}
 		}},
 		{"2 head moved", facts{false, true, true, true, true, true}, func(h *harness) {
-			h.reviewKind(contract.KindOwnerPush) // FR-6 AC6: an owner pushed
+			h.reviewKind(contract.KindRound) // D47: the head moved while the item ran, so the coder pushed
 			if h.runStage().Review.Commit != "h2" {
 				t.Fatal("review must cover the new head")
 			}
@@ -170,12 +170,12 @@ func TestFR7AC6_OtherManualCommentsAreAnsweredBeforeAnEmptyReview(t *testing.T) 
 }
 
 func TestFR7AC6_HeadMovedByCoderIsARoundReview(t *testing.T) {
-	merging(t, Policy{}).check(MergeChecked{Head: "h2", Pusher: PusherCoder, ContainsBase: true}).reviewKind(contract.KindRound)
+	merging(t, Policy{}).check(MergeChecked{Head: "h2", ContainsBase: true}).reviewKind(contract.KindRound)
 }
 
 func TestFR6AC8_HeadMovedAtMergeIsRefusedAtTheRoundLimit(t *testing.T) {
 	h := merging(t, Policy{MaxRounds: 1})
-	h.check(MergeChecked{Head: "h2", Pusher: PusherCoder, ContainsBase: true})
+	h.check(MergeChecked{Head: "h2", ContainsBase: true})
 	h.escalation(ReasonRoundLimit)
 	h.noRunStage()
 }
@@ -214,8 +214,8 @@ func TestFR7AC2_BlockingFindingSitsBetweenCauses2And3(t *testing.T) {
 		{"cause 1 wins", func(c *MergeChecked) {
 			c.Trust = TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h1"}}
 		}, func(h *harness) { h.escalation(ReasonUntrustedCommit) }},
-		{"cause 2 wins", func(c *MergeChecked) { c.Head, c.Pusher = "h2", PusherOwner }, func(h *harness) {
-			h.reviewKind(contract.KindOwnerPush)
+		{"cause 2 wins", func(c *MergeChecked) { c.Head = "h2" }, func(h *harness) {
+			h.reviewKind(contract.KindRound)
 			if h.runStage().Review.Commit != "h2" {
 				t.Fatal("review must cover the new head")
 			}
@@ -269,7 +269,7 @@ func TestFR7AC5_MergeIsPinnedToTheReviewedHead(t *testing.T) {
 		t.Fatalf("merge = %+v", m)
 	}
 	// A push after the check fails the merge: checked again, then reviewed.
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	h.check(clean()).state(StateMerging) // ignored while the call runs
 	if hasAction[Merge](h.acts) {
 		t.Fatal("a second merge call while one runs")
@@ -278,15 +278,15 @@ func TestFR7AC5_MergeIsPinnedToTheReviewedHead(t *testing.T) {
 	if c := h.checkMerge(); c.Recheck || c.Head != "h2" {
 		t.Fatalf("check = %+v", c)
 	}
-	h.check(MergeChecked{Head: "h2", Pusher: PusherOwner, ContainsBase: true}).reviewKind(contract.KindOwnerPush)
+	h.check(MergeChecked{Head: "h2", ContainsBase: true}).reviewKind(contract.KindRound)
 }
 
 func TestFR7AC5_HeadMovedOutcomeMeetsTheTrustCheckFirst(t *testing.T) {
 	h := merging(t, Policy{})
 	h.check(clean()).mergeResult(MergeHeadMoved)
-	h.check(MergeChecked{Head: "h2", Pusher: PusherUnknown, ContainsBase: true,
-		Trust: TrustReport{Causes: []string{CausePusherUnknown}, Commits: []string{"h2"}}})
-	h.escalation(ReasonPusherUnknown)
+	h.check(MergeChecked{Head: "h2", ContainsBase: true,
+		Trust: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}})
+	h.escalation(ReasonUntrustedCommit)
 }
 
 func TestI15_NotMergeableIsCheckedAgainFromTheTop(t *testing.T) {
@@ -333,13 +333,13 @@ func TestFR7_MergeEventsOutsideTheirPhaseAreIgnored(t *testing.T) {
 }
 
 func TestFR7AC9_ManualApprovalNeverAllowsMerge(t *testing.T) {
-	// A manual review is never a review record, so after an owner's push
+	// A manual review is never a review record, so after a push
 	// only a new loop review can cover the head, whatever humans approved.
 	h := merging(t, Policy{})
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	c := clean()
 	c.Head = "h2"
-	h.check(c).reviewKind(contract.KindOwnerPush)
+	h.check(c).reviewKind(contract.KindRound)
 	h.noMerge()
 }
 

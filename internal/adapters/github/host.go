@@ -41,9 +41,6 @@ type HostConfig struct {
 	Apps AppIDs
 	// ReleaseApps are the app IDs the tag ruleset may also let bypass it.
 	ReleaseApps []int64
-	// Runs is the worker's coder-run records, for HeadMoved.Pusher and
-	// trust (I11). Without it every push is PusherUnknown.
-	Runs RunLog
 	// Permissions reads the apps' installed permissions for Validate.
 	Permissions AppPermissions
 	// Rulesets keeps the owner's last read of the rulesets, which trust
@@ -83,7 +80,6 @@ type Host struct {
 	owners      map[string]bool
 	apps        AppIDs
 	releaseApps []int64
-	runs        RunLog
 	perms       AppPermissions
 	poll        time.Duration
 	mergeWait   time.Duration
@@ -94,7 +90,7 @@ type Host struct {
 
 	mu        sync.Mutex
 	obs       map[string]threadObs    // what was seen of each review thread (work plan D9)
-	pushers   map[string]pushObs      // who pushed each commit seen (#16 D2)
+	pushers   map[string]time.Time    // when each commit seen was first pushed, at the earliest (#16 D2)
 	lastPoll  time.Time               // the last Changes call that read the feed to its end
 	feedStart time.Time               // the window start of this host's first Changes cursor
 	seen      map[string][2]time.Time // heads a feed read saw with no head move, and their push window
@@ -119,13 +115,12 @@ func NewHost(c *Client, cfg HostConfig) (*Host, error) {
 		owners:      map[string]bool{},
 		apps:        cfg.Apps,
 		releaseApps: append([]int64(nil), cfg.ReleaseApps...),
-		runs:        cfg.Runs,
 		perms:       cfg.Permissions,
 		records:     cfg.Rulesets,
 		owner:       cfg.OwnerClient,
 		poll:        cfg.PollInterval,
 		logr:        cfg.Logger,
-		pushers:     map[string]pushObs{},
+		pushers:     map[string]time.Time{},
 		seen:        map[string][2]time.Time{},
 	}
 	for _, o := range cfg.Owners {

@@ -9,9 +9,9 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
-// I11, INTEGRATION-SPEC §9.8 step 6: each coder run's start, end and head
-// are recorded, and the runs live in a poll window are found.
-func TestI11_CoderRunsRecordedAndFoundByWindow(t *testing.T) {
+// I11: each coder run's start, end and head are recorded, and a retried
+// start changes nothing.
+func TestI11_CoderRunsRecorded(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
 	runs := CoderRuns{DB: db, Project: "p"}
@@ -28,36 +28,20 @@ func TestI11_CoderRunsRecordedAndFoundByWindow(t *testing.T) {
 	must(runs.Started(ctx, "2", "r2", t0.Add(20*time.Minute))) // still running
 	must(CoderRuns{DB: db, Project: "other"}.Started(ctx, "1", "r3", t0))
 
-	cases := []struct {
-		name     string
-		from, to time.Time
-		want     []string
-	}{
-		{"before any run", t0.Add(-time.Hour), t0.Add(-time.Minute), nil},
-		{"during r1", t0.Add(5 * time.Minute), t0.Add(6 * time.Minute), []string{"r1"}},
-		{"between the runs", t0.Add(11 * time.Minute), t0.Add(19 * time.Minute), nil},
-		{"r2 has no end", t0.Add(5 * time.Hour), t0.Add(6 * time.Hour), []string{"r2"}},
-		{"both", t0, t0.Add(time.Hour), []string{"r1", "r2"}},
+	var item, head string
+	var start, end int64
+	must(db.db.QueryRowContext(ctx, `SELECT item, started_at, ended_at, head FROM coder_runs WHERE run_id = 'r1' AND project = 'p'`).Scan(&item, &start, &end, &head))
+	if item != "1" || head != "abc" || !fromNanos(start).Equal(t0) || !fromNanos(end).Equal(t0.Add(10*time.Minute)) {
+		t.Errorf("r1 = %s %s %v %v", item, head, fromNanos(start), fromNanos(end))
 	}
-	for _, c := range cases {
-		got, err := runs.CoderRuns(ctx, c.from, c.to)
-		must(err)
-		var ids []string
-		for _, r := range got {
-			ids = append(ids, "r"+string(r.Item))
-		}
-		if len(ids) != len(c.want) || (len(ids) > 0 && ids[0] != c.want[0]) || (len(ids) > 1 && ids[1] != c.want[1]) {
-			t.Errorf("%s: runs %v, want %v", c.name, ids, c.want)
-		}
+	must(db.db.QueryRowContext(ctx, `SELECT ended_at FROM coder_runs WHERE run_id = 'r2'`).Scan(&end))
+	if end != 0 {
+		t.Errorf("r2 has an end: %d", end)
 	}
-	got, _ := runs.CoderRuns(ctx, t0, t0)
-	if len(got) != 1 || got[0].Head != "abc" || !got[0].Start.Equal(t0) || !got[0].End.Equal(t0.Add(10*time.Minute)) || got[0].Item != "1" {
-		t.Errorf("r1 = %+v", got)
-	}
-	// The GitHub host asks for every run up to now with a zero from.
-	all, _ := runs.CoderRuns(ctx, time.Time{}, t0.Add(time.Hour))
-	if len(all) != 2 || !all[1].End.IsZero() {
-		t.Errorf("all runs = %+v", all)
+	var n int
+	must(db.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coder_runs WHERE project = 'p'`).Scan(&n))
+	if n != 2 {
+		t.Errorf("project p has %d runs, want 2", n)
 	}
 }
 

@@ -15,7 +15,6 @@ const (
 	CauseRulesetChanged      = "ruleset_changed"
 	CauseAdminNotOwner       = "admin_not_owner"
 	CausePushedBeforeRuleset = "pushed_before_ruleset"
-	CausePusherUnknown       = "pusher_unknown"
 )
 
 // TrustReport is the code host's pre-stage trust check (CodeHost.Trust): the
@@ -66,10 +65,8 @@ func trustReason(causes []string) string {
 		return ReasonForkChange
 	case slices.Contains(causes, CauseBranchOutsidePrefix):
 		return ReasonBranchOutsidePrefix
-	case slices.ContainsFunc(causes, func(c string) bool { return c != CausePusherUnknown }):
-		return ReasonUntrustedCommit
 	}
-	return ReasonPusherUnknown
+	return ReasonUntrustedCommit
 }
 
 // TrustRefused: the workflow's pre-stage trust check found the change
@@ -105,27 +102,7 @@ func (d *decision) trustRefused(e TrustRefused) {
 // escalateUntrusted escalates an untrusted change, naming its commits
 // (FR-13 AC5).
 func (d *decision) escalateUntrusted(v TrustVerdict, st contract.Stage, rule string) {
-	d.s.UnknownPushes = nil
 	d.escalate(Escalation{Reason: v.Reason, Stage: st, Trust: true, Fork: v.Fork, Commits: v.Commits}, rule)
-}
-
-// unknownPushDuringReview escalates a review that saw an untrusted push,
-// once it ends (FR-13 AC5, work plan #11 D6). It returns false when every
-// such push has been approved since.
-func (d *decision) unknownPushDuringReview() bool {
-	var commits []string
-	for _, c := range d.s.UnknownPushes {
-		if !slices.Contains(d.s.ApprovedCommits, c) {
-			commits = append(commits, c)
-		}
-	}
-	d.s.UnknownPushes = nil
-	if len(commits) == 0 {
-		return false
-	}
-	d.escalateUntrusted(TrustVerdict{Untrusted: true, Commits: commits, Reason: ReasonPusherUnknown},
-		contract.StageReview, "FR-13 AC5 untrusted commit found while the review ran")
-	return true
 }
 
 // approve records the owner's approval of a trust escalation's commits on

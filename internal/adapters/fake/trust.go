@@ -124,98 +124,12 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 			return false
 		}))
 	}
-	add(ports.TrustPusherUnknown, where(func(cm *commit) bool {
-		return f.attribute(cm) == ports.PusherUnknown
-	}))
 	for _, cm := range own {
 		if seen[cm.sha] {
 			rep.Commits = append(rep.Commits, cm.sha)
 		}
 	}
 	return rep, nil
-}
-
-// attribute decides who pushed cm, once, at its first observation (D4).
-// The previous poll is the last Changes call that read the log to its end.
-func (f *Fake) attribute(cm *commit) ports.Pusher {
-	if cm == nil {
-		return ports.PusherUnknown
-	}
-	if cm.attributed {
-		return cm.attr
-	}
-	item := f.itemOfBranch(cm.branch)
-	// The window is [previous poll, now], and never starts after the push,
-	// so a run live at the push always counts. Another item's run counts
-	// from a margin earlier (#360 D1).
-	from := f.lastHostPoll
-	if cm.at.Before(from) {
-		from = cm.at
-	}
-	// The margin only decides Owner or Unknown, when no run of this item
-	// overlaps the window (#360 D3).
-	ownLive := false
-	for _, r := range f.runs {
-		if r.item == item && item != "" && r.iv.overlaps(from, f.now) {
-			ownLive = true
-		}
-	}
-	cm.attr = ports.PusherOwner
-	for _, r := range f.runs {
-		if r.item == item && item != "" && r.iv.contains(cm.at) {
-			cm.attr = ports.PusherCoder
-			break
-		}
-		if r.item == item && item != "" {
-			// This item's own run only makes the push the coder's, like the
-			// GitHub adapter's pusherIn: an owner push first seen in a window
-			// that holds the item's own ended run is Coder (#366 D1).
-			if r.iv.overlaps(from, f.now) && cm.attr == ports.PusherOwner {
-				cm.attr = ports.PusherCoder
-			}
-			continue
-		}
-		start := from
-		if (r.item != item || item == "") && !ownLive {
-			start = from.Add(-ports.PushWindowMargin)
-		}
-		if r.iv.overlaps(start, f.now) {
-			cm.attr = ports.PusherUnknown
-		}
-	}
-	cm.attributed = true
-	return cm.attr
-}
-
-// itemOfBranch returns the item a branch belongs to: the item of its open
-// change, else of its latest change, else the one its name gives.
-func (f *Fake) itemOfBranch(branch string) ports.ItemRef {
-	var latest ports.ItemRef
-	for i := len(f.changeOrder) - 1; i >= 0; i-- {
-		c := f.changes[f.changeOrder[i]]
-		if c.branch != branch || c.item == "" {
-			continue
-		}
-		if c.state == ports.ChangeStateOpen {
-			return c.item
-		}
-		if latest == "" {
-			latest = c.item
-		}
-	}
-	if latest != "" {
-		return latest
-	}
-	rest, ok := strings.CutPrefix(branch, f.cfg.BranchPrefix)
-	if !ok {
-		return ""
-	}
-	for ref := range f.items {
-		if f.branchFor(branch, ref) {
-			return ref
-		}
-	}
-	return ports.ItemRef(rest)
 }
 
 func (f *Fake) liveRun() bool {

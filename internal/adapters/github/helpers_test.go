@@ -24,7 +24,6 @@ type stubProject struct {
 	tracker                                  *github.Tracker
 	host                                     *github.Host
 	driver                                   *githubtest.Driver
-	runs                                     *githubtest.RunLog
 	records                                  *githubtest.RulesetRecords
 	perms                                    staticPerms
 }
@@ -123,7 +122,6 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		srv.SetInstallPermissions(app, goodPerms()[id])
 	}
 	srv.AddRequiredRulesets("agent/", "main", coderApp, loopApp)
-	p.runs = &githubtest.RunLog{Now: srv.Now}
 	p.records = &githubtest.RulesetRecords{}
 	p.perms = goodPerms()
 	p.host, err = github.NewHost(c, github.HostConfig{
@@ -132,7 +130,6 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		PageSize:          pageSize,
 		Owners:            []string{itoa(p.owner.ID)},
 		Apps:              github.AppIDs{Coder: coderApp, Reviewer: reviewerApp, Loop: loopApp},
-		Runs:              p.runs,
 		Permissions:       p.perms,
 		Rulesets:          p.records,
 		MergeWait:         300 * time.Millisecond,
@@ -149,7 +146,7 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 		t.Fatal(err)
 	}
 	srv.RequireChecks("ci")
-	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), Runs: p.runs, BypassAppID: reviewerApp, MergeWait: 300 * time.Millisecond}
+	p.driver = &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Tokens: map[string]string{}, Owner: actorOf(p.owner), BypassAppID: reviewerApp, MergeWait: 300 * time.Millisecond}
 	for _, u := range []*githubtest.User{p.owner, p.human, p.bot, p.coder, p.reviewer, p.loop} {
 		p.driver.Tokens[itoa(u.ID)] = u.Token
 	}

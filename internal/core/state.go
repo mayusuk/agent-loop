@@ -33,16 +33,6 @@ const (
 // not one of the contract's stages (FR-18 AC5).
 const StageMerge contract.Stage = "merge"
 
-// Pusher says who moved a change's head (FR-6 AC6, TECHNICAL-SPEC §8.3).
-type Pusher string
-
-// The pushers. PusherUnknown is an untrusted push (FR-13 AC5, trust.go).
-const (
-	PusherCoder   Pusher = "coder"
-	PusherOwner   Pusher = "owner"
-	PusherUnknown Pusher = "unknown"
-)
-
 // Escalation reason codes (INTEGRATION-SPEC §6.5, work plan D13).
 const (
 	ReasonRoundLimit          = contract.ReasonRoundLimit
@@ -58,7 +48,6 @@ const (
 	// D7, D10).
 	ReasonUntrustedCommit           = contract.ReasonUntrustedCommit
 	ReasonBranchOutsidePrefix       = contract.ReasonBranchOutsidePrefix
-	ReasonPusherUnknown             = contract.ReasonPusherUnknown
 	ReasonForkChange                = "fork_change"
 	ReasonEmptyReviewNeedsDismissal = contract.ReasonEmptyReviewNeedsDismissal
 	ReasonGateFailed                = contract.ReasonGateFailed
@@ -146,10 +135,6 @@ type ItemState struct {
 	// ApprovedCommits are the commits the owner approved after an
 	// untrusted-change escalation (FR-13 AC6).
 	ApprovedCommits []string
-	// UnknownPushes are head moves with pusher Unknown seen while a review
-	// runs; they escalate the item when the review ends (FR-13 AC5, work
-	// plan #11 D6).
-	UnknownPushes []string
 	// Merge is the merge stage while the item is merging, nil otherwise.
 	Merge *MergeStage
 
@@ -180,9 +165,8 @@ type ItemState struct {
 
 // Change is the item's change as the core sees it.
 type Change struct {
-	Ref    string
-	Head   string
-	Pusher Pusher
+	Ref  string
+	Head string
 }
 
 // Run is one stage run.
@@ -369,7 +353,6 @@ func (s ItemState) Clone() ItemState {
 		c.Escalation = &e
 	}
 	c.ApprovedCommits = slices.Clone(s.ApprovedCommits)
-	c.UnknownPushes = slices.Clone(s.UnknownPushes)
 	if s.Merge != nil {
 		m := *s.Merge
 		c.Merge = &m

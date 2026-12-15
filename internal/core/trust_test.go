@@ -40,14 +40,12 @@ func TestFR13AC5_TrustVerdict(t *testing.T) {
 		{"ruleset changed", untrusted("c1", "c2"), []string{"c1"},
 			TrustVerdict{Untrusted: true, Commits: []string{"c2"}, Reason: ReasonUntrustedCommit}},
 		{"every commit approved", untrusted("c1"), []string{"c1"}, TrustVerdict{}},
-		{"fork, even approved", TrustReport{Causes: []string{CausePusherUnknown, CauseFork}, Commits: []string{"c1"}}, []string{"c1"},
+		{"fork, even approved", TrustReport{Causes: []string{CauseFork}, Commits: []string{"c1"}}, []string{"c1"},
 			TrustVerdict{Untrusted: true, Fork: true, Reason: ReasonForkChange}},
-		{"outside prefix", TrustReport{Causes: []string{CausePusherUnknown, CauseBranchOutsidePrefix}, Commits: []string{"c1"}}, nil,
+		{"outside prefix", TrustReport{Causes: []string{CauseBranchOutsidePrefix}, Commits: []string{"c1"}}, nil,
 			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonBranchOutsidePrefix}},
-		{"admin and unknown pusher", TrustReport{Causes: []string{CausePusherUnknown, CauseAdminNotOwner}, Commits: []string{"c1", "c1"}}, nil,
+		{"admin", TrustReport{Causes: []string{CauseAdminNotOwner}, Commits: []string{"c1", "c1"}}, nil,
 			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonUntrustedCommit}},
-		{"unknown pusher only", TrustReport{Causes: []string{CausePusherUnknown}, Commits: []string{"c1"}}, nil,
-			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonPusherUnknown}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.r.Check(tc.approved)
@@ -102,77 +100,11 @@ func TestFR13AC5_RefusalForAnotherRunIsIgnored(t *testing.T) {
 	}
 }
 
-func TestFR13AC5_UntrustedPushDuringReviewEscalatesWhenItEnds(t *testing.T) {
-	for _, o := range []contract.Outcome{contract.OutcomeDone, contract.OutcomeFailed} {
-		t.Run(string(o), func(t *testing.T) {
-			h := inReview(t, Policy{})
-			h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherUnknown}).state(StateInReview) // the review runs on
-			if o == contract.OutcomeDone {
-				h.reviewed(nil)
-			} else {
-				h.result(o)
-			}
-			ps := h.escalation(ReasonPusherUnknown)
-			if ps.Stage != contract.StageReview || !slices.Equal(ps.Commits, []string{"h2"}) || len(h.s.UnknownPushes) != 0 {
-				t.Fatalf("status = %+v, unknown = %v", ps, h.s.UnknownPushes)
-			}
-			if h.s.RoundsUsed != 0 {
-				t.Fatal("the review's result must not be applied")
-			}
-			// The owner's resume approves the push, and the new head is reviewed.
-			h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound)
-			if a := h.approvals(); len(a) != 1 || !slices.Equal(a[0].Commits, []string{"h2"}) {
-				t.Fatalf("approvals = %+v", a)
-			}
-		})
-	}
-}
-
-// TestFR13AC6_UntrustedPushOfSeveralCommitsIsApprovedWhole: a push of
-// several commits during a review names them all, so the owner's one resume
-// approves the whole push and the merge check doesn't escalate again over
-// its earlier commits (work plan #11 D6, review R1).
-func TestFR13AC6_UntrustedPushOfSeveralCommitsIsApprovedWhole(t *testing.T) {
-	push := []string{"c1", "c2", "h2"}
-	h := inReview(t, Policy{})
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherUnknown, Commits: push})
-	h.reviewed(nil)
-	if ps := h.escalation(ReasonPusherUnknown); !slices.Equal(ps.Commits, push) {
-		t.Fatalf("status = %+v", ps)
-	}
-	h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound)
-	if a := h.approvals(); len(a) != 1 || !slices.Equal(a[0].Commits, push) {
-		t.Fatalf("approvals = %+v", a)
-	}
-	h.reviewed(nil).state(StateMerging)
-	h.check(MergeChecked{Head: "h2", ContainsBase: true,
-		Trust: TrustReport{Causes: []string{CausePusherUnknown}, Commits: push}}).mergeAction()
-}
-
-// TestFR13AC5_UnknownPushCommitsAreNotCountedTwice: a second push that
-// repeats a commit already collected names it once.
-func TestFR13AC5_UnknownPushCommitsAreNotCountedTwice(t *testing.T) {
-	h := inReview(t, Policy{})
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherUnknown, Commits: []string{"c1", "h2"}})
-	h.do(HeadMoved{At: h.at(), Commit: "h3", Pusher: PusherUnknown, Commits: []string{"h2", "h3"}})
-	if !slices.Equal(h.s.UnknownPushes, []string{"c1", "h2", "h3"}) {
-		t.Fatalf("unknown = %v", h.s.UnknownPushes)
-	}
-}
-
-func TestFR13AC5_UnknownPushOutsideReviewIsLeftToTheTrustCheck(t *testing.T) {
-	h := merging(t, Policy{})
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherUnknown})
-	if len(h.s.UnknownPushes) != 0 {
-		t.Fatal("only a running review collects unknown pushes")
-	}
-}
-
 func TestFR13AC6_ResumeApprovesExactlyTheNamedCommits(t *testing.T) {
 	h := merging(t, Policy{})
-	h.check(MergeChecked{Head: "h2", Pusher: PusherUnknown, ContainsBase: true,
-		Trust: TrustReport{Causes: []string{CausePusherUnknown}, Commits: []string{"h2"}}})
-	h.escalation(ReasonPusherUnknown)
+	h.check(MergeChecked{Head: "h2", ContainsBase: true,
+		Trust: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}})
+	h.escalation(ReasonUntrustedCommit)
 
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound) // §8.2 rule 4: h2 not reviewed
 	a := h.approvals()
@@ -186,13 +118,13 @@ func TestFR13AC6_ResumeApprovesExactlyTheNamedCommits(t *testing.T) {
 	// The approved commit is trusted from then on.
 	h.reviewed(nil).state(StateMerging)
 	h.check(MergeChecked{Head: "h2", ContainsBase: true,
-		Trust: TrustReport{Causes: []string{CausePusherUnknown}, Commits: []string{"h2"}}}).mergeAction()
+		Trust: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}}).mergeAction()
 
 	// A later untrusted commit escalates again, naming only it.
 	h.mergeResult(MergeHeadMoved)
-	h.check(MergeChecked{Head: "h3", Pusher: PusherUnknown, ContainsBase: true,
-		Trust: TrustReport{Causes: []string{CausePusherUnknown}, Commits: []string{"h2", "h3"}}})
-	if ps := h.escalation(ReasonPusherUnknown); !slices.Equal(ps.Commits, []string{"h3"}) {
+	h.check(MergeChecked{Head: "h3", ContainsBase: true,
+		Trust: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2", "h3"}}})
+	if ps := h.escalation(ReasonUntrustedCommit); !slices.Equal(ps.Commits, []string{"h3"}) {
 		t.Fatalf("status = %+v", ps)
 	}
 	h.do(Resumed{At: h.at()})

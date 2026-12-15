@@ -36,7 +36,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		if r.Intn(4) > 0 {
 			return TrustReport{}
 		}
-		return TrustReport{Causes: []string{[]string{CauseFork, CausePusherUnknown, CauseRulesetChanged}[r.Intn(3)]}, Commits: []string{head}}
+		return TrustReport{Causes: []string{[]string{CauseFork, CauseRulesetChanged}[r.Intn(2)]}, Commits: []string{head}}
 	}
 	if r.Intn(4) == 0 {
 		return ownerEvent(r, at, head)
@@ -76,7 +76,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 	case 7:
 		return DailyLimitReached{At: at, RunID: id}
 	case 8:
-		return HeadMoved{At: at, Commit: head, Pusher: []Pusher{PusherCoder, PusherOwner, PusherUnknown}[r.Intn(3)]}
+		return HeadMoved{At: at, Commit: head}
 	case 9:
 		return ManualCommentChanged{At: at, Comment: "MC-1", HumanCleared: r.Intn(2) == 0, Reopened: r.Intn(2) == 0}
 	case 10:
@@ -93,7 +93,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 			checkHead = s.Change.Head
 		}
 		gates := []Gate{{Name: "test", State: []GateState{GatePass, GatePass, GateFail, GatePending, GateMissing}[r.Intn(5)]}}
-		return MergeChecked{At: at, Head: checkHead, Pusher: PusherCoder, Trust: trustReport(), ContainsBase: r.Intn(4) > 0, Gates: gates}
+		return MergeChecked{At: at, Head: checkHead, Trust: trustReport(), ContainsBase: r.Intn(4) > 0, Gates: gates}
 	case 15:
 		return MergeResult{At: at, Outcome: []MergeOutcome{MergeMerged, MergeHeadMoved, MergeNotMergeable, MergeFailed}[r.Intn(4)]}
 	case 16:
