@@ -584,6 +584,11 @@ func redactTail(s string, max int, cut bool, values []string) string {
 	return s
 }
 
+// RedactTail is redactTail for callers outside the package.
+func RedactTail(s string, max int, cut bool, values []string) string {
+	return redactTail(s, max, cut, values)
+}
+
 // takeLogs returns the files kept since the last call.
 func (r *Runner) takeLogs() []string {
 	out := r.logs

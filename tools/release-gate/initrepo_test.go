@@ -220,3 +220,62 @@ func TestI371_FailedCloneCarriesItsOutputAndTheTailIsCut(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// Issue #371 R1: the cut lands inside a key whose BEGIN line is outside the
+// 40-line window; no part of the key reaches the error.
+func TestI371_TailCutInsideAKeyLeaksNothing(t *testing.T) {
+	accounts(t, "me", "me")
+	g := fakeGateBin(t, false)
+	body := "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----'\ni=1\nwhile [ $i -le 60 ]; do echo \"KEYBODY$i\"; i=$((i+1)); done\necho '-----END RSA PRIVATE KEY-----'\necho 'fatal: clone failed' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := initRepo(context.Background(), io.Discard, io.Discard, t.TempDir(), "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox")
+	if err == nil || !strings.Contains(err.Error(), "fatal: clone failed") {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), "KEYBODY") || strings.Contains(err.Error(), "PRIVATE KEY") {
+		t.Fatalf("key leaked: %v", err)
+	}
+}
+
+// Issue #371 D2: the output in the error is at most 4000 bytes.
+func TestI371_TailIsCappedAt4000Bytes(t *testing.T) {
+	accounts(t, "me", "me")
+	g := fakeGateBin(t, false)
+	long := strings.Repeat("x", 200)
+	body := "#!/bin/sh\ni=1\nwhile [ $i -le 30 ]; do echo \"" + long + "$i\"; i=$((i+1)); done\necho 'fatal: the end' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := initRepo(context.Background(), io.Discard, io.Discard, t.TempDir(), "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox")
+	if err == nil || !strings.Contains(err.Error(), "fatal: the end") {
+		t.Fatalf("err %v", err)
+	}
+	_, tail, _ := strings.Cut(err.Error(), "\n")
+	if len(tail) > 4000 || len(tail) < 3000 {
+		t.Fatalf("tail is %d bytes, want 3000..4000", len(tail))
+	}
+}
+
+// Issue #371 R3: output of a failed git checkout and git pull reaches the error.
+func TestI371_FailedCheckoutAndPullCarryTheirOutput(t *testing.T) {
+	for _, sub := range []string{"checkout", "pull"} {
+		t.Run(sub, func(t *testing.T) {
+			accounts(t, "me", "me")
+			g := fakeGateBin(t, true)
+			body := "#!/bin/sh\n[ \"$1\" = ls-files ] && exit 0\n[ \"$1\" = " + sub + " ] && { echo \"git said: " + sub + " broke\" >&2; exit 1; }\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(g.dir, "git"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			work := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(cloneDir(work, "o/agent-loop-sandbox"), ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := initRepo(context.Background(), io.Discard, io.Discard, work, "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox")
+			if err == nil || !strings.Contains(err.Error(), "git said: "+sub+" broke") {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}

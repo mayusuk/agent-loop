@@ -363,10 +363,15 @@ func runCmdTail(ctx context.Context, stdout, stderr io.Writer, dir, name string,
 	if err == nil {
 		return nil
 	}
-	tail := releasegate.Redact(tailLines(out.String(), checkOutputLines), nil)
-	if len(tail) > 4000 {
-		tail = tail[len(tail)-4000:]
+	// Redact the whole output first, so a key whose BEGIN line falls outside
+	// the window is still scrubbed, then take the tail.
+	full := strings.TrimRight(releasegate.Redact(out.String(), nil), "\n")
+	lines := strings.Split(full, "\n")
+	cut := len(lines) > checkOutputLines
+	if cut {
+		lines = lines[len(lines)-checkOutputLines:]
 	}
+	tail := releasegate.RedactTail(strings.Join(lines, "\n"), 4000, cut, nil)
 	return fmt.Errorf("%w\n%s", err, tail)
 }
 
