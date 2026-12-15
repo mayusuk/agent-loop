@@ -211,7 +211,7 @@ func TestI371_FailedInitCarriesItsOutputScrubbed(t *testing.T) {
 func TestI371_FailedCloneCarriesItsOutputAndTheTailIsCut(t *testing.T) {
 	accounts(t, "me", "me")
 	g := fakeGateBin(t, false)
-	body := "#!/bin/sh\ni=1\nwhile [ $i -le 100 ]; do echo \"line $i\"; i=$((i+1)); done\necho \"fatal: clone failed\"\nexit 1\n" // one stream, so the last line is last
+	body := "#!/bin/sh\ni=1\nwhile [ $i -le 100 ]; do echo \"line $i\"; i=$((i+1)); done\necho \"fatal: clone failed\" >&2\nexit 1\n" // the reason is on stderr, written last
 	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -54,7 +54,7 @@ func TestI307_CheckCmdKeepsTheOutputTail(t *testing.T) {
 	if err != nil {
 		t.Skip("sh is not installed")
 	}
-	script := `i=1; while [ $i -le 100 ]; do echo "line $i"; i=$((i+1)); done; echo "error   handler_not_found"; exit 1` // one stream: stdout and stderr are separate pipes and can interleave
+	script := `i=1; while [ $i -le 100 ]; do echo "line $i"; i=$((i+1)); done; echo "error   handler_not_found" >&2; exit 1`
 	err = checkCmd(t.Context(), sh, "-c", script)
 	if err == nil {
 		t.Fatal("a failing command passed")
