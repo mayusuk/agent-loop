@@ -499,7 +499,7 @@ func (r *Runner) keepLogs(dir, name string, goTest *[]byte) {
 		return
 	}
 	keep := func(file string, data []byte) {
-		if err := os.WriteFile(filepath.Join(dst, file), []byte(r.scrub(string(data))), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, file), data, 0o644); err != nil {
 			r.say("keeping %s of %s: %v", file, name, err)
 			return
 		}
@@ -507,13 +507,81 @@ func (r *Runner) keepLogs(dir, name string, goTest *[]byte) {
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.log"))
 	for _, f := range files {
-		if data, err := os.ReadFile(f); err == nil {
-			keep(filepath.Base(f), data)
+		if data, cut, err := readTail(f, keptLogCap+tailMargin); err == nil {
+			keep(filepath.Base(f), []byte(redactTail(string(data), keptLogCap, cut, r.Scrub)))
 		}
 	}
 	if goTest != nil && len(*goTest) > 0 {
-		keep("go-test.json", *goTest)
+		d, cut := *goTest, false
+		if len(d) > keptLogCap+tailMargin {
+			d, cut = d[len(d)-keptLogCap-tailMargin:], true
+		}
+		keep("go-test.json", []byte(redactTail(string(d), keptLogCap, cut, r.Scrub)))
 	}
+}
+
+// keptLogCap bounds one kept log; a longer one keeps its last keptLogCap
+// bytes, where a failure shows (TECHNICAL-SPEC §14, issue #365 D1). A var so
+// a test can lower it.
+var keptLogCap = 8 << 20
+
+// tailMargin is read beyond keptLogCap so a secret that straddles the cut is
+// whole when it is redacted (issue #365 R5).
+const tailMargin = 64 << 10
+
+// readTail reads at most the last max bytes of the file, seeking past the
+// rest instead of reading it. cut reports that the head was skipped.
+func readTail(name string, max int) (data []byte, cut bool, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if st.Size() > int64(max) {
+		if _, err := f.Seek(st.Size()-int64(max), io.SeekStart); err != nil {
+			return nil, false, err
+		}
+		cut = true
+	}
+	data, err = io.ReadAll(f)
+	return data, cut, err
+}
+
+var (
+	pemEnd   = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
+	pemBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+)
+
+// redactTail redacts s, which holds the last bytes of a log (cut: its head
+// was skipped), and only then trims it to the last max bytes at a line
+// boundary. Redacting first means a secret that straddles the cap is scrubbed
+// whole. When the head was skipped, the partial first line is dropped, and so
+// is the tail of a PEM key whose BEGIN line was skipped.
+func redactTail(s string, max int, cut bool, values []string) string {
+	s = Redact(s, values)
+	if cut {
+		if e := pemEnd.FindStringIndex(s); e != nil {
+			if b := pemBegin.FindStringIndex(s); b == nil || e[0] < b[0] {
+				s = s[e[1]:]
+			}
+		}
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		} else {
+			s = ""
+		}
+	}
+	if len(s) > max {
+		s = s[len(s)-max:]
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+	}
+	return s
 }
 
 // takeLogs returns the files kept since the last call.
@@ -733,6 +801,16 @@ func (r *Runner) scrub(s string) string { return Scrub(s, r.Scrub) }
 
 // Scrub is r.scrub for a given list of secret values.
 func Scrub(s string, values []string) string {
+	s = Redact(s, values)
+	if len(s) > 4000 {
+		s = s[len(s)-4000:]
+	}
+	return s
+}
+
+// Redact removes secrets exactly as Scrub does but keeps the whole text; the
+// kept gate logs use it so a log is never cut to the 4000-byte tail.
+func Redact(s string, values []string) string {
 	for _, v := range values {
 		if len(v) >= 6 {
 			s = strings.ReplaceAll(s, v, redacted)
@@ -741,9 +819,6 @@ func Scrub(s string, values []string) string {
 	s = pemBlock.ReplaceAllString(s, redacted)
 	s = TokenShape.ReplaceAllString(s, redacted)
 	s = anthropicKey.ReplaceAllString(s, redacted)
-	if len(s) > 4000 {
-		s = s[len(s)-4000:]
-	}
 	return s
 }
 

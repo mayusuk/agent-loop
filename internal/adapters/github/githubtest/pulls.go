@@ -430,6 +430,32 @@ func (s *Server) createReview(u *User, m []string, _ url.Values, in map[string]a
 	return response{body: s.reviewJSON(it, r)}
 }
 
+// listReviewComments lists one review's comments in creation order
+// (GET /pulls/{n}/reviews/{id}/comments).
+func (s *Server) listReviewComments(_ *User, m []string, _ url.Values, _ map[string]any) response {
+	it, ok := s.findPull(m)
+	if !ok {
+		return errorResponse(http.StatusNotFound, "Not Found")
+	}
+	id, _ := strconv.ParseInt(m[2], 10, 64)
+	found := false
+	for _, r := range it.pr.reviews {
+		found = found || r.id == id
+	}
+	if !found {
+		return errorResponse(http.StatusNotFound, "Not Found")
+	}
+	list := []any{}
+	for _, t := range it.pr.threads {
+		for _, c := range t.comments {
+			if c.review == id {
+				list = append(list, s.rcommentJSON(c, t))
+			}
+		}
+	}
+	return response{list: list}
+}
+
 func (s *Server) dismissReview(u *User, m []string, _ url.Values, _ map[string]any) response {
 	it, ok := s.findPull(m)
 	if !ok {
