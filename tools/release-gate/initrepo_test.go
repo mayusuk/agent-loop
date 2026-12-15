@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -186,5 +187,36 @@ func TestI309_PreflightInitCheckHealsTheProfileAndRegistersTheProject(t *testing
 	}
 	if !strings.Contains(g.log(t), "init --check --repo-dir "+dir) {
 		t.Errorf("calls:\n%s", g.log(t))
+	}
+}
+
+// Issue #371: a failed command of the reset puts its scrubbed output tail in
+// the error, so the report says why.
+func TestI371_FailedInitCarriesItsOutputScrubbed(t *testing.T) {
+	accounts(t, "me", "me")
+	g := fakeGateBin(t, false)
+	body := "#!/bin/sh\necho \"init: cannot reach GitHub\"\necho \"token ghp_abcdefghijklmnopqrstuvwxyz0123456789\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(g.dir, "agent-loop"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := initRepo(context.Background(), io.Discard, io.Discard, t.TempDir(), "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox")
+	if err == nil || !strings.Contains(err.Error(), "init: cannot reach GitHub") {
+		t.Fatalf("err %v: init's output is missing", err)
+	}
+	if strings.Contains(err.Error(), "ghp_abc") {
+		t.Fatalf("the token was not redacted: %v", err)
+	}
+}
+
+func TestI371_FailedCloneCarriesItsOutputAndTheTailIsCut(t *testing.T) {
+	accounts(t, "me", "me")
+	g := fakeGateBin(t, false)
+	body := "#!/bin/sh\ni=1\nwhile [ $i -le 100 ]; do echo \"line $i\"; i=$((i+1)); done\necho \"fatal: clone failed\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(g.dir, "gh"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := initRepo(context.Background(), io.Discard, io.Discard, t.TempDir(), "agent-loop", "/gate/deployment.toml", "o/agent-loop-sandbox")
+	if err == nil || !strings.Contains(err.Error(), "fatal: clone failed") || strings.Contains(err.Error(), "line 1\n") || !strings.Contains(err.Error(), "line 100") {
+		t.Fatalf("err %v", err)
 	}
 }

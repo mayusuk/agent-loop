@@ -138,6 +138,9 @@ func TestT3_SetupEmptyThenIdempotent(t *testing.T) {
 		if len(checks) != 1 || checks[0] != "ci" || enforce {
 			t.Fatalf("protection: checks %v, enforce admins %v", checks, enforce)
 		}
+		if !s.UpToDate() {
+			t.Fatal("setup left strict (require branches up to date) off")
+		}
 	}
 	if len(r.inits) != 2 {
 		t.Fatalf("init ran on %v", r.inits)
@@ -714,6 +717,9 @@ func TestT3_ResetRestoresProtectionRepairsRulesetsAndDeletesConformanceBranches(
 			}
 			if checks, enforce := s.ClassicChecks(); len(checks) != 1 || checks[0] != CIStatus || enforce {
 				t.Fatalf("protection after reset: checks %v, enforce admins %v", checks, enforce)
+			}
+			if !s.UpToDate() {
+				t.Fatal("reset left strict (require branches up to date) off (issue #371)")
 			}
 			if n := s.RequiredApprovals(); n != 0 {
 				t.Fatalf("required approvals after reset: %d, want 0", n)
