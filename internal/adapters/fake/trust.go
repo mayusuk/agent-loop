@@ -166,6 +166,15 @@ func (f *Fake) attribute(cm *commit) ports.Pusher {
 			cm.attr = ports.PusherCoder
 			break
 		}
+		if r.item == item && item != "" {
+			// This item's own run only makes the push the coder's, like the
+			// GitHub adapter's pusherIn: an owner push first seen in a window
+			// that holds the item's own ended run is Coder (#366 D1).
+			if r.iv.overlaps(from, f.now) && cm.attr == ports.PusherOwner {
+				cm.attr = ports.PusherCoder
+			}
+			continue
+		}
 		start := from
 		if (r.item != item || item == "") && !ownLive {
 			start = from.Add(-ports.PushWindowMargin)
