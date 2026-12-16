@@ -30,15 +30,16 @@ func TestFR13AC5_TrustActivitiesLogTheUntrustedCauses(t *testing.T) {
 	h := newHarness(t)
 	item := h.item()
 	ch := h.implemented(item)
+	real := h.a.Host
 	run := func(rep ports.TrustReport, act func(*testsuite.TestActivityEnvironment, *Activities) error) string {
 		t.Helper()
 		var logs bytes.Buffer
 		var s testsuite.WorkflowTestSuite
 		s.SetLogger(log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 		env := s.NewTestActivityEnvironment()
-		a := *h.a
-		a.Host = untrustedHost{CodeHost: h.a.Host, rep: rep}
-		if err := act(env, &a); err != nil {
+		h.a.Host = untrustedHost{CodeHost: real, rep: rep}
+		defer func() { h.a.Host = real }()
+		if err := act(env, h.a); err != nil {
 			t.Fatal(err)
 		}
 		return logs.String()
