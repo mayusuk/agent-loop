@@ -2,6 +2,7 @@ package core
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/mayusuk/agent-loop/contract"
 )
@@ -96,13 +97,22 @@ func (d *decision) trustRefused(e TrustRefused) {
 		d.rule = "FR-13 AC6 named commits approved: start"
 		return
 	}
-	d.escalateUntrusted(v, r.Stage, "FR-13 AC5 untrusted change before "+string(r.Stage))
+	d.escalateUntrusted(v, e.Report.Causes, r.Stage, "FR-13 AC5 untrusted change before "+string(r.Stage))
 }
 
 // escalateUntrusted escalates an untrusted change, naming its commits
-// (FR-13 AC5).
-func (d *decision) escalateUntrusted(v TrustVerdict, st contract.Stage, rule string) {
-	d.escalate(Escalation{Reason: v.Reason, Stage: st, Trust: true, Fork: v.Fork, Commits: v.Commits}, rule)
+// (FR-13 AC5). The decision's rule names the code host's trust causes, which
+// the reason code doesn't (issue #398).
+func (d *decision) escalateUntrusted(v TrustVerdict, causes []string, st contract.Stage, rule string) {
+	d.escalate(Escalation{Reason: v.Reason, Stage: st, Trust: true, Fork: v.Fork, Commits: v.Commits}, rule+causesText(causes))
+}
+
+// causesText is " (causes: a, b)" for a rule, or "" when there are none.
+func causesText(causes []string) string {
+	if len(causes) == 0 {
+		return ""
+	}
+	return " (causes: " + strings.Join(causes, ", ") + ")"
 }
 
 // approve records the owner's approval of a trust escalation's commits on

@@ -3,7 +3,7 @@
 **Issue:** [#398](https://github.com/mayusuk/agent-loop/issues/398) (bug)
 **Branch:** `issue/398-release-gate-tier-4-every-real-delivery`
 **Base:** `origin/main @ 7bf370b` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -25,7 +25,7 @@ Tier 4's real-delivery test never recorded the owner's read of the rulesets in t
 ## Steps
 
 - [x] Test (fails before the fix): the live harness's adapters, opened on a fresh projection, trust a commit the coder pushed in its run; with the adapters tier 4 built before, it was `ruleset_changed`. Add `liveGitHubAdapters` and use it in both harnesses.
-- [ ] Name the trust causes in the decision rule of an untrusted escalation, and log them in the trust activities, with tests.
+- [x] Name the trust causes in the decision rule of an untrusted escalation, and log them in the trust activities, with tests.
 
 ## Acceptance criteria
 
@@ -35,7 +35,10 @@ Tier 4's real-delivery test never recorded the owner's read of the rulesets in t
 
 ## Decisions
 
-None.
+- **D1** [gap] TECHNICAL-SPEC §14 tier 4: the real-delivery harness records the owner's read of the rulesets in the server's projection before it files any seed issue, as tier 3 does (#359), through one helper both harnesses share. Why: the gate gives each server a fresh projection and the server has no owner token, so without the record every ruleset is unverified and `ruleset_changed` is the correct verdict (#101 D1); the trust check stays as it is.
+- **D2** [gap] FR-13 AC5, TECHNICAL-SPEC §8.1 cause 1 and §8.3 (decision log): the rule of an untrusted escalation ends in ` (causes: <cause>, ...)`, the code host's trust causes in its order. Why: `untrusted_commit` covers four causes and nothing recorded which one held.
+- **D3** [gap] INTEGRATION-SPEC §9.8 (logging): the `TrustCheck` and `CheckMerge` activities log a warning `trust check found untrusted commits` with `change`, `causes` and `commits` whenever the report has a cause, before the owner's approvals apply. Why: the gate keeps only the server and worker logs (the projection goes with the run directory).
+- **D4** [open] INTEGRATION-SPEC §10 status comments, FR-10 AC1: the escalation comment and its `status` record name only the reason `untrusted_commit` and the commits, not the trust cause, so the owner can't tell from the comment what to fix (for `ruleset_changed` with an unverified bypass list: run `agent-loop project validate --owner-login`). Not changed here: it needs a records schema and comment-text decision.
 
 ## Verification
 
@@ -47,4 +50,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. Root cause: `realDelivery` (tier 4) never called `recordOwnerRulesets`, which #359 added only to the tier 3 scenario harness, so the server's host on its fresh projection marked every ruleset unverified and escalated every coder commit at merge (`ruleset_changed`, reason `untrusted_commit`). Both harnesses now build their adapters with `liveGitHubAdapters`, which records the owner's read; `TestIssue398_...` reproduces the old setup's `ruleset_changed` and shows the helper clears it, with the githubtest server. The decision rule and the server/worker logs now name the trust causes (`TestFR13AC5_UntrustedEscalationRuleNamesTheTrustCauses`, `TestFR13AC5_TrustActivitiesLogTheUntrustedCauses`). The live gate was not run here; the owner reruns tier 4. No follow-up issues besides the spec follow-up for D4.
