@@ -115,9 +115,9 @@ Cite decisions D1–D12 as "release-gate plan Dn". In `docs/LIVE-SCENARIO.md`, a
 - No product behaviour changes, and `$WF verify` passes.
 
 ### T2: Add the seed e2e project (#271)
-Add `testdata/e2e-project/`: a tiny Go CLI module (`go.mod` named `example.com/e2e-project`, a `wordcount` command with a known off-by-one and a test for it marked to be fixed), a `.github/workflows/ci.yml` that reports a status named `ci`, an `.agent-loop.toml` profile template, and an `issues.yaml` with three issues of rising difficulty:
+Add `testdata/e2e-project/`: a tiny Go CLI module (`go.mod` named `example.com/e2e-project`, a `wordcount` command with a known off-by-one that no seed test covers, so the seed's own CI passes; #404 D6), a `.github/workflows/ci.yml` that reports a status named `ci`, an `.agent-loop.toml` profile template, and an `issues.yaml` with three issues of rising difficulty:
 1. add a `--version` flag;
-2. fix the `wordcount` off-by-one so its test passes;
+2. fix the `wordcount` off-by-one and add its regression test `TestWordCount`;
 3. add a `stats` subcommand with tests.
 
 Each issue has a title, a body with acceptance criteria, and a short `check` describing what the gate verifies on the merged head. Add `internal/releasegate/seed.go` with an embedded loader for `issues.yaml`, and tests.
@@ -126,7 +126,7 @@ Each issue has a title, a body with acceptance criteria, and a short `check` des
 
 **Acceptance criteria:**
 - `go build ./...` and `go test ./...` at the repository root don't include the seed module. A test checks that the seed builds with `go build` in its own directory.
-- A test proves the seeded `wordcount` bug is there (its test fails on the seed), so issue 2 is a real fix.
+- A test proves the seeded `wordcount` bug is there (`wordcount` counts one word too few), so issue 2 is a real fix, and another that the seed's own CI (gofmt, vet, tests) passes, so its `main` is green like a real project's (#404 D6).
 - `issues.yaml` loads and validates: three issues, each with a title, body and check. A test covers a malformed file.
 - The seed's `.agent-loop.toml` passes `agent-loop project validate`'s schema check (`internal/profile`).
 
