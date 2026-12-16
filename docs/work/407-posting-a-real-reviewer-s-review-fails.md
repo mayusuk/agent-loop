@@ -3,7 +3,7 @@
 **Issue:** [#407](https://github.com/mayusuk/agent-loop/issues/407) (bug)
 **Branch:** `issue/407-posting-a-real-reviewer-s-review-fails`
 **Base:** `origin/main @ e0be7eb` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -57,4 +57,8 @@ Files: `internal/adapters/github/{client.go,reviews.go}`, `internal/adapters/git
 
 ## Outcome
 
-_Filled in before shipping._
+- Root cause confirmed from the kept run dirs and PR #37's diff: every failing review carried a finding at `main.go:20`, outside the diff, which the adapter sent as a `subject_type: file` comment inside the create-review call. The stub now refuses that as GitHub does, which reproduced the gate's exact error (`POST .../pulls/N/reviews: 422 Unprocessable Entity`) in `TestPostReviewPlacement` and conformance C1.
+- Reviews with a file-level finding go through a pending review, `addPullRequestReviewThread` (`FILE`) and a submit; reviews without one keep the single call. `TestI16_FileLevelFindingInterruptedPost` covers a post interrupted before the submit.
+- `StatusError` prints GitHub's `errors` list; a permanent error posting a result is a `failed` run (`TestFR16AC1_RefusedPostIsAFailedRunNotACrash`).
+- Conformance C1 now posts a finding on a line outside the diff and one with a path and no line, within C1's existing definition (no new case ID). The driver's `ReviewComments` now needs a line in the diff (it is only called with one).
+- No deviations from the approach. No follow-up issues; the live check is the next tier-4 gate run.
