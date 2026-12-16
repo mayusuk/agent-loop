@@ -184,7 +184,22 @@ type TierResult struct {
 	// worker logs, the go test output), as paths relative to the report's
 	// directory (issue #359).
 	Logs []string `json:"logs,omitempty"`
+	// Retried holds the failed first attempt of every tier 3 run that was
+	// reset and run once more (#392). Tests holds the second attempt's.
+	Retried []RunAttempt `json:"retried,omitempty"`
 }
+
+// RunAttempt is a failed first attempt of a tier 3 run that was retried.
+type RunAttempt struct {
+	Run     string       `json:"run"`
+	Failure string       `json:"failure"`
+	Tests   []TestResult `json:"tests"`
+	// Resets are the reset's lines before the second attempt.
+	Resets []string `json:"resets,omitempty"`
+}
+
+// RetryTier is the tier whose failed runs are retried once (#392).
+const RetryTier = 3
 
 // Result is what a run writes to release-gate-result.json.
 type Result struct {
@@ -407,16 +422,11 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 			tr.Failure = r.scrub(fmt.Sprintf(format, a...))
 		}
 	}
-	failTests := func(tests []TestResult) {
-		for _, tt := range tests {
-			if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
-				fail("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
-			}
-		}
-	}
 	if t.N == 0 {
 		tr.Tests = r.preflight(ctx)
-		failTests(tr.Tests)
+		if f := runFailure("", tr.Tests, nil); f != "" {
+			fail("%s", f)
+		}
 	}
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
@@ -425,22 +435,67 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		if tr.Status == Fail {
 			break
 		}
-		tests, delivery, err := r.runOne(ctx, t.N, i, run)
+		name := fmt.Sprintf("tier%d-%d", t.N, i)
+		tests, delivery, err := r.runOne(ctx, t.N, name, run)
+		logs := r.takeLogs()
+		// A failed tier 3 run is reset and run once more; a skip is not
+		// retried, since it would skip again (#392).
+		if f := runFailure(run.Name, tests, err); t.N == RetryTier && f != "" && !unexpectedSkip(tests) {
+			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
+			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
+			tr.Logs = append(tr.Logs, logs...)
+			r.say("tier %d: %s failed (%s); resetting and running it once more", t.N, run.Name, firstLine(first.Failure))
+			var rerr error
+			if r.Reset != nil {
+				first.Resets, rerr = r.Reset(ctx)
+			}
+			tr.Retried = append(tr.Retried, first)
+			if rerr != nil {
+				tr.Tests = append(tr.Tests, tests...)
+				fail("%s: reset before the retry: %v", run.Name, rerr)
+				break
+			}
+			tests, delivery, err = r.runOne(ctx, t.N, name+"-retry", run)
+			logs = r.takeLogs()
+		}
 		tr.Tests = append(tr.Tests, tests...)
 		tr.Delivery = append(tr.Delivery, delivery...)
-		tr.Logs = append(tr.Logs, r.takeLogs()...)
-		if err != nil {
-			fail("%s: %v", run.Name, err)
-		}
+		tr.Logs = append(tr.Logs, logs...)
 		// A run that failed stops the tier: the runs after it start from
 		// what it left behind, and a scenario run costs hours (issue #359).
-		failTests(tests)
+		if f := runFailure(run.Name, tests, err); f != "" {
+			fail("%s", f)
+		}
 	}
 	tr.Duration = r.now().Sub(start)
 	return tr
 }
 
 func allowedSkip(name string) bool { return name == AllowedSkip }
+
+// runFailure is why a run failed, or "" when it passed: its error first,
+// then its first test that neither passed nor is the allowed skip.
+func runFailure(run string, tests []TestResult, err error) string {
+	if err != nil {
+		return fmt.Sprintf("%s: %v", run, err)
+	}
+	for _, tt := range tests {
+		if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
+			return fmt.Sprintf("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
+		}
+	}
+	return ""
+}
+
+// unexpectedSkip reports a skipped test other than the allowed one.
+func unexpectedSkip(tests []TestResult) bool {
+	for _, tt := range tests {
+		if tt.Status == Skip && !allowedSkip(tt.Name) {
+			return true
+		}
+	}
+	return false
+}
 
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
@@ -624,7 +679,7 @@ func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 
 // runOne writes the run's config, starts its server, runs its tests and
 // stops the server.
-func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, []DeliveryRun, error) {
+func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]TestResult, []DeliveryRun, error) {
 	var goTestOut []byte
 	env, err := r.Env(ctx, tier)
 	if err != nil {
@@ -643,7 +698,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		if run.Variant.E2E {
 			base = r.E2EBase
 		}
-		cfg, err := r.writeConfig(ctx, fmt.Sprintf("tier%d-%d", tier, i), base, *run.Variant)
+		cfg, err := r.writeConfig(ctx, name, base, *run.Variant)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -657,7 +712,7 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		env = append(env, StateEnv(cfg.Deployment)...)
 		// Registered before the stop below, so it runs after the server
 		// and Temporal have stopped and written their last lines.
-		defer r.keepLogs(filepath.Dir(cfg.Deployment), fmt.Sprintf("tier%d-%d", tier, i), &goTestOut)
+		defer r.keepLogs(filepath.Dir(cfg.Deployment), name, &goTestOut)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)
@@ -922,6 +977,16 @@ func Report(res Result) string {
 						fmt.Fprintf(&b, "\n- %s, attempt %d (item %s): %s\n", strings.ReplaceAll(is.Title, "|", "/"), n+1, a.Item, strings.ReplaceAll(f, "\n", " "))
 					}
 				}
+			}
+		}
+		for _, a := range t.Retried {
+			fmt.Fprintf(&b, "\n### Retried: %s\n\nAttempt 1 failed: %s\n\nThe repositories were reset and the run ran once more; the table above is attempt 2.\n", a.Run, strings.ReplaceAll(a.Failure, "\n", " "))
+			for _, l := range a.Resets {
+				fmt.Fprintf(&b, "\n- reset: %s", strings.ReplaceAll(l, "\n", " "))
+			}
+			b.WriteString("\n\n| Test (attempt 1) | Result | Duration |\n|---|---|---|\n")
+			for _, tt := range a.Tests {
+				fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
 			}
 		}
 		if len(t.Logs) > 0 {

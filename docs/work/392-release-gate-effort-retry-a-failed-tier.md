@@ -26,7 +26,7 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 ## Steps
 
 - [x] Spec: TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule.
-- [ ] Retry a failed tier 3 run once (run.go, report), with tests.
+- [x] Retry a failed tier 3 run once (run.go, report), with tests.
 - [ ] Release kind and tier selection: run, merge, status post and check, release-gate.yml, release.yml comment, with tests.
 - [ ] Test clock: `profile.LiveClockOffset`, `core.DayLocation`, project workflow and activity, server start, gate step 9 config, live step 9 test, with tests.
 - [ ] Docs: LIVE-SCENARIO.md, RELEASING.md.
@@ -39,7 +39,8 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 
 ## Decisions
 
-None yet.
+- **D1** [gap] TECHNICAL-SPEC §14 tier 3 retry: any failure of a tier 3 run is retried (a failed test, a missing expected test, a server that won't start, a profile the scenario check refuses), except when a test other than §11.2 step 10's allowed skip skipped. The allowed skip does not stop a retry. Why: the ruling exempts only skips; a failure's cause is not visible to the gate.
+- **D2** [gap] TECHNICAL-SPEC §14 tier 3 retry: "reset" is the same reset of both gate repositories that runs between tiers, and the retry runs in a fresh run directory `tier3-<i>-retry` with its own Temporal and state. The tier's test table is the second attempt's; the first attempt (run name, scrubbed first failure, its tests, the reset lines) is in `TierResult.retried` and the report's "Retried: <run>" subsection; both attempts' logs are kept. A failed reset before the retry fails the tier without a retry. Why: the ruling says the report keeps both attempts but not in what shape.
 
 ## Verification
 
