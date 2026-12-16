@@ -34,6 +34,9 @@ type TrustVerdict struct {
 	Commits []string
 	// Reason is the escalation's reason code (work plan #11 D4).
 	Reason string
+	// Causes are the report's trust causes, in its order, which the
+	// escalation names (TECHNICAL-SPEC §8.3, work plan #401 D2).
+	Causes []string
 }
 
 // Check applies the owner's approvals to the report (FR-13 AC5, AC6). A fork
@@ -56,6 +59,7 @@ func (t TrustReport) Check(approved []string) TrustVerdict {
 		return TrustVerdict{}
 	}
 	v.Reason = trustReason(t.Causes)
+	v.Causes = slices.Clone(t.Causes)
 	return v
 }
 
@@ -100,11 +104,12 @@ func (d *decision) trustRefused(e TrustRefused) {
 	d.escalateUntrusted(v, e.Report.Causes, r.Stage, "FR-13 AC5 untrusted change before "+string(r.Stage))
 }
 
-// escalateUntrusted escalates an untrusted change, naming its commits
-// (FR-13 AC5). The decision's rule names the code host's trust causes, which
-// the reason code doesn't (issue #398).
+// escalateUntrusted escalates an untrusted change, naming its trust causes
+// and commits (FR-13 AC5, TECHNICAL-SPEC §8.3). The decision's rule also
+// names the code host's trust causes, which the reason code doesn't (issue
+// #398).
 func (d *decision) escalateUntrusted(v TrustVerdict, causes []string, st contract.Stage, rule string) {
-	d.escalate(Escalation{Reason: v.Reason, Stage: st, Trust: true, Fork: v.Fork, Commits: v.Commits}, rule+causesText(causes))
+	d.escalate(Escalation{Reason: v.Reason, Stage: st, Trust: true, Fork: v.Fork, Commits: v.Commits, TrustCauses: v.Causes}, rule+causesText(causes))
 }
 
 // causesText is " (causes: a, b)" for a rule, or "" when there are none.

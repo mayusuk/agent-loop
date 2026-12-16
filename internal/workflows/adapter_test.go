@@ -231,3 +231,94 @@ func TestRunStageRefusesStagesWithoutAHandler(t *testing.T) {
 		t.Fatal("a handler ran")
 	}
 }
+
+// TestFR10AC1_UntrustedEscalationNamesEachTrustCause (TECHNICAL-SPEC §8.3,
+// work plan #401 D1, D3): for each trust cause, the escalation comment says
+// what failed and what the owner does, and the status record carries the
+// cause.
+func TestFR10AC1_UntrustedEscalationNamesEachTrustCause(t *testing.T) {
+	for _, tc := range []struct {
+		cause, reason string
+		want          []string
+	}{
+		{core.CauseFork, core.ReasonForkChange, []string{"comes from a fork", "never trusts or approves", "resuming doesn't approve them", "Take the change over by hand, abort the item or close it"}},
+		{core.CauseBranchOutsidePrefix, core.ReasonBranchOutsidePrefix, []string{"isn't under the loop's branch prefix", "Push the branch to the item's loop branch (`<branch_prefix><item-key>`) instead", "resume to approve"}},
+		{core.CauseRulesetMissing, core.ReasonUntrustedCommit, []string{"missing or not active", "`agent-loop init`", "`agent-loop project validate`", "resume to approve"}},
+		{core.CauseRulesetChanged, core.ReasonUntrustedCommit, []string{"ruleset changed", "bypass list can't be verified", "`agent-loop project validate --owner-login`", "resume to approve"}},
+		{core.CauseAdminNotOwner, core.ReasonUntrustedCommit, []string{"admin isn't an owner account", "Remove their admin permission", "resume to approve"}},
+		{core.CausePushedBeforeRuleset, core.ReasonUntrustedCommit, []string{"pushed before the loop-branch ruleset was in force", "resume to approve"}},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			h := newHarness(t)
+			x := &texts{WorkTracker: h.a.Tracker}
+			h.a.Tracker = x
+			item := h.item()
+			req := StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "item/p/1#1:escalate:3", Event: contract.EventEscalate,
+				Reason: tc.reason, Stage: core.StageMerge, Commits: []string{"c1"}, TrustCauses: []string{tc.cause}}}
+			if _, err := h.a.PostStatus(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			recs := statusRecords(t, h, item)
+			if len(recs) != 1 || strings.Join(recs[0].TrustCauses, ",") != tc.cause || recs[0].Reason != tc.reason {
+				t.Fatalf("records = %+v", recs)
+			}
+			body := x.comments[0]
+			for _, want := range append([]string{"Trust checks that failed:", "- `" + tc.cause + "`: ", "Commits: c1"}, tc.want...) {
+				if !strings.Contains(body, want) {
+					t.Errorf("comment lacks %q:\n%s", want, body)
+				}
+			}
+		})
+	}
+	// An escalation with no trust causes has no such list or field.
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	h.a.PostStatus(context.Background(), StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "k", Event: contract.EventEscalate, Reason: core.ReasonRoundLimit}})
+	if recs := statusRecords(t, h, item); len(recs) != 1 || recs[0].TrustCauses != nil || strings.Contains(x.comments[0], "Trust checks") {
+		t.Fatalf("records = %+v, comment = %s", recs, x.comments[0])
+	}
+}
+
+// TestFR10AC1_UntrustedEscalationListsCausesInReportOrder (work plan #401
+// D1, D2, D3): a report with several causes gives one line per cause, in
+// the report's order, and the record keeps that order.
+func TestFR10AC1_UntrustedEscalationListsCausesInReportOrder(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	causes := []string{core.CauseRulesetChanged, core.CausePushedBeforeRuleset}
+	req := StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "item/p/1#1:escalate:3", Event: contract.EventEscalate,
+		Reason: core.ReasonUntrustedCommit, Stage: core.StageMerge, Commits: []string{"c1"}, TrustCauses: causes}}
+	if _, err := h.a.PostStatus(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	recs := statusRecords(t, h, item)
+	if len(recs) != 1 || strings.Join(recs[0].TrustCauses, ",") != strings.Join(causes, ",") {
+		t.Fatalf("records = %+v", recs)
+	}
+	want := "Trust checks that failed:\n- `ruleset_changed`: " + trustCauseText[core.CauseRulesetChanged] + ".\n- `pushed_before_ruleset`: " + trustCauseText[core.CausePushedBeforeRuleset] + ".\n\nCommits: c1"
+	if !strings.Contains(x.comments[0], want) {
+		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}
+
+// TestFR10AC1_UntrustedEscalationCauseWithoutText (work plan #401 D3): a
+// cause with no text in trustCauseText gets only its code, with no ": "
+// and no stray ".".
+func TestFR10AC1_UntrustedEscalationCauseWithoutText(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	req := StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "item/p/1#1:escalate:3", Event: contract.EventEscalate,
+		Reason: core.ReasonUntrustedCommit, Stage: core.StageMerge, Commits: []string{"c1"}, TrustCauses: []string{"new_cause"}}}
+	if _, err := h.a.PostStatus(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Trust checks that failed:\n- `new_cause`\n\nCommits: c1"; !strings.Contains(x.comments[0], want) {
+		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}

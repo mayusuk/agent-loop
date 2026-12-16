@@ -148,6 +148,8 @@ type PostStatus struct {
 	Commits     []string
 	Gates       []string
 	RoundsAdded *int
+	// TrustCauses are an untrusted escalation's trust causes (§8.3).
+	TrustCauses []string
 }
 
 // Notify notifies the owner (FR-11 AC3).

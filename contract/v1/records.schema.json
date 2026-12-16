@@ -118,7 +118,11 @@
         "finding_ids": { "$ref": "#/$defs/ids" },
         "comment_ids": { "$ref": "#/$defs/ids" },
         "commits": { "$ref": "#/$defs/ids" },
-        "rounds_added": { "type": "integer", "minimum": 0 }
+        "rounds_added": { "type": "integer", "minimum": 0 },
+        "trust_causes": {
+          "type": "array",
+          "items": { "enum": ["fork", "branch_outside_prefix", "ruleset_missing", "ruleset_changed", "admin_not_owner", "pushed_before_ruleset"] }
+        }
       }
     },
     "approved_commits": {

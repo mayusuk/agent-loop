@@ -38,18 +38,19 @@ func TestFR13AC5_TrustVerdict(t *testing.T) {
 	}{
 		{"no causes", TrustReport{Commits: []string{"c1"}}, nil, TrustVerdict{}},
 		{"ruleset changed", untrusted("c1", "c2"), []string{"c1"},
-			TrustVerdict{Untrusted: true, Commits: []string{"c2"}, Reason: ReasonUntrustedCommit}},
+			TrustVerdict{Untrusted: true, Commits: []string{"c2"}, Reason: ReasonUntrustedCommit, Causes: []string{CauseRulesetChanged}}},
 		{"every commit approved", untrusted("c1"), []string{"c1"}, TrustVerdict{}},
 		{"fork, even approved", TrustReport{Causes: []string{CauseFork}, Commits: []string{"c1"}}, []string{"c1"},
-			TrustVerdict{Untrusted: true, Fork: true, Reason: ReasonForkChange}},
+			TrustVerdict{Untrusted: true, Fork: true, Reason: ReasonForkChange, Causes: []string{CauseFork}}},
 		{"outside prefix", TrustReport{Causes: []string{CauseBranchOutsidePrefix}, Commits: []string{"c1"}}, nil,
-			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonBranchOutsidePrefix}},
+			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonBranchOutsidePrefix, Causes: []string{CauseBranchOutsidePrefix}}},
 		{"admin", TrustReport{Causes: []string{CauseAdminNotOwner}, Commits: []string{"c1", "c1"}}, nil,
-			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonUntrustedCommit}},
+			TrustVerdict{Untrusted: true, Commits: []string{"c1"}, Reason: ReasonUntrustedCommit, Causes: []string{CauseAdminNotOwner}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.r.Check(tc.approved)
-			if got.Untrusted != tc.want.Untrusted || got.Fork != tc.want.Fork || got.Reason != tc.want.Reason || !slices.Equal(got.Commits, tc.want.Commits) {
+			if got.Untrusted != tc.want.Untrusted || got.Fork != tc.want.Fork || got.Reason != tc.want.Reason || !slices.Equal(got.Commits, tc.want.Commits) ||
+				!slices.Equal(got.Causes, tc.want.Causes) {
 				t.Fatalf("Check = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -176,6 +177,33 @@ func TestFR13AC6_StartedRebuildsApprovedCommits(t *testing.T) {
 		Reviews:         []ReviewRecord{{Commit: "h1", Kind: contract.KindRound}},
 		ApprovedCommits: []string{"h0"}}).state(StateMerging)
 	h.check(MergeChecked{Head: "h1", ContainsBase: true, Trust: untrusted("h0")}).mergeAction()
+}
+
+// Issue #401 (TECHNICAL-SPEC §8.3): an untrusted escalation names the trust
+// causes, in the report's order, on its status, before a stage and at
+// merge, and its state keeps them.
+func TestFR13AC5_UntrustedEscalationNamesTheTrustCauses(t *testing.T) {
+	causes := []string{CauseRulesetChanged, CauseAdminNotOwner}
+	h := inReview(t, Policy{}).reviewed([]Finding{open4})
+	h.refuse(TrustReport{Causes: causes, Commits: []string{"h1"}})
+	if ps := h.escalation(ReasonUntrustedCommit); !slices.Equal(ps.TrustCauses, causes) {
+		t.Fatalf("before address: status = %+v", ps)
+	}
+	if !slices.Equal(h.s.Escalation.TrustCauses, causes) {
+		t.Fatalf("escalation = %+v", h.s.Escalation)
+	}
+	c := h.s.Clone()
+	c.Escalation.TrustCauses[0] = "x"
+	if h.s.Escalation.TrustCauses[0] != CauseRulesetChanged {
+		t.Fatal("Clone shares the trust causes")
+	}
+
+	m := merging(t, Policy{})
+	m.check(MergeChecked{Head: "h1", ContainsBase: true,
+		Trust: TrustReport{Causes: []string{CausePushedBeforeRuleset}, Commits: []string{"h1"}}})
+	if ps := m.escalation(ReasonUntrustedCommit); !slices.Equal(ps.TrustCauses, []string{CausePushedBeforeRuleset}) {
+		t.Fatalf("at merge: status = %+v", ps)
+	}
 }
 
 // Issue #398: untrusted_commit covers every cause but a fork and a branch

@@ -97,6 +97,9 @@ type Record struct {
 	CommentIDs  []string    `json:"comment_ids,omitempty"`
 	Commits     []string    `json:"commits,omitempty"`
 	RoundsAdded *int        `json:"rounds_added,omitempty"`
+	// TrustCauses are an untrusted escalation's trust causes (§9.8,
+	// work plan #401 D1). Older records have none.
+	TrustCauses []string `json:"trust_causes,omitempty"`
 
 	// task, plan, proposal
 	Plan  string         `json:"plan,omitempty"`
