@@ -269,6 +269,32 @@ func TestC13_Issue383_RulesetTimeoutIsNotARefusal(t *testing.T) {
 	}
 }
 
+// A real ruleset refusal is ErrPermission whatever its status (not only 403),
+// and it is not retried (C13).
+func TestC13_Issue383_RulesetRefusalWithOtherStatusIsPermission(t *testing.T) {
+	for _, status := range []int{409, 422} {
+		srv := githubtest.New("acme", "widgets")
+		coder := srv.AddUser(2, "coder", "Bot")
+		a := ports.Actor{ID: "2", Login: coder.Login}
+		d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+		srv.Fail("PUT", `/contents/`, status, nil, `{"message":"Repository rule violations found\n\n- Cannot update this protected ref.\n\n"}`, 1)
+		_, err := d.PushFiles(a, "agent/1-1", map[string]string{"x.txt": "x"})
+		if !errors.Is(err, ports.ErrPermission) {
+			t.Errorf("status %d: got %v, want ErrPermission", status, err)
+		}
+		puts := 0
+		for _, rq := range srv.Requests() {
+			if rq.Method == "PUT" && strings.Contains(rq.Path, "/contents/") {
+				puts++
+			}
+		}
+		if puts != 1 {
+			t.Errorf("status %d: %d PUTs, want 1 (a refusal is not retried)", status, puts)
+		}
+		srv.Close()
+	}
+}
+
 // C13: strict protection can make GitHub answer 405 "Base branch was
 // modified" before it checks permission; MergeChange asks again until it
 // gets the real answer.

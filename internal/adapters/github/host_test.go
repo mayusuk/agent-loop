@@ -505,6 +505,11 @@ func TestC7_Issue383_OldPinIsHeadMovedBeforeGitHubChecksTheBase(t *testing.T) {
 	if err != nil || out != ports.MergeHeadMoved {
 		t.Fatalf("old pin = %q, %v; want head_moved", out, err)
 	}
+	for _, rq := range p.srv.Requests() {
+		if rq.Method == "PUT" && strings.HasSuffix(rq.Path, "/merge") {
+			t.Fatalf("a merge request was sent for an old pin: %+v", rq)
+		}
+	}
 	// The pin at the head still meets GitHub's answer.
 	if out, err := p.host.Merge(ctx, ref, head, ports.MergeMethodSquash, "k"); err != nil || out != ports.MergeNotMergeable {
 		t.Errorf("pinned head under 405 = %q, %v; want not_mergeable", out, err)

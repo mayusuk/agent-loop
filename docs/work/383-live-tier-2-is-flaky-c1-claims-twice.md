@@ -17,7 +17,7 @@ Tier 2 flakes came mostly from the conformance test side; one was an adapter gap
 
 ## Approach
 
-Test-side only: `conformance/tracker.go` (C1 counts per item), `githubtest/driver.go` (bounded retry of ruleset timeouts in callRepo; MergeChange also retries "Base branch was modified"; timeout is not ErrPermission). Adapter: `Host.Merge` answers HeadMoved itself when the pinned commit is not the head, before calling GitHub (C7 live run 3: GitHub answered 405 "Base branch was modified" to an old pin). No other product behaviour change.
+Mostly test-side, with one adapter change: `conformance/tracker.go` (C1 counts per item), `githubtest/driver.go` (bounded retry of ruleset timeouts in callRepo; MergeChange also retries "Base branch was modified"; timeout is not ErrPermission). The adapter change: `Host.Merge` answers HeadMoved itself when the pinned commit is not the head, before calling GitHub (C7 live run 3: GitHub answered 405 "Base branch was modified" to an old pin). No other product behaviour change.
 
 ## Steps
 
@@ -32,7 +32,7 @@ Test-side only: `conformance/tracker.go` (C1 counts per item), `githubtest/drive
 ## Decisions
 
 - **D2** [ambiguity] INTEGRATION-SPEC §9.7 Merge / C7: "409 Head branch was modified is HeadMoved" is read as: a pin that is not the change's current head is HeadMoved, and the adapter checks that itself before the PUT. Why: under strict protection GitHub answers 405 "Base branch was modified" first, which would map to NotMergeable and hide the moved head.
-- **D1** [gap] INTEGRATION-SPEC §9.7 Merge: a 409 "rule did not run because of a timeout" from the merge endpoint is not mapped (it falls under "anything else is Failed"). Not changed here: only the conformance driver retries it. Why: the spec doesn't say whether the adapter retries; the worker's own retry covers a Failed merge.
+- **D1** [gap] INTEGRATION-SPEC §9.7 Merge: the adapter maps every 409 from the merge endpoint to HeadMoved (`mergeOutcome`, work plan #16 D15), not only 409 "Head branch was modified" as §9.7 words it ("anything else is Failed"). So a 409 "rule did not run because of a timeout" becomes HeadMoved, and the core checks again from the top and calls Merge again; nothing escalates. A Failed outcome would not be retried: the core escalates it at once as cause 5 (TECHNICAL-SPEC §8.1). Not changed here: only the conformance driver retries the timeout. Open question for the spec: should §9.7 say that every 409 is HeadMoved, or should the adapter tell a ruleset timeout from a moved head?
 
 ## Verification
 
@@ -44,5 +44,5 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+C1 counts per item; the driver retries ruleset timeouts and 405 "Base branch was modified" and no longer reads a timeout as ErrPermission; `Host.Merge` answers HeadMoved for a pin that is not the head before calling GitHub. Review round 1 added a driver test that a non-403 ruleset refusal is still ErrPermission, and a host test that no merge request is sent for an old pin. D1 was reworded to what the code does. Live tier 2 passed three runs in a row before the PR. Spec follow-up: #384.
 
