@@ -441,11 +441,12 @@ func realDelivery(t *testing.T, runner string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup, run, err := resolveGitHub(ctx, store, prof.CodeHost.Repo)
+	setup, run, err := resolveGitHub(ctx, store, prof.CodeHost.Repo, prof.BaseBranch)
 	t.Cleanup(func() { run.Close(context.Background()) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	prof.BaseBranch = setup.BaseBranch
 	gh, err := newGitHubAdapters(name, prof, db, setup)
 	if err != nil {
 		t.Fatal(err)

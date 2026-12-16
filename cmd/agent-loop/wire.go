@@ -52,6 +52,9 @@ type githubSetup struct {
 	Apps        github.AppIDs
 	Permissions github.AppPermissions
 	Now         func() time.Time
+	// BaseBranch is the profile's base branch, or the repository's default
+	// branch when the profile leaves it empty (FR-1 AC4). It is read once.
+	BaseBranch string
 }
 
 // githubAdapters are one project's GitHub adapters and the coder-run store
@@ -221,7 +224,7 @@ func clientScope(id ports.Identity, repo string) (ports.Scope, error) {
 // resolveGitHub issues the client's token leases and finds each identity's
 // app and bot account (work plan D12). The leases renew themselves; tokens
 // closes them.
-func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo string) (githubSetup, *secrets.Run, error) {
+func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo, base string) (githubSetup, *secrets.Run, error) {
 	tokens := secrets.NewRun(store)
 	g := githubSetup{Tokens: map[ports.Identity]github.TokenSource{}, Permissions: store}
 	for _, id := range []ports.Identity{ports.IdentityLoop, ports.IdentityCoder, ports.IdentityReviewer} {
@@ -238,6 +241,9 @@ func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo string) 
 	c, err := github.NewClient(github.ClientConfig{Repo: repo, Tokens: g.Tokens})
 	if err != nil {
 		return g, tokens, err
+	}
+	if g.BaseBranch, err = github.ResolveBaseBranch(ctx, c, base); err != nil {
+		return g, tokens, fmt.Errorf("%s's default branch: %w", repo, err)
 	}
 	for _, id := range []ports.Identity{ports.IdentityLoop, ports.IdentityCoder, ports.IdentityReviewer} {
 		app, err := store.App(ctx, id)

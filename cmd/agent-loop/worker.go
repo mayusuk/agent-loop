@@ -166,11 +166,14 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	setup, tokens, err := resolveGitHub(ctx, store, prof.CodeHost.Repo)
+	setup, tokens, err := resolveGitHub(ctx, store, prof.CodeHost.Repo, prof.BaseBranch)
 	defer tokens.Close(context.WithoutCancel(ctx))
 	if err != nil {
 		return fail(err)
 	}
+	// An empty base_branch is the repository's default branch; from here
+	// the host, the workspace and the handler input all see the one value.
+	prof.BaseBranch = setup.BaseBranch
 	gh, err := newGitHubAdapters(name, prof, db, setup)
 	if err != nil {
 		return fail(err)
