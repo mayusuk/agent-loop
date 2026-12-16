@@ -21,6 +21,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/releasegate"
 	"github.com/mayusuk/agent-loop/internal/secrets"
+	"github.com/mayusuk/agent-loop/internal/workspace"
 )
 
 type runOptions struct {
@@ -220,6 +221,12 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	// The run directory is removed on return; the logs are kept beside the
 	// report (issue #359 part 2).
 	r.LogDir, r.LogRel = filepath.Join(o.out, "release-gate-logs"), "release-gate-logs"
+	// The workers the live tests start keep each handler run under the
+	// default workspace root's results (cmd/agent-loop wire.go); the gate
+	// keeps the runs that did not end done (issue #404).
+	if root, err := workspace.DefaultRoot(); err == nil {
+		r.RunsDir = filepath.Join(root, "results")
+	}
 	r.Filter = o.filter
 	res := r.Execute(ctx, subset, commit, tools)
 	if err := releasegate.WriteReport(o.out, res, r.Scrub); err != nil {

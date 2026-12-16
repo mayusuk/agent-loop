@@ -27,6 +27,9 @@ type runConfig struct {
 	// ClockOffset is step 9's live test clock (profile.LiveClockEnv): the
 	// server and the test count the day this far ahead (#392).
 	ClockOffset time.Duration
+	// Project is the project's name in the deployment config, which the
+	// worker's run directories carry (#404).
+	Project string
 }
 
 // placeholderTemporal is the address in a config until the run's own Temporal
@@ -149,6 +152,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			project = path.Base(s)
 		}
 	}
+	cfg.Project = project
 	dep := fmt.Sprintf("[temporal]\naddress = %q\n\n[projection]\npath = %q\n\n[api]\nsocket = %q\n\n[secrets]\nbackend = %q\n",
 		placeholderTemporal, filepath.Join(dir, "projection.db"), cfg.Socket, r.Secrets.Backend)
 	if r.Secrets.Path != "" {

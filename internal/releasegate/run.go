@@ -318,6 +318,13 @@ type Runner struct {
 	// run or a failed case left behind (issue #330).
 	Reset func(ctx context.Context) ([]string, error)
 
+	// RunsDir is the worker's results directory, one directory per handler
+	// run (input.json, result.json, run.log): the workers the live tests
+	// start use the default workspace root. When it and LogDir are set,
+	// the output of every handler run that did not end done is kept with
+	// the run's logs (issue #404).
+	RunsDir string
+
 	// LogDir, when set, is where each live run's logs are kept, in a
 	// directory per run: the run directory is removed when the gate ends.
 	// LogRel is LogDir's path relative to the report's directory, as the
@@ -776,6 +783,9 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		// Registered before the stop below, so it runs after the server
 		// and Temporal have stopped and written their last lines.
 		defer r.keepLogs(filepath.Dir(cfg.Deployment), name, &goTestOut)
+		// Deferred after keepLogs, so it runs once the server has stopped.
+		started := r.now()
+		defer r.keepRunOutputs(name, cfg.Project, started)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)
