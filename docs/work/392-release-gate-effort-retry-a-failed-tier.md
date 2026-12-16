@@ -27,7 +27,7 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 
 - [x] Spec: TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule.
 - [x] Retry a failed tier 3 run once (run.go, report), with tests.
-- [ ] Release kind and tier selection: run, merge, status post and check, release-gate.yml, release.yml comment, with tests.
+- [x] Release kind and tier selection: run, merge, status post and check, release-gate.yml, release.yml comment, with tests.
 - [ ] Test clock: `profile.LiveClockOffset`, `core.DayLocation`, project workflow and activity, server start, gate step 9 config, live step 9 test, with tests.
 - [ ] Docs: LIVE-SCENARIO.md, RELEASING.md.
 
@@ -41,6 +41,11 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 
 - **D1** [gap] TECHNICAL-SPEC §14 tier 3 retry: any failure of a tier 3 run is retried (a failed test, a missing expected test, a server that won't start, a profile the scenario check refuses), except when a test other than §11.2 step 10's allowed skip skipped. The allowed skip does not stop a retry. Why: the ruling exempts only skips; a failure's cause is not visible to the gate.
 - **D2** [gap] TECHNICAL-SPEC §14 tier 3 retry: "reset" is the same reset of both gate repositories that runs between tiers, and the retry runs in a fresh run directory `tier3-<i>-retry` with its own Temporal and state. The tier's test table is the second attempt's; the first attempt (run name, scrubbed first failure, its tests, the reset lines) is in `TierResult.retried` and the report's "Retried: <run>" subsection; both attempts' logs are kept. A failed reset before the retry fails the tier without a retry. Why: the ruling says the report keeps both attempts but not in what shape.
+- **D3** [gap] TECHNICAL-SPEC §14 release kind: `release-gate run --release` takes `major`, `minor` or a tag and defaults to `minor`. Why: every release is minor while the version is 0.x, and a minor run's status cannot pass the check for a major tag, so a forgotten flag fails safe.
+- **D4** [gap] TECHNICAL-SPEC §15 status description: it lists the tiers passed as a comma list, `tiers 0,1,2,4 passed; report sha256:<hex>` (a major run `tiers 0,1,2,3,4`), and the check also reads the older range form `tiers 0-4`. A status whose description lists no tiers fails the check. A result with no `release` field (written before #392) counts as major. Why: the ruling says the description lists the tiers but not how; old statuses on commits must keep their meaning.
+- **D5** [gap] TECHNICAL-SPEC §14 kind of a tag: a patch tag (not gated) reads as minor; `v0.0.0` is minor; only X >= 1 with Y = Z = 0 is major. Why: the ruling's rule, applied to the edge cases.
+- **D6** [gap] TECHNICAL-SPEC §15 Actions: `release-gate.yml` takes a `release` choice input (`minor`, `major`, default `minor`). Tier 3's job stays in the chain but every step is skipped for `minor`, so the job succeeds and the tier 4 jobs and `post` (which need it to succeed) still run; `post` runs `release-gate merge --release <kind>`, which requires that kind's tiers. Why: skipping the job itself would skip every job after it.
+- **D7** [gap] TECHNICAL-SPEC §14: a `--tiers` run still records its release kind (default minor) but is never complete, as before; a merge may hold tiers beyond the kind's (a minor merge with tier 3 lists it in the description). Why: extra tiers only add evidence.
 
 ## Verification
 

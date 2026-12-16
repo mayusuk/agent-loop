@@ -19,11 +19,12 @@ func mergeCmd(args []string, stdout, stderr io.Writer) int {
 	fs_ := flag.NewFlagSet("merge", flag.ContinueOnError)
 	fs_.SetOutput(stderr)
 	out := fs_.String("out", ".", "where the merged release-gate-report.md and release-gate-result.json go")
+	release := fs_.String("release", releasegate.ReleaseMinor, "the release kind whose tiers must all be merged: major, minor or a tag vX.Y.Z (#392)")
 	if err := fs_.Parse(args); err != nil {
 		return 2
 	}
 	if fs_.NArg() == 0 {
-		fmt.Fprintln(stderr, "usage: release-gate merge --out <dir> <result.json | dir>...")
+		fmt.Fprintln(stderr, "usage: release-gate merge [--release major|minor|<tag>] --out <dir> <result.json | dir>...")
 		return 2
 	}
 	var files []string
@@ -46,7 +47,7 @@ func mergeCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		parts = append(parts, r)
 	}
-	res, err := releasegate.Merge(parts)
+	res, err := releasegate.Merge(parts, *release)
 	if err != nil {
 		return report(stderr, err)
 	}

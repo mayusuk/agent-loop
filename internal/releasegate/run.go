@@ -156,9 +156,43 @@ func Tiers() []Tier {
 	}
 }
 
-// RequiredTiers are the tiers a complete gate run covers (release-gate plan
-// D3: every tier is required).
-var RequiredTiers = []int{0, 1, 2, 3, 4}
+// AllTiers are every tier, the ones a major release needs (release-gate
+// plan D3, #392).
+var AllTiers = []int{0, 1, 2, 3, 4}
+
+// The release kinds (TECHNICAL-SPEC §14, #392).
+const (
+	ReleaseMajor = "major"
+	ReleaseMinor = "minor"
+)
+
+// ReleaseKind reads `--release`: "major", "minor", or a tag vX.Y.Z, which
+// is major when X >= 1 and Y and Z are 0, and minor otherwise (so every
+// v0.Y.0 is minor).
+func ReleaseKind(s string) (string, error) {
+	switch s {
+	case ReleaseMajor, ReleaseMinor:
+		return s, nil
+	}
+	m := tagRE.FindStringSubmatch(s)
+	if m == nil {
+		return "", fmt.Errorf("%q is not a release kind (major, minor) or a tag vX.Y.Z", s)
+	}
+	if strings.TrimLeft(m[1], "0") != "" && strings.TrimLeft(m[2], "0") == "" && strings.TrimLeft(m[3], "0") == "" {
+		return ReleaseMajor, nil
+	}
+	return ReleaseMinor, nil
+}
+
+// TiersFor is the tiers a release kind needs: every tier for a major
+// release, and tiers 0, 1, 2 and 4 for a minor one. An empty kind, as in a
+// result written before #392, is major.
+func TiersFor(kind string) []int {
+	if kind == ReleaseMinor {
+		return []int{0, 1, 2, 4}
+	}
+	return slices.Clone(AllTiers)
+}
 
 // TestResult is one test's outcome.
 type TestResult struct {
@@ -212,9 +246,12 @@ type Result struct {
 	// reset, then one more before each later live tier, its lines prefixed
 	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380).
 	Resets []string `json:"resets,omitempty"`
-	// Complete is true when every required tier ran; a --tiers subset never
-	// is. Passed is Complete with every tier passing: the only value the
-	// commit status may use (T6).
+	// Release is the release kind the run was for (major or minor, #392);
+	// empty in a result written before it, which counts as major.
+	Release string `json:"release,omitempty"`
+	// Complete is true when every tier the release needs ran; a --tiers
+	// subset never is. Passed is Complete with every tier passing: the only
+	// value the commit status may use (T6).
 	Complete bool `json:"complete"`
 	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
 	// "local", "docker"); empty runs them all. A limited run is never
@@ -258,6 +295,9 @@ type Runner struct {
 	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker");
 	// empty runs them all. A limited run is never Complete.
 	Subs []string
+	// Release is the release kind (ReleaseMajor, ReleaseMinor): a run with
+	// no subset runs TiersFor(Release). Empty is major (#392).
+	Release string
 	// Filter narrows tier 2 to the conformance cases whose name matches this
 	// regular expression (go test's -run syntax for a subtest), to rerun a
 	// few live cases cheaply. A filtered run is never Complete (#339 D5).
@@ -338,16 +378,24 @@ func (r *Runner) say(format string, a ...any) {
 }
 
 // Execute runs the tiers in order, stopping at the first failed one. A
-// subset of tiers (nil means all of Tiers()) is never Complete.
+// subset of tiers (nil means the tiers the release needs) is never Complete.
 func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools map[string]string) Result {
-	res := Result{Commit: commit, Tools: tools, Started: r.now()}
+	res := Result{Commit: commit, Tools: tools, Started: r.now(), Release: r.Release}
+	if res.Release == "" {
+		res.Release = ReleaseMajor
+	}
+	need := TiersFor(res.Release)
+	run := subset
+	if run == nil {
+		run = need
+	}
 	ran := map[int]bool{}
 	// A run with any live tier (1 to 4) resets the repositories first, before
 	// tier 0: tier 0's init --check counts a missing ruleset as drift, and the
 	// reset is what repairs it. A tier 0 only run changes nothing.
 	skipRest, liveRan := false, false
 	for _, t := range Tiers() {
-		if t.N > 0 && (subset == nil || containsInt(subset, t.N)) && r.Reset != nil {
+		if t.N > 0 && containsInt(run, t.N) && r.Reset != nil {
 			lines, err := r.Reset(ctx)
 			res.Resets = lines
 			if err != nil {
@@ -361,7 +409,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		if skipRest {
 			break
 		}
-		if subset != nil && !containsInt(subset, t.N) {
+		if !containsInt(run, t.N) {
 			continue
 		}
 		// A live tier leaves items, PRs and branches behind (tier 2's
@@ -392,7 +440,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		break
 	}
 	res.Complete = subset == nil && len(r.Subs) == 0 && r.Filter == ""
-	for _, n := range RequiredTiers {
+	for _, n := range need {
 		if !ran[n] {
 			res.Complete = false
 		}

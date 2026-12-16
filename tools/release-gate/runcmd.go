@@ -29,6 +29,8 @@ type runOptions struct {
 	envFile   string
 	workDir   string
 	tiers     string
+	// release is --release: major, minor or a tag (#392).
+	release   string
 	filter    string
 	out       string
 	serverCmd []string
@@ -97,6 +99,10 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	subset, subs, err := parseTiers(o.tiers)
 	if err != nil {
 		return err
+	}
+	kind, err := releasegate.ReleaseKind(orDefault(o.release, releasegate.ReleaseMinor))
+	if err != nil {
+		return fmt.Errorf("--release: %w", err)
 	}
 	sec := profile.Secrets{Backend: profile.SecretsKeychain}
 	switch o.backend {
@@ -207,6 +213,10 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		fmt.Fprintln(stderr, "the work tree has uncommitted changes: this run is recorded as dirty and can never be a pass")
 	}
 	r.Subs = subs
+	r.Release = kind
+	if subset == nil {
+		fmt.Fprintf(stdout, "a %s release: tiers %s\n", kind, releasegate.JoinTiers(releasegate.TiersFor(kind)))
+	}
 	// The run directory is removed on return; the logs are kept beside the
 	// report (issue #359 part 2).
 	r.LogDir, r.LogRel = filepath.Join(o.out, "release-gate-logs"), "release-gate-logs"

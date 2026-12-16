@@ -11,12 +11,18 @@ import (
 // `status --post` (work plan #276 D8). It fails, with nothing to write, on
 // no input, a missing tier or tier-4 runner, a tier or runner given twice,
 // or results for different commits. A failed tier is merged and shows in
-// FirstFailure; the caller must not post it.
-func Merge(parts []Result) (Result, error) {
+// FirstFailure; the caller must not post it. release is the release kind,
+// whose tiers (TiersFor) must all be present (#392); other tiers given are
+// merged too.
+func Merge(parts []Result, release string) (Result, error) {
 	if len(parts) == 0 {
 		return Result{}, errors.New("no results to merge")
 	}
-	out := Result{Commit: parts[0].Commit, Tools: map[string]string{}, Started: parts[0].Started}
+	kind, err := ReleaseKind(release)
+	if err != nil {
+		return Result{}, err
+	}
+	out := Result{Commit: parts[0].Commit, Tools: map[string]string{}, Started: parts[0].Started, Release: kind}
 	byTier := map[int]TierResult{}
 	runners := map[string]bool{}
 	for i, p := range parts {
@@ -65,7 +71,7 @@ func Merge(parts []Result) (Result, error) {
 		}
 	}
 	var missing []string
-	for _, n := range RequiredTiers {
+	for _, n := range TiersFor(kind) {
 		if _, ok := byTier[n]; !ok {
 			missing = append(missing, fmt.Sprintf("tier %d", n))
 		}

@@ -35,7 +35,9 @@ jobs:
           go-version-file: go.mod
       # Before anything is published: a minor or major tag needs the owner's
       # release-gate status on its commit, or a waiver in CHANGELOG.md
-      # (TECHNICAL-SPEC §15). The token only reads statuses.
+      # (TECHNICAL-SPEC §15). The status description must list every tier the
+      # tag needs: 0 to 4 for a major tag vX.0.0 (X >= 1), else 0, 1, 2 and 4
+      # (#392). The token only reads statuses.
       - name: release gate
         run: scripts/check-release-gate.sh "$GITHUB_REF_NAME"
         env:
