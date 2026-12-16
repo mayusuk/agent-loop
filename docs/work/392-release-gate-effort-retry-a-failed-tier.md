@@ -25,7 +25,7 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 
 ## Steps
 
-- [ ] Spec: TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule.
+- [x] Spec: TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule.
 - [ ] Retry a failed tier 3 run once (run.go, report), with tests.
 - [ ] Release kind and tier selection: run, merge, status post and check, release-gate.yml, release.yml comment, with tests.
 - [ ] Test clock: `profile.LiveClockOffset`, `core.DayLocation`, project workflow and activity, server start, gate step 9 config, live step 9 test, with tests.
