@@ -241,8 +241,8 @@ func TestFR10AC1_UntrustedEscalationNamesEachTrustCause(t *testing.T) {
 		cause, reason string
 		want          []string
 	}{
-		{core.CauseFork, core.ReasonForkChange, []string{"comes from a fork", "never trusts or approves", "abort the item"}},
-		{core.CauseBranchOutsidePrefix, core.ReasonBranchOutsidePrefix, []string{"isn't under the loop's branch prefix", "Push the commits to the item's loop branch", "resume to approve"}},
+		{core.CauseFork, core.ReasonForkChange, []string{"comes from a fork", "never trusts or approves", "resuming doesn't approve them", "Take the change over by hand, abort the item or close it"}},
+		{core.CauseBranchOutsidePrefix, core.ReasonBranchOutsidePrefix, []string{"isn't under the loop's branch prefix", "Push the branch to the item's loop branch (`<branch_prefix><item-key>`) instead", "resume to approve"}},
 		{core.CauseRulesetMissing, core.ReasonUntrustedCommit, []string{"missing or not active", "`agent-loop init`", "`agent-loop project validate`", "resume to approve"}},
 		{core.CauseRulesetChanged, core.ReasonUntrustedCommit, []string{"ruleset changed", "bypass list can't be verified", "`agent-loop project validate --owner-login`", "resume to approve"}},
 		{core.CauseAdminNotOwner, core.ReasonUntrustedCommit, []string{"admin isn't an owner account", "Remove their admin permission", "resume to approve"}},

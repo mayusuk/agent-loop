@@ -123,10 +123,11 @@ var reasonText = map[string]string{
 }
 
 // trustCauseText is what failed for each trust cause and what the owner
-// does about it (INTEGRATION-SPEC §9.8, work plan #401 D3).
+// does about it (INTEGRATION-SPEC §9.8, work plan #401 D3). The fork text
+// follows FR-13 AC6 and the branch_outside_prefix text INTEGRATION-SPEC §6.2.
 var trustCauseText = map[string]string{
-	core.CauseFork:                "the change comes from a fork, and the loop never trusts or approves a fork's commits. Push them to the item's loop branch in this repository, or abort the item",
-	core.CauseBranchOutsidePrefix: "the change's branch isn't under the loop's branch prefix. Push the commits to the item's loop branch, or check them and resume to approve them",
+	core.CauseFork:                "the change comes from a fork, and the loop never trusts or approves a fork's commits, so resuming doesn't approve them. Take the change over by hand, abort the item or close it",
+	core.CauseBranchOutsidePrefix: "the change's branch isn't under the loop's branch prefix, so the loop can't tell who pushed to it. Push the branch to the item's loop branch (`<branch_prefix><item-key>`) instead, or check the commits and resume to approve them",
 	core.CauseRulesetMissing:      "a required ruleset (loop branches, base branch or tags) is missing or not active. Restore it (`agent-loop init` creates it), check `agent-loop project validate`, then check the commits and resume to approve them",
 	core.CauseRulesetChanged:      "a required ruleset changed, or its bypass list can't be verified. Run `agent-loop project validate --owner-login` so the loop reads the bypass lists again, then check the commits and resume to approve them",
 	core.CauseAdminNotOwner:       "a repository admin isn't an owner account. Remove their admin permission or add them to the owners, check `agent-loop project validate`, then check the commits and resume to approve them",
