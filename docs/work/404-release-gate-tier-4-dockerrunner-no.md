@@ -26,7 +26,7 @@ Evidence from gate run `20261216-122843-6452eeb` (tier4-1) and the worker's run 
 
 ## Steps
 
-- [ ] Test (fails on main): tier 4 resets before its docker run; fix `runTier`.
+- [x] Test (fails on main): tier 4 resets before its docker run; fix `runTier`.
 - [ ] Test: a failed handler run's `result.json`/`run.log` is kept redacted, a `done` run, an older run and another project's run are not; implement `keepRunOutputs` and wire `RunsDir`.
 - [ ] Test: the docker run's profile names the project image built from the base, a failed build fails the run; add `Dockerfile.agent-loop`, `ProjectImage`, and the `docker build` in `tools/release-gate`; docs.
 
@@ -38,7 +38,7 @@ Evidence from gate run `20261216-122843-6452eeb` (tier4-1) and the worker's run 
 
 ## Decisions
 
-None.
+- **D1** [gap] TECHNICAL-SPEC §14 (tier 4, reset): the gate resets every gate repository before each tier-4 run after the first in a tier (so before the docker run when both runners run), and records the lines as `before tier 4 (<run name>): ...`; a failed reset fails tier 4 without running the docker run. Why: §14 says `reset` returns `main` to the seed and the release-gate plan D9 says later runs must start from the same code, but resets were only per tier (#330, #380) and tier 4 holds both runners.
 
 ## Verification
 

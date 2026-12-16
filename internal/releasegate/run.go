@@ -417,7 +417,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 			liveRan = true
 		}
 		r.say("tier %d: %s", t.N, t.Name)
-		tr := r.runTier(ctx, t)
+		tr := r.runTier(ctx, t, &res.Resets)
 		r.say("tier %d: %s (%s)", t.N, tr.Status, tr.Duration.Round(time.Second))
 		res.Tiers = append(res.Tiers, tr)
 		if tr.Status == Pass {
@@ -449,7 +449,9 @@ func containsInt(s []int, n int) bool {
 	return false
 }
 
-func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
+// runTier runs one tier's runs; resets gets the lines of any reset between
+// them.
+func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResult {
 	start := r.now()
 	tr := TierResult{N: t.N, Name: t.Name, Status: Pass}
 	fail := func(format string, a ...any) {
@@ -464,6 +466,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 			fail("%s", f)
 		}
 	}
+	delivered := false
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
 			continue
@@ -471,6 +474,20 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		if tr.Status == Fail {
 			break
 		}
+		// Each delivery run after the first starts from the seed: the one
+		// before it merged its issues into the e2e project's main, so the
+		// next would find them done (issue #404).
+		if run.Delivery && delivered && r.Reset != nil {
+			lines, err := r.Reset(ctx)
+			for _, l := range lines {
+				*resets = append(*resets, fmt.Sprintf("before tier %d (%s): %s", t.N, run.Name, l))
+			}
+			if err != nil {
+				fail("reset before %s: %v", run.Name, err)
+				break
+			}
+		}
+		delivered = delivered || run.Delivery
 		name := fmt.Sprintf("tier%d-%d", t.N, i)
 		tests, delivery, err := r.runOne(ctx, t.N, name, run)
 		logs := r.takeLogs()
