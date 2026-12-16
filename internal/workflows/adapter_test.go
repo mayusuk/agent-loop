@@ -280,3 +280,45 @@ func TestFR10AC1_UntrustedEscalationNamesEachTrustCause(t *testing.T) {
 		t.Fatalf("records = %+v, comment = %s", recs, x.comments[0])
 	}
 }
+
+// TestFR10AC1_UntrustedEscalationListsCausesInReportOrder (work plan #401
+// D1, D2, D3): a report with several causes gives one line per cause, in
+// the report's order, and the record keeps that order.
+func TestFR10AC1_UntrustedEscalationListsCausesInReportOrder(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	causes := []string{core.CauseRulesetChanged, core.CausePushedBeforeRuleset}
+	req := StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "item/p/1#1:escalate:3", Event: contract.EventEscalate,
+		Reason: core.ReasonUntrustedCommit, Stage: core.StageMerge, Commits: []string{"c1"}, TrustCauses: causes}}
+	if _, err := h.a.PostStatus(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	recs := statusRecords(t, h, item)
+	if len(recs) != 1 || strings.Join(recs[0].TrustCauses, ",") != strings.Join(causes, ",") {
+		t.Fatalf("records = %+v", recs)
+	}
+	want := "Trust checks that failed:\n- `ruleset_changed`: " + trustCauseText[core.CauseRulesetChanged] + ".\n- `pushed_before_ruleset`: " + trustCauseText[core.CausePushedBeforeRuleset] + ".\n\nCommits: c1"
+	if !strings.Contains(x.comments[0], want) {
+		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}
+
+// TestFR10AC1_UntrustedEscalationCauseWithoutText (work plan #401 D3): a
+// cause with no text in trustCauseText gets only its code, with no ": "
+// and no stray ".".
+func TestFR10AC1_UntrustedEscalationCauseWithoutText(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	req := StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{Key: "item/p/1#1:escalate:3", Event: contract.EventEscalate,
+		Reason: core.ReasonUntrustedCommit, Stage: core.StageMerge, Commits: []string{"c1"}, TrustCauses: []string{"new_cause"}}}
+	if _, err := h.a.PostStatus(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Trust checks that failed:\n- `new_cause`\n\nCommits: c1"; !strings.Contains(x.comments[0], want) {
+		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}
