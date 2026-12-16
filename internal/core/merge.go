@@ -114,7 +114,7 @@ func (d *decision) mergeChecked(e MergeChecked) {
 
 	// 1. Untrusted commit (FR-13 AC5).
 	if v := e.Trust.Check(d.s.ApprovedCommits); v.Untrusted {
-		d.escalateUntrusted(v, StageMerge, "TECHNICAL-SPEC §8.1 cause 1: untrusted change")
+		d.escalateUntrusted(v, e.Trust.Causes, StageMerge, "TECHNICAL-SPEC §8.1 cause 1: untrusted change")
 		return
 	}
 	// 2. Head moved after the review (FR-7 AC1). A manual review is never a

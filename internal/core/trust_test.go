@@ -205,3 +205,22 @@ func TestFR13AC5_UntrustedEscalationNamesTheTrustCauses(t *testing.T) {
 		t.Fatalf("at merge: status = %+v", ps)
 	}
 }
+
+// Issue #398: untrusted_commit covers every cause but a fork and a branch
+// outside the prefix, so the decision's rule names the code host's causes,
+// before a stage and at merge.
+func TestFR13AC5_UntrustedEscalationRuleNamesTheTrustCauses(t *testing.T) {
+	h := inReview(t, Policy{}).reviewed([]Finding{open4})
+	h.refuse(TrustReport{Causes: []string{CauseRulesetChanged, CauseAdminNotOwner}, Commits: []string{"h1"}})
+	h.escalation(ReasonUntrustedCommit)
+	if got, want := h.record().Rule, "FR-13 AC5 untrusted change before address (causes: ruleset_changed, admin_not_owner)"; got != want {
+		t.Fatalf("rule = %q, want %q", got, want)
+	}
+
+	m := merging(t, Policy{})
+	m.check(MergeChecked{Head: "h2", ContainsBase: true, Trust: untrusted("h2")})
+	m.escalation(ReasonUntrustedCommit)
+	if got, want := m.record().Rule, "TECHNICAL-SPEC §8.1 cause 1: untrusted change (causes: ruleset_changed)"; got != want {
+		t.Fatalf("rule = %q, want %q", got, want)
+	}
+}

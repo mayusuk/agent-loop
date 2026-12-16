@@ -32,18 +32,48 @@ func TestIssue359_StillOpenIsTrueForAnOpenItem(t *testing.T) {
 // rulesets. The loop app can't see bypass lists, so every commit the coder
 // pushes is untrusted (ruleset_changed) until the scenario records them.
 func TestIssue359_ScenarioRecordsTheOwnersRulesetReadSoCoderCommitsAreTrusted(t *testing.T) {
-	if got := coderPushCauses(t, false); !strings.Contains(got, "ruleset_changed") {
+	if got := coderPushCauses(t, plainAdapters); !strings.Contains(got, "ruleset_changed") {
 		t.Fatalf("with no record of the owner's ruleset read: causes %q, want it to include ruleset_changed (the bug)", got)
 	}
-	if got := coderPushCauses(t, true); got != "" {
+	record := func(ctx context.Context, apiBase, ownerToken, name string, prof *profile.Profile, db *projection.DB, setup githubSetup) (*githubAdapters, error) {
+		gh, err := newGitHubAdapters(name, prof, db, setup)
+		if err != nil {
+			return nil, err
+		}
+		return gh, recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerToken, name, db, setup)
+	}
+	if got := coderPushCauses(t, record); got != "" {
 		t.Fatalf("after recordOwnerRulesets: causes %q, want none", got)
 	}
 }
 
+// Issue #398: tier 4's real-delivery test built its adapters with
+// newGitHubAdapters alone, so it never recorded the owner's read of the
+// rulesets in the server's fresh projection, and every item escalated at
+// merge with untrusted_commit (ruleset_changed). Both live harnesses now
+// build them with liveGitHubAdapters, which records the read.
+func TestIssue398_LiveHarnessAdaptersRecordTheOwnersRulesetReadSoCoderCommitsAreTrusted(t *testing.T) {
+	if got := coderPushCauses(t, plainAdapters); !strings.Contains(got, "ruleset_changed") {
+		t.Fatalf("tier 4's old setup: causes %q, want it to include ruleset_changed (the bug)", got)
+	}
+	if got := coderPushCauses(t, liveGitHubAdapters); got != "" {
+		t.Fatalf("liveGitHubAdapters: causes %q, want none", got)
+	}
+}
+
+// adaptersFunc builds a live harness's adapters on the server's projection.
+type adaptersFunc func(ctx context.Context, apiBase, ownerToken, name string, prof *profile.Profile, db *projection.DB, setup githubSetup) (*githubAdapters, error)
+
+// plainAdapters is how tier 4 built its adapters before #398: without
+// recording the owner's ruleset read.
+func plainAdapters(_ context.Context, _, _, name string, prof *profile.Profile, db *projection.DB, setup githubSetup) (*githubAdapters, error) {
+	return newGitHubAdapters(name, prof, db, setup)
+}
+
 // coderPushCauses is the trust causes of a change whose one commit the coder
-// pushed during its recorded run, on a fresh projection, with or without the
-// owner's ruleset read recorded first.
-func coderPushCauses(t *testing.T, record bool) string {
+// pushed during its recorded run, on a fresh projection, read through the
+// adapters open builds.
+func coderPushCauses(t *testing.T, open adaptersFunc) string {
 	t.Helper()
 	ctx := context.Background()
 	db, err := projection.Open(ctx, filepath.Join(t.TempDir(), "projection.db"))
@@ -92,14 +122,9 @@ func coderPushCauses(t *testing.T, record bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gh, err := newGitHubAdapters(name, prof, db, setup)
+	gh, err := open(ctx, srv.URL, owner.Token, name, prof, db, setup)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if record {
-		if err := recordOwnerRulesets(ctx, srv.URL, "acme/widgets", owner.Token, name, db, setup); err != nil {
-			t.Fatal(err)
-		}
 	}
 	must := func(err error) {
 		t.Helper()
