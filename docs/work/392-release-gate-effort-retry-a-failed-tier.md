@@ -3,7 +3,7 @@
 **Issue:** [#392](https://github.com/mayusuk/agent-loop/issues/392) (feature)
 **Branch:** `issue/392-release-gate-effort-retry-a-failed-tier`
 **Base:** `origin/main @ e866b18` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -61,4 +61,10 @@ Standard checks plus `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=darwin 
 
 ## Outcome
 
-_Filled in before shipping._
+All three changes are in, spec first (TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule):
+
+- Tier 3 retry in `internal/releasegate/run.go` (`TierResult.retried`, the report's "Retried" subsection), with tests in `retry_test.go`.
+- Release kinds: `ReleaseKind`, `TiersFor`, `release-gate run --release`, `release-gate merge --release`, the status description `tiers 0,1,2,4 passed; ...`, and `CheckTag` (what `release.yml` runs) requiring the tag's tiers; `release-gate.yml` takes a `release` input and skips tier 3's steps for minor. Tests in `release_test.go`, `tools/release-gate/{status,merge,workflow}_test.go`.
+- Test clock: `profile.LiveClockOffset` (refused without `AGENT_LOOP_LIVE=1`), `core.DayLocation`, `ProjectConfig.ClockOffset` and `DailyRequest.ClockOffset`, `server start` reading it, the gate's step 9 config (`Step9ClockOffset`, `Etc/UTC`, no wait) and the live step 9 test. Tests in `internal/profile`, `internal/core`, `internal/workflows`, `cmd/agent-loop`, `internal/releasegate`.
+
+Deviations: none from the approach. `Runner.Sleep` was removed, since nothing waits any more. The live gate was not run for this change (owner's constraint); D11 is open for the Actions job limit.
