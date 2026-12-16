@@ -1160,3 +1160,26 @@ func TestI386_ClaudeVariantsGateOnCI(t *testing.T) {
 		}
 	}
 }
+
+func TestI386_ClaudeVariantKeepsBaseBranch(t *testing.T) {
+	r := passing(t).runner()
+	base := "base_branch = \"trunk\"\n" + initDefaultProfile
+	if err := os.WriteFile(r.Base, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := r.writeConfig(context.Background(), "keep", r.Base, Variant{Claude: DeliveryLocal, E2E: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := profile.LoadDeployment(cfg.Deployment)
+	prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prof.BaseBranch != "trunk" {
+		t.Errorf("base_branch %q, want trunk", prof.BaseBranch)
+	}
+	if !slices.Equal(prof.Gates, []string{CIStatus}) {
+		t.Errorf("gates %v, want [%s]", prof.Gates, CIStatus)
+	}
+}
