@@ -24,11 +24,11 @@ import (
 )
 
 type runOptions struct {
-	cfg       releasegate.Config
-	backend   string
-	envFile   string
-	workDir   string
-	tiers     string
+	cfg     releasegate.Config
+	backend string
+	envFile string
+	workDir string
+	tiers   string
 	// release is --release: major, minor or a tag (#392).
 	release   string
 	filter    string

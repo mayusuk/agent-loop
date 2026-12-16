@@ -26,7 +26,7 @@ type CommitStatus struct {
 	Context     string `json:"context"`
 	State       string `json:"state"`
 	Description string `json:"description"`
-	Creator struct {
+	Creator     struct {
 		Login string `json:"login"`
 	} `json:"creator"`
 }
