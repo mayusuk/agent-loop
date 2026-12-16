@@ -37,7 +37,7 @@ type review struct {
 	id     int64
 	user   *User
 	body   string
-	state  string // APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
+	state  string // PENDING, APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
 	commit string
 	at     time.Time
 }
@@ -341,18 +341,25 @@ func (s *Server) inDiff(it *issue, path string, line int) bool {
 }
 
 func (s *Server) reviewJSON(it *issue, r *review) map[string]any {
+	var at any = r.at.Format(time.RFC3339)
+	if r.state == "PENDING" {
+		at = nil
+	}
 	return map[string]any{"id": r.id, "node_id": fmt.Sprintf("PRR_%d", r.id), "user": r.user.json(), "body": r.body,
-		"state": r.state, "commit_id": r.commit, "submitted_at": r.at.Format(time.RFC3339),
+		"state": r.state, "commit_id": r.commit, "submitted_at": at,
 		"html_url": fmt.Sprintf("https://github.com/%s/%s/pull/%d#pullrequestreview-%d", s.Owner, s.Name, it.number, r.id)}
 }
 
-func (s *Server) listReviews(_ *User, m []string, _ url.Values, _ map[string]any) response {
+func (s *Server) listReviews(u *User, m []string, _ url.Values, _ map[string]any) response {
 	it, ok := s.findPull(m)
 	if !ok {
 		return errorResponse(http.StatusNotFound, "Not Found")
 	}
 	list := []any{}
 	for _, r := range it.pr.reviews {
+		if r.state == "PENDING" && r.user.ID != u.ID {
+			continue
+		}
 		list = append(list, s.reviewJSON(it, r))
 	}
 	return response{list: list}
@@ -388,6 +395,43 @@ func commentPlace(c map[string]any) (path string, line int, ok bool) {
 	return path, int(l), path != "" && l >= 1
 }
 
+// unprocessable is a 422 as GitHub sends it: a message and the reasons.
+func unprocessable(msg string, errs ...string) response {
+	list := []any{}
+	for _, e := range errs {
+		list = append(list, e)
+	}
+	return response{status: http.StatusUnprocessableEntity, body: map[string]any{"message": msg, "errors": list,
+		"documentation_url": "https://docs.github.com/rest/pulls/reviews#create-a-review-for-a-pull-request"}}
+}
+
+// pendingOf returns u's pending review on the pull request, if any.
+func pendingOf(it *issue, u *User) *review {
+	for _, r := range it.pr.reviews {
+		if r.state == "PENDING" && r.user.ID == u.ID {
+			return r
+		}
+	}
+	return nil
+}
+
+// visible reports whether a thread is shown to others: a thread of a
+// pending review is seen only by its author on GitHub, so the stub shows it
+// to no one.
+func (it *issue) visible(t *thread) bool {
+	for _, r := range it.pr.reviews {
+		if r.id == t.comments[0].review {
+			return r.state != "PENDING"
+		}
+	}
+	return true
+}
+
+// createReview creates a review (POST /pulls/{n}/reviews). With no event
+// it is PENDING: seen only by its author, one per user, submitted with
+// submitReview or deleted with deleteReview. A comment here needs a line
+// in the diff: GitHub's create-review comments take no subject_type, so a
+// file-level comment is refused (issue #407).
 func (s *Server) createReview(u *User, m []string, _ url.Values, in map[string]any) response {
 	it, ok := s.findPull(m)
 	if !ok {
@@ -398,36 +442,165 @@ func (s *Server) createReview(u *User, m []string, _ url.Values, in map[string]a
 	if commit != "" && !s.ancestors(it.pr.headSHA)[commit] {
 		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: commit_id is not part of the pull request")
 	}
-	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[fmt.Sprint(in["event"])]
+	event, _ := in["event"].(string)
+	state := "PENDING"
+	if event != "" {
+		state = map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
+	}
+	if state == "" {
+		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: event")
+	}
+	if state != "COMMENTED" && state != "PENDING" && u.ID == it.user.ID {
+		return errorResponse(http.StatusUnprocessableEntity, "Can not approve or request changes on your own pull request")
+	}
+	if pendingOf(it, u) != nil {
+		return unprocessable("Unprocessable Entity", "User can only have one pending review per pull request")
+	}
+	cs, _ := in["comments"].([]any)
+	// GitHub documents a body as required for COMMENT and REQUEST_CHANGES;
+	// a review with inline comments and no body is what its UI submits
+	// (work plan D14).
+	if state != "APPROVED" && state != "PENDING" && strings.TrimSpace(body) == "" && len(cs) == 0 {
+		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: body is required for "+event)
+	}
+	for _, c := range cs {
+		cm, _ := c.(map[string]any)
+		path, _ := cm["path"].(string)
+		line, _ := cm["line"].(float64)
+		if path == "" || line < 1 || !s.inDiff(it, path, int(line)) {
+			return unprocessable("Unprocessable Entity", "Line could not be resolved")
+		}
+	}
+	s.tick()
+	var r *review
+	if state == "PENDING" {
+		r = &review{id: s.id(), user: u, body: body, state: state, commit: commit, at: s.now}
+		if r.commit == "" {
+			r.commit = it.pr.headSHA
+		}
+		it.pr.reviews = append(it.pr.reviews, r)
+	} else {
+		r = s.addReview(it, u, state, body, commit)
+	}
+	for _, c := range cs {
+		cm, _ := c.(map[string]any)
+		path, _ := cm["path"].(string)
+		line, _ := cm["line"].(float64)
+		b, _ := cm["body"].(string)
+		s.newThread(it, r, u, path, int(line), b)
+	}
+	return response{body: s.reviewJSON(it, r)}
+}
+
+// reviewOf finds the pull request's review m[2] that u may see.
+func (s *Server) reviewOf(u *User, m []string) (*issue, *review, bool) {
+	it, ok := s.findPull(m)
+	if !ok {
+		return nil, nil, false
+	}
+	id, _ := strconv.ParseInt(m[2], 10, 64)
+	for _, r := range it.pr.reviews {
+		if r.id == id && (r.state != "PENDING" || r.user.ID == u.ID) {
+			return it, r, true
+		}
+	}
+	return nil, nil, false
+}
+
+// submitReview submits a pending review (POST /pulls/{n}/reviews/{id}/events).
+func (s *Server) submitReview(u *User, m []string, _ url.Values, in map[string]any) response {
+	it, r, ok := s.reviewOf(u, m)
+	if !ok {
+		return errorResponse(http.StatusNotFound, "Not Found")
+	}
+	if r.state != "PENDING" {
+		return unprocessable("Unprocessable Entity", "Can not submit a non-pending pull request review")
+	}
+	event, _ := in["event"].(string)
+	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[event]
 	if state == "" {
 		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: event")
 	}
 	if state != "COMMENTED" && u.ID == it.user.ID {
 		return errorResponse(http.StatusUnprocessableEntity, "Can not approve or request changes on your own pull request")
 	}
-	cs, _ := in["comments"].([]any)
-	// GitHub documents a body as required for COMMENT and REQUEST_CHANGES;
-	// a review with inline comments and no body is what its UI submits
-	// (work plan D14).
-	if state != "APPROVED" && strings.TrimSpace(body) == "" && len(cs) == 0 {
-		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: body is required for "+fmt.Sprint(in["event"]))
+	if b, ok := in["body"].(string); ok {
+		r.body = b
 	}
-	for _, c := range cs {
-		cm, _ := c.(map[string]any)
-		path, line, ok := commentPlace(cm)
-		if !ok || !s.inDiff(it, path, line) {
-			return errorResponse(http.StatusUnprocessableEntity, "Unprocessable Entity: Line could not be resolved")
-		}
+	if state != "APPROVED" && strings.TrimSpace(r.body) == "" {
+		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed: body is required for "+event)
 	}
 	s.tick()
-	r := s.addReview(it, u, state, body, commit)
-	for _, c := range cs {
-		cm, _ := c.(map[string]any)
-		path, line, _ := commentPlace(cm)
-		b, _ := cm["body"].(string)
-		s.newThread(it, r, u, path, line, b)
-	}
+	r.state, r.at = state, s.now
+	it.pr.timeline = append(it.pr.timeline, &tlItem{kind: "PullRequestReview", at: s.now, actor: u, review: r})
+	it.updatedAt = s.now
 	return response{body: s.reviewJSON(it, r)}
+}
+
+// deleteReview deletes a pending review and its threads (DELETE
+// /pulls/{n}/reviews/{id}).
+func (s *Server) deleteReview(u *User, m []string, _ url.Values, _ map[string]any) response {
+	it, r, ok := s.reviewOf(u, m)
+	if !ok {
+		return errorResponse(http.StatusNotFound, "Not Found")
+	}
+	if r.state != "PENDING" {
+		return unprocessable("Unprocessable Entity", "Can not delete a non-pending pull request review")
+	}
+	s.tick()
+	var keep []*review
+	for _, x := range it.pr.reviews {
+		if x != r {
+			keep = append(keep, x)
+		}
+	}
+	it.pr.reviews = keep
+	var threads []*thread
+	for _, t := range it.pr.threads {
+		if t.comments[0].review != r.id {
+			threads = append(threads, t)
+		}
+	}
+	it.pr.threads = threads
+	return response{body: s.reviewJSON(it, r)}
+}
+
+// addReviewThread adds a LINE or FILE thread to the caller's pending review
+// (GraphQL addPullRequestReviewThread with pullRequestReviewId).
+func (s *Server) addReviewThread(u *User, vars map[string]any) response {
+	id, _ := vars["review"].(string)
+	for _, it := range s.issues {
+		if it.pr == nil {
+			continue
+		}
+		for _, r := range it.pr.reviews {
+			if fmt.Sprintf("PRR_%d", r.id) != id {
+				continue
+			}
+			if r.user.ID != u.ID {
+				break
+			}
+			if r.state != "PENDING" {
+				return gqlError("UNPROCESSABLE", "The pull request review is not pending")
+			}
+			path, _ := vars["path"].(string)
+			body, _ := vars["body"].(string)
+			line := 0
+			if subject, _ := vars["subject"].(string); subject != "FILE" {
+				l, _ := vars["line"].(float64)
+				if line = int(l); line < 1 {
+					return gqlError("UNPROCESSABLE", "A line is required for a LINE thread")
+				}
+			}
+			if path == "" || body == "" || !s.inDiff(it, path, line) {
+				return gqlError("UNPROCESSABLE", "Path could not be resolved")
+			}
+			s.tick()
+			t := s.newThread(it, r, u, path, line, body)
+			return gqlData(map[string]any{"addPullRequestReviewThread": map[string]any{"thread": map[string]any{"id": t.id}}})
+		}
+	}
+	return gqlError("NOT_FOUND", "Could not resolve to a node with the global id of '"+id+"'")
 }
 
 // listReviewComments lists one review's comments in creation order
@@ -545,6 +718,9 @@ func (s *Server) Reviews(n int) []string {
 	var out []string
 	if it := s.issues[n]; it != nil && it.pr != nil {
 		for _, r := range it.pr.reviews {
+			if r.state == "PENDING" {
+				continue
+			}
 			out = append(out, r.body)
 		}
 	}
@@ -559,6 +735,9 @@ func (s *Server) ReviewComments(n int) []string {
 	var out []string
 	if it := s.issues[n]; it != nil && it.pr != nil {
 		for _, t := range it.pr.threads {
+			if !it.visible(t) {
+				continue
+			}
 			out = append(out, t.comments[0].body)
 		}
 	}

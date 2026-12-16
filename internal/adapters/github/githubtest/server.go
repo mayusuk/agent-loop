@@ -423,6 +423,8 @@ var routes = []struct {
 	{"GET", regexp.MustCompile(`^/pulls/(\d+)/reviews$`), (*Server).listReviews},
 	{"POST", regexp.MustCompile(`^/pulls/(\d+)/reviews$`), (*Server).createReview},
 	{"GET", regexp.MustCompile(`^/pulls/(\d+)/reviews/(\d+)/comments$`), (*Server).listReviewComments},
+	{"POST", regexp.MustCompile(`^/pulls/(\d+)/reviews/(\d+)/events$`), (*Server).submitReview},
+	{"DELETE", regexp.MustCompile(`^/pulls/(\d+)/reviews/(\d+)$`), (*Server).deleteReview},
 	{"PUT", regexp.MustCompile(`^/pulls/(\d+)/reviews/(\d+)/dismissals$`), (*Server).dismissReview},
 	{"POST", regexp.MustCompile(`^/pulls/(\d+)/comments$`), (*Server).createReviewComment},
 	{"POST", regexp.MustCompile(`^/pulls/(\d+)/comments/(\d+)/replies$`), (*Server).replyReviewComment},

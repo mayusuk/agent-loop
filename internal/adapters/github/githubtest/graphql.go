@@ -58,6 +58,8 @@ func (s *Server) graphqlHost(u *User, query string, vars map[string]any) (respon
 			field = "unresolveReviewThread"
 		}
 		return gqlData(map[string]any{field: map[string]any{"thread": map[string]any{"id": t.id, "isResolved": t.resolved}}}), true
+	case "AddReviewThread":
+		return s.addReviewThread(u, vars), true
 	case "PullClosing":
 		n, _ := vars["number"].(float64)
 		it := s.issues[int(n)]
@@ -175,6 +177,9 @@ func (s *Server) pullNode(it *issue, skip int) map[string]any {
 	}
 	threads := []any{}
 	for _, t := range it.pr.threads {
+		if !it.visible(t) {
+			continue
+		}
 		cs := []any{}
 		for _, c := range t.comments {
 			cs = append(cs, map[string]any{"databaseId": c.id, "body": c.body, "createdAt": c.at.Format(time.RFC3339),
