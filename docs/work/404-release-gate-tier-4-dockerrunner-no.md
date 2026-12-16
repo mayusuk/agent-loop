@@ -1,0 +1,53 @@
+# Work plan: Release gate tier 4 DockerRunner: no main reset between variants, no Go in the image, implement runs fail fast with no visible cause
+
+**Issue:** [#404](https://github.com/mayusuk/agent-loop/issues/404) (bug)
+**Branch:** `issue/404-release-gate-tier-4-dockerrunner-no`
+**Base:** `origin/main @ 0bc58d8` (checked before branching)
+**Status:** Draft
+
+## Summary
+
+Tier 4's docker run started on the `main` the local run had just changed, so every issue was already done: implement found nothing to commit and failed with `no new commit since <main>`, which nothing the gate kept showed. The gate now resets the repositories before every tier-4 run after the first, keeps each non-`done` handler run's `result.json` and `run.log` (redacted) in `release-gate-logs`, and runs the docker variant in a project image that the gate builds from the seed's `Dockerfile.agent-loop` (the base image plus Go).
+
+## Context
+
+Evidence from gate run `20261216-122843-6452eeb` (tier4-1) and the worker's run directories (`~/Library/Caches/agent-loop/workspaces/results/item_agent-loop-e2e-project_3{0..5}_*`):
+
+1. **No reset between the variants.** `Runner.Execute` resets once per live tier (#330, #380), and tier 4 holds two runs (local, docker) in one tier, so the docker run started on `main` at `d9ae555` (LocalRunner's PRs #25, #27, #29 merged). The report's `main reset false` is the reset before the run, when `main` was still at `seed`; it is correct.
+2. **No Go in the image.** The docker stages ran `--docker-image` (the base image) directly. TECHNICAL-SPEC T10: "Each project extends it with its toolchain and names the image in the profile"; the e2e project had no such image. Every handler result says "Go isn't installed in this environment".
+3. **Fast implement failures.** Not a Docker fault: each `result.json` of #30, #31, #34, #35 is `{"result":"failed","failed":{"reason":"no new commit since d9ae555..."}}`; Claude ran 6 turns in ~12 s, found the feature already on `main`, made no commit, and the handler reported failed, twice per item, so `retries_exhausted`. #32/#33 answered `needs_owner` for the same reason. So the cause is problem 1. It was invisible because the worker's run directories (`result.json`, `run.log`) are under the user cache dir, which the gate never kept, and neither the worker nor the server logs a failed result's reason.
+
+## Approach
+
+- `internal/releasegate/run.go` `runTier`: before every tier-4 (delivery) run after the first that runs in the tier, call `Reset` and record its lines as `before tier 4 (<run>): ...`; a failed reset fails the tier.
+- `Runner.RunsDir` (the worker's results directory, `workspace.DefaultRoot()/results`, set by `tools/release-gate`): after a run with a server, `keepRunOutputs` copies, for each run directory of that run's project modified since the run started whose `result.json` is missing or not `done`, its `result.json` and `run.log` into `release-gate-logs/<run>/runs/<dir>/`, redacted and capped like the other kept logs, and lists them in the tier's logs.
+- `testdata/e2e-project/Dockerfile.agent-loop`: `FROM ${BASE}` plus Go from the pinned `golang:1.25-bookworm`, `GOTOOLCHAIN=local`. `Runner.ProjectImage` hook: called once before the first docker delivery run with `DockerImage` as the base; the profile's docker stages name the image it returns. `tools/release-gate` builds it with `docker build -f <seed>/Dockerfile.agent-loop --build-arg BASE=<--docker-image> -t agent-loop-e2e-project:gate <seed>`.
+- Docs: `docs/LIVE-SCENARIO.md` tier 4 paragraph.
+
+## Steps
+
+- [ ] Test (fails on main): tier 4 resets before its docker run; fix `runTier`.
+- [ ] Test: a failed handler run's `result.json`/`run.log` is kept redacted, a `done` run, an older run and another project's run are not; implement `keepRunOutputs` and wire `RunsDir`.
+- [ ] Test: the docker run's profile names the project image built from the base, a failed build fails the run; add `Dockerfile.agent-loop`, `ProjectImage`, and the `docker build` in `tools/release-gate`; docs.
+
+## Acceptance criteria
+
+- Tests (no live services) for the variant reset and for keeping failed-run output.
+- The Docker failure's cause fixed (the reset; and Go in the project image).
+- Decisions recorded.
+
+## Decisions
+
+None.
+
+## Verification
+
+Built the project image locally from `agent-loop-base:dev` and ran `go version`, `go vet ./...`, `go test ./...` (fails only on the seed's intended `TestWordCount` bug) and `gofmt -l .` inside it with `--network none`.
+
+## Risks and open questions
+
+- The live gate is not run here; the next gate run confirms tier 4's docker variant.
+
+## Outcome
+
+_Filled in before shipping._
