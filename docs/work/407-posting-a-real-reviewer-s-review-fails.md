@@ -31,7 +31,7 @@ Files: `internal/adapters/github/{client.go,reviews.go}`, `internal/adapters/git
 
 - [x] Tests that fail because of the bug: the stub rejects `subject_type` in a create-review comment; `TestPostReviewPlacement` and conformance C1 with an out-of-diff finding fail with 422.
 - [x] Stub pending reviews, submit, delete and `addPullRequestReviewThread`; adapter posts file-level findings through a pending review; crash-between-steps test.
-- [ ] `StatusError` carries GitHub's `errors` detail.
+- [x] `StatusError` carries GitHub's `errors` detail.
 - [ ] A permanent error posting a result is a `failed` run, not `worker_lost` (workflow test).
 
 ## Acceptance criteria
