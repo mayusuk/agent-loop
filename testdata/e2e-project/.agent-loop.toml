@@ -1,5 +1,8 @@
 # Profile template for agent-loop-e2e-project, the release gate's tier-4
 # repository. The gate's setup replaces the owner id and keeps the rest.
+base_branch = "main"
+gates       = ["ci"]
+
 [tracker]
 adapter = "github"
 repo    = "mayusuk/agent-loop-e2e-project"
