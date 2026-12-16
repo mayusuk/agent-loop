@@ -24,7 +24,7 @@ Tier 4's real-delivery test never recorded the owner's read of the rulesets in t
 
 ## Steps
 
-- [ ] Test (fails before the fix): the live harness's adapters, opened on a fresh projection, trust a commit the coder pushed in its run; with the adapters tier 4 built before, it was `ruleset_changed`. Add `liveGitHubAdapters` and use it in both harnesses.
+- [x] Test (fails before the fix): the live harness's adapters, opened on a fresh projection, trust a commit the coder pushed in its run; with the adapters tier 4 built before, it was `ruleset_changed`. Add `liveGitHubAdapters` and use it in both harnesses.
 - [ ] Name the trust causes in the decision rule of an untrusted escalation, and log them in the trust activities, with tests.
 
 ## Acceptance criteria

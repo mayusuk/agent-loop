@@ -447,7 +447,9 @@ func realDelivery(t *testing.T, runner string) {
 		t.Fatal(err)
 	}
 	prof.BaseBranch = setup.BaseBranch
-	gh, err := newGitHubAdapters(name, prof, db, setup)
+	// The server reads the owner's ruleset read from this projection; the
+	// loop app alone can't verify a bypass list (issue #398).
+	gh, err := liveGitHubAdapters(ctx, apiBase, ownerTok, name, prof, db, setup)
 	if err != nil {
 		t.Fatal(err)
 	}

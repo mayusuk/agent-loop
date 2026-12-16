@@ -280,16 +280,13 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 		t.Fatal(err)
 	}
 	prof.BaseBranch = setup.BaseBranch
-	gh, err := newGitHubAdapters(name, prof, db, setup)
+	gh, err := liveGitHubAdapters(ctx, apiBase, ownerTok, name, prof, db, setup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lv.tracker, lv.host = gh.Tracker, gh.Host
 	lv.reread = func() error {
 		return recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerTok, name, db, setup)
-	}
-	if err := lv.reread(); err != nil {
-		t.Fatalf("recording the rulesets as the owner reads them: %v", err)
 	}
 	if len(prof.Identities.Owners) == 0 {
 		t.Fatal("the profile names no owner account")
@@ -373,6 +370,23 @@ func runSteps(run func(name string, body func(*testing.T), notRun string) bool, 
 			first = s.name
 		}
 	}
+}
+
+// liveGitHubAdapters builds the loop's adapters for a live harness on the
+// server's projection, and records there the owner's read of the rulesets
+// first. The gate gives every server a fresh projection, so without the
+// record the server marks every ruleset unverified and escalates every item
+// at merge with untrusted_commit (issues #359, #398). Every live harness
+// that lets the server merge builds its adapters with it.
+func liveGitHubAdapters(ctx context.Context, apiBase, ownerToken, name string, prof *profile.Profile, db *projection.DB, setup githubSetup) (*githubAdapters, error) {
+	gh, err := newGitHubAdapters(name, prof, db, setup)
+	if err != nil {
+		return nil, err
+	}
+	if err := recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerToken, name, db, setup); err != nil {
+		return nil, fmt.Errorf("recording the rulesets as the owner reads them: %w", err)
+	}
+	return gh, nil
 }
 
 // recordOwnerRulesets saves the rulesets as the owner's login reads them in
