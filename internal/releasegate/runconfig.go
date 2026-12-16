@@ -27,6 +27,9 @@ type runConfig struct {
 	// ClockOffset is step 9's live test clock (profile.LiveClockEnv): the
 	// server and the test count the day this far ahead (#392).
 	ClockOffset time.Duration
+	// Project is the project's name in the deployment config, which the
+	// worker's run directories carry (#404).
+	Project string
 }
 
 // placeholderTemporal is the address in a config until the run's own Temporal
@@ -149,6 +152,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			project = path.Base(s)
 		}
 	}
+	cfg.Project = project
 	dep := fmt.Sprintf("[temporal]\naddress = %q\n\n[projection]\npath = %q\n\n[api]\nsocket = %q\n\n[secrets]\nbackend = %q\n",
 		placeholderTemporal, filepath.Join(dir, "projection.db"), cfg.Socket, r.Secrets.Backend)
 	if r.Secrets.Path != "" {
@@ -205,9 +209,9 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 			st["runner"] = "local"
 			delete(st, "image")
 		case DeliveryDocker:
-			img := r.DockerImage
+			img := r.projectImage
 			if img == "" {
-				img = "ghcr.io/mayusuk/agent-loop-base:latest"
+				img = r.dockerBase()
 			}
 			st["runner"] = "docker"
 			st["image"] = img
@@ -226,6 +230,22 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 	}
 	limits["daily_agent_runs"] = int64(deliveryDailyRuns)
 	return nil
+}
+
+// DefaultDockerImage is the docker runner's base image when the gate names
+// none (work plan #274 D10).
+const DefaultDockerImage = "ghcr.io/mayusuk/agent-loop-base:latest"
+
+// ProjectDockerfile is the e2e seed's project image for the docker runner:
+// the base image plus Go (issue #404).
+const ProjectDockerfile = "Dockerfile.agent-loop"
+
+// dockerBase is the base image of the docker runner.
+func (r *Runner) dockerBase() string {
+	if r.DockerImage == "" {
+		return DefaultDockerImage
+	}
+	return r.DockerImage
 }
 
 // Step9Zone is step 9's profile timezone (#392).

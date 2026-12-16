@@ -1,20 +1,33 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
 
-// TestWordCount fails on the seed: WordCount has an off-by-one.
-func TestWordCount(t *testing.T) {
-	for _, c := range []struct {
-		in   string
-		want int
-	}{
-		{"", 0},
-		{"one", 1},
-		{"one two three", 3},
-		{"  spaced   out\nwords ", 3},
-	} {
-		if got := WordCount(c.in); got != c.want {
-			t.Errorf("WordCount(%q) = %d, want %d", c.in, got, c.want)
+// The seed's tests pass, so its main is green like a real project's. The
+// wordcount off-by-one (release-gate issue 2) has no test yet: the issue asks
+// for the fix and its regression test.
+
+func TestRunWithoutACommandPrintsUsage(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run(nil, strings.NewReader(""), &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "usage:") {
+		t.Errorf("exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+func TestRunRejectsAnUnknownCommand(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"nope"}, strings.NewReader(""), &out, &errOut); code != 2 || !strings.Contains(errOut.String(), `unknown command "nope"`) {
+		t.Errorf("exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+func TestWordCountOfEmptyInputIsZero(t *testing.T) {
+	for _, in := range []string{"", "  \n\t"} {
+		if got := WordCount(in); got != 0 {
+			t.Errorf("WordCount(%q) = %d, want 0", in, got)
 		}
 	}
 }

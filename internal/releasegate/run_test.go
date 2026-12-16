@@ -816,7 +816,9 @@ func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T)
 		return []string{"o/a: closed 2", "o/b: closed 0"}, nil
 	}
 	res := r.Execute(context.Background(), nil, "c", nil)
-	if resets != 4 || ranAtReset != 0 || !res.Passed {
+	// The first reset, one before each of tiers 2, 3 and 4 (#380), and one
+	// before tier 4's docker run (#404).
+	if resets != 5 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
 	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {

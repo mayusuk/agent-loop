@@ -1,0 +1,21 @@
+# The e2e project's image for agent-loop's docker runner (TECHNICAL-SPEC
+# T10): the agent-loop base image plus this project's toolchain, Go, so a
+# handler can run `go test`, `go vet` and `gofmt` as the project's ci does.
+#
+# The release gate builds it before tier 4's docker run, with BASE set to
+# its --docker-image (issue #404):
+#
+#   docker build -f Dockerfile.agent-loop --build-arg BASE=<base image> .
+#
+# It holds no credentials (TECHNICAL-SPEC §7.3).
+ARG BASE
+
+# golang:1.25-bookworm, pinned by digest as the base image pins it.
+FROM golang@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS go
+
+FROM ${BASE}
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH=/usr/local/go/bin:$PATH
+# The container has no network but the egress proxy's allowlist, so Go
+# never downloads another toolchain.
+ENV GOTOOLCHAIN=local

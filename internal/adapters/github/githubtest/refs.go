@@ -1,6 +1,9 @@
 package githubtest
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -74,8 +77,9 @@ func (s *Server) patchRef(u *User, m []string, _ url.Values, in map[string]any) 
 				return errorResponse(http.StatusUnprocessableEntity, "Update is not a fast forward")
 			}
 			// Classic protection blocks force pushes unless it allows them,
-			// or the pusher is an admin and it doesn't apply to admins.
-			if b == s.defaultBranch && s.classic && !s.allowForce && (s.enforceAdmins || s.perm(u) != "admin") {
+			// admins included: GitHub refused the release gate owner's
+			// force move of main with enforce_admins off (issue #404).
+			if b == s.defaultBranch && s.classic && !s.allowForce {
 				return errorResponse(http.StatusUnprocessableEntity, "Cannot force-push to this branch")
 			}
 		}
@@ -184,4 +188,59 @@ func (s *Server) Topics() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.topics...)
+}
+
+// treeSHA names a commit's file snapshot, as git's tree SHA does: equal
+// files, equal tree.
+func treeSHA(files map[string]string) string {
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	h := sha1.New()
+	for _, n := range names {
+		fmt.Fprintf(h, "%s\x00%s\x00", n, blobSHA(files[n]))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// getGitCommit answers GET /git/commits/{sha}: its tree and parents.
+func (s *Server) getGitCommit(_ *User, m []string, _ url.Values, _ map[string]any) response {
+	c := s.commits[m[1]]
+	if c == nil {
+		return errorResponse(http.StatusNotFound, "Not Found")
+	}
+	parents := []any{}
+	for _, p := range c.parents {
+		parents = append(parents, map[string]any{"sha": p})
+	}
+	return response{body: map[string]any{"sha": c.sha, "tree": map[string]any{"sha": treeSHA(c.files)}, "parents": parents}}
+}
+
+// createGitCommit answers POST /git/commits: a commit of an existing tree
+// on the given parents, which moves no ref.
+func (s *Server) createGitCommit(u *User, _ []string, _ url.Values, in map[string]any) response {
+	tree, _ := in["tree"].(string)
+	var files map[string]string
+	for _, c := range s.commits {
+		if treeSHA(c.files) == tree {
+			files = copyFiles(c.files)
+			break
+		}
+	}
+	if files == nil {
+		return errorResponse(http.StatusUnprocessableEntity, "Tree SHA does not exist")
+	}
+	var parents []string
+	ps, _ := in["parents"].([]any)
+	for _, p := range ps {
+		sha, _ := p.(string)
+		if s.commits[sha] == nil {
+			return errorResponse(http.StatusUnprocessableEntity, "Parent SHA does not exist")
+		}
+		parents = append(parents, sha)
+	}
+	c := s.newCommit(parents, files, u)
+	return response{status: http.StatusCreated, body: map[string]any{"sha": c.sha, "tree": map[string]any{"sha": tree}}}
 }

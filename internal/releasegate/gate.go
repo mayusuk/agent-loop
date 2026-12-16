@@ -286,7 +286,10 @@ func (g *Gate) Setup(ctx context.Context) error {
 	return nil
 }
 
-// restoreMain force-moves main back to the seed tag when it differs. A
+// restoreMain puts main's files back to the seed tag's when they differ, by
+// a forward commit on main whose tree is the seed's, then moves the tag to
+// it, so main and the tag agree again. It never force-pushes: GitHub refuses
+// a force move of the protected main even to an admin (issue #404). A
 // repository without the tag is left alone. It reports whether main moved.
 func (g *Gate) restoreMain(ctx context.Context, r *Repo) (bool, error) {
 	seed, err := r.Ref(ctx, "tags/"+SeedTag)
@@ -300,10 +303,28 @@ func (g *Gate) restoreMain(ctx context.Context, r *Repo) (bool, error) {
 	if err != nil || head == seed {
 		return false, err
 	}
-	if err := r.SetRef(ctx, "heads/main", seed); err != nil {
-		return false, fmt.Errorf("moving main on %s back to %s: %w", r.Full, SeedTag, err)
+	seedTree, err := r.CommitTree(ctx, seed)
+	if err != nil {
+		return false, err
 	}
-	return true, nil
+	headTree, err := r.CommitTree(ctx, head)
+	if err != nil {
+		return false, err
+	}
+	if seedTree != headTree {
+		c, err := r.CreateCommit(ctx, "release gate reset: main back to the "+SeedTag+" tag's files", seedTree, []string{head})
+		if err != nil {
+			return false, fmt.Errorf("committing the seed's files on %s: %w", r.Full, err)
+		}
+		if err := r.FastForward(ctx, "heads/main", c); err != nil {
+			return false, fmt.Errorf("moving main on %s forward to the seed's files: %w", r.Full, err)
+		}
+		head = c
+	}
+	if err := r.SetRef(ctx, "tags/"+SeedTag, head); err != nil {
+		return false, fmt.Errorf("moving the %s tag on %s to main: %w", SeedTag, r.Full, err)
+	}
+	return seedTree != headTree, nil
 }
 
 // seed pushes the files that differ, then points the seed tag at main when
@@ -433,8 +454,8 @@ func (g *Gate) CheckResettable(ctx context.Context, full string) error {
 
 // Reset puts a gate repository back to its starting state: it closes open
 // issues and pull requests, deletes the loop's branches, removes loop
-// labels left on closed items and, on the e2e project, force-moves main
-// back to the seed tag and re-pushes the seed if the tag's files no longer
+// labels left on closed items and, on the e2e project, commits the seed
+// tag's files on top of main (restoreMain) and re-pushes the seed if the tag's files no longer
 // match it. It refuses any repository the config doesn't name or that
 // setup didn't mark with the topic, before it writes anything.
 func (g *Gate) Reset(ctx context.Context, full string) (ResetResult, error) {

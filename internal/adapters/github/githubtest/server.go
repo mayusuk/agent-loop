@@ -435,6 +435,8 @@ var routes = []struct {
 	{"GET", regexp.MustCompile(`^/git/matching-refs/(.+)$`), (*Server).matchingRefs},
 	{"GET", regexp.MustCompile(`^/git/ref/(.+)$`), (*Server).getRef},
 	{"PATCH", regexp.MustCompile(`^/git/refs/(.+)$`), (*Server).patchRef},
+	{"GET", regexp.MustCompile(`^/git/commits/([0-9a-f]+)$`), (*Server).getGitCommit},
+	{"POST", regexp.MustCompile(`^/git/commits$`), (*Server).createGitCommit},
 	{"DELETE", regexp.MustCompile(`^/git/refs/(.+)$`), (*Server).deleteRef},
 	{"PUT", regexp.MustCompile(`^/branches/([^/]+(?:/[^/]+)*)/protection$`), (*Server).putProtection},
 	{"GET", regexp.MustCompile(`^/topics$`), (*Server).getTopics},
