@@ -56,3 +56,5 @@ Built the project image locally from `agent-loop-base:dev` and ran `go version`,
 ## Outcome
 
 All three steps done as planned. Problem 3 needed no Docker fix: its cause was problem 1 (the handler's `failed: no new commit since d9ae555`), and the kept handler output now shows such a reason in `release-gate-logs`. After the first push the live gate failed at its first reset (the force move of `main`, D5); `restoreMain` now moves `main` forward instead. Otherwise no deviations; no follow-up issues beyond the spec follow-up for the Decisions. The live gate was not run (out of scope for this session); the next tier-4 run confirms it.
+
+Review round 1 (#406): R1 led to D5's owner ruling (#405) and the TECHNICAL-SPEC §14, release-gate plan D9 and `docs/LIVE-SCENARIO.md` wording; R2, R3 and R4 added tests (tag-only reset, the kept run.log cap, a kept `needs_owner` run). No pushbacks. The live gate on `5beca9f` then passed the forward-commit reset and LocalRunner (3/3) but failed DockerRunner's first issue on the seed's red `main`, fixed by D6.
