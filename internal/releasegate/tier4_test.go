@@ -132,6 +132,67 @@ func TestIssue404_AFailedHandlerRunsOutputIsKeptRedacted(t *testing.T) {
 	}
 }
 
+// keepRunsRig is a tier-4 docker run whose test writes the given handler
+// run directories (name to result.json and run.log; an empty result.json is
+// not written) into a runs directory. It returns the result and the gate's
+// log directory.
+func keepRunsRig(t *testing.T, dirs map[string][2]string) (Result, string) {
+	t.Helper()
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{DeliveryDocker}
+	runs := t.TempDir()
+	r.RunsDir = runs
+	out := t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		for dir, files := range dirs {
+			d := filepath.Join(runs, dir)
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if files[0] != "" {
+				os.WriteFile(filepath.Join(d, "result.json"), []byte(files[0]), 0o600)
+			}
+			os.WriteFile(filepath.Join(d, "run.log"), []byte(files[1]), 0o600)
+		}
+		return inner(ctx, run, env)
+	}
+	return r.Execute(context.Background(), []int{4}, "c", nil), r.LogDir
+}
+
+// Issue #404 R4: a run that answered needs_owner (#32 and #33 in the live
+// failure) is kept like a failed one.
+func TestIssue404_ANeedsOwnerHandlerRunIsKept(t *testing.T) {
+	dir := "item_agent-loop-sandbox_32_1_implement_1_1"
+	res, logDir := keepRunsRig(t, map[string][2]string{dir: {`{"result":"needs_owner","needs_owner":{"question":"already on main?"}}`, "asked the owner\n"}})
+	for _, f := range []string{"result.json", "run.log"} {
+		if want := "release-gate-logs/tier4-1/runs/" + dir + "/" + f; !slices.Contains(res.Tiers[0].Logs, want) {
+			t.Errorf("tier logs %v lack %s", res.Tiers[0].Logs, want)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(logDir, "tier4-1", "runs", dir, "result.json"))
+	if err != nil || !strings.Contains(string(b), "needs_owner") {
+		t.Errorf("result.json = %q, %v", b, err)
+	}
+}
+
+// Issue #404 R3: a kept run.log over the cap keeps its last keptLogCap bytes,
+// like the other kept logs (issue #365): the head goes, the final result line
+// stays.
+func TestIssue404_AKeptRunLogOverTheCapKeepsItsTail(t *testing.T) {
+	defer func(c int) { keptLogCap = c }(keptLogCap)
+	keptLogCap = 100
+	dir := "item_agent-loop-sandbox_30_1_implement_1_1"
+	log := "first line\n" + strings.Repeat("early line\n", 2*(keptLogCap+tailMargin)/len("early line\n")) + "result: failed: no new commit\n"
+	_, logDir := keepRunsRig(t, map[string][2]string{dir: {`{"result":"failed"}`, log}})
+	b, err := os.ReadFile(filepath.Join(logDir, "tier4-1", "runs", dir, "run.log"))
+	if err != nil || len(b) > keptLogCap || strings.Contains(string(b), "first line") || !strings.HasSuffix(string(b), "result: failed: no new commit\n") {
+		t.Errorf("run.log = %q (%d bytes), %v: want at most %d bytes ending in the result line", b, len(b), err, keptLogCap)
+	}
+}
+
 // Without a runs directory or a log directory nothing is read or kept.
 func TestIssue404_NoRunsDirKeepsNoHandlerRuns(t *testing.T) {
 	f := passing(t)
