@@ -491,3 +491,27 @@ func findingRecID(key ports.IdemKey, id string) ports.Record {
 	data, _ := json.Marshal(map[string]any{"type": "finding", "v": 1, "key": key, "id": id})
 	return ports.Record{Type: ports.RecordFinding, Key: key, Data: data}
 }
+
+// C7 (#383): under strict protection GitHub answers 405 "Base branch was
+// modified" before it looks at the pin. A pin that is not the head is
+// HeadMoved whatever GitHub would say, and no merge is attempted.
+func TestC7_Issue383_OldPinIsHeadMovedBeforeGitHubChecksTheBase(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	ref, head := p.open(t, it, "agent/"+string(it))
+	must(t, p.driver.SetGate(head, "ci", ports.GatePass))
+	p.srv.Fail("PUT", `/merge$`, 405, nil, `{"message":"Base branch was modified. Review and try the merge again."}`, 5)
+	out, err := p.host.Merge(ctx, ref, "0000000000000000000000000000000000000000", ports.MergeMethodSquash, "k")
+	if err != nil || out != ports.MergeHeadMoved {
+		t.Fatalf("old pin = %q, %v; want head_moved", out, err)
+	}
+	for _, rq := range p.srv.Requests() {
+		if rq.Method == "PUT" && strings.HasSuffix(rq.Path, "/merge") {
+			t.Fatalf("a merge request was sent for an old pin: %+v", rq)
+		}
+	}
+	// The pin at the head still meets GitHub's answer.
+	if out, err := p.host.Merge(ctx, ref, head, ports.MergeMethodSquash, "k"); err != nil || out != ports.MergeNotMergeable {
+		t.Errorf("pinned head under 405 = %q, %v; want not_mergeable", out, err)
+	}
+}

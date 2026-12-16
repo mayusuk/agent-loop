@@ -119,6 +119,30 @@ func (d *Driver) createRef(as ports.Actor, repo, ref, sha string) error {
 
 // callRepo calls path on repository repo (another account's fork, say).
 func (d *Driver) callRepo(as ports.Actor, repo, method, path string, in, out any) error {
+	var err error
+	for i := 0; i < ruleTimeoutTries; i++ {
+		if i > 0 {
+			time.Sleep(time.Duration(i) * ruleTimeoutStep)
+		}
+		err = d.callRepoOnce(as, repo, method, path, in, out)
+		if err == nil || !strings.Contains(err.Error(), ruleTimeoutMessage) {
+			return err
+		}
+	}
+	return err
+}
+
+// ruleTimeoutMessage is what GitHub answers (409 or 422, with "Repository
+// rule violations found") when it could not evaluate a ruleset in time. The
+// write was not made and no rule refused it, so it is neither a refusal nor
+// a result: the driver asks again, boundedly (#383).
+const (
+	ruleTimeoutMessage = "The rule did not run because of a timeout"
+	ruleTimeoutTries   = 6
+	ruleTimeoutStep    = 500 * time.Millisecond
+)
+
+func (d *Driver) callRepoOnce(as ports.Actor, repo, method, path string, in, out any) error {
 	tok, ok := d.token(as.ID)
 	if !ok {
 		return fmt.Errorf("githubtest: no token for %s (%s)", as.Login, as.ID)
@@ -156,7 +180,7 @@ func (d *Driver) callRepo(as ports.Actor, repo, method, path string, in, out any
 	case res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized,
 		// A ruleset refusal, whatever status the endpoint gives it (work
 		// plan #16 D11: 403 in the stub; GitHub may answer 405, 409 or 422).
-		res.StatusCode >= 400 && bytes.Contains(data, []byte("Repository rule violations")):
+		res.StatusCode >= 400 && bytes.Contains(data, []byte("Repository rule violations")) && !bytes.Contains(data, []byte(ruleTimeoutMessage)):
 		return fmt.Errorf("githubtest: %s %s as %s: %d %s: %w", method, path, as.Login, res.StatusCode, data, ports.ErrPermission)
 	case res.StatusCode >= 300:
 		return fmt.Errorf("githubtest: %s %s as %s: %d %s", method, path, as.Login, res.StatusCode, data)
@@ -714,7 +738,12 @@ func (d *Driver) MergeChange(as ports.Actor, change ports.ChangeRef) error {
 	deadline := time.Now().Add(wait)
 	for {
 		err := d.call(as, "PUT", "/pulls/"+string(change)+"/merge", map[string]any{"merge_method": "squash"}, nil)
-		if err == nil || !strings.Contains(err.Error(), ": 405 ") || !strings.Contains(err.Error(), "Pull Request is not mergeable") || !time.Now().Before(deadline) {
+		// Under strict protection GitHub answers 405 "Base branch was
+		// modified" before it checks permission whenever the base moved
+		// since it last computed the pull request; that is transient too
+		// (#383).
+		if err == nil || !strings.Contains(err.Error(), ": 405 ") || !time.Now().Before(deadline) ||
+			!(strings.Contains(err.Error(), "Pull Request is not mergeable") || strings.Contains(err.Error(), "Base branch was modified")) {
 			return err
 		}
 		time.Sleep(min(time.Second, max(wait/20, time.Millisecond)))
