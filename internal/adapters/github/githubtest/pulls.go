@@ -727,6 +727,20 @@ func (s *Server) Reviews(n int) []string {
 	return out
 }
 
+// ReviewStates returns the states of a pull request's reviews, pending ones
+// included, for tests.
+func (s *Server) ReviewStates(n int) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	if it := s.issues[n]; it != nil && it.pr != nil {
+		for _, r := range it.pr.reviews {
+			out = append(out, r.state)
+		}
+	}
+	return out
+}
+
 // ReviewComments returns the bodies of the first comment of each review
 // thread, for tests.
 func (s *Server) ReviewComments(n int) []string {

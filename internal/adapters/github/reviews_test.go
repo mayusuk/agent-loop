@@ -82,6 +82,45 @@ func TestPostReviewPlacement(t *testing.T) {
 	}
 }
 
+// TestI16_FileLevelFindingInterruptedPost: a review with a finding on a
+// line outside the diff is still one review with a file-level thread when
+// its first post stopped before the submit: the rerun deletes the pending
+// review left behind and posts it again (issue #407 D1).
+func TestI16_FileLevelFindingInterruptedPost(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	ch, head := p.open(t, it, "agent/"+string(it))
+	n, _ := strconv.Atoi(string(ch))
+	post := ports.ReviewPost{Commit: head, Approve: true, Summary: untrusted.New("One nit."),
+		Record: reviewRec("r1", []map[string]any{{"id": "F1", "score": 1, "status": "open"}}),
+		Findings: []ports.FindingPost{
+			{ID: "F1", Score: 1, Status: "open", Path: "conformance.txt", Line: 20, Body: untrusted.New("usage"), Record: findingRec("f1")},
+		}}
+	p.srv.Fail("POST", `/pulls/\d+/reviews/\d+/events$`, 502, nil, `{"message":"Bad Gateway"}`, 1)
+	if _, err := p.host.PostReview(ctx, ch, post, "r1"); !errors.Is(err, ports.ErrTransient) {
+		t.Fatalf("interrupted post: %v", err)
+	}
+	if got := p.srv.ReviewStates(n); len(got) != 1 || got[0] != "PENDING" {
+		t.Fatalf("after the interrupted post: reviews %q", got)
+	}
+	ref, err := p.host.PostReview(ctx, ch, post, "r1")
+	must(t, err)
+	again, err := p.host.PostReview(ctx, ch, post, "r1")
+	must(t, err)
+	rrs, err := p.host.ReviewRecords(ctx, ch)
+	must(t, err)
+	if ref != again || len(rrs) != 1 || rrs[0].Ref != ref || rrs[0].Threads["F1"] == "" {
+		t.Fatalf("refs %s, %s; review records %+v", ref, again, rrs)
+	}
+	comments := p.srv.ReviewComments(n)
+	if len(comments) != 1 || !strings.HasPrefix(comments[0], "`conformance.txt:20` **F1**") {
+		t.Errorf("comments %q", comments)
+	}
+	if got := p.srv.ReviewStates(n); len(got) != 1 || got[0] != "APPROVED" {
+		t.Errorf("reviews %q, want the one review approved", got)
+	}
+}
+
 // TestResolveFindingAndReplies: resolve as the loop identity once, never over a
 // human's resolve; no-thread and unknown findings; replies in threads and
 // on the change (work plan D6, D7).
