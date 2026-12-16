@@ -283,8 +283,11 @@ func TestT4_Tier3WritesEachRunsProfile(t *testing.T) {
 
 // Issue #392 (replacing release-gate plan D8's zone and wait): the step 9
 // test clock puts 00:00 of the project's day Step9Lead after the config is
-// written, at any time of day.
-func TestIssue392_Step9ClockOffsetPutsMidnightThirtyMinutesAhead(t *testing.T) {
+// written, at any time of day, and Step9Lead is a few minutes (D10).
+func TestIssue392_Step9ClockOffsetPutsMidnightAFewMinutesAhead(t *testing.T) {
+	if Step9Lead > 10*time.Minute || Step9Lead < 7*time.Minute {
+		t.Fatalf("Step9Lead %s: step 9 must cross 00:00 within a few minutes, and the test needs 7", Step9Lead)
+	}
 	for _, base := range []time.Time{
 		time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC),
@@ -522,11 +525,11 @@ func TestIssue392_Step9GetsTheTestClockAndDoesNotWait(t *testing.T) {
 	if strings.Join(f.events, ",") != strings.Join(want, ",") {
 		t.Fatalf("events %v, want %v", f.events, want)
 	}
-	// 12:45 UTC: 00:00 is 11h15m away, so the day is counted 10h45m ahead.
-	if got := envValue(f.envs["11.1 step 9"], profile.LiveClockEnv); got != "10h45m0s" {
+	// 12:45 UTC: 00:00 is 11h15m away, so the day is counted 11h5m ahead (Step9Lead 10m).
+	if got := envValue(f.envs["11.1 step 9"], profile.LiveClockEnv); got != "11h5m0s" {
 		t.Fatalf("step 9 test env %s = %q", profile.LiveClockEnv, got)
 	}
-	if got := envValue(f.specs[1].Env, profile.LiveClockEnv); got != "10h45m0s" {
+	if got := envValue(f.specs[1].Env, profile.LiveClockEnv); got != "11h5m0s" {
 		t.Fatalf("step 9 server env %s = %q", profile.LiveClockEnv, got)
 	}
 	if envValue(f.specs[1].Env, "AGENT_LOOP_LIVE") != "1" {

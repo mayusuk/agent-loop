@@ -1514,8 +1514,10 @@ func (lv *live) step9(t *testing.T) {
 	}
 	loc = core.DayLocation(loc, offset, start)
 	midnight := core.NextDayBoundary(start, loc)
-	if until := midnight.Sub(start); until < 20*time.Minute || until > lv.timeout {
-		t.Fatalf("00:00 in %s is %s away; step 9 needs it between 20m and the step timeout %s (docs/LIVE-SCENARIO.md)", loc, until.Round(time.Minute), lv.timeout)
+	// Four scripted agent runs take a minute or two; 7 minutes leaves room
+	// for slow GitHub calls and the 2 minutes the checks below keep (#392 D10).
+	if until := midnight.Sub(start); until < 7*time.Minute || until > lv.timeout {
+		t.Fatalf("00:00 in %s is %s away; step 9 needs it between 7m and the step timeout %s (docs/LIVE-SCENARIO.md)", loc, until.Round(time.Minute), lv.timeout)
 	}
 	x, y := lv.newItem(t, "X"), lv.newItem(t, "Y")
 	for _, it := range []ports.ItemRef{x, y} {
@@ -1545,7 +1547,7 @@ func (lv *live) step9(t *testing.T) {
 		}
 		return n
 	}
-	lv.await(t, "one of X and Y waiting for the limit", func() bool { return waiting() == 1 || time.Now().After(midnight.Add(-5*time.Minute)) })
+	lv.await(t, "one of X and Y waiting for the limit", func() bool { return waiting() == 1 || time.Now().After(midnight.Add(-2*time.Minute)) })
 	if time.Now().After(midnight) {
 		t.Fatal("the run reached 00:00 before the limit could be checked; start step 9 earlier")
 	}

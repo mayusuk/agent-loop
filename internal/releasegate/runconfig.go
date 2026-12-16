@@ -232,9 +232,10 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 const Step9Zone = "Etc/UTC"
 
 // Step9Lead is how long after the gate writes step 9's config 00:00 of the
-// project's day falls: the test needs at least 20 minutes, and the server
-// and the test's own setup take a few (#392, release-gate plan D8).
-const Step9Lead = 30 * time.Minute
+// project's day falls: "within a few minutes" (#392). The test needs at
+// least 7 minutes (its four scripted agent runs take one or two), and the
+// server's start and the test's own setup take up to the rest (D10).
+const Step9Lead = 10 * time.Minute
 
 // Step9ClockOffset is the live test clock for step 9 (TECHNICAL-SPEC §14,
 // #392): the offset that puts 00:00 in Step9Zone, counted with it, Step9Lead
