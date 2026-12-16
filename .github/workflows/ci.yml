@@ -3,12 +3,19 @@ on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read   # jobs on the self-hosted Mac get a read-only token
 jobs:
   test:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]   # NFR-3 AC1
-    runs-on: ${{ matrix.os }}
+    # Where the macOS leg runs (TECHNICAL-SPEC §14 "Platform", docs/CI-RUNNER.md):
+    # a push to main or a pull request from a branch of this repository runs on
+    # the owner's self-hosted Mac; a pull request from a fork never does and
+    # runs on GitHub's macos-latest. The matrix value stays macos-latest so the
+    # job name is still "test (macos-latest)". Ubuntu is unchanged.
+    runs-on: ${{ (matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","macOS","ARM64","agent-loop-ci"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Check for Go module

@@ -23,7 +23,7 @@ GitHub-hosted macOS runners keep cancelling CI jobs before any step runs. The ma
 
 ## Steps
 
-- [ ] Change `ci.yml` and the §14 Platform row; check the YAML parses and the expression evaluates as intended.
+- [x] Change `ci.yml` and the §14 Platform row; check the YAML parses and the expression evaluates as intended.
 - [ ] Add `docs/CI-RUNNER.md` and link it from CLAUDE.md.
 
 ## Acceptance criteria
