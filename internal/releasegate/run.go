@@ -16,7 +16,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
+	_ "time/tzdata"
+
+	"github.com/mayusuk/agent-loop/internal/profile" // step 9's zone (Etc/UTC) must load on a host without zoneinfo
 )
 
 // The tier definitions and the runner behind `release-gate run`
@@ -60,7 +62,7 @@ type Run struct {
 type Variant struct {
 	// Scripted points every stage at the scripted handler.
 	Scripted bool
-	// Step9 sets the small daily limit and the D8 timezone.
+	// Step9 sets the small daily limit, Etc/UTC and the live test clock (#392).
 	Step9 bool
 	// ReviewCapabilities are put on [stages.review] (§11.2).
 	ReviewCapabilities []string
@@ -335,8 +337,6 @@ type Runner struct {
 	// Secrets values to scrub from everything recorded, and the clock.
 	Scrub []string
 	Now   func() time.Time
-	// Sleep waits, honouring ctx; the default sleeps.
-	Sleep func(ctx context.Context, d time.Duration) error
 	Out   io.Writer
 }
 
@@ -357,18 +357,6 @@ func (r *Runner) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
-}
-
-func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
-	if r.Sleep != nil {
-		return r.Sleep(ctx, d)
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
 }
 
 func (r *Runner) say(format string, a ...any) {
@@ -750,11 +738,11 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		if err != nil {
 			return nil, nil, err
 		}
-		if cfg.Wait > 0 {
-			r.say("waiting %s so step 9's 00:00 falls %s after the start", cfg.Wait.Round(time.Minute), "25 to 40 minutes")
-			if err := r.sleep(ctx, cfg.Wait); err != nil {
-				return nil, nil, err
-			}
+		if run.Variant.Step9 {
+			// The live test clock, read by the server and the test alike:
+			// 00:00 of the project's day falls Step9Lead from now (#392).
+			env = append(env, profile.LiveClockEnv+"="+cfg.ClockOffset.String())
+			r.say("step 9: the project's day is counted %s ahead, so its 00:00 is %s away", cfg.ClockOffset, Step9Lead)
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
 		env = append(env, StateEnv(cfg.Deployment)...)

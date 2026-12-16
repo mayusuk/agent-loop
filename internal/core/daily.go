@@ -106,3 +106,20 @@ func NextDayBoundary(now time.Time, loc *time.Location) time.Time {
 	y, m, d := now.In(loc).Date()
 	return time.Date(y, m, d+1, 0, 0, 0, 0, loc)
 }
+
+// DayLocation is the zone a project's day is counted in. With no clock
+// offset it is loc. With one (the live test clock, TECHNICAL-SPEC §14,
+// #392) it is a fixed zone whose UTC offset is loc's at `at` plus offset,
+// so the day there is the day of now+offset in loc and 00:00 comes offset
+// sooner. The offset is whole seconds; DST changes after `at` are ignored.
+func DayLocation(loc *time.Location, offset time.Duration, at time.Time) *time.Location {
+	if loc == nil {
+		loc = time.Local
+	}
+	offset = offset.Truncate(time.Second)
+	if offset == 0 {
+		return loc
+	}
+	name, base := at.In(loc).Zone()
+	return time.FixedZone(name+" (test clock "+offset.String()+")", base+int(offset/time.Second))
+}

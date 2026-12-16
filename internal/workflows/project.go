@@ -26,6 +26,11 @@ type ProjectConfig struct {
 	DailyRuns  int
 	DailySpend float64
 	Timezone   string
+	// ClockOffset is the live test clock (AGENT_LOOP_LIVE_CLOCK_OFFSET,
+	// TECHNICAL-SPEC §14, #392): the day is counted as if now were now plus
+	// it. Zero outside a live test. It is part of the input, so a replay
+	// sees the same value.
+	ClockOffset time.Duration `json:",omitempty"`
 	// PollInterval and SupervisorInterval: zero is 60 s and 10 minutes.
 	PollInterval       time.Duration
 	SupervisorInterval time.Duration
@@ -151,6 +156,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	if err != nil {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
 	}
+	loc = core.DayLocation(loc, in.Config.ClockOffset, workflow.Now(ctx))
 	p.loc = loc
 	// The mint Update handler is set before anything blocks, so a mint
 	// sent as the workflow starts is not rejected as unknown; it waits
@@ -170,7 +176,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		// (TECHNICAL-SPEC §10).
 		now := workflow.Now(ctx)
 		var n int
-		if err := workflow.ExecuteActivity(p.coreCtx(), acts.DailyRuns, DailyRequest{Day: now, Timezone: in.Config.Timezone}).Get(ctx, &n); err != nil {
+		if err := workflow.ExecuteActivity(p.coreCtx(), acts.DailyRuns, DailyRequest{Day: now, Timezone: in.Config.Timezone, ClockOffset: in.Config.ClockOffset}).Get(ctx, &n); err != nil {
 			return err
 		}
 		p.st.Daily = core.DailyCount{Day: dayOf(now, loc), Runs: n}

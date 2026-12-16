@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"os"
 	"path/filepath"
@@ -72,7 +73,6 @@ type fakeGate struct {
 	tempStop int
 	envs     map[string][]string // GoTest env by run name
 	specs    []ServerSpec
-	sleeps   []time.Duration
 	events   []string
 	delivery map[string]string // the report the test writes, by run name
 }
@@ -121,11 +121,6 @@ func (f *fakeGate) runner() *Runner {
 		},
 		Env: func(ctx context.Context, tier int) ([]string, error) {
 			return []string{"AGENT_LOOP_GITHUB_REPO=o/x"}, nil
-		},
-		Sleep: func(_ context.Context, d time.Duration) error {
-			f.sleeps = append(f.sleeps, d)
-			f.events = append(f.events, "sleep")
-			return nil
 		},
 	}
 }
@@ -286,24 +281,24 @@ func TestT4_Tier3WritesEachRunsProfile(t *testing.T) {
 	}
 }
 
-func TestT4_Step9ZonePutsMidnightTwentyFiveToFortyMinutesAfterTheStart(t *testing.T) {
+// Issue #392 (replacing release-gate plan D8's zone and wait): the step 9
+// test clock puts 00:00 of the project's day Step9Lead after the config is
+// written, at any time of day.
+func TestIssue392_Step9ClockOffsetPutsMidnightThirtyMinutesAhead(t *testing.T) {
 	for _, base := range []time.Time{
 		time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC),
 		time.Date(2026, 6, 1, 13, 0, 0, 0, time.UTC),
 	} {
 		for m := 0; m < 24*60; m += 7 {
-			start := base.Add(time.Duration(m) * time.Minute)
-			zone, wait := Step9Zone(start)
-			loc, err := time.LoadLocation(zone)
-			if err != nil {
-				t.Fatalf("zone %q: %v", zone, err)
+			start := base.Add(time.Duration(m)*time.Minute + 13*time.Second + 400*time.Millisecond)
+			off := Step9ClockOffset(start)
+			if off <= -Step9Lead || off >= 24*time.Hour-Step9Lead || off != off.Truncate(time.Second) {
+				t.Fatalf("start %s: offset %s", start.Format("15:04:05"), off)
 			}
-			if wait < 0 || wait > 49*time.Minute {
-				t.Fatalf("start %s: wait %s", start.Format("15:04"), wait)
-			}
-			at := start.Truncate(time.Minute).Add(wait)
-			if d := untilMidnight(at, loc); d < 25*time.Minute || d > 40*time.Minute {
-				t.Fatalf("start %s, zone %s, wait %s: 00:00 is %s after the start", start.Format("15:04"), zone, wait, d)
+			utc, _ := time.LoadLocation(Step9Zone)
+			loc := core.DayLocation(utc, off, start)
+			if d := core.NextDayBoundary(start, loc).Sub(start); d < Step9Lead-time.Second || d > Step9Lead {
+				t.Fatalf("start %s, offset %s: 00:00 is %s after the start", start.Format("15:04:05"), off, d)
 			}
 		}
 	}
@@ -513,25 +508,43 @@ func TestT4_EveryServerRunGetsItsOwnTemporalAndConfig(t *testing.T) {
 	}
 }
 
-func TestT4_Step9WaitsBeforeItsServerStarts(t *testing.T) {
+// Issue #392: step 9 no longer waits; its server and test get the live
+// test clock, and its profile uses Etc/UTC.
+func TestIssue392_Step9GetsTheTestClockAndDoesNotWait(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
-	r.Now = func() time.Time { return time.Date(2026, 12, 8, 12, 45, 0, 0, time.UTC) }
+	now := time.Date(2026, 12, 8, 12, 45, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
 	if res := r.Execute(context.Background(), []int{3}, "c", nil); res.Tiers[0].Status != Pass {
 		t.Fatalf("%+v", res)
 	}
-	if len(f.sleeps) != 1 || f.sleeps[0] != 35*time.Minute {
-		t.Fatalf("sleeps %v, want one of 35m", f.sleeps)
-	}
-	// events: steps 1-8 server (temporal, server), then the sleep, then step 9's.
-	want := []string{"temporal", "server", "sleep", "temporal", "server", "temporal", "server"}
+	want := []string{"temporal", "server", "temporal", "server", "temporal", "server"}
 	if strings.Join(f.events, ",") != strings.Join(want, ",") {
 		t.Fatalf("events %v, want %v", f.events, want)
 	}
-	zone, wait := Step9Zone(r.Now())
+	// 12:45 UTC: 00:00 is 11h15m away, so the day is counted 10h45m ahead.
+	if got := envValue(f.envs["11.1 step 9"], profile.LiveClockEnv); got != "10h45m0s" {
+		t.Fatalf("step 9 test env %s = %q", profile.LiveClockEnv, got)
+	}
+	if got := envValue(f.specs[1].Env, profile.LiveClockEnv); got != "10h45m0s" {
+		t.Fatalf("step 9 server env %s = %q", profile.LiveClockEnv, got)
+	}
+	if envValue(f.specs[1].Env, "AGENT_LOOP_LIVE") != "1" {
+		t.Fatal("the server would refuse the clock without AGENT_LOOP_LIVE=1")
+	}
+	for _, i := range []int{0, 2} {
+		if envValue(f.specs[i].Env, profile.LiveClockEnv) != "" {
+			t.Fatalf("server %d has the test clock", i)
+		}
+	}
+	for _, name := range []string{"11.1 steps 1-8", "11.2"} {
+		if envValue(f.envs[name], profile.LiveClockEnv) != "" {
+			t.Fatalf("%s has the test clock", name)
+		}
+	}
 	b, _ := os.ReadFile(filepath.Join(r.Dir, "tier3-1", "profile.toml"))
-	if wait != 35*time.Minute || !strings.Contains(string(b), fmt.Sprintf("timezone = %q", zone)) {
-		t.Fatalf("zone %s wait %s in profile %s", zone, wait, b)
+	if !strings.Contains(string(b), `timezone = "Etc/UTC"`) {
+		t.Fatalf("step 9 profile %s", b)
 	}
 }
 
@@ -961,8 +974,8 @@ func TestI351_AStep9ProfileThatFailsTheCheckDoesNotWait(t *testing.T) {
 	if step9Checked == 0 {
 		t.Fatalf("the step 9 config was never checked: %+v", res)
 	}
-	if res.Tiers[0].Status == Pass || len(f.sleeps) != 0 {
-		t.Fatalf("result %+v, sleeps %v", res, f.sleeps)
+	if res.Tiers[0].Status == Pass {
+		t.Fatalf("result %+v", res)
 	}
 	if len(f.started) == 0 {
 		t.Fatal("steps 1-8 should have run before step 9's config failed")

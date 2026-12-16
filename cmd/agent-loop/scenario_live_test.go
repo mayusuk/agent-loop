@@ -1497,14 +1497,22 @@ func (lv *live) noCredentials(t *testing.T) {
 // Step 9: the project reaches its daily limit (4 agent runs: both
 // implements and both round reviews, so Y's base-update review waits). No
 // new agent stage starts and nothing new is picked; the stage already
-// running finishes; after 00:00 in the profile's time zone the waiting
-// item and the unpicked one continue on their own (FR-16 AC3, AC4).
+// running finishes; after 00:00 in the profile's time zone (moved by the
+// live test clock, #392) the waiting item and the unpicked one continue on
+// their own (FR-16 AC3, AC4).
 func (lv *live) step9(t *testing.T) {
 	loc := lv.prof.Location
 	if loc == nil {
 		loc = time.Local
 	}
 	start := time.Now()
+	// The live test clock the gate gives the server too: 00:00 of the
+	// project's day comes that much sooner (TECHNICAL-SPEC §14, #392).
+	offset, err := profile.LiveClockOffset(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc = core.DayLocation(loc, offset, start)
 	midnight := core.NextDayBoundary(start, loc)
 	if until := midnight.Sub(start); until < 20*time.Minute || until > lv.timeout {
 		t.Fatalf("00:00 in %s is %s away; step 9 needs it between 20m and the step timeout %s (docs/LIVE-SCENARIO.md)", loc, until.Round(time.Minute), lv.timeout)

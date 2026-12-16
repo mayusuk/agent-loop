@@ -28,7 +28,7 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 - [x] Spec: TECHNICAL-SPEC §14 table and gate rule, §15 release gate rule.
 - [x] Retry a failed tier 3 run once (run.go, report), with tests.
 - [x] Release kind and tier selection: run, merge, status post and check, release-gate.yml, release.yml comment, with tests.
-- [ ] Test clock: `profile.LiveClockOffset`, `core.DayLocation`, project workflow and activity, server start, gate step 9 config, live step 9 test, with tests.
+- [x] Test clock: `profile.LiveClockOffset`, `core.DayLocation`, project workflow and activity, server start, gate step 9 config, live step 9 test, with tests.
 - [ ] Docs: LIVE-SCENARIO.md, RELEASING.md.
 
 ## Acceptance criteria
@@ -46,6 +46,10 @@ The release gate costs less to pass: a failed tier 3 run is reset and retried on
 - **D5** [gap] TECHNICAL-SPEC §14 kind of a tag: a patch tag (not gated) reads as minor; `v0.0.0` is minor; only X >= 1 with Y = Z = 0 is major. Why: the ruling's rule, applied to the edge cases.
 - **D6** [gap] TECHNICAL-SPEC §15 Actions: `release-gate.yml` takes a `release` choice input (`minor`, `major`, default `minor`). Tier 3's job stays in the chain but every step is skipped for `minor`, so the job succeeds and the tier 4 jobs and `post` (which need it to succeed) still run; `post` runs `release-gate merge --release <kind>`, which requires that kind's tiers. Why: skipping the job itself would skip every job after it.
 - **D7** [gap] TECHNICAL-SPEC §14: a `--tiers` run still records its release kind (default minor) but is never complete, as before; a merge may hold tiers beyond the kind's (a minor merge with tier 3 lists it in the description). Why: extra tiers only add evidence.
+- **D8** [gap] TECHNICAL-SPEC §14 test clock: an environment variable, `AGENT_LOOP_LIVE_CLOCK_OFFSET`, a Go duration strictly between -24h and 24h, not a deployment setting. `agent-loop server start` reads it right after loading the config and exits 1 when it is set without `AGENT_LOOP_LIVE=1` (or is malformed), before it touches secrets, Temporal or the socket; it prints a line when it is in effect. Workers do not read it: the offset travels in `ProjectConfig.ClockOffset` (the workflow input) and `DailyRequest.ClockOffset`. Why: an env var cannot reach a deployment by accident through a config file, and the gate already passes its live settings as env.
+- **D9** [gap] TECHNICAL-SPEC §14 test clock semantics: the offset moves only the project's day (the daily agent-run count, the spend day, the 00:00 timer and the board's daily-limit flag), not workflow time, timers or anything else. It is applied as a fixed zone (`core.DayLocation`): the profile zone's UTC offset when the ProjectWorkflow run starts, plus the clock offset, so a DST change during a live run is ignored. Why: the ruling asks for the daily-limit reset only and for the core to keep getting time as `now` and a location.
+- **D10** [gap] TECHNICAL-SPEC §14 step 9: the gate's step 9 profile uses `timezone = "Etc/UTC"` and an offset (whole seconds) that puts 00:00 30 minutes (`Step9Lead`) after the gate writes the run's config, so 00:00 is still at least 20 minutes after the test starts, as the test checks. The run no longer waits; `Runner.Sleep` is gone. Why: the test needs 20 minutes of the day for four agent runs, and the old lower bound was 30.
+- **D11** [open] Actions: tier 3's job limit (345 minutes) was sized for one attempt per run; a retried run in Actions can now exceed it.
 
 ## Verification
 

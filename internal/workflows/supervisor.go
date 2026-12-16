@@ -651,6 +651,8 @@ func (a *Activities) RecordRelease(ctx context.Context, r projection.Release) er
 type DailyRequest struct {
 	Day      time.Time
 	Timezone string
+	// ClockOffset is ProjectConfig.ClockOffset (#392).
+	ClockOffset time.Duration `json:",omitempty"`
 }
 
 // DailyRuns rebuilds the day's agent-run count from stage_runs, for a
@@ -663,7 +665,7 @@ func (a *Activities) DailyRuns(ctx context.Context, req DailyRequest) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	return a.Projection.DailyCount(ctx, a.Project, req.Day, loc)
+	return a.Projection.DailyCount(ctx, a.Project, req.Day, core.DayLocation(loc, req.ClockOffset, req.Day))
 }
 
 // ProjectNotice is a project-level notification: the daily limit was
