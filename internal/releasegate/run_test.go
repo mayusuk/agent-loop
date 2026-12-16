@@ -793,12 +793,14 @@ func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T)
 	resets, ranAtReset := 0, -1
 	r.Reset = func(context.Context) ([]string, error) {
 		resets++
-		ranAtReset = len(f.ran)
+		if resets == 1 {
+			ranAtReset = len(f.ran)
+		}
 		f.events = append(f.events, "reset")
 		return []string{"o/a: closed 2", "o/b: closed 0"}, nil
 	}
 	res := r.Execute(context.Background(), nil, "c", nil)
-	if resets != 1 || ranAtReset != 0 || !res.Passed {
+	if resets != 4 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
 	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {
@@ -1036,5 +1038,56 @@ func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
 		if err := CheckScenarioProfile(prof, Variant{Scripted: true}, cfg.Handler, cfg.HandlerSocket); err != nil {
 			t.Errorf("daily_agent_runs %d refused: %v", n, err)
 		}
+	}
+}
+
+// Issue #380: tier 2's conformance items stayed open and took tier 3's WIP
+// slots, so each live tier after the first runs after a fresh reset.
+func TestIssue380_EveryLiveTierAfterTheFirstStartsFromAFreshReset(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { f.events = append(f.events, "tier0"); return nil }}}
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) {
+		n++
+		f.events = append(f.events, "reset")
+		return []string{"o/a"}, nil
+	}
+	res := r.Execute(context.Background(), []int{0, 2, 3}, "c", nil)
+	if n != 2 || len(res.Resets) != 2 || !strings.HasPrefix(res.Resets[1], "before tier 3: ") {
+		t.Fatalf("resets %d, %q", n, res.Resets)
+	}
+	if got := strings.Join(f.events, ","); !strings.HasPrefix(got, "reset,tier0") {
+		t.Fatalf("events %s", got)
+	}
+}
+
+func TestIssue380_NoExtraResetForASingleLiveTier(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) { n++; return nil, nil }
+	r.Execute(context.Background(), []int{0, 3}, "c", nil)
+	if n != 1 {
+		t.Fatalf("resets %d", n)
+	}
+}
+
+func TestIssue380_AFailedResetBetweenTiersStopsTheRun(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) {
+		n++
+		if n == 2 {
+			return nil, errors.New("boom")
+		}
+		return nil, nil
+	}
+	res := r.Execute(context.Background(), []int{0, 2, 3}, "c", nil)
+	if res.Passed || !strings.Contains(res.FirstFailure, "reset before tier 3: boom") || len(res.Tiers) != 2 {
+		t.Fatalf("result %+v", res)
 	}
 }
