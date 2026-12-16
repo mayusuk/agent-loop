@@ -217,7 +217,7 @@ func (d *decision) announce(e Escalation) {
 		d.marker(MarkerNeedsOwner, true),
 		PostStatus{Key: d.key("escalate"), Event: contract.EventEscalate, Reason: e.Reason, Stage: e.Stage,
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
-			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates)},
+			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), TrustCauses: slices.Clone(e.TrustCauses)},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)
