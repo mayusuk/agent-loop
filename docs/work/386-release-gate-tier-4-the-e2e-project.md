@@ -29,7 +29,7 @@ Root cause: the e2e-project starter profile has no `gates` (INTEGRATION-SPEC 9.7
 ## Decisions
 
 - **D1** [ambiguity] INTEGRATION-SPEC 9.7 / PRODUCT-SPEC FR-7 AC3: an empty profile `gates` is valid (the base branch's required checks apply), so the fix names `gates = ["ci"]` in both the run profile the gate writes (runconfig.go) and the e2e-project template (`testdata/e2e-project/.agent-loop.toml`, which reset re-pushes to agent-loop-e2e-project). Why: the delivery must not depend on branch rules, and the run profile alone is not enough if the template is read on its own.
-- **D3** [conflict] TECHNICAL-SPEC §14 `base_branch` defaults to the repository's default branch, but an empty value makes the worker's workspace fail with "branch name is empty" (every stage escalates as worker_lost). That is a product bug tracked in #389. The gate's run profile and the e2e-project template name `base_branch = "main"` as a workaround until #389 is fixed; the gate keeps a `base_branch` the base profile already sets.
+- **D3** [conflict] TECHNICAL-SPEC §14 `base_branch`: it defaults to the repository's default branch, but an empty value makes the worker's workspace fail with "branch name is empty" (every stage escalates as worker_lost). That is a product bug tracked in #389. The gate's run profile and the e2e-project template name `base_branch = "main"` as a workaround until #389 is fixed; the gate keeps a `base_branch` the base profile already sets.
 - **D2** [gap] LIVE-SCENARIO tier 4: the other-runner mismatch stays a skip, because one server runs one runner and each runner has its own subtest.
 
 ## Verification
