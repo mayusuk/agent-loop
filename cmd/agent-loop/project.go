@@ -210,22 +210,12 @@ func openGitHub(ctx context.Context, lp *localProject) (*projectAdapters, []port
 	for i, o := range p.Identities.Owners {
 		owners[i] = o.ID
 	}
-	base := p.BaseBranch
-	if base == "" {
-		var repo struct {
-			DefaultBranch string `json:"default_branch"`
-		}
-		if err := c.Get(ctx, ports.IdentityLoop, c.RepoPath(""), nil, &repo); err != nil || repo.DefaultBranch == "" {
-			closeRun()
-			why := "the repository reported no default branch"
-			if err != nil {
-				why = red.Redact(err.Error())
-			}
-			return nil, []ports.Problem{{Severity: ports.SeverityError, Code: "repo_unreadable",
-				Message: fmt.Sprintf("can't read %s's default branch: %s", p.Tracker.Repo, why),
-				Hint:    "check the repository name and that the loop app is installed on it"}}, nil
-		}
-		base = repo.DefaultBranch
+	base, err := github.ResolveBaseBranch(ctx, c, p.BaseBranch)
+	if err != nil {
+		closeRun()
+		return nil, []ports.Problem{{Severity: ports.SeverityError, Code: "repo_unreadable",
+			Message: fmt.Sprintf("can't read %s's default branch: %s", p.Tracker.Repo, red.Redact(err.Error())),
+			Hint:    "check the repository name and that the loop app is installed on it"}}, nil
 	}
 	tr, err := github.NewTracker(c, github.TrackerConfig{Labels: labels, Identities: ids, BranchPrefix: p.BranchPrefix})
 	if err != nil {

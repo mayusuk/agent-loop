@@ -274,11 +274,12 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 		t.Fatal(err)
 	}
 	lv.store = store
-	setup, run, err := resolveGitHub(ctx, store, prof.CodeHost.Repo)
+	setup, run, err := resolveGitHub(ctx, store, prof.CodeHost.Repo, prof.BaseBranch)
 	t.Cleanup(func() { run.Close(context.Background()) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	prof.BaseBranch = setup.BaseBranch
 	gh, err := newGitHubAdapters(name, prof, db, setup)
 	if err != nil {
 		t.Fatal(err)

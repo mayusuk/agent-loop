@@ -636,3 +636,23 @@ func (s *Setup) Admins(ctx context.Context) ([]ports.OwnerAccount, error) {
 	}
 	return out, nil
 }
+
+// ResolveBaseBranch is the profile's base branch: configured when the
+// profile sets one, otherwise the repository's default branch, read as the
+// loop app (TECHNICAL-SPEC §14, FR-1 AC4). Every user of the base branch
+// takes it from here.
+func ResolveBaseBranch(ctx context.Context, c *Client, configured string) (string, error) {
+	if configured != "" {
+		return configured, nil
+	}
+	var repo struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.Get(ctx, ports.IdentityLoop, c.RepoPath(""), nil, &repo); err != nil {
+		return "", err
+	}
+	if repo.DefaultBranch == "" {
+		return "", errors.New("the repository reported no default branch")
+	}
+	return repo.DefaultBranch, nil
+}
