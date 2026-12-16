@@ -68,3 +68,5 @@ All three changes are in, spec first (TECHNICAL-SPEC ยง14 table and gate rule, ย
 - Test clock: `profile.LiveClockOffset` (refused without `AGENT_LOOP_LIVE=1`), `core.DayLocation`, `ProjectConfig.ClockOffset` and `DailyRequest.ClockOffset`, `server start` reading it, the gate's step 9 config (`Step9ClockOffset`, `Etc/UTC`, no wait) and the live step 9 test. Tests in `internal/profile`, `internal/core`, `internal/workflows`, `cmd/agent-loop`, `internal/releasegate`.
 
 Deviations: none from the approach. `Runner.Sleep` was removed, since nothing waits any more. The live gate was not run for this change (owner's constraint); D11 is open for the Actions job limit.
+
+Review round 1 (#397): R1 (a run error such as a server that won't start is retried; new test), R3 (the `DailyRuns` activity counts the shifted day; new test) and R5 (typo) fixed. R4: a run that fails because the gate was cancelled is no longer reset or retried, and its failure says the gate was cancelled. R2: step 9 now crosses 00:00 10 minutes after its config is written (was 30) and the test needs 7 (was 20); D10 updated with the reason. No pushbacks.
