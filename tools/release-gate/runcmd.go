@@ -165,6 +165,9 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		cmd = []string{bin, "server", "start"}
 	}
 	r.StartTemporal = startTemporal
+	r.ProjectImage = projectImage(orDefault(o.seedDir, "testdata/e2e-project"), func(ctx context.Context, args ...string) error {
+		return runCmdTail(ctx, stdout, stderr, "", "docker", args...)
+	})
 	r.Scrub = releasegate.SecretValues(ctx, backend.Get)
 	r.AgentVar = releasegate.ChooseAgentCredential(ctx, backend.Get)
 	r.StartServer = releasegate.ExecServer{Cmd: cmd}.Start
@@ -479,4 +482,22 @@ func startTemporal(ctx context.Context, dir string) (string, func() error, error
 // runner uses the image's own copy.
 func handlerFirstOnPath(dir string) error {
 	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// ProjectImageTag is the image the gate builds from the e2e seed's
+// Dockerfile.agent-loop for tier 4's docker runner (issue #404).
+const ProjectImageTag = "agent-loop-e2e-project:gate"
+
+// projectImage builds the e2e project's image, the base image plus the
+// project's toolchain (TECHNICAL-SPEC T10), with the seed as the build
+// context. docker runs a docker CLI command.
+func projectImage(seed string, docker func(ctx context.Context, args ...string) error) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, base string) (string, error) {
+		err := docker(ctx, "build", "-f", filepath.Join(seed, releasegate.ProjectDockerfile),
+			"--build-arg", "BASE="+base, "-t", ProjectImageTag, seed)
+		if err != nil {
+			return "", err
+		}
+		return ProjectImageTag, nil
+	}
 }

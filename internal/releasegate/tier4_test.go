@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -144,4 +145,76 @@ func TestIssue404_NoRunsDirKeepsNoHandlerRuns(t *testing.T) {
 			t.Errorf("kept %s", l)
 		}
 	}
+}
+
+// Issue #404: the docker run's image had no Go. The gate builds the project's
+// image from the base image once, and the docker stages name it.
+func TestIssue404_TheDockerRunUsesTheProjectImageBuiltFromTheBase(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.DockerImage = "agent-loop-base:dev"
+	var bases []string
+	r.ProjectImage = func(ctx context.Context, base string) (string, error) {
+		bases = append(bases, base)
+		return "agent-loop-e2e-project:gate", nil
+	}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Pass || len(bases) != 1 || bases[0] != "agent-loop-base:dev" {
+		t.Fatalf("bases %v, %+v", bases, res)
+	}
+	local, docker := readProfile(t, f.specs[0]), readProfile(t, f.specs[1])
+	if !strings.Contains(docker, `image = "agent-loop-e2e-project:gate"`) || strings.Contains(docker, "agent-loop-base:dev") {
+		t.Errorf("docker profile:\n%s", docker)
+	}
+	if strings.Contains(local, "image") {
+		t.Errorf("local profile names an image:\n%s", local)
+	}
+}
+
+func TestIssue404_AFailedProjectImageBuildFailsTheDockerRun(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{DeliveryDocker}
+	r.ProjectImage = func(ctx context.Context, base string) (string, error) {
+		if base != DefaultDockerImage {
+			t.Errorf("base %q, want the default %q", base, DefaultDockerImage)
+		}
+		return "", errors.New("no space left")
+	}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "building the project image: no space left") || len(f.ran) != 0 {
+		t.Fatalf("ran %v, %+v", f.ran, res)
+	}
+}
+
+// The seed's project image extends the base image with Go (TECHNICAL-SPEC T10).
+func TestIssue404_TheSeedHasAProjectImageWithGo(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(seedDir, ProjectDockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{"ARG BASE", "FROM ${BASE}", "COPY --from=go /usr/local/go /usr/local/go", "ENV PATH=/usr/local/go/bin:$PATH", "GOTOOLCHAIN=local", "FROM golang@sha256:"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%s lacks %q", ProjectDockerfile, want)
+		}
+	}
+	// Go comes from the same pinned golang image the base image builds with.
+	base, err := os.ReadFile("../../images/base/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := regexp.MustCompile(`golang@sha256:[0-9a-f]{64}`)
+	if d := digest.FindString(string(base)); d == "" || digest.FindString(s) != d {
+		t.Errorf("%s pins %q, the base image %q", ProjectDockerfile, digest.FindString(s), d)
+	}
+}
+
+func readProfile(t *testing.T, s ServerSpec) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(s.Config), "profile.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

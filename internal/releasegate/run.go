@@ -289,6 +289,12 @@ type Runner struct {
 	// DockerImage is the image the docker runner uses (work plan #274 D10).
 	ClaudeHandler string
 	DockerImage   string
+	// ProjectImage, when set, builds the e2e project's image from the base
+	// image (DockerImage) and returns its reference; the docker runner's
+	// stages name it, so a handler has the project's toolchain (TECHNICAL-SPEC
+	// T10, issue #404). It is built once, before the first docker run.
+	ProjectImage func(ctx context.Context, base string) (string, error)
+	projectImage string
 	// StartTemporal starts a fresh, empty Temporal dev server for one
 	// server run and returns its address and stop function (D9). A
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
@@ -767,6 +773,13 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		base := r.Base
 		if run.Variant.E2E {
 			base = r.E2EBase
+		}
+		if run.Variant.Claude == DeliveryDocker && r.ProjectImage != nil && r.projectImage == "" {
+			img, err := r.ProjectImage(ctx, r.dockerBase())
+			if err != nil {
+				return nil, nil, fmt.Errorf("building the project image: %w", err)
+			}
+			r.projectImage = img
 		}
 		cfg, err := r.writeConfig(ctx, name, base, *run.Variant)
 		if err != nil {

@@ -28,7 +28,7 @@ Evidence from gate run `20261216-122843-6452eeb` (tier4-1) and the worker's run 
 
 - [x] Test (fails on main): tier 4 resets before its docker run; fix `runTier`.
 - [x] Test: a failed handler run's `result.json`/`run.log` is kept redacted, a `done` run, an older run and another project's run are not; implement `keepRunOutputs` and wire `RunsDir`.
-- [ ] Test: the docker run's profile names the project image built from the base, a failed build fails the run; add `Dockerfile.agent-loop`, `ProjectImage`, and the `docker build` in `tools/release-gate`; docs.
+- [x] Test: the docker run's profile names the project image built from the base, a failed build fails the run; add `Dockerfile.agent-loop`, `ProjectImage`, and the `docker build` in `tools/release-gate`; docs.
 
 ## Acceptance criteria
 
@@ -40,6 +40,8 @@ Evidence from gate run `20261216-122843-6452eeb` (tier4-1) and the worker's run 
 
 - **D1** [gap] TECHNICAL-SPEC §14 (tier 4, reset): the gate resets every gate repository before each tier-4 run after the first in a tier (so before the docker run when both runners run), and records the lines as `before tier 4 (<run name>): ...`; a failed reset fails tier 4 without running the docker run. Why: §14 says `reset` returns `main` to the seed and the release-gate plan D9 says later runs must start from the same code, but resets were only per tier (#330, #380) and tier 4 holds both runners.
 - **D2** [gap] TECHNICAL-SPEC §14 (kept logs, #359, #365): after each live run with a server, the gate keeps the `result.json` and `run.log` of every handler run whose directory under the worker's results directory (`<default workspace root>/results`) carries the run's project name, changed since the run started, and whose `result.json` is missing or not `done` (so failed, `needs_owner`, timed out or crashed runs), as `release-gate-logs/<run>/runs/<run directory>/{result.json,run.log}`, redacted and capped as the other kept logs, and lists them in the report. `done` runs are not kept. Why: the issue asks for failed runs' handler output; §14 does not say which files or where.
+- **D3** [gap] TECHNICAL-SPEC T10, §14 (tier 4): the e2e project's image for the docker runner is `testdata/e2e-project/Dockerfile.agent-loop` (`ARG BASE`, `FROM ${BASE}`, Go copied from the same digest-pinned `golang:1.25-bookworm` the base image builds with, `GOTOOLCHAIN=local`). It is part of the seed, so setup and reset push it to the e2e project. Before the first docker run the gate builds it with `docker build -f <seed>/Dockerfile.agent-loop --build-arg BASE=<--docker-image> -t agent-loop-e2e-project:gate <seed>` and the docker stages name `agent-loop-e2e-project:gate`; `--docker-image` is now the base image. A failed build fails the docker run without starting its test. Why: T10 says each project extends the base image with its toolchain and names it in the profile, and the gate passed the bare base image; the file name, tag and build step are not specified.
+- **D4** [open] TECHNICAL-SPEC §14 / work plan #274 D10: the default `--docker-image` is `ghcr.io/mayusuk/agent-loop-base:latest`, while T10 says the base image is never tagged `latest`. Not changed here (the Actions job passes a locally built `agent-loop-base:dev`).
 
 ## Verification
 
