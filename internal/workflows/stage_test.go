@@ -913,3 +913,58 @@ func TestD13_MissingOrEmptyAgentSecretNamesTheSecretNotAValue(t *testing.T) {
 		t.Errorf("no names: %v %v", env, err)
 	}
 }
+
+// refusingHost fails PostReview with err.
+type refusingHost struct {
+	ports.CodeHost
+	err error
+}
+
+func (r refusingHost) PostReview(context.Context, ports.ChangeRef, ports.ReviewPost, ports.IdemKey) (ports.ReviewRef, error) {
+	return "", r.err
+}
+
+// TestFR16AC1_RefusedPostIsAFailedRunNotACrash: a code host that refuses a
+// valid result for good (a 422, a permission or not-found error) makes the
+// run failed, naming the refusal, so it uses an attempt and never ends as
+// worker_lost. A transient or rate-limited error stays a crash: the
+// activity errors and the workflow reruns the attempt (TECHNICAL-SPEC §6.5,
+// issue #407 D2).
+func TestFR16AC1_RefusedPostIsAFailedRunNotACrash(t *testing.T) {
+	h := newHarness(t)
+	item := h.item()
+	ch := h.implemented(item)
+	h.files["main.go"] = 50
+	host := h.a.Host
+	refusal := errors.New("github: POST /repos/acme/widgets/pulls/37/reviews: 422 Unprocessable Entity (Line could not be resolved)")
+	for i, c := range []struct {
+		err     error
+		refused bool
+	}{
+		{fmt.Errorf("%w: %w", refusal, ports.ErrConflict), true},
+		{fmt.Errorf("x: %w", ports.ErrPermission), true},
+		{fmt.Errorf("x: %w", ports.ErrNotFound), true},
+		{fmt.Errorf("x: %w", ports.ErrTransient), false},
+		{ports.RateLimited(time.Now().Add(time.Minute), errors.New("x")), false},
+		{errors.New("unclassified"), false},
+	} {
+		h.a.Host = refusingHost{CodeHost: host, err: c.err}
+		h.next = reviewer(nil, []newF{{2, "main.go", 20}})
+		req := h.req(item, core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
+			Review: &core.ReviewSpec{Kind: contract.KindRound, Commit: string(ch.Head), Round: i + 1}})
+		rep, err := h.a.RunStage(context.Background(), req)
+		if !c.refused {
+			if err == nil {
+				t.Errorf("%v: no error, want a crash; report %+v", c.err, rep.Result)
+			}
+			continue
+		}
+		if err != nil || rep.Result == nil || rep.Result.Outcome != contract.OutcomeFailed ||
+			!strings.HasPrefix(rep.Result.Reason, "the worker could not post the result: ") || rep.LogPath == "" {
+			t.Fatalf("%v: RunStage = %+v, %v; want a failed run naming the refusal", c.err, rep.Result, err)
+		}
+		if i == 0 && !strings.Contains(rep.Result.Reason, "Line could not be resolved") {
+			t.Errorf("reason %q lacks GitHub's detail", rep.Result.Reason)
+		}
+	}
+}

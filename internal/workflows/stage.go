@@ -370,7 +370,13 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	} else {
 		rep, err = r.post(ctx, res)
 		if err != nil {
-			return StageReport{}, err
+			if ctx.Err() != nil || !refused(err) {
+				return StageReport{}, err
+			}
+			// The code host refused the result for good: not a crash
+			// that a rerun of the same attempt would get past, but a
+			// failed run (TECHNICAL-SPEC §6.5, issue #407 D2).
+			rep = r.failed("the worker could not post the result: " + err.Error())
 		}
 		if res.Usage != nil && res.Usage.Cost != nil {
 			c := *res.Usage.Cost
@@ -379,6 +385,17 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	}
 	rep.LogPath = logPath
 	return rep, nil
+}
+
+// refused reports whether a port error is permanent: the code host or
+// tracker refused the write (ErrConflict, ErrPermission, ErrNotFound) and
+// it is neither transient nor rate limited (INTEGRATION-SPEC §8, issue
+// #407 D2).
+func refused(err error) bool {
+	if errors.Is(err, ports.ErrTransient) || errors.Is(err, ports.ErrRateLimited) {
+		return false
+	}
+	return errors.Is(err, ports.ErrConflict) || errors.Is(err, ports.ErrPermission) || errors.Is(err, ports.ErrNotFound)
 }
 
 // adopt returns a done implement for the item's open change, if it has one
