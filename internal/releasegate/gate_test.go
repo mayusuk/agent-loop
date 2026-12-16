@@ -266,8 +266,10 @@ func TestT3_ResetLeavesNoOpenItemsNoLoopBranchesAndMainAtSeed(t *testing.T) {
 	if r.e2e.Branch("feature/keep") == "" {
 		t.Fatal("reset deleted a branch that isn't the loop's")
 	}
-	if r.e2e.Branch("main") != seed || r.e2e.Tag(SeedTag) != seed {
-		t.Fatalf("main %s, seed %s", r.e2e.Branch("main"), seed)
+	// Main is moved forward to the seed's files, never forced back (#404),
+	// and the tag follows it.
+	if r.e2e.Branch("main") == seed || r.e2e.Tag(SeedTag) != r.e2e.Branch("main") || r.file(r.e2e, full, "main.go") != "package main\n" {
+		t.Fatalf("main %s, tag %s, old seed %s", r.e2e.Branch("main"), r.e2e.Tag(SeedTag), seed)
 	}
 	closed, _ := e.Items(ctx, "closed")
 	for _, it := range closed {
@@ -560,7 +562,7 @@ func TestT3_SetupRestoresMainToTheSeedBeforeRetagging(t *testing.T) {
 	if err := r.g.Setup(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r.e2e.Tag(SeedTag) != seed || r.e2e.Branch("main") != seed {
+	if r.e2e.Tag(SeedTag) != r.e2e.Branch("main") || r.file(r.e2e, full, "main.go") != "package main\n" {
 		t.Fatalf("seed %s, tag %s, main %s: setup moved the seed over merged work", seed, r.e2e.Tag(SeedTag), r.e2e.Branch("main"))
 	}
 	if _, _, err := e.File(ctx, "stats.go"); err == nil {
@@ -568,39 +570,70 @@ func TestT3_SetupRestoresMainToTheSeedBeforeRetagging(t *testing.T) {
 	}
 }
 
-// The force move reset depends on: classic protection blocks a force push
-// from anyone but an admin it doesn't apply to (release-gate plan D9).
-func TestT3_ProtectionLetsOnlyAdminsForcePushMain(t *testing.T) {
+// Issue #404: GitHub refuses a force move of the protected main even to the
+// owner, an admin with enforce_admins off, so reset never forces main: it
+// commits the seed's files on top of it, which the owner may push under the
+// base-branch ruleset (admin bypass) and classic protection (admins exempt).
+func TestIssue404_ResetMovesMainAheadOfTheSeedForwardWithoutForce(t *testing.T) {
 	r := newRig(t, testSeed)
 	ctx := context.Background()
 	if err := r.g.Setup(ctx); err != nil {
 		t.Fatal(err)
 	}
+	r.e2e.AddRequiredRulesets("agent/", "main", 101, 102)
 	full := "owner/agent-loop-e2e-project"
 	e := r.g.Open(full)
 	seed := r.e2e.Tag(SeedTag)
+	// A tier-4 run merged work: main is ahead of the seed.
 	_, sha, _ := e.File(ctx, "main.go")
 	if err := e.PutFile(ctx, "main.go", "package merged\n", sha); err != nil {
 		t.Fatal(err)
 	}
-	human := &Repo{API: r.e2e.URL, Full: full, Token: "tok-human"}
-	if err := human.SetRef(ctx, "heads/main", seed); err == nil || !strings.Contains(err.Error(), "force-push") {
-		t.Fatalf("a non-admin forced main: %v", err)
-	}
-	if err := e.SetRef(ctx, "heads/main", seed); err != nil || r.e2e.Branch("main") != seed {
-		t.Fatalf("the admin could not force main: %v", err)
-	}
-	// If admins were subject to protection, the force move would fail.
-	_, sha, _ = e.File(ctx, "main.go")
-	_ = e.PutFile(ctx, "main.go", "package merged\n", sha)
-	if err := e.call(ctx, "PUT", "/branches/main/protection", map[string]any{
-		"required_status_checks": map[string]any{"strict": false, "contexts": []string{"ci"}},
-		"enforce_admins":         true, "required_pull_request_reviews": nil, "restrictions": nil,
-	}, nil); err != nil {
+	if err := e.PutFile(ctx, "stats.go", "package main\n", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.SetRef(ctx, "heads/main", seed); err == nil {
-		t.Fatal("an admin forced main although protection applies to admins")
+	merged := r.e2e.Branch("main")
+	human := &Repo{API: r.e2e.URL, Full: full, Token: "tok-human"}
+	for who, repo := range map[string]*Repo{"the admin": e, "a non-admin": human} {
+		if err := repo.SetRef(ctx, "heads/main", seed); err == nil {
+			t.Fatalf("%s forced main", who)
+		}
+	}
+	res, err := r.g.Reset(ctx, full)
+	if err != nil || !res.MainReset {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	head := r.e2e.Branch("main")
+	if head == merged || head == seed || r.e2e.Tag(SeedTag) != head {
+		t.Fatalf("main %s (merged %s, seed %s), tag %s", head, merged, seed, r.e2e.Tag(SeedTag))
+	}
+	if r.file(r.e2e, full, "main.go") != "package main\n" {
+		t.Fatal("main.go is not the seed's")
+	}
+	if _, _, err := e.File(ctx, "stats.go"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("merged work survived reset: %v", err)
+	}
+	// Main is at the seed now: a second reset changes nothing.
+	if res, err := r.g.Reset(ctx, full); err != nil || res.MainReset || r.e2e.Branch("main") != head {
+		t.Fatalf("second reset %+v, %v", res, err)
+	}
+}
+
+// Only the owner, an admin, may move main past the base-branch ruleset.
+func TestIssue404_ANonAdminCannotRestoreMain(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.e2e.AddRequiredRulesets("agent/", "main", 101, 102)
+	full := "owner/agent-loop-e2e-project"
+	e := r.g.Open(full)
+	_, sha, _ := e.File(ctx, "main.go")
+	_ = e.PutFile(ctx, "main.go", "package merged\n", sha)
+	human := &Repo{API: r.e2e.URL, Full: full, Token: "tok-human"}
+	if _, err := r.g.restoreMain(ctx, human); err == nil || !strings.Contains(err.Error(), "moving main") {
+		t.Fatalf("a non-admin restored main: %v", err)
 	}
 }
 
