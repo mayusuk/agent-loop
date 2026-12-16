@@ -7,7 +7,7 @@
 
 ## Summary
 
-Tier 2 flakes came from the conformance test side, not the adapter. C1 now counts events of the claimed item only. The live driver retries GitHub ruleset timeouts (C7, C8) and 405 "Base branch was modified" (C13), and no longer reads a ruleset timeout as a permission refusal.
+Tier 2 flakes came mostly from the conformance test side; one was an adapter gap (C7). C1 now counts events of the claimed item only. The live driver retries GitHub ruleset timeouts (C7, C8) and 405 "Base branch was modified" (C13), and no longer reads a ruleset timeout as a permission refusal.
 
 ## Context
 
@@ -17,7 +17,7 @@ Tier 2 flakes came from the conformance test side, not the adapter. C1 now count
 
 ## Approach
 
-Test-side only: `conformance/tracker.go` (C1 counts per item), `githubtest/driver.go` (bounded retry of ruleset timeouts in callRepo; MergeChange also retries "Base branch was modified"; timeout is not ErrPermission). No adapter change, no product behaviour change.
+Test-side only: `conformance/tracker.go` (C1 counts per item), `githubtest/driver.go` (bounded retry of ruleset timeouts in callRepo; MergeChange also retries "Base branch was modified"; timeout is not ErrPermission). Adapter: `Host.Merge` answers HeadMoved itself when the pinned commit is not the head, before calling GitHub (C7 live run 3: GitHub answered 405 "Base branch was modified" to an old pin). No other product behaviour change.
 
 ## Steps
 
@@ -31,6 +31,7 @@ Test-side only: `conformance/tracker.go` (C1 counts per item), `githubtest/drive
 
 ## Decisions
 
+- **D2** [ambiguity] INTEGRATION-SPEC §9.7 Merge / C7: "409 Head branch was modified is HeadMoved" is read as: a pin that is not the change's current head is HeadMoved, and the adapter checks that itself before the PUT. Why: under strict protection GitHub answers 405 "Base branch was modified" first, which would map to NotMergeable and hide the moved head.
 - **D1** [gap] INTEGRATION-SPEC §9.7 Merge: a 409 "rule did not run because of a timeout" from the merge endpoint is not mapped (it falls under "anything else is Failed"). Not changed here: only the conformance driver retries it. Why: the spec doesn't say whether the adapter retries; the worker's own retry covers a Failed merge.
 
 ## Verification
@@ -44,3 +45,4 @@ _If a question needs the owner, block the issue instead of guessing._
 ## Outcome
 
 _Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+

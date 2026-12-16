@@ -618,6 +618,14 @@ func (h *Host) Merge(ctx context.Context, ref ports.ChangeRef, pinned ports.Comm
 	case p.merged(), p.State != "open":
 		return ports.MergeNotMergeable, nil
 	}
+	if p.Head.SHA != string(pinned) {
+		// The head is not the pinned commit, so GitHub's answer would be
+		// 409 "Head branch was modified". Under strict protection it can
+		// answer 405 "Base branch was modified" first, which would hide
+		// that (#383, C7); the head check is the pin's whole meaning, so
+		// answer it here and make no write.
+		return ports.MergeHeadMoved, nil
+	}
 	if m == "" {
 		m = ports.MergeMethodSquash
 	}
