@@ -63,3 +63,4 @@ Files: `internal/adapters/github/{client.go,reviews.go}`, `internal/adapters/git
 - `StatusError` prints GitHub's `errors` list; a permanent error posting a result is a `failed` run (`TestFR16AC1_RefusedPostIsAFailedRunNotACrash`).
 - Conformance C1 now posts a finding on a line outside the diff and one with a path and no line, within C1's existing definition (no new case ID). The driver's `ReviewComments` now needs a line in the diff (it is only called with one).
 - No deviations from the approach. No follow-up issues; the live check is the next tier-4 gate run.
+- Review round 1 (#409): R1 fixed (GraphQL `UNPROCESSABLE` is `ErrConflict`, D4; `TestI16_RefusedFileThreadIsAConflict`), R2 fixed (`TestFR16AC1_RefusedPostAfterCancelIsACrash`), R3 fixed (`TestI8_InDiffReviewIsOneCreateCall`; the stub records each GraphQL call's operation). No pushbacks.
