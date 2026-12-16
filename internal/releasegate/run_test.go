@@ -1155,5 +1155,8 @@ func TestI386_ClaudeVariantsGateOnCI(t *testing.T) {
 		if !slices.Equal(prof.Gates, []string{CIStatus}) {
 			t.Errorf("%s: gates %v, want [%s]", runner, prof.Gates, CIStatus)
 		}
+		if prof.BaseBranch != "main" {
+			t.Errorf("%s: base_branch %q, want main", runner, prof.BaseBranch)
+		}
 	}
 }

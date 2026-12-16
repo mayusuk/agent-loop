@@ -108,6 +108,12 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		// the base branch), but the real delivery needs the required check
 		// named, so a delivery never depends on the base branch's rules (#386).
 		prof["gates"] = []string{CIStatus}
+		// An empty base_branch leaves the host on "main" but makes the worker's
+		// workspace fail with "branch name is empty" (escalated worker_lost,
+		// issue #386), so the run profile always names it.
+		if b, _ := prof["base_branch"].(string); b == "" {
+			prof["base_branch"] = "main"
+		}
 	}
 	if len(v.ReviewCapabilities) > 0 {
 		stages, _ := prof["stages"].(map[string]any)
