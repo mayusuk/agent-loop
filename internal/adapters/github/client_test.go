@@ -123,7 +123,7 @@ func TestGraphQLErrorClasses(t *testing.T) {
 	p := newStub(t, 100)
 	for typ, want := range map[string]error{
 		"NOT_FOUND": ports.ErrNotFound, "RATE_LIMITED": ports.ErrRateLimited,
-		"FORBIDDEN": ports.ErrPermission, "SOMETHING": ports.ErrTransient,
+		"FORBIDDEN": ports.ErrPermission, "UNPROCESSABLE": ports.ErrConflict, "SOMETHING": ports.ErrTransient,
 	} {
 		p.srv.Fail("POST", `^/graphql$`, 200, nil, `{"errors":[{"type":"`+typ+`","message":"x"}]}`, 1)
 		if err := p.client.GraphQL(ctx, ports.IdentityLoop, "query { x }", nil, nil); !errors.Is(err, want) {

@@ -6,10 +6,12 @@
 package githubtest
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,11 +86,13 @@ type failure struct {
 	times  int
 }
 
-// Request is one call the stub answered.
+// Request is one call the stub answered. Op is a GraphQL call's operation
+// name.
 type Request struct {
 	Method, Path, Query string
 	Status              int
 	Login               string
+	Op                  string
 }
 
 // Server is the stub. Its exported methods change its state directly, as
@@ -488,9 +492,10 @@ func (s *Server) getRepo(u *User, _ []string, _ url.Values, _ map[string]any) re
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	op := graphqlOp(r)
 	s.mu.Lock()
 	status, login := s.handle(w, r)
-	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Status: status, Login: login})
+	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Status: status, Login: login, Op: op})
 	var run []func()
 	for i := 0; i < len(s.hooks); i++ {
 		h := s.hooks[i]
@@ -504,6 +509,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	for _, fn := range run {
 		fn()
 	}
+}
+
+// graphqlOp returns a GraphQL call's operation name, leaving its body to
+// be read again.
+func graphqlOp(r *http.Request) string {
+	if r.Method != "POST" || r.URL.Path != "/graphql" || r.Body == nil {
+		return ""
+	}
+	raw, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var q struct {
+		Query string `json:"query"`
+	}
+	_ = json.Unmarshal(raw, &q)
+	if m := opName.FindStringSubmatch(q.Query); m != nil {
+		return m[2]
+	}
+	return ""
 }
 
 type hook struct {

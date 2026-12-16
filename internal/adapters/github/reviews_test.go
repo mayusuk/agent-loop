@@ -121,6 +121,66 @@ func TestI16_FileLevelFindingInterruptedPost(t *testing.T) {
 	}
 }
 
+// TestI16_RefusedFileThreadIsAConflict: GitHub refusing a file-level
+// thread (GraphQL UNPROCESSABLE) is a permanent ErrConflict, not a
+// transient error, so the worker makes the run failed rather than a crash
+// that ends as worker_lost (issue #407 D2, D4).
+func TestI16_RefusedFileThreadIsAConflict(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	ch, head := p.open(t, it, "agent/"+string(it))
+	post := ports.ReviewPost{Commit: head, Summary: untrusted.New("One nit."),
+		Record: reviewRec("r1", []map[string]any{{"id": "F1", "score": 1, "status": "open"}}),
+		Findings: []ports.FindingPost{
+			{ID: "F1", Score: 1, Status: "open", Path: "conformance.txt", Line: 20, Body: untrusted.New("usage"), Record: findingRec("f1")},
+		}}
+	// The pending review is made; GitHub then refuses its file thread.
+	p.srv.After("POST", `/pulls/\d+/reviews$`, func() {
+		p.srv.Fail("POST", `^/graphql$`, 200, nil, `{"errors":[{"type":"UNPROCESSABLE","message":"Path could not be resolved"}]}`, 1)
+	})
+	_, err := p.host.PostReview(ctx, ch, post, "r1")
+	if !errors.Is(err, ports.ErrConflict) || errors.Is(err, ports.ErrTransient) || !strings.Contains(err.Error(), "Path could not be resolved") {
+		t.Fatalf("refused file thread: %v, want ErrConflict naming GitHub's reason", err)
+	}
+}
+
+// TestI8_InDiffReviewIsOneCreateCall: a review whose findings are all on
+// lines in the diff is posted with the single create-review call, with its
+// event: no pending review, no delete, no added thread and no submit
+// (issue #407 D1).
+func TestI8_InDiffReviewIsOneCreateCall(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	ch, head := p.open(t, it, "agent/"+string(it))
+	n, _ := strconv.Atoi(string(ch))
+	post := ports.ReviewPost{Commit: head, Approve: true, Summary: untrusted.New("One nit."),
+		Record: reviewRec("r1", []map[string]any{{"id": "F1", "score": 1, "status": "open"}}),
+		Findings: []ports.FindingPost{
+			{ID: "F1", Score: 1, Status: "open", Path: "conformance.txt", Line: 1, Body: untrusted.New("inline"), Record: findingRec("f1")},
+		}}
+	before := len(p.srv.Requests())
+	_, err := p.host.PostReview(ctx, ch, post, "r1")
+	must(t, err)
+	creates := 0
+	for _, r := range p.srv.Requests()[before:] {
+		switch {
+		case r.Method == "POST" && strings.HasSuffix(r.Path, "/pulls/"+string(ch)+"/reviews"):
+			creates++
+		case r.Method == "DELETE", r.Method == "POST" && strings.HasSuffix(r.Path, "/events"), r.Op == "AddReviewThread":
+			t.Errorf("unexpected call %s %s %s", r.Method, r.Path, r.Op)
+		}
+	}
+	if creates != 1 {
+		t.Errorf("%d create-review calls, want 1", creates)
+	}
+	if got := p.srv.ReviewStates(n); len(got) != 1 || got[0] != "APPROVED" {
+		t.Errorf("reviews %q, want one approved review", got)
+	}
+	if comments := p.srv.ReviewComments(n); len(comments) != 1 {
+		t.Errorf("comments %q", comments)
+	}
+}
+
 // TestResolveFindingAndReplies: resolve as the loop identity once, never over a
 // human's resolve; no-thread and unknown findings; replies in threads and
 // on the change (work plan D6, D7).

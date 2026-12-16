@@ -288,6 +288,10 @@ func (c *Client) GraphQL(ctx context.Context, id ports.Identity, query string, v
 			return ports.RateLimited(c.now().Add(time.Minute), fmt.Errorf("github: graphql: %s", e.Message))
 		case "FORBIDDEN":
 			return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrPermission)
+		case "UNPROCESSABLE":
+			// GitHub refused the input, as a REST 422 does: a rerun of
+			// the same call fails the same way (issue #407 D4).
+			return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrConflict)
 		}
 		return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrTransient)
 	}
