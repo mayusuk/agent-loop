@@ -58,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		release   = fs.String("release", releasegate.ReleaseMinor, "run only: the release kind, major (tiers 0-4) or minor (tiers 0,1,2,4), or the tag vX.Y.Z, whose kind is major when X >= 1 and Y and Z are 0")
 		filter    = fs.String("run", "", "run only: a regular expression that narrows tier 2 to the conformance cases it matches, such as '^TestC(7|14)_' (a filtered run is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
-		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev")
+		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's base image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev; the gate builds the e2e project's image (Go) on it")
 		serverCmd = fs.String("server-cmd", "agent-loop server start", "run only: the server command, to which --config is added")
 	)
 	fs.StringVar(&cfg.API, "api", envOr("AGENT_LOOP_GITHUB_API", "https://api.github.com"), "the GitHub API base")

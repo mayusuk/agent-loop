@@ -146,6 +146,37 @@ func (r *Repo) SetRef(ctx context.Context, name, sha string) error {
 	return r.call(ctx, http.MethodPatch, "/git/refs/"+name, map[string]any{"sha": sha, "force": true}, nil)
 }
 
+// FastForward moves "heads/x" to sha without force: GitHub refuses it unless
+// sha has the branch's tip as an ancestor.
+func (r *Repo) FastForward(ctx context.Context, name, sha string) error {
+	return r.call(ctx, http.MethodPatch, "/git/refs/"+name, map[string]any{"sha": sha, "force": false}, nil)
+}
+
+// CommitTree returns the tree SHA of a commit.
+func (r *Repo) CommitTree(ctx context.Context, sha string) (string, error) {
+	var c struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := r.call(ctx, http.MethodGet, "/git/commits/"+sha, nil, &c); err != nil {
+		return "", err
+	}
+	return c.Tree.SHA, nil
+}
+
+// CreateCommit creates a commit of an existing tree on parents, moving no
+// ref, and returns its SHA.
+func (r *Repo) CreateCommit(ctx context.Context, message, tree string, parents []string) (string, error) {
+	var c struct {
+		SHA string `json:"sha"`
+	}
+	if err := r.call(ctx, http.MethodPost, "/git/commits", map[string]any{"message": message, "tree": tree, "parents": parents}, &c); err != nil {
+		return "", err
+	}
+	return c.SHA, nil
+}
+
 // DeleteBranch deletes a branch.
 func (r *Repo) DeleteBranch(ctx context.Context, name string) error {
 	return r.call(ctx, http.MethodDelete, "/git/refs/heads/"+name, nil, nil)

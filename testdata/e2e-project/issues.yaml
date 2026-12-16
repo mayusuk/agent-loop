@@ -15,8 +15,9 @@ issues:
 
       Acceptance criteria:
       - `WordCount` returns the true number of whitespace-separated words.
-      - `TestWordCount` passes without being weakened.
-    check: "TestWordCount passes on the merged head"
+      - A test `TestWordCount` covers empty input, one word and several
+        words separated by mixed whitespace.
+    check: "TestWordCount exists, covers one and several words, and go test ./... passes on the merged head"
   - title: Add a stats subcommand
     body: |
       Add `stats`, which reads stdin and prints the line, word and byte

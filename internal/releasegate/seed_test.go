@@ -79,13 +79,36 @@ func TestT2_SeedBuilds(t *testing.T) {
 	}
 }
 
-func TestT2_SeededWordcountTestFails(t *testing.T) {
-	out, err := goCmd(t, "test", "-count=1", "./...")
-	if err == nil {
-		t.Fatalf("seed tests pass, but wordcount must have a bug:\n%s", out)
+// Issue #404: the seed's main was red (TestWordCount failed on it), so the
+// first tier-4 issue's pull request failed CI for a bug it was not asked to
+// fix. A real project's main is green: every seed test passes and gofmt and
+// go vet are clean, as the seed's own CI runs them.
+func TestIssue404_TheSeedsOwnCIPasses(t *testing.T) {
+	for _, args := range [][]string{{"vet", "./..."}, {"test", "-count=1", "./..."}} {
+		if out, err := goCmd(t, args...); err != nil {
+			t.Fatalf("go %s fails on the seed: %v\n%s", strings.Join(args, " "), err, out)
+		}
 	}
-	if !strings.Contains(out, "TestWordCount") {
-		t.Errorf("failure is not TestWordCount:\n%s", out)
+	c := exec.Command("gofmt", "-l", ".")
+	c.Dir = seedDir
+	if out, err := c.CombinedOutput(); err != nil || len(bytes.TrimSpace(out)) != 0 {
+		t.Fatalf("gofmt -l on the seed: %v\n%s", err, out)
+	}
+}
+
+// The off-by-one stays, untested, so issue 2 is a real fix: wordcount
+// reports one word too few.
+func TestIssue404_TheSeedStillHasTheWordcountBug(t *testing.T) {
+	c := exec.Command("go", "run", ".", "wordcount")
+	c.Dir = seedDir
+	c.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
+	c.Stdin = strings.NewReader("one two three\n")
+	out, err := c.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "2" {
+		t.Fatalf("wordcount of three words = %q, %v: want 2, the seeded bug", out, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(seedDir, "main_test.go")); err != nil || strings.Contains(string(b), "func TestWordCount(") {
+		t.Fatalf("the seed must leave TestWordCount for issue 2 to add: %v", err)
 	}
 }
 

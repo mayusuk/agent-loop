@@ -289,6 +289,12 @@ type Runner struct {
 	// DockerImage is the image the docker runner uses (work plan #274 D10).
 	ClaudeHandler string
 	DockerImage   string
+	// ProjectImage, when set, builds the e2e project's image from the base
+	// image (DockerImage) and returns its reference; the docker runner's
+	// stages name it, so a handler has the project's toolchain (TECHNICAL-SPEC
+	// T10, issue #404). It is built once, before the first docker run.
+	ProjectImage func(ctx context.Context, base string) (string, error)
+	projectImage string
 	// StartTemporal starts a fresh, empty Temporal dev server for one
 	// server run and returns its address and stop function (D9). A
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
@@ -317,6 +323,13 @@ type Runner struct {
 	// the run includes any live tier, so a run never starts on what an earlier
 	// run or a failed case left behind (issue #330).
 	Reset func(ctx context.Context) ([]string, error)
+
+	// RunsDir is the worker's results directory, one directory per handler
+	// run (input.json, result.json, run.log): the workers the live tests
+	// start use the default workspace root. When it and LogDir are set,
+	// the output of every handler run that did not end done is kept with
+	// the run's logs (issue #404).
+	RunsDir string
 
 	// LogDir, when set, is where each live run's logs are kept, in a
 	// directory per run: the run directory is removed when the gate ends.
@@ -417,7 +430,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 			liveRan = true
 		}
 		r.say("tier %d: %s", t.N, t.Name)
-		tr := r.runTier(ctx, t)
+		tr := r.runTier(ctx, t, &res.Resets)
 		r.say("tier %d: %s (%s)", t.N, tr.Status, tr.Duration.Round(time.Second))
 		res.Tiers = append(res.Tiers, tr)
 		if tr.Status == Pass {
@@ -449,7 +462,9 @@ func containsInt(s []int, n int) bool {
 	return false
 }
 
-func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
+// runTier runs one tier's runs; resets gets the lines of any reset between
+// them.
+func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResult {
 	start := r.now()
 	tr := TierResult{N: t.N, Name: t.Name, Status: Pass}
 	fail := func(format string, a ...any) {
@@ -464,6 +479,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 			fail("%s", f)
 		}
 	}
+	delivered := false
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
 			continue
@@ -471,6 +487,20 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		if tr.Status == Fail {
 			break
 		}
+		// Each delivery run after the first starts from the seed: the one
+		// before it merged its issues into the e2e project's main, so the
+		// next would find them done (issue #404).
+		if run.Delivery && delivered && r.Reset != nil {
+			lines, err := r.Reset(ctx)
+			for _, l := range lines {
+				*resets = append(*resets, fmt.Sprintf("before tier %d (%s): %s", t.N, run.Name, l))
+			}
+			if err != nil {
+				fail("reset before %s: %v", run.Name, err)
+				break
+			}
+		}
+		delivered = delivered || run.Delivery
 		name := fmt.Sprintf("tier%d-%d", t.N, i)
 		tests, delivery, err := r.runOne(ctx, t.N, name, run)
 		logs := r.takeLogs()
@@ -744,6 +774,13 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		if run.Variant.E2E {
 			base = r.E2EBase
 		}
+		if run.Variant.Claude == DeliveryDocker && r.ProjectImage != nil && r.projectImage == "" {
+			img, err := r.ProjectImage(ctx, r.dockerBase())
+			if err != nil {
+				return nil, nil, fmt.Errorf("building the project image: %w", err)
+			}
+			r.projectImage = img
+		}
 		cfg, err := r.writeConfig(ctx, name, base, *run.Variant)
 		if err != nil {
 			return nil, nil, err
@@ -759,6 +796,9 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		// Registered before the stop below, so it runs after the server
 		// and Temporal have stopped and written their last lines.
 		defer r.keepLogs(filepath.Dir(cfg.Deployment), name, &goTestOut)
+		// Deferred after keepLogs, so it runs once the server has stopped.
+		started := r.now()
+		defer r.keepRunOutputs(name, cfg.Project, started)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)

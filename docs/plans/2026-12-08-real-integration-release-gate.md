@@ -77,7 +77,7 @@ An issue that fails is reset and retried once before the tier fails. `limits.dai
 - **D6** [gap] TECHNICAL-SPEC §14: the conformance run's "nightly" schedule stays unbuilt. The gate covers "before a release". Why: out of the owner's request, and a nightly run would spend Claude and API budget daily.
 - **D7** [gap] INTEGRATION-SPEC §12.4: how tier 4's handler gets Claude credentials. Locally, with the local runner, it can use the owner's logged-in `claude` (via `HOME`). For the Docker runner, and always in Actions, it uses `ANTHROPIC_API_KEY` from the secrets backend through the stage's `agent_secrets` (D13). Why: secrets reach a handler only through the worker (NFR-4).
 - **D8** [gap] docs/LIVE-SCENARIO.md §3: the gate picks step 9's `timezone` so that 00:00 falls 25–40 minutes after the step starts (an `Etc/GMT±n` zone), instead of the owner choosing one. Why: tier 3 must run unattended.
-- **D9** [gap] TECHNICAL-SPEC §14: `reset` puts `agent-loop-e2e-project`'s `main` back to its seed tag with a force push by the owner account. Setup configures its base-branch protection so that only admins may bypass, and that one repository is used only by the gate. Why: tier 4's issues change `main`, so later runs must start from the same code.
+- **D9** [gap] TECHNICAL-SPEC §14: `reset` puts `agent-loop-e2e-project`'s `main` back to its seed's files with no force push: when `main`'s files differ from the `seed` tag's, the owner account commits the seed's files on top of `main`, moves `main` forward to it and moves the `seed` tag to it; rulesets are untouched (owner ruling on #405, 2026-12-16, replacing a force push that GitHub refuses on the protected `main`, #404 D5). Setup configures its base-branch protection so that only admins may bypass, and that one repository is used only by the gate. Why: tier 4's issues change `main`, so later runs must start from the same code.
 - **D10** [gap] TECHNICAL-SPEC §14: in Actions each tier is its own job (6-hour job limit; tier 3 alone can take 4+ hours), and a final job reads every tier's result and posts the status. Tier 4 is two jobs, one per runner (`--tiers 4local`, `--tiers 4docker`): its worst case per runner is 3 issues x 2 attempts x (40m + 10m) = 5h (work plan #274 D12). Locally, one process runs them in order. Why: Actions limits.
 - **D11** [gap] TECHNICAL-SPEC §15: the `release-gate` status counts only if the owner account created it (`release.yml` checks the creator against `AGENT_LOOP_GATE_OWNER`), and its description gives the tiers passed and the report's SHA-256. Why: a collaborator with `statuses: write` must not be able to fake the gate.
 - **D12** [gap] TECHNICAL-SPEC §14: the seed project lives in this repository at `testdata/e2e-project/` with its own `go.mod`, and setup and reset push it. Why: the seed changes with agent-loop's own versions and is reviewed in the same pull requests.
@@ -115,9 +115,9 @@ Cite decisions D1–D12 as "release-gate plan Dn". In `docs/LIVE-SCENARIO.md`, a
 - No product behaviour changes, and `$WF verify` passes.
 
 ### T2: Add the seed e2e project (#271)
-Add `testdata/e2e-project/`: a tiny Go CLI module (`go.mod` named `example.com/e2e-project`, a `wordcount` command with a known off-by-one and a test for it marked to be fixed), a `.github/workflows/ci.yml` that reports a status named `ci`, an `.agent-loop.toml` profile template, and an `issues.yaml` with three issues of rising difficulty:
+Add `testdata/e2e-project/`: a tiny Go CLI module (`go.mod` named `example.com/e2e-project`, a `wordcount` command with a known off-by-one that no seed test covers, so the seed's own CI passes; #404 D6), a `.github/workflows/ci.yml` that reports a status named `ci`, an `.agent-loop.toml` profile template, and an `issues.yaml` with three issues of rising difficulty:
 1. add a `--version` flag;
-2. fix the `wordcount` off-by-one so its test passes;
+2. fix the `wordcount` off-by-one and add its regression test `TestWordCount`;
 3. add a `stats` subcommand with tests.
 
 Each issue has a title, a body with acceptance criteria, and a short `check` describing what the gate verifies on the merged head. Add `internal/releasegate/seed.go` with an embedded loader for `issues.yaml`, and tests.
@@ -126,7 +126,7 @@ Each issue has a title, a body with acceptance criteria, and a short `check` des
 
 **Acceptance criteria:**
 - `go build ./...` and `go test ./...` at the repository root don't include the seed module. A test checks that the seed builds with `go build` in its own directory.
-- A test proves the seeded `wordcount` bug is there (its test fails on the seed), so issue 2 is a real fix.
+- A test proves the seeded `wordcount` bug is there (`wordcount` counts one word too few), so issue 2 is a real fix, and another that the seed's own CI (gofmt, vet, tests) passes, so its `main` is green like a real project's (#404 D6).
 - `issues.yaml` loads and validates: three issues, each with a title, body and check. A test covers a malformed file.
 - The seed's `.agent-loop.toml` passes `agent-loop project validate`'s schema check (`internal/profile`).
 
@@ -143,7 +143,7 @@ Add `internal/releasegate` setup and reset logic and `tools/release-gate` (`setu
 `reset`:
 - closes open issues and pull requests;
 - deletes `agent/*` branches;
-- force-pushes `main` back to `seed` on the e2e project;
+- on the e2e project, restores the seed's files on `main` with a forward commit by the owner and moves the `seed` tag to it (no force push, D9);
 - removes loop labels left on closed items.
 
 Extend `docs/LIVE-SCENARIO.md` with the manual parts: GitHub App manifests (with ready-made manifest JSON files under `tools/release-gate/manifests/`), the HUMAN and BOT accounts, and where each secret goes in the Keychain and in Actions repository secrets.
