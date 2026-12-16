@@ -148,3 +148,40 @@ func TestIssue392_AFailedResetBeforeTheRetryFailsTheTier(t *testing.T) {
 		t.Fatalf("result %+v, ran %v", res, f.ran)
 	}
 }
+
+// D1: a run error, such as a server that won't start, is a failure like a
+// failed test, and is retried too.
+func TestIssue392_ARunErrorIsRetried(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	inner := r.StartServer
+	calls := 0
+	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
+		if strings.Contains(s.Config, "tier3-1") {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("connecting to Temporal: refused")
+			}
+		}
+		return inner(ctx, s)
+	}
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	tier := res.Tiers[0]
+	if tier.Status != Pass || res.FirstFailure != "" {
+		t.Fatalf("tier %+v, first failure %q", tier, res.FirstFailure)
+	}
+	if len(tier.Retried) != 1 {
+		t.Fatalf("retried %+v", tier.Retried)
+	}
+	a := tier.Retried[0]
+	if a.Run != "11.1 step 9" || !strings.Contains(a.Failure, "11.1 step 9: starting the server: connecting to Temporal: refused") || len(a.Tests) != 0 {
+		t.Fatalf("first attempt %+v", a)
+	}
+	// The failed start never ran the test; the retry did, in its own directory.
+	if want := []string{"11.1 steps 1-8", "11.1 step 9", "11.2"}; !slices.Equal(f.ran, want) {
+		t.Fatalf("ran %v, want %v", f.ran, want)
+	}
+	if len(f.started) != 3 || !strings.Contains(f.started[1], "tier3-1-retry") {
+		t.Fatalf("server configs %v", f.started)
+	}
+}
