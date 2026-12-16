@@ -3,7 +3,7 @@
 **Issue:** [#404](https://github.com/mayusuk/agent-loop/issues/404) (bug)
 **Branch:** `issue/404-release-gate-tier-4-dockerrunner-no`
 **Base:** `origin/main @ 0bc58d8` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -53,4 +53,4 @@ Built the project image locally from `agent-loop-base:dev` and ran `go version`,
 
 ## Outcome
 
-_Filled in before shipping._
+All three steps done as planned. Problem 3 needed no Docker fix: its cause was problem 1 (the handler's `failed: no new commit since d9ae555`), and the kept handler output now shows such a reason in `release-gate-logs`. No deviations from the approach; no follow-up issues beyond the spec follow-up for the Decisions. The live gate was not run (out of scope for this session); the next tier-4 run confirms it.
