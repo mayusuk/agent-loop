@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,9 +23,10 @@ const GateCommand = "release-gate run && release-gate status --post"
 
 // CommitStatus is one commit status as the API returns it.
 type CommitStatus struct {
-	Context string `json:"context"`
-	State   string `json:"state"`
-	Creator struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	Description string `json:"description"`
+	Creator     struct {
 		Login string `json:"login"`
 	} `json:"creator"`
 }
@@ -149,25 +152,81 @@ func CheckTag(ctx context.Context, r *Repo, owner, tag, sha string, tagCommit fu
 	}
 	// The newest release-gate status the owner created decides; anyone
 	// else's is ignored (release-gate plan D11).
-	state := ""
+	state, desc := "", ""
 	for _, s := range sts {
 		if s.Context == StatusContext && strings.EqualFold(s.Creator.Login, owner) {
-			state = s.State
+			state, desc = s.State, s.Description
 			break
 		}
 	}
-	if state == "success" {
-		return nil
+	kind, _ := ReleaseKind(tag)
+	need := TiersFor(kind)
+	gateCmd := GateCommand
+	if kind == ReleaseMajor {
+		gateCmd = strings.Replace(GateCommand, "run", "run --release major", 1)
 	}
 	why := "has no " + StatusContext + " status created by " + owner
-	if state != "" {
+	if state == "success" {
+		// The description must list every tier the tag needs (#392).
+		have, ok := TiersInDescription(desc)
+		var missing []string
+		for _, n := range need {
+			if !ok || !slices.Contains(have, n) {
+				missing = append(missing, strconv.Itoa(n))
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		why = fmt.Sprintf("is a %s release, which needs tiers %s, but the %s status from %s (%q) lacks tier %s", kind, JoinTiers(need), StatusContext, owner, desc, strings.Join(missing, ", "))
+	} else if state != "" {
 		why = "has " + StatusContext + " = " + state + " from " + owner
 	}
 	if found {
 		why += ", and its release-gate-waived line gives no reason"
 	}
 	return fmt.Errorf("release gate: %s %s. Run `%s` on this commit as %s, or add a line `release-gate-waived: <reason>` to the %s section of CHANGELOG.md",
-		tag, why, GateCommand, owner, strings.TrimPrefix(tag, "v"))
+		tag, why, gateCmd, owner, strings.TrimPrefix(tag, "v"))
+}
+
+var descTiersRE = regexp.MustCompile(`^tiers ([0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*) passed;`)
+
+// TiersInDescription reads the tiers a release-gate status description
+// lists: "tiers 0,1,2,4 passed; ..." and the older "tiers 0-4 passed; ...".
+// ok is false when the description lists none.
+func TiersInDescription(desc string) (tiers []int, ok bool) {
+	m := descTiersRE.FindStringSubmatch(desc)
+	if m == nil {
+		return nil, false
+	}
+	for _, part := range strings.Split(m[1], ",") {
+		lo, hi, isRange := strings.Cut(part, "-")
+		a, err := strconv.Atoi(lo)
+		if err != nil {
+			return nil, false
+		}
+		b := a
+		if isRange {
+			if b, err = strconv.Atoi(hi); err != nil || b < a || b-a > 10 {
+				return nil, false
+			}
+		}
+		for n := a; n <= b; n++ {
+			if !slices.Contains(tiers, n) {
+				tiers = append(tiers, n)
+			}
+		}
+	}
+	return tiers, true
+}
+
+// JoinTiers writes tiers as "0,1,2,4".
+func JoinTiers(tiers []int) string {
+	s := make([]string, len(tiers))
+	for i, n := range tiers {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ",")
 }
 
 // PostableDescription checks a result is fit to post and returns the status
@@ -179,24 +238,34 @@ func PostableDescription(res Result, head string, report []byte) (string, error)
 	case res.Commit == "" || head == "" || res.Commit != head:
 		return "", fmt.Errorf("the result is for commit %q, not HEAD %q", res.Commit, head)
 	case !res.Complete:
-		return "", errors.New("the run was partial: every tier 0 to 4 must run")
+		return "", fmt.Errorf("the run was partial: every tier the %s release needs (%s) must run", orMajor(res.Release), JoinTiers(TiersFor(res.Release)))
 	case !res.Passed:
 		return "", errors.New("the run did not pass: " + res.FirstFailure)
 	}
-	have := map[int]bool{}
+	var passed []int
 	for _, t := range res.Tiers {
 		if t.Status != Pass {
 			return "", fmt.Errorf("tier %d did not pass", t.N)
 		}
-		have[t.N] = true
+		if !slices.Contains(passed, t.N) {
+			passed = append(passed, t.N)
+		}
 	}
-	for _, n := range RequiredTiers {
-		if !have[n] {
+	for _, n := range TiersFor(res.Release) {
+		if !slices.Contains(passed, n) {
 			return "", fmt.Errorf("tier %d did not run", n)
 		}
 	}
+	slices.Sort(passed)
 	sum := sha256.Sum256(report)
-	return fmt.Sprintf("tiers 0-4 passed; report sha256:%s", hex.EncodeToString(sum[:])), nil
+	return fmt.Sprintf("tiers %s passed; report sha256:%s", JoinTiers(passed), hex.EncodeToString(sum[:])), nil
+}
+
+func orMajor(kind string) string {
+	if kind == "" {
+		return ReleaseMajor
+	}
+	return kind
 }
 
 // ReadResult reads release-gate-result.json and the report beside it.

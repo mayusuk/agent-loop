@@ -31,7 +31,7 @@ func writeRun(t *testing.T, res releasegate.Result) string {
 
 func full(commit string) releasegate.Result {
 	res := releasegate.Result{Commit: commit, Complete: true, Passed: true}
-	for _, n := range releasegate.RequiredTiers {
+	for _, n := range releasegate.AllTiers {
 		res.Tiers = append(res.Tiers, releasegate.TierResult{N: n, Status: releasegate.Pass})
 	}
 	return res
@@ -89,7 +89,7 @@ func TestT6_StatusPostPostsAfterAFullRunOfHEAD(t *testing.T) {
 		t.Fatalf("code %d, posted %v, stderr %q", code, *posted, errb.String())
 	}
 	p := (*posted)[0]
-	if p["state"] != "success" || p["context"] != "release-gate" || !strings.Contains(p["description"], "tiers 0-4 passed") || !strings.Contains(p["description"], "sha256:") {
+	if p["state"] != "success" || p["context"] != "release-gate" || !strings.Contains(p["description"], "tiers 0,1,2,3,4 passed") || !strings.Contains(p["description"], "sha256:") {
 		t.Fatalf("posted %v", p)
 	}
 }
@@ -158,7 +158,7 @@ func TestT6_StatusCheckThroughTheCLI(t *testing.T) {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
-		w.Write([]byte(`[{"context":"release-gate","state":"success","creator":{"login":"me"}}]`))
+		w.Write([]byte(`[{"context":"release-gate","state":"success","description":"tiers 0,1,2,4 passed; report sha256:ab","creator":{"login":"me"}}]`))
 	}))
 	defer srv.Close()
 	t.Setenv("GITHUB_TOKEN", "gh-token")
@@ -230,5 +230,40 @@ func TestT6_StatusCheckIgnoresAWaiverInHandlersChangelog(t *testing.T) {
 	args = append(args[:len(args)-2:len(args)-2], "--owner", "", "--changelog", core)
 	if code := run(args, &out, &errb); code != 0 {
 		t.Fatalf("waiver in CHANGELOG.md, no owner: code %d, stderr %q", code, errb.String())
+	}
+}
+
+// Issue #392: the check release.yml runs rejects a minor run's status for a
+// major tag.
+func TestIssue392_StatusCheckRejectsAMajorTagWithoutTier3(t *testing.T) {
+	hermetic(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"context":"release-gate","state":"success","description":"tiers 0,1,2,4 passed; report sha256:ab","creator":{"login":"me"}}]`))
+	}))
+	defer srv.Close()
+	t.Setenv("GITHUB_SHA", "abc")
+	oldTC := tagCommit
+	tagCommit = func(string) (string, error) { return "abc", nil }
+	t.Cleanup(func() { tagCommit = oldTC })
+	cl := filepath.Join(t.TempDir(), "CHANGELOG.md")
+	os.WriteFile(cl, []byte("## 1.0.0\n\n## 1.1.0\n"), 0o644)
+	var out, errb bytes.Buffer
+	args := []string{"status", "--check", "v1.0.0", "--owner", "me", "--repo", "me/agent-loop", "--api", srv.URL, "--changelog", cl}
+	if code := run(args, &out, &errb); code != 1 || !strings.Contains(errb.String(), "lacks tier 3") {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	args[2] = "v1.1.0"
+	errb.Reset()
+	if code := run(args, &out, &errb); code != 0 {
+		t.Fatalf("a minor tag: code %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestIssue392_RunRefusesABadReleaseKind(t *testing.T) {
+	hermetic(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"run", "--owner", "o", "--human", "h", "--bot", "b", "--release", "patch", "--work-dir", t.TempDir(), "--out", t.TempDir()}, &out, &errb)
+	if code == 0 || !strings.Contains(errb.String(), "--release") {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 }

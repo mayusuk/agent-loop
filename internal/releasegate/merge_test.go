@@ -21,7 +21,7 @@ func allParts(commit string) []Result {
 }
 
 func TestT7_MergeCombinesEveryTier(t *testing.T) {
-	res, err := Merge(allParts("abc"))
+	res, err := Merge(allParts("abc"), ReleaseMajor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestT7_MergeCombinesEveryTier(t *testing.T) {
 func TestT7_MergeAcceptsABareTier4(t *testing.T) {
 	p := allParts("abc")
 	p = append(p[:4], part("abc", nil, 4))
-	if res, err := Merge(p); err != nil || !res.Passed {
+	if res, err := Merge(p, ReleaseMajor); err != nil || !res.Passed {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -48,11 +48,11 @@ func TestT7_MergeFailsOnAMissingTier(t *testing.T) {
 	for i := range allParts("abc") {
 		p := allParts("abc")
 		p = append(p[:i], p[i+1:]...)
-		if _, err := Merge(p); err == nil || !strings.Contains(err.Error(), "missing") {
+		if _, err := Merge(p, ReleaseMajor); err == nil || !strings.Contains(err.Error(), "missing") {
 			t.Errorf("without part %d: %v", i, err)
 		}
 	}
-	if _, err := Merge(nil); err == nil {
+	if _, err := Merge(nil, ReleaseMajor); err == nil {
 		t.Error("no input must fail")
 	}
 }
@@ -60,20 +60,20 @@ func TestT7_MergeFailsOnAMissingTier(t *testing.T) {
 func TestT7_MergeFailsOnMismatchedCommitsAndDuplicates(t *testing.T) {
 	p := allParts("abc")
 	p[2].Commit = "def"
-	if _, err := Merge(p); err == nil || !strings.Contains(err.Error(), "commit") {
+	if _, err := Merge(p, ReleaseMajor); err == nil || !strings.Contains(err.Error(), "commit") {
 		t.Errorf("mismatched commits: %v", err)
 	}
 	p = append(allParts("abc"), part("abc", nil, 2))
-	if _, err := Merge(p); err == nil {
+	if _, err := Merge(p, ReleaseMajor); err == nil {
 		t.Error("tier twice must fail")
 	}
 	p = append(allParts("abc"), part("abc", []string{"local"}, 4))
-	if _, err := Merge(p); err == nil {
+	if _, err := Merge(p, ReleaseMajor); err == nil {
 		t.Error("runner twice must fail")
 	}
 	p = allParts("abc")
 	p[0].Commit = ""
-	if _, err := Merge(p); err == nil {
+	if _, err := Merge(p, ReleaseMajor); err == nil {
 		t.Error("no commit must fail")
 	}
 }
@@ -81,18 +81,18 @@ func TestT7_MergeFailsOnMismatchedCommitsAndDuplicates(t *testing.T) {
 func TestT7_MergeKeepsAFailureAndADirtyRun(t *testing.T) {
 	p := allParts("abc")
 	p[3].Tiers[0].Status, p[3].Tiers[0].Failure = Fail, "boom"
-	res, err := Merge(p)
+	res, err := Merge(p, ReleaseMajor)
 	if err != nil || res.Passed || !strings.Contains(res.FirstFailure, "tier 3") {
 		t.Fatalf("%v %+v", err, res)
 	}
 	p = allParts("abc")
 	p[5].Tiers[0].Status, p[5].Tiers[0].Failure = Fail, "docker"
-	if res, _ := Merge(p); res.Passed || res.Tiers[4].Status != Fail {
+	if res, _ := Merge(p, ReleaseMajor); res.Passed || res.Tiers[4].Status != Fail {
 		t.Errorf("a failed runner must fail tier 4: %+v", res.Tiers[4])
 	}
 	p = allParts("abc")
 	p[1].Dirty = true
-	if res, _ := Merge(p); res.Passed || !res.Dirty {
+	if res, _ := Merge(p, ReleaseMajor); res.Passed || !res.Dirty {
 		t.Errorf("dirty must not pass: %+v", res)
 	}
 }

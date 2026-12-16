@@ -16,7 +16,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	_ "time/tzdata" // step 9's zone must load on a host without zoneinfo
+	_ "time/tzdata"
+
+	"github.com/mayusuk/agent-loop/internal/profile" // step 9's zone (Etc/UTC) must load on a host without zoneinfo
 )
 
 // The tier definitions and the runner behind `release-gate run`
@@ -60,7 +62,7 @@ type Run struct {
 type Variant struct {
 	// Scripted points every stage at the scripted handler.
 	Scripted bool
-	// Step9 sets the small daily limit and the D8 timezone.
+	// Step9 sets the small daily limit, Etc/UTC and the live test clock (#392).
 	Step9 bool
 	// ReviewCapabilities are put on [stages.review] (§11.2).
 	ReviewCapabilities []string
@@ -156,9 +158,43 @@ func Tiers() []Tier {
 	}
 }
 
-// RequiredTiers are the tiers a complete gate run covers (release-gate plan
-// D3: every tier is required).
-var RequiredTiers = []int{0, 1, 2, 3, 4}
+// AllTiers are every tier, the ones a major release needs (release-gate
+// plan D3, #392).
+var AllTiers = []int{0, 1, 2, 3, 4}
+
+// The release kinds (TECHNICAL-SPEC §14, #392).
+const (
+	ReleaseMajor = "major"
+	ReleaseMinor = "minor"
+)
+
+// ReleaseKind reads `--release`: "major", "minor", or a tag vX.Y.Z, which
+// is major when X >= 1 and Y and Z are 0, and minor otherwise (so every
+// v0.Y.0 is minor).
+func ReleaseKind(s string) (string, error) {
+	switch s {
+	case ReleaseMajor, ReleaseMinor:
+		return s, nil
+	}
+	m := tagRE.FindStringSubmatch(s)
+	if m == nil {
+		return "", fmt.Errorf("%q is not a release kind (major, minor) or a tag vX.Y.Z", s)
+	}
+	if strings.TrimLeft(m[1], "0") != "" && strings.TrimLeft(m[2], "0") == "" && strings.TrimLeft(m[3], "0") == "" {
+		return ReleaseMajor, nil
+	}
+	return ReleaseMinor, nil
+}
+
+// TiersFor is the tiers a release kind needs: every tier for a major
+// release, and tiers 0, 1, 2 and 4 for a minor one. An empty kind, as in a
+// result written before #392, is major.
+func TiersFor(kind string) []int {
+	if kind == ReleaseMinor {
+		return []int{0, 1, 2, 4}
+	}
+	return slices.Clone(AllTiers)
+}
 
 // TestResult is one test's outcome.
 type TestResult struct {
@@ -184,7 +220,22 @@ type TierResult struct {
 	// worker logs, the go test output), as paths relative to the report's
 	// directory (issue #359).
 	Logs []string `json:"logs,omitempty"`
+	// Retried holds the failed first attempt of every tier 3 run that was
+	// reset and run once more (#392). Tests holds the second attempt's.
+	Retried []RunAttempt `json:"retried,omitempty"`
 }
+
+// RunAttempt is a failed first attempt of a tier 3 run that was retried.
+type RunAttempt struct {
+	Run     string       `json:"run"`
+	Failure string       `json:"failure"`
+	Tests   []TestResult `json:"tests"`
+	// Resets are the reset's lines before the second attempt.
+	Resets []string `json:"resets,omitempty"`
+}
+
+// RetryTier is the tier whose failed runs are retried once (#392).
+const RetryTier = 3
 
 // Result is what a run writes to release-gate-result.json.
 type Result struct {
@@ -197,9 +248,12 @@ type Result struct {
 	// reset, then one more before each later live tier, its lines prefixed
 	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380).
 	Resets []string `json:"resets,omitempty"`
-	// Complete is true when every required tier ran; a --tiers subset never
-	// is. Passed is Complete with every tier passing: the only value the
-	// commit status may use (T6).
+	// Release is the release kind the run was for (major or minor, #392);
+	// empty in a result written before it, which counts as major.
+	Release string `json:"release,omitempty"`
+	// Complete is true when every tier the release needs ran; a --tiers
+	// subset never is. Passed is Complete with every tier passing: the only
+	// value the commit status may use (T6).
 	Complete bool `json:"complete"`
 	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
 	// "local", "docker"); empty runs them all. A limited run is never
@@ -243,6 +297,9 @@ type Runner struct {
 	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker");
 	// empty runs them all. A limited run is never Complete.
 	Subs []string
+	// Release is the release kind (ReleaseMajor, ReleaseMinor): a run with
+	// no subset runs TiersFor(Release). Empty is major (#392).
+	Release string
 	// Filter narrows tier 2 to the conformance cases whose name matches this
 	// regular expression (go test's -run syntax for a subtest), to rerun a
 	// few live cases cheaply. A filtered run is never Complete (#339 D5).
@@ -280,8 +337,6 @@ type Runner struct {
 	// Secrets values to scrub from everything recorded, and the clock.
 	Scrub []string
 	Now   func() time.Time
-	// Sleep waits, honouring ctx; the default sleeps.
-	Sleep func(ctx context.Context, d time.Duration) error
 	Out   io.Writer
 }
 
@@ -304,18 +359,6 @@ func (r *Runner) now() time.Time {
 	return time.Now()
 }
 
-func (r *Runner) sleep(ctx context.Context, d time.Duration) error {
-	if r.Sleep != nil {
-		return r.Sleep(ctx, d)
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
-
 func (r *Runner) say(format string, a ...any) {
 	if r.Out != nil {
 		fmt.Fprintf(r.Out, format+"\n", a...)
@@ -323,16 +366,24 @@ func (r *Runner) say(format string, a ...any) {
 }
 
 // Execute runs the tiers in order, stopping at the first failed one. A
-// subset of tiers (nil means all of Tiers()) is never Complete.
+// subset of tiers (nil means the tiers the release needs) is never Complete.
 func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools map[string]string) Result {
-	res := Result{Commit: commit, Tools: tools, Started: r.now()}
+	res := Result{Commit: commit, Tools: tools, Started: r.now(), Release: r.Release}
+	if res.Release == "" {
+		res.Release = ReleaseMajor
+	}
+	need := TiersFor(res.Release)
+	run := subset
+	if run == nil {
+		run = need
+	}
 	ran := map[int]bool{}
 	// A run with any live tier (1 to 4) resets the repositories first, before
 	// tier 0: tier 0's init --check counts a missing ruleset as drift, and the
 	// reset is what repairs it. A tier 0 only run changes nothing.
 	skipRest, liveRan := false, false
 	for _, t := range Tiers() {
-		if t.N > 0 && (subset == nil || containsInt(subset, t.N)) && r.Reset != nil {
+		if t.N > 0 && containsInt(run, t.N) && r.Reset != nil {
 			lines, err := r.Reset(ctx)
 			res.Resets = lines
 			if err != nil {
@@ -346,7 +397,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		if skipRest {
 			break
 		}
-		if subset != nil && !containsInt(subset, t.N) {
+		if !containsInt(run, t.N) {
 			continue
 		}
 		// A live tier leaves items, PRs and branches behind (tier 2's
@@ -377,7 +428,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		break
 	}
 	res.Complete = subset == nil && len(r.Subs) == 0 && r.Filter == ""
-	for _, n := range RequiredTiers {
+	for _, n := range need {
 		if !ran[n] {
 			res.Complete = false
 		}
@@ -407,16 +458,11 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 			tr.Failure = r.scrub(fmt.Sprintf(format, a...))
 		}
 	}
-	failTests := func(tests []TestResult) {
-		for _, tt := range tests {
-			if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
-				fail("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
-			}
-		}
-	}
 	if t.N == 0 {
 		tr.Tests = r.preflight(ctx)
-		failTests(tr.Tests)
+		if f := runFailure("", tr.Tests, nil); f != "" {
+			fail("%s", f)
+		}
 	}
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
@@ -425,22 +471,77 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		if tr.Status == Fail {
 			break
 		}
-		tests, delivery, err := r.runOne(ctx, t.N, i, run)
+		name := fmt.Sprintf("tier%d-%d", t.N, i)
+		tests, delivery, err := r.runOne(ctx, t.N, name, run)
+		logs := r.takeLogs()
+		// A run that failed because the gate was cancelled (Ctrl-C, or the
+		// Actions job's time limit) is not retried: the reset and the retry
+		// would fail on the same cancelled context (#397 R4).
+		if f := runFailure(run.Name, tests, err); f != "" && ctx.Err() != nil {
+			tr.Tests = append(tr.Tests, tests...)
+			tr.Delivery = append(tr.Delivery, delivery...)
+			tr.Logs = append(tr.Logs, logs...)
+			fail("%s (the gate was cancelled: %v)", f, ctx.Err())
+			break
+		}
+		// A failed tier 3 run is reset and run once more; a skip is not
+		// retried, since it would skip again (#392).
+		if f := runFailure(run.Name, tests, err); t.N == RetryTier && f != "" && !unexpectedSkip(tests) {
+			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
+			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
+			tr.Logs = append(tr.Logs, logs...)
+			r.say("tier %d: %s failed (%s); resetting and running it once more", t.N, run.Name, firstLine(first.Failure))
+			var rerr error
+			if r.Reset != nil {
+				first.Resets, rerr = r.Reset(ctx)
+			}
+			tr.Retried = append(tr.Retried, first)
+			if rerr != nil {
+				tr.Tests = append(tr.Tests, tests...)
+				fail("%s: reset before the retry: %v", run.Name, rerr)
+				break
+			}
+			tests, delivery, err = r.runOne(ctx, t.N, name+"-retry", run)
+			logs = r.takeLogs()
+		}
 		tr.Tests = append(tr.Tests, tests...)
 		tr.Delivery = append(tr.Delivery, delivery...)
-		tr.Logs = append(tr.Logs, r.takeLogs()...)
-		if err != nil {
-			fail("%s: %v", run.Name, err)
-		}
+		tr.Logs = append(tr.Logs, logs...)
 		// A run that failed stops the tier: the runs after it start from
 		// what it left behind, and a scenario run costs hours (issue #359).
-		failTests(tests)
+		if f := runFailure(run.Name, tests, err); f != "" {
+			fail("%s", f)
+		}
 	}
 	tr.Duration = r.now().Sub(start)
 	return tr
 }
 
 func allowedSkip(name string) bool { return name == AllowedSkip }
+
+// runFailure is why a run failed, or "" when it passed: its error first,
+// then its first test that neither passed nor is the allowed skip.
+func runFailure(run string, tests []TestResult, err error) string {
+	if err != nil {
+		return fmt.Sprintf("%s: %v", run, err)
+	}
+	for _, tt := range tests {
+		if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
+			return fmt.Sprintf("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
+		}
+	}
+	return ""
+}
+
+// unexpectedSkip reports a skipped test other than the allowed one.
+func unexpectedSkip(tests []TestResult) bool {
+	for _, tt := range tests {
+		if tt.Status == Skip && !allowedSkip(tt.Name) {
+			return true
+		}
+	}
+	return false
+}
 
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
@@ -624,7 +725,7 @@ func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 
 // runOne writes the run's config, starts its server, runs its tests and
 // stops the server.
-func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult, []DeliveryRun, error) {
+func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]TestResult, []DeliveryRun, error) {
 	var goTestOut []byte
 	env, err := r.Env(ctx, tier)
 	if err != nil {
@@ -643,21 +744,21 @@ func (r *Runner) runOne(ctx context.Context, tier, i int, run Run) ([]TestResult
 		if run.Variant.E2E {
 			base = r.E2EBase
 		}
-		cfg, err := r.writeConfig(ctx, fmt.Sprintf("tier%d-%d", tier, i), base, *run.Variant)
+		cfg, err := r.writeConfig(ctx, name, base, *run.Variant)
 		if err != nil {
 			return nil, nil, err
 		}
-		if cfg.Wait > 0 {
-			r.say("waiting %s so step 9's 00:00 falls %s after the start", cfg.Wait.Round(time.Minute), "25 to 40 minutes")
-			if err := r.sleep(ctx, cfg.Wait); err != nil {
-				return nil, nil, err
-			}
+		if run.Variant.Step9 {
+			// The live test clock, read by the server and the test alike:
+			// 00:00 of the project's day falls Step9Lead from now (#392).
+			env = append(env, profile.LiveClockEnv+"="+cfg.ClockOffset.String())
+			r.say("step 9: the project's day is counted %s ahead, so its 00:00 is %s away", cfg.ClockOffset, Step9Lead)
 		}
 		log := filepath.Join(filepath.Dir(cfg.Deployment), "server.log")
 		env = append(env, StateEnv(cfg.Deployment)...)
 		// Registered before the stop below, so it runs after the server
 		// and Temporal have stopped and written their last lines.
-		defer r.keepLogs(filepath.Dir(cfg.Deployment), fmt.Sprintf("tier%d-%d", tier, i), &goTestOut)
+		defer r.keepLogs(filepath.Dir(cfg.Deployment), name, &goTestOut)
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)
@@ -922,6 +1023,16 @@ func Report(res Result) string {
 						fmt.Fprintf(&b, "\n- %s, attempt %d (item %s): %s\n", strings.ReplaceAll(is.Title, "|", "/"), n+1, a.Item, strings.ReplaceAll(f, "\n", " "))
 					}
 				}
+			}
+		}
+		for _, a := range t.Retried {
+			fmt.Fprintf(&b, "\n### Retried: %s\n\nAttempt 1 failed: %s\n\nThe repositories were reset and the run ran once more; the table above is attempt 2.\n", a.Run, strings.ReplaceAll(a.Failure, "\n", " "))
+			for _, l := range a.Resets {
+				fmt.Fprintf(&b, "\n- reset: %s", strings.ReplaceAll(l, "\n", " "))
+			}
+			b.WriteString("\n\n| Test (attempt 1) | Result | Duration |\n|---|---|---|\n")
+			for _, tt := range a.Tests {
+				fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
 			}
 		}
 		if len(t.Logs) > 0 {

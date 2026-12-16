@@ -3,9 +3,9 @@
 //
 //	release-gate setup
 //	release-gate reset [owner/name ...]
-//	release-gate run [--tiers 0,1,2,3] [--run <tier 2 case regexp>]
+//	release-gate run [--release major|minor|<tag>] [--tiers 0,1,2,3] [--run <tier 2 case regexp>]
 //	release-gate manifests <dir>
-//	release-gate merge --out <dir> <result.json | dir>...
+//	release-gate merge [--release major|minor|<tag>] --out <dir> <result.json | dir>...
 //	release-gate status --post | --check <tag>
 package main
 
@@ -54,7 +54,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
 		deployCf  = fs.String("config", "", "the deployment config init uses (default <work-dir>/deployment.toml, the gate's own; never the user's default deployment)")
-		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default all; a subset is never a pass)")
+		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default the tiers --release needs; a subset is never a pass)")
+		release   = fs.String("release", releasegate.ReleaseMinor, "run only: the release kind, major (tiers 0-4) or minor (tiers 0,1,2,4), or the tag vX.Y.Z, whose kind is major when X >= 1 and Y and Z are 0")
 		filter    = fs.String("run", "", "run only: a regular expression that narrows tier 2 to the conformance cases it matches, such as '^TestC(7|14)_' (a filtered run is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")
 		dockerImg = fs.String("docker-image", "ghcr.io/mayusuk/agent-loop-base:latest", "run only: tier 4's image for the docker runner (it must hold agent-loop-claude), such as agent-loop-base:dev")
@@ -85,7 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "release-gate: %v\n", err)
 			return 2
 		}
-		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers, filter: *filter,
+		o := runOptions{cfg: cfg, backend: *backend, envFile: *envFile, workDir: *workDir, tiers: *tiers, release: *release, filter: *filter,
 			out: *outDir, serverCmd: strings.Fields(*serverCmd), dockerImage: *dockerImg, seedDir: *seedDir, deployCfg: *deployCf}
 		return report(stderr, runTiers(ctx, o, stdout, stderr))
 	}

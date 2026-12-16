@@ -125,3 +125,21 @@ func TestT7D1_MergeCommandAcceptsOneTier4FileWithBothRunners(t *testing.T) {
 		t.Errorf("one runner: exit %d", code)
 	}
 }
+
+// Issue #392: a minor release's merge needs no tier 3; a major one does.
+func TestIssue392_MergeCommandTakesTheReleaseKind(t *testing.T) {
+	root := t.TempDir()
+	for _, i := range []int{0, 1, 2} {
+		partFile(t, root, "gate-t"+string(rune(0x30+i)), nil, i)
+	}
+	partFile(t, root, "gate-l", []string{"local"}, 4)
+	partFile(t, root, "gate-d", []string{"docker"}, 4)
+	var so, se bytes.Buffer
+	if code := run([]string{"merge", "--release", "minor", "--out", t.TempDir(), root}, &so, &se); code != 0 {
+		t.Fatalf("minor: exit %d: %s", code, se.String())
+	}
+	se.Reset()
+	if code := run([]string{"merge", "--release", "major", "--out", t.TempDir(), root}, &so, &se); code != 1 || !strings.Contains(se.String(), "tier 3") {
+		t.Fatalf("major: exit %d: %s", code, se.String())
+	}
+}

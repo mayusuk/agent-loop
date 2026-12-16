@@ -5,7 +5,9 @@
 # docs/LIVE-SCENARIO.md ("Secrets").
 #
 # One job per tier, in order, each needing the one before, so the run stops at
-# the first failed tier. Tier 4 is two jobs, one per runner, each under the
+# the first failed tier. The `release` input picks the release kind: tier 3's
+# job runs its steps only for `major`, and `post` merges the tiers that kind
+# needs (TECHNICAL-SPEC §14, #392). Tier 4 is two jobs, one per runner, each under the
 # 6-hour job limit (work plan #274 D12). Every job checks out the commit that
 # `resolve` found for `ref`, so a branch that moves mid-run cannot mix commits
 # (work plan #276 D2). Each job uploads its release-gate-result.json; `post`
@@ -31,6 +33,12 @@ on:
         description: The branch, tag or commit to gate
         required: true
         default: main
+      release:
+        description: The release kind; major (vX.0.0, X >= 1) adds tier 3 (TECHNICAL-SPEC §14, #392)
+        required: true
+        type: choice
+        options: [minor, major]
+        default: minor
 permissions:
   contents: read
 concurrency:
@@ -200,19 +208,25 @@ jobs:
           if-no-files-found: warn
   tier3:
     name: tier 3 (scenario)
+    # Tier 3 is needed only for a major release (TECHNICAL-SPEC §14, #392):
+    # for minor every step is skipped, so the job succeeds with nothing run
+    # and the tier 4 jobs and post, which need it, still run.
     needs: [resolve, tier2]
     runs-on: ubuntu-latest
     environment: release-gate
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.release == 'major' }}
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ inputs.release == 'major' }}
         with:
           go-version-file: go.mod
       - name: temporal CLI
+        if: ${{ inputs.release == 'major' }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
           echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
@@ -220,6 +234,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: secrets
+        if: ${{ inputs.release == 'major' }}
         run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
         env:
           AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
@@ -234,11 +249,13 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       - name: clones of the gate repositories
+        if: ${{ inputs.release == 'major' }}
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 3 (scenario)
+        if: ${{ inputs.release == 'major' }}
         run: scripts/release-gate.sh --tiers 3 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.release == 'major' }}
         with:
           name: gate-tier3
           path: |
@@ -370,7 +387,9 @@ jobs:
           pattern: gate-*
           path: ${{ runner.temp }}/parts
       - name: merge
-        run: go run ./tools/release-gate merge --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/parts"
+        run: go run ./tools/release-gate merge --release "$RELEASE" --out "$RUNNER_TEMP/merged" "$RUNNER_TEMP/parts"
+        env:
+          RELEASE: ${{ inputs.release }}
       - name: owner login
         run: scripts/release-gate-actions-secrets.sh
         env:

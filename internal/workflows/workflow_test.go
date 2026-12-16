@@ -304,3 +304,27 @@ func TestFR11AC1_RunStartComesWithItsDecision(t *testing.T) {
 		}
 	}
 }
+
+// Issue #392: with the live test clock the project's day ends offset
+// sooner, so the waiting stage runs at the shifted 00:00, not the real one.
+func TestIssue392_TheClockOffsetMovesTheDailyReset(t *testing.T) {
+	w := newWF(t)
+	w.cfg.DailyRuns = 1
+	start := w.env.Now()
+	// 00:00 of the shifted day falls 30 minutes after the start.
+	w.cfg.ClockOffset = core.NextDayBoundary(start, time.UTC).Sub(start) - 30*time.Minute
+	w.cfg.SupervisorInterval = 4 * time.Hour
+	w.cfg.PollInterval = 10 * time.Minute
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+	ts := w.rec.startTimes()
+	shifted, real := start.Add(30*time.Minute), core.NextDayBoundary(start, time.UTC)
+	if len(ts) != 2 || ts[0].After(shifted) || ts[1].Before(shifted) || !ts[1].Before(real) {
+		t.Fatalf("stage starts %v; want the review between the shifted 00:00 %v and the real one %v", ts, shifted, real)
+	}
+	if rs := w.notes.reasons(); !slices.Contains(rs, "daily_limit") || !slices.Contains(rs, "daily_reset") {
+		t.Fatalf("notifications %v", rs)
+	}
+}

@@ -33,8 +33,14 @@ func fakeStatuses(t *testing.T, sts []map[string]any) *Repo {
 	return &Repo{API: srv.URL, Full: "o/r", Token: "t"}
 }
 
+// st is a release-gate status; its description is the pre-#392 form
+// "tiers 0-4", which still lists every tier.
 func st(login, state string) map[string]any {
-	return map[string]any{"context": "release-gate", "state": state, "creator": map[string]any{"login": login}}
+	return stDesc(login, state, "tiers 0-4 passed; report sha256:ab")
+}
+
+func stDesc(login, state, desc string) map[string]any {
+	return map[string]any{"context": "release-gate", "state": state, "description": desc, "creator": map[string]any{"login": login}}
 }
 
 // atAbc resolves every tag to the commit "abc".
@@ -115,7 +121,7 @@ func TestT6_CheckWithoutOwnerFails(t *testing.T) {
 
 func fullResult(commit string) Result {
 	res := Result{Commit: commit, Complete: true, Passed: true}
-	for _, n := range RequiredTiers {
+	for _, n := range AllTiers {
 		res.Tiers = append(res.Tiers, TierResult{N: n, Status: Pass})
 	}
 	return res
@@ -123,7 +129,7 @@ func fullResult(commit string) Result {
 
 func TestT6_PostRefusals(t *testing.T) {
 	good := fullResult("abc")
-	if d, err := PostableDescription(good, "abc", []byte("report")); err != nil || !strings.Contains(d, "tiers 0-4 passed") || !strings.Contains(d, "sha256:") || len(d) > 140 {
+	if d, err := PostableDescription(good, "abc", []byte("report")); err != nil || !strings.Contains(d, "tiers 0,1,2,3,4 passed") || !strings.Contains(d, "sha256:") || len(d) > 140 {
 		t.Fatalf("%q, %v", d, err)
 	}
 	mut := func(f func(*Result)) Result { r := fullResult("abc"); f(&r); return r }

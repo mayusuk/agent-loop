@@ -24,8 +24,9 @@ type runConfig struct {
 	Handler       string
 	HandlerSocket string
 	profile       string
-	// Wait is how long to wait before the run so step 9's timing holds.
-	Wait time.Duration
+	// ClockOffset is step 9's live test clock (profile.LiveClockEnv): the
+	// server and the test count the day this far ahead (#392).
+	ClockOffset time.Duration
 }
 
 // placeholderTemporal is the address in a config until the run's own Temporal
@@ -125,15 +126,14 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		review["capabilities"] = v.ReviewCapabilities
 	}
 	if v.Step9 {
-		zone, wait := Step9Zone(r.now())
-		cfg.Wait = wait
+		cfg.ClockOffset = Step9ClockOffset(r.now())
 		limits, _ := prof["limits"].(map[string]any)
 		if limits == nil {
 			limits = map[string]any{}
 			prof["limits"] = limits
 		}
 		limits["daily_agent_runs"] = int64(step9Limit)
-		prof["timezone"] = zone
+		prof["timezone"] = Step9Zone
 	}
 	var pb bytes.Buffer
 	if err := toml.NewEncoder(&pb).Encode(prof); err != nil {
@@ -167,8 +167,8 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err != nil {
 		return runConfig{}, fmt.Errorf("the written profile: %w", err)
 	}
-	// Before any wait (step 9's is 35 minutes), fail a profile the scenario
-	// would refuse (issue #351).
+	// Before any server starts, fail a profile the scenario would refuse
+	// (issue #351).
 	if v.Scripted {
 		if err := scenarioProfileCheck(loaded, v, cfg.Handler, cfg.HandlerSocket); err != nil {
 			return runConfig{}, fmt.Errorf("the written profile does not fit the scenario: %w", err)
@@ -228,35 +228,24 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 	return nil
 }
 
-// Step9Zone picks the timezone for step 9 (release-gate plan D8): an
-// Etc/GMT zone in which the next 00:00 falls 30 to 40 minutes after the
-// step starts, which is inside the required 25 to 40 and leaves up to 10
-// minutes for the test's own setup (it needs 20). Such a midnight is on the
-// hour, so unless the start minute is 20 to 30 the run first waits; wait is
-// that time (at most 49 minutes) and is zero when a zone fits now.
-func Step9Zone(now time.Time) (zone string, wait time.Duration) {
-	now = now.Truncate(time.Minute)
-	for w := time.Duration(0); w <= time.Hour; w += time.Minute {
-		for h := -12; h <= 14; h++ {
-			name := fmt.Sprintf("Etc/GMT%+d", h)
-			if h == 0 {
-				name = "Etc/UTC"
-			}
-			loc, err := time.LoadLocation(name)
-			if err != nil {
-				continue
-			}
-			if d := untilMidnight(now.Add(w), loc); d >= 30*time.Minute && d <= 40*time.Minute {
-				return name, w
-			}
-		}
-	}
-	return "Etc/UTC", 0 // unreachable: every hour has a zone with midnight at it
-}
+// Step9Zone is step 9's profile timezone (#392).
+const Step9Zone = "Etc/UTC"
 
-func untilMidnight(t time.Time, loc *time.Location) time.Duration {
-	l := t.In(loc)
-	return time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, loc).Sub(t)
+// Step9Lead is how long after the gate writes step 9's config 00:00 of the
+// project's day falls: "within a few minutes" (#392). The test needs at
+// least 7 minutes (its four scripted agent runs take one or two), and the
+// server's start and the test's own setup take up to the rest (D10).
+const Step9Lead = 10 * time.Minute
+
+// Step9ClockOffset is the live test clock for step 9 (TECHNICAL-SPEC §14,
+// #392): the offset that puts 00:00 in Step9Zone, counted with it, Step9Lead
+// after now, so no run waits for a real midnight. It is whole seconds and
+// between -Step9Lead and 24h - Step9Lead.
+func Step9ClockOffset(now time.Time) time.Duration {
+	now = now.Truncate(time.Second)
+	l := now.UTC()
+	midnight := time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, time.UTC)
+	return midnight.Sub(now) - Step9Lead
 }
 
 // AgentCredential is one way tier 4's agent signs in: the variable

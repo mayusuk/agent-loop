@@ -66,7 +66,8 @@ func TestIssue359_NoLogDirKeepsNothing(t *testing.T) {
 }
 
 // Issue #359 part 3: a failed scenario run stops the tier. The runs after
-// it would start from what it left behind and cost hours each.
+// it would start from what it left behind and cost hours each. Since #392
+// the failed run is retried once first.
 func TestIssue359_AFailedScenarioRunStopsTheTier(t *testing.T) {
 	f := passing(t)
 	f.results["^TestScenario11_1_Live$"] = [][2]string{{"TestScenario11_1_Live", "fail"}}
@@ -75,8 +76,8 @@ func TestIssue359_AFailedScenarioRunStopsTheTier(t *testing.T) {
 	if res.FirstFailure == "" || !strings.Contains(res.FirstFailure, "TestScenario11_1_Live") {
 		t.Fatalf("first failure %q", res.FirstFailure)
 	}
-	if !slices.Equal(f.ran, []string{"11.1 steps 1-8"}) {
-		t.Fatalf("ran %v, want only the failed run", f.ran)
+	if !slices.Equal(f.ran, []string{"11.1 steps 1-8", "11.1 steps 1-8"}) {
+		t.Fatalf("ran %v, want only the failed run and its retry", f.ran)
 	}
 }
 

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/client"
 
@@ -77,5 +79,42 @@ func TestFR16AC2_ServerStartSendsTheDeploymentLimit(t *testing.T) {
 				t.Fatalf("starts %v with %+v", c.started, c.project)
 			}
 		})
+	}
+}
+
+// Issue #392: the server refuses the live test clock outside a live test,
+// before it touches the secrets, Temporal or the API socket.
+func TestIssue392_ServerStartRefusesTheTestClockOutsideLiveMode(t *testing.T) {
+	cfg := writeDeployment(t, map[string]string{"widgets": testProfile})
+	t.Setenv(profile.LiveClockEnv, "23h")
+	t.Setenv("AGENT_LOOP_LIVE", "")
+	code, _, errs := cli(t, "server", "start", "--config", cfg)
+	if code != 1 || !strings.Contains(errs, profile.LiveClockEnv+" is a live-test clock and is refused unless AGENT_LOOP_LIVE=1") {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+}
+
+// Issue #392: the offset reaches the ProjectWorkflow's input.
+func TestIssue392_TheClockOffsetIsInTheProjectInput(t *testing.T) {
+	path := writeDeployment(t, map[string]string{"widgets": testProfile})
+	dep, err := profile.LoadDeployment(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, prof, err := onlyProject(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcfg := projectConfig(name, prof)
+	if pcfg.ClockOffset != 0 {
+		t.Fatalf("a profile alone sets a clock offset: %s", pcfg.ClockOffset)
+	}
+	pcfg.ClockOffset = 90 * time.Minute
+	var c startClient
+	if err := startServerWorkflows(context.Background(), &c, dep, name, pcfg); err != nil {
+		t.Fatal(err)
+	}
+	if c.project.Config.ClockOffset != 90*time.Minute {
+		t.Fatalf("project input %+v", c.project.Config)
 	}
 }

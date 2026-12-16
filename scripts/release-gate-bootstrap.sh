@@ -426,7 +426,7 @@ step_actions() {
 }
 
 step_run() {
-  say "Run the release gate (tiers 0 to 4; tiers 3 and 4 take hours)"
+  say "Run the release gate (--release minor by default: tiers 0, 1, 2, 4; --release major adds tier 3; tiers 3 and 4 take hours)"
   need_conf
   secrets_init
   [ -z "$(git status --porcelain)" ] || die "the work tree has changes: a dirty run never passes. Commit or stash them first"

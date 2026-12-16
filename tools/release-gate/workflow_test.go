@@ -377,3 +377,56 @@ func TestIssue359_WorkflowTierJobsUploadTheKeptLogs(t *testing.T) {
 		}
 	}
 }
+
+// Issue #392: the workflow is dispatched with a release kind; tier 3's job
+// runs its steps only for a major release, and post merges for that kind.
+func TestIssue392_WorkflowRunsTier3OnlyForAMajorRelease(t *testing.T) {
+	w, raw := loadGateWorkflow(t)
+	var doc struct {
+		On struct {
+			Dispatch struct {
+				Inputs map[string]struct {
+					Type    string   `yaml:"type"`
+					Options []string `yaml:"options"`
+					Default string   `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_dispatch"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatal(err)
+	}
+	in, ok := doc.On.Dispatch.Inputs["release"]
+	if !ok || in.Type != "choice" || !slices.Equal(in.Options, []string{"minor", "major"}) || in.Default != "minor" {
+		t.Fatalf("release input %+v", in)
+	}
+	steps := w.Jobs["tier3"].Steps
+	if len(steps) == 0 {
+		t.Fatal("no tier 3 steps")
+	}
+	for _, s := range steps {
+		if !strings.Contains(s.If, "inputs.release == 'major'") {
+			t.Errorf("tier 3 step %q runs for a minor release (if %q)", s.Name+s.Uses, s.If)
+		}
+	}
+	// No other tier job depends on the kind.
+	for _, name := range tierJobs {
+		if name == "tier3" {
+			continue
+		}
+		for _, s := range w.Jobs[name].Steps {
+			if strings.Contains(s.If, "inputs.release") {
+				t.Errorf("%s step %q depends on the release kind", name, s.Name)
+			}
+		}
+	}
+	found := false
+	for _, s := range w.Jobs["post"].Steps {
+		if strings.Contains(s.Run, "release-gate merge") {
+			found = strings.Contains(s.Run, `--release "$RELEASE"`) && s.Env["RELEASE"] == "${{ inputs.release }}"
+		}
+	}
+	if !found {
+		t.Error("post's merge does not pass the release kind")
+	}
+}

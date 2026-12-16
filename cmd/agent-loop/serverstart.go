@@ -78,6 +78,15 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	// The live test clock, refused unless AGENT_LOOP_LIVE=1, before the
+	// server touches anything (TECHNICAL-SPEC §14, #392).
+	clockOffset, err := profile.LiveClockOffset(os.Getenv)
+	if err != nil {
+		return fail(err)
+	}
+	if clockOffset != 0 {
+		fmt.Fprintf(stdout, "live test clock: the project's day is counted %s ahead (%s)\n", clockOffset, profile.LiveClockEnv)
+	}
 	ctx, stop := untilSignal()
 	defer stop()
 	// The server checks every item the deployment's processes read, the
@@ -135,6 +144,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	pcfg := projectConfig(name, prof)
+	pcfg.ClockOffset = clockOffset
 	if err := startServerWorkflows(ctx, c, dep, name, pcfg); err != nil {
 		l.Close()
 		return fail(err)

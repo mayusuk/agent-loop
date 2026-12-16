@@ -124,3 +124,33 @@ func TestFR10AC3_ProjectOrDeploymentPauseHoldsEveryStart(t *testing.T) {
 		t.Fatal("picked in a paused project")
 	}
 }
+
+// Issue #392: the live test clock moves the project's day boundary by its
+// offset, so 00:00 comes offset sooner.
+func TestIssue392_DayLocationShiftsTheDayBoundary(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	if DayLocation(time.UTC, 0, now) != time.UTC {
+		t.Fatal("no offset must keep the zone")
+	}
+	loc := DayLocation(time.UTC, 13*time.Hour+30*time.Minute, now)
+	if got := NextDayBoundary(now, loc).Sub(now); got != 30*time.Minute {
+		t.Fatalf("00:00 is %s away, want 30m", got)
+	}
+	c := DailyCount{Day: dayOf(now, loc), Runs: 4}
+	if !c.Reached(now, loc, 4) || c.Reached(now.Add(31*time.Minute), loc, 4) {
+		t.Fatal("the count must roll at the shifted 00:00")
+	}
+	if _, wake, _ := DayReset(c, now.Add(30*time.Minute), loc); !wake {
+		t.Fatal("the day reset must fire at the shifted 00:00")
+	}
+	// The offset adds to the zone's own.
+	ny, _ := time.LoadLocation("America/New_York")
+	shifted := DayLocation(ny, time.Hour, now)
+	if _, off := now.In(shifted).Zone(); off != -5*3600+3600 {
+		t.Fatalf("offset %d", off)
+	}
+	// A negative offset moves 00:00 later.
+	if got := NextDayBoundary(now, DayLocation(time.UTC, -time.Hour, now)).Sub(now); got != 15*time.Hour {
+		t.Fatalf("00:00 is %s away, want 15h", got)
+	}
+}
