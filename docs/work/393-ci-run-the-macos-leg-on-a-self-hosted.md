@@ -24,7 +24,7 @@ GitHub-hosted macOS runners keep cancelling CI jobs before any step runs. The ma
 ## Steps
 
 - [x] Change `ci.yml` and the §14 Platform row; check the YAML parses and the expression evaluates as intended.
-- [ ] Add `docs/CI-RUNNER.md` and link it from CLAUDE.md.
+- [x] Add `docs/CI-RUNNER.md` and link it from CLAUDE.md.
 
 ## Acceptance criteria
 
@@ -35,6 +35,7 @@ GitHub-hosted macOS runners keep cancelling CI jobs before any step runs. The ma
 
 - **D1** [gap] TECHNICAL-SPEC §14 Platform: the self-hosted condition is written as "event is not `pull_request`, or the PR head repo is this repository", so any non-PR trigger (today only a push to `main`) uses the self-hosted runner. Why: the workflow has only those two triggers; a future trigger such as `workflow_dispatch` is owner-initiated and equally trusted.
 - **D2** [gap] TECHNICAL-SPEC §14 Platform: the runner guide is `docs/CI-RUNNER.md`, linked from CLAUDE.md's "CI runs on Ubuntu and macOS" line. Why: the issue suggested this name and CLAUDE.md is where CI is described.
+- **D3** [gap] TECHNICAL-SPEC §14 Platform: while the Mac is asleep or off, macOS jobs queue; there is no automatic fallback to a hosted runner (the fallback is reverting `runs-on`). Why: a GitHub Actions job cannot change runner after it is queued, and the issue asks for a manual revert as the fallback.
 
 ## Verification
 

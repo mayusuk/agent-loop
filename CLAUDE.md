@@ -31,7 +31,7 @@ $WF verify --plan <plan>   # also validates the work plan's Decisions section
 - `$WF ship` runs the checks again before it pushes. That doesn't cover pushes made outside `ship`, such as review fixes from `address-pr` or a merge of `origin/main`. Run `$WF verify` (or the five commands) before each of those pushes too.
 - After merging or rebasing onto `origin/main`, run the checks again before pushing.
 - Never skip tests, loosen a check, or edit `.wf.toml` or the CI workflow to get a pass. A step that reports `NOT AVAILABLE` is not a pass.
-- CI runs on Ubuntu and macOS. Code with platform build tags (such as `internal/secrets/keychain_*`) must also build for the other platform and without cgo: `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=darwin go build ./...`.
+- CI runs on Ubuntu and macOS. The macOS leg runs on the owner's self-hosted Mac, except for fork PRs (`docs/CI-RUNNER.md`). Code with platform build tags (such as `internal/secrets/keychain_*`) must also build for the other platform and without cgo: `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=darwin go build ./...`.
 - In the PR or reply, say which checks you ran locally and what they printed.
 
 Running one package or test:
