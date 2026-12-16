@@ -474,6 +474,16 @@ func (r *Runner) runTier(ctx context.Context, t Tier) TierResult {
 		name := fmt.Sprintf("tier%d-%d", t.N, i)
 		tests, delivery, err := r.runOne(ctx, t.N, name, run)
 		logs := r.takeLogs()
+		// A run that failed because the gate was cancelled (Ctrl-C, or the
+		// Actions job's time limit) is not retried: the reset and the retry
+		// would fail on the same cancelled context (#397 R4).
+		if f := runFailure(run.Name, tests, err); f != "" && ctx.Err() != nil {
+			tr.Tests = append(tr.Tests, tests...)
+			tr.Delivery = append(tr.Delivery, delivery...)
+			tr.Logs = append(tr.Logs, logs...)
+			fail("%s (the gate was cancelled: %v)", f, ctx.Err())
+			break
+		}
 		// A failed tier 3 run is reset and run once more; a skip is not
 		// retried, since it would skip again (#392).
 		if f := runFailure(run.Name, tests, err); t.N == RetryTier && f != "" && !unexpectedSkip(tests) {

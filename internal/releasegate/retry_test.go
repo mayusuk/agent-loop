@@ -185,3 +185,39 @@ func TestIssue392_ARunErrorIsRetried(t *testing.T) {
 		t.Fatalf("server configs %v", f.started)
 	}
 }
+
+// R4 of #397: a run that fails because the gate was cancelled (Ctrl-C, or
+// the Actions job's time limit) is not retried, and its failure names the
+// run and the cancellation, not a reset.
+func TestIssue392_ACancelledTier3RunIsNotRetried(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inner := r.GoTest
+	r.GoTest = func(c context.Context, run Run, env []string) ([]byte, error) {
+		if run.Pattern == "^TestScenario11_1_Live$" {
+			inner(c, run, env)
+			cancel()
+			return jsonLines(run.Pkg, [2]string{"TestScenario11_1_Live", "fail"}), errors.New("signal: killed")
+		}
+		return inner(c, run, env)
+	}
+	resets := 0
+	r.Reset = func(c context.Context) ([]string, error) {
+		resets++
+		return nil, c.Err()
+	}
+	res := r.Execute(ctx, []int{3}, "c", nil)
+	tier := res.Tiers[0]
+	if tier.Status != Fail || len(tier.Retried) != 0 {
+		t.Fatalf("tier %+v", tier)
+	}
+	if !slices.Equal(f.ran, []string{"11.1 steps 1-8"}) || resets != 1 {
+		t.Fatalf("ran %v, resets %d: a cancelled run is not reset or run again", f.ran, resets)
+	}
+	if strings.Contains(res.FirstFailure, "reset") || !strings.Contains(res.FirstFailure, "TestScenario11_1_Live: fail") ||
+		!strings.Contains(res.FirstFailure, "cancelled") {
+		t.Fatalf("first failure %q", res.FirstFailure)
+	}
+}
