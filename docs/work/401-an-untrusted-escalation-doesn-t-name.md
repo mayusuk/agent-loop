@@ -49,3 +49,5 @@ An untrusted-change escalation now names its trust causes. The status comment sa
 ## Outcome
 
 Done as planned. `TrustVerdict.Causes` carries the report's causes to `Escalation.TrustCauses` and `PostStatus.TrustCauses`; the status record writes them as `trust_causes` (schema enum), and the comment lists each cause with what failed and what to do. Tests: `TestFR13AC5_UntrustedEscalationNamesTheTrustCauses` (core, before a stage and at merge), `TestFR10AC1_UntrustedEscalationNamesEachTrustCause` (one subtest per cause: comment text and record field), `TestIssue401_StatusRecordTrustCauses` and a schema-reject case (contract: old records still decode and validate, an unknown cause is refused). No follow-up issues besides the spec follow-up.
+
+Review round 1 (PR #403): R1 changed the `fork` text to follow FR-13 AC6 (take it over by hand, abort or close) and the `branch_outside_prefix` text to follow INTEGRATION-SPEC §6.2, and D3 now cites both. R2 and R3 added `TestFR10AC1_UntrustedEscalationListsCausesInReportOrder` and `TestFR10AC1_UntrustedEscalationCauseWithoutText`. No pushbacks.
