@@ -29,6 +29,7 @@ Root cause: the e2e-project starter profile has no `gates` (INTEGRATION-SPEC 9.7
 ## Decisions
 
 - **D1** [ambiguity] INTEGRATION-SPEC 9.7 / PRODUCT-SPEC FR-7 AC3: an empty profile `gates` is valid (the base branch's required checks apply), so the fix names the gate in the run profile the gate writes instead of editing the e2e-project template. Why: the delivery must not depend on branch rules.
+- **D3** [open] TECHNICAL-SPEC §14 `base_branch` (default: the repository's default branch): the host falls back to "main" when empty but the worker's workspace fails with "branch name is empty" (every stage escalates as worker_lost). The gate's run profile and the e2e-project template now name `base_branch = "main"`; the worker's handling of an empty value is left for an owner ruling.
 - **D2** [gap] LIVE-SCENARIO tier 4: the other-runner mismatch stays a skip, because one server runs one runner and each runner has its own subtest.
 
 ## Verification
@@ -41,4 +42,4 @@ _If a question needs the owner, block the issue instead of guessing._
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Tier 4 profile now has gates and base_branch; the live run then reached the handler and failed with "OAuth token revoked" (401), a credential problem for the owner. The worker log is now kept in the run directory.
