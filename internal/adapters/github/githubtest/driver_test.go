@@ -239,3 +239,48 @@ func TestIssue365R6_ReviewCommentsFailOnAMismatchedBody(t *testing.T) {
 		t.Error("a missing comment was accepted")
 	}
 }
+
+// Issue #383: GitHub answers 409 "Repository rule violations found ... The
+// rule did not run because of a timeout" when it could not evaluate a
+// ruleset. The write was not made and nothing refused it: the driver asks
+// again, and never reports the timeout as a refusal (C7, C8).
+func TestC7C8_Issue383_PushRetriesRulesetTimeout(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	coder := srv.AddUser(2, "coder", "Bot")
+	a := ports.Actor{ID: "2", Login: coder.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+	srv.Fail("PUT", `/contents/`, 409, nil, `{"message":"Repository rule violations found\n\nThe rule did not run because of a timeout.\n\n"}`, 2)
+	if _, err := d.PushFiles(a, "agent/1-1", map[string]string{"x.txt": "x"}); err != nil {
+		t.Fatalf("a ruleset timeout was not retried: %v", err)
+	}
+}
+
+func TestC13_Issue383_RulesetTimeoutIsNotARefusal(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	coder := srv.AddUser(2, "coder", "Bot")
+	a := ports.Actor{ID: "2", Login: coder.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+	srv.Fail("PUT", `/contents/`, 409, nil, `{"message":"Repository rule violations found\n\nThe rule did not run because of a timeout.\n\n"}`, 100)
+	_, err := d.PushFiles(a, "agent/1-1", map[string]string{"x.txt": "x"})
+	if err == nil || errors.Is(err, ports.ErrPermission) {
+		t.Fatalf("a persistent ruleset timeout = %v, want an error that is not ErrPermission", err)
+	}
+}
+
+// C13: strict protection can make GitHub answer 405 "Base branch was
+// modified" before it checks permission; MergeChange asks again until it
+// gets the real answer.
+func TestC13_Issue383_MergeRetriesBaseBranchWasModified(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	coder := srv.AddUser(2, "coder", "Bot")
+	a := ports.Actor{ID: "2", Login: coder.Login}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: a, Tokens: map[string]string{"2": coder.Token}}
+	srv.Fail("PUT", `/pulls/5/merge$`, 405, nil, `{"message":"Base branch was modified. Review and try the merge again."}`, 2)
+	err := d.MergeChange(a, "5")
+	if err == nil || strings.Contains(err.Error(), "Base branch was modified") {
+		t.Fatalf("got %v, want the answer after the retries (the stub has no pull request 5)", err)
+	}
+}

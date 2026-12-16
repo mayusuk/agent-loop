@@ -12,20 +12,22 @@ import (
 func c1(s *suite) {
 	e := s.env()
 	ctx := s.ctx()
+	it := s.item(ports.MarkerReady, ports.MarkerTypeFeature)
 	_, cur := s.trackerFeed("")
-	count := func(pred func(ports.ItemEvent) bool) int {
+	// Only the named item's events count: the feed covers the whole repository,
+	// and earlier cases' late events must not be read as this case's.
+	count := func(of ports.ItemRef, pred func(ports.ItemEvent) bool) int {
 		evs, next := s.trackerFeed(cur)
 		cur = next
 		n := 0
 		for _, ev := range evs {
-			if pred(ev) {
+			if ev.Item == of && pred(ev) {
 				n++
 			}
 		}
 		return n
 	}
 
-	it := s.item(ports.MarkerReady, ports.MarkerTypeFeature)
 	v := s.getItem(it).Version
 	k := s.key("claim")
 	v1, err := e.Tracker.Claim(ctx, it, v, k)
@@ -35,7 +37,7 @@ func c1(s *suite) {
 	if v1 != v2 || s.getItem(it).Version != v2 {
 		s.t.Errorf("Claim repeated: versions %s, %s, item %s", v1, v2, s.getItem(it).Version)
 	}
-	if n := count(func(ev ports.ItemEvent) bool {
+	if n := count(it, func(ev ports.ItemEvent) bool {
 		mc, ok := ev.Detail.(ports.MarkerChanged)
 		return ok && mc.Marker == ports.MarkerInProgress && mc.On
 	}); n != 1 {
@@ -50,7 +52,7 @@ func c1(s *suite) {
 	k = s.key("marker")
 	s.must(e.Tracker.SetMarker(ctx, it, ports.MarkerBlocked, true, k))
 	s.must(e.Tracker.SetMarker(ctx, it, ports.MarkerBlocked, true, k))
-	if n := count(func(ev ports.ItemEvent) bool { _, ok := ev.Detail.(ports.MarkerChanged); return ok }); n != 1 {
+	if n := count(it, func(ev ports.ItemEvent) bool { _, ok := ev.Detail.(ports.MarkerChanged); return ok }); n != 1 {
 		s.t.Errorf("SetMarker repeated: %d marker events, want 1", n)
 	}
 
@@ -88,7 +90,7 @@ func c1(s *suite) {
 	k = s.key("close")
 	s.must(e.Tracker.Close(ctx, i1, ports.CloseCompleted, k))
 	s.must(e.Tracker.Close(ctx, i1, ports.CloseCompleted, k))
-	if n := count(func(ev ports.ItemEvent) bool { _, ok := ev.Detail.(ports.ItemClosed); return ok }); n != 1 {
+	if n := count(i1, func(ev ports.ItemEvent) bool { _, ok := ev.Detail.(ports.ItemClosed); return ok }); n != 1 {
 		s.t.Errorf("Close repeated: %d close events, want 1", n)
 	}
 
