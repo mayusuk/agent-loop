@@ -475,7 +475,12 @@ func realDelivery(t *testing.T, runner string) {
 	if s := os.Getenv("AGENT_LOOP_LIVE_SERVER_LOG"); s != "" {
 		logs = append(logs, s)
 	}
-	wlog, err := os.CreateTemp(t.TempDir(), "worker-*.log")
+	// In the gate's run directory when it keeps the logs (issue #359, #386).
+	logDir := os.Getenv("AGENT_LOOP_LIVE_LOG_DIR")
+	if logDir == "" {
+		logDir = t.TempDir()
+	}
+	wlog, err := os.CreateTemp(logDir, "worker-*.log")
 	if err != nil {
 		t.Fatal(err)
 	}
