@@ -40,8 +40,6 @@ type Driver struct {
 	Base string
 	// Owner is the account that changes repository settings.
 	Owner ports.Actor
-	// Runs records the coder runs StartCoderRun starts. Nil records none.
-	Runs *RunLog
 	// RulesetNames maps the conformance suite's ruleset names
 	// (RulesetLoopBranches and so on) to the repository's, for a sandbox
 	// whose rulesets `agent-loop init` created (github.RulesetNameLoop and
@@ -949,11 +947,8 @@ func (d *Driver) RemoveAdmin(a ports.Actor) error {
 	return d.call(d.Owner, "PUT", "/collaborators/"+url.PathEscape(a.Login), map[string]any{"permission": "push"}, nil)
 }
 
-// StartCoderRun records a coder run for the item in Runs until end is
-// called.
-func (d *Driver) StartCoderRun(item ports.ItemRef) (func(), error) {
-	if d.Runs == nil {
-		return func() {}, nil
-	}
-	return d.Runs.Start(item), nil
+// StartCoderRun records nothing: the GitHub adapter keeps no coder-run
+// records, and who pushed is decided from the item's state (D47).
+func (d *Driver) StartCoderRun(ports.ItemRef) (func(), error) {
+	return func() {}, nil
 }

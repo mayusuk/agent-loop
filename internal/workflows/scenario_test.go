@@ -297,9 +297,10 @@ func TestScenario11_1_Step4_WorkerKilledDuringReview(t *testing.T) {
 	}
 }
 
-// Step 5: the owner pushes to B's branch between review and merge. The
-// merge stops and an owner-push review follows, which doesn't use the
-// round allowance: with one round allowed, B still merges.
+// Step 5 (D47): the owner never pushes while an item runs. Between review
+// and merge the owner escalates B, pushes to its branch, and resumes it. The
+// merge stops and an owner-push review follows, which doesn't use the round
+// allowance: with one round allowed, B still merges.
 func TestScenario11_1_Step5_OwnerPushBeforeMerge(t *testing.T) {
 	s := newScenario(t)
 	s.cfg.Item.Policy.MaxRounds = 1
@@ -311,9 +312,15 @@ func TestScenario11_1_Step5_OwnerPushBeforeMerge(t *testing.T) {
 	var pushed ports.Commit
 	s.at(10*time.Minute, func() {
 		ref = s.change(b).Ref
+		s.must(s.f.SetMarker(fake.Owner, b, ports.MarkerNeedsOwner, true))
+	})
+	s.at(12*time.Minute, func() {
 		var err error
 		pushed, err = s.f.Push(fake.Owner, branchOf(b))
 		s.must(err)
+	})
+	s.at(14*time.Minute, func() {
+		s.must(s.f.SetMarker(fake.Owner, b, ports.MarkerNeedsOwner, false))
 		s.release(b)
 	})
 	s.runProject()
@@ -330,6 +337,46 @@ func TestScenario11_1_Step5_OwnerPushBeforeMerge(t *testing.T) {
 	}
 	if row := s.lastRow(b); row.Round != 1 {
 		t.Fatalf("B used %d rounds, want 1", row.Round)
+	}
+}
+
+// D47: the owner pauses B, pushes, and resumes by command at once, before
+// any poll lists the push. The resume reads the head first, so the push is
+// still the owner's and gets an owner-push review, not a counted round.
+func TestFR10AC2_ResumeByCommandReadsTheHeadFirst(t *testing.T) {
+	s := newScenario(t)
+	s.cfg.Item.Policy.MaxRounds = 1
+	b := s.newItem("B")
+	s.hold(b)
+	s.on(b, contract.StageImplement, s.impl())
+	s.on(b, contract.StageReview, s.clean(), s.clean())
+	var ref ports.ChangeRef
+	var pushed ports.Commit
+	signal := func(c core.Command) {
+		s.must(s.env.SignalWorkflowByID("item/p/"+string(b), SignalEvent,
+			MustSignal(core.OwnerCommand{At: core.At{Time: s.env.Now()}, Command: c})))
+	}
+	s.at(10*time.Minute, func() {
+		ref = s.change(b).Ref
+		signal(core.CommandPause)
+	})
+	s.at(12*time.Minute, func() {
+		var err error
+		pushed, err = s.f.Push(fake.Owner, branchOf(b))
+		s.must(err)
+		signal(core.CommandResume)
+		s.release(b)
+	})
+	s.runProject()
+
+	if !slices.Contains(s.itemStates(b), core.StateMerged) {
+		t.Fatalf("B states %v", s.itemStates(b))
+	}
+	if got := s.reviewKinds(ref); !slices.Equal(got, []string{"round/1", "owner_push"}) {
+		t.Fatalf("B's reviews %v", got)
+	}
+	if recs := s.reviews(ref); recs[1].Commit != string(pushed) {
+		t.Fatalf("owner-push review of %s, want %s", recs[1].Commit, pushed)
 	}
 }
 
@@ -433,6 +480,62 @@ func TestScenario11_1_Step6_UntrustedCommitEscalates(t *testing.T) {
 	}
 	if !approved {
 		t.Fatalf("no record approves %s", first)
+	}
+}
+
+// Step 6 on a repository where the push rule refuses outside pushes (#375,
+// D47): the owner disables and re-enables the loop-branch ruleset, which
+// makes D's commits untrusted with no head move, and D escalates. While D is
+// stopped the owner pushes, then resumes. The resume approves D's commits and
+// the owner's push gets an owner-push review, however late the feed lists it.
+// A second ruleset change makes that push untrusted: D escalates again.
+func TestScenario11_1_Step6_OwnerPushWhileEscalatedThenResume(t *testing.T) {
+	s := newScenario(t)
+	d := s.newItem("D")
+	s.hold(d)
+	s.on(d, contract.StageImplement, s.impl())
+	s.on(d, contract.StageReview, s.clean(), s.clean(), s.clean())
+	toggle := func() {
+		s.must(s.f.SetRuleset(fake.RulesetLoopBranches, fake.RulesetDisable))
+		s.must(s.f.SetRuleset(fake.RulesetLoopBranches, fake.RulesetEnable))
+	}
+	var ref ports.ChangeRef
+	var reviewsAtResume int
+	var pushed ports.Commit
+	s.at(10*time.Minute, func() {
+		ref = s.change(d).Ref
+		toggle()
+	})
+	s.at(30*time.Minute, func() {
+		if row := s.lastRow(d); row.State != core.StateEscalated {
+			t.Errorf("after the ruleset change D is %s, want escalated", row.State)
+		}
+		reviewsAtResume = len(s.reviews(ref))
+		var err error
+		pushed, err = s.f.Push(fake.Owner, branchOf(d))
+		s.must(err)
+		s.must(s.f.SetMarker(fake.Owner, d, ports.MarkerNeedsOwner, true))
+		s.must(s.f.SetMarker(fake.Owner, d, ports.MarkerNeedsOwner, false))
+	})
+	s.at(70*time.Minute, func() {
+		if row := s.lastRow(d); row.State != core.StateMerging {
+			t.Errorf("resumed D is %s, want merging", row.State)
+		}
+		toggle()
+	})
+	s.at(2*time.Hour, func() {
+		if row := s.lastRow(d); row.State != core.StateEscalated {
+			t.Errorf("after the second ruleset change D is %s, want escalated", row.State)
+		}
+		s.must(s.f.CloseItem(fake.Owner, d, ports.CloseNotDone))
+	})
+	s.runProject()
+	got := s.reviewKinds(ref)
+	if len(got) != reviewsAtResume+1 || got[len(got)-1] != "owner_push" {
+		t.Fatalf("D's reviews %v: want one owner_push after the resume", got)
+	}
+	if rs := s.reviews(ref); rs[len(rs)-1].Commit != string(pushed) {
+		t.Fatalf("last review of %s, want %s", rs[len(rs)-1].Commit, pushed)
 	}
 }
 

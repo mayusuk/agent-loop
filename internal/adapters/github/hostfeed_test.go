@@ -15,8 +15,6 @@ func describe(evs []ports.ChangeEvent) []string {
 		switch d := e.Detail.(type) {
 		case ports.Opened:
 			s += " " + string(d.Item) + " " + d.Actor.Login
-		case ports.HeadMoved:
-			s += " " + string(d.Pusher)
 		case ports.ReviewSubmitted:
 			s += " " + d.Actor.Login
 		case ports.ReviewDismissed:
@@ -64,7 +62,7 @@ func TestHostChangesMapsEvents(t *testing.T) {
 	must(t, p.driver.SetGate(head, "ci", ports.GatePending))
 	evs, cur = drain(t, p.host, cur)
 	sameList(t, "activity", describe(evs), []string{
-		c + " ports.HeadMoved owner", c + " ports.ReviewSubmitted alice", c + " ports.ReviewSubmitted alice",
+		c + " ports.HeadMoved", c + " ports.ReviewSubmitted alice", c + " ports.ReviewSubmitted alice",
 		c + " ports.ReviewDismissed owner", c + " ports.ThreadResolved alice"})
 
 	newHead, err := p.driver.Push(owner, "agent/"+string(it))
@@ -115,7 +113,7 @@ func TestHostChangesPagesAcrossPulls(t *testing.T) {
 		}{{cha, a}, {chb, b}} {
 			_, err := p.driver.Push(owner, "agent/"+string(x.it))
 			must(t, err)
-			want = append(want, string(x.ch)+" ports.HeadMoved owner")
+			want = append(want, string(x.ch)+" ports.HeadMoved")
 		}
 	}
 	first, next, err := p.host.Changes(ctx, cur)

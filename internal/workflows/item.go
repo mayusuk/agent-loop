@@ -21,6 +21,10 @@ var acts *Activities
 // decision, so histories recorded before it replay (work plan #255).
 const runStartWithDecisionVersion = "run-start-with-decision"
 
+// resumeReadsHeadVersion guards the head read before a resume by command
+// (work plan #376 D47): a run that started before it resumes without it.
+const resumeReadsHeadVersion = "resume-reads-head"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -217,6 +221,17 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		sel.Select(ctx)
 		if next == nil {
 			continue
+		}
+		if c, ok := next.(core.OwnerCommand); ok && c.Command == core.CommandResume &&
+			workflow.GetVersion(ctx, resumeReadsHeadVersion, workflow.DefaultVersion, 1) >= 1 {
+			// Read the head before the resume, as Poll does for a marker
+			// removal, so a push made while stopped is the owner's however
+			// late the feed lists it (D47).
+			var hm core.HeadMoved
+			if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.HeadBeforeResume, w.in.Item).Get(ctx, &hm); err == nil && hm.Commit != "" {
+				hm.At = c.At
+				w.decide(hm)
+			}
 		}
 		w.detail = detail
 		w.decide(next)
@@ -666,12 +681,8 @@ func (w *itemWF) checkMerge(ctx workflow.Context, id string, a core.CheckMerge) 
 	if _, ok := w.admit(ctx, id, false); !ok {
 		return nil
 	}
-	var pusher core.Pusher
-	if w.s.Change != nil {
-		pusher = w.s.Change.Pusher
-	}
 	var mc core.MergeChecked
-	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.CheckMerge, MergeCheckRequest{Action: a, Pusher: pusher}).Get(ctx, &mc); err != nil {
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.CheckMerge, MergeCheckRequest{Action: a}).Get(ctx, &mc); err != nil {
 		return nil
 	}
 	return mc

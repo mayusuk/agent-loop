@@ -28,7 +28,7 @@ func wantRule(t *testing.T, h *harness, n string) {
 func TestFR10AC2_Rule1_RoundLimitResumeStartsWithAddressEvenAfterOwnerPush(t *testing.T) {
 	h := inReview(t, Policy{MaxRounds: 1}).reviewed([]Finding{open5})
 	h.escalation(ReasonRoundLimit)
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	h.do(Resumed{At: h.at()}).addressMode(contract.ModeFindings)
 	wantRule(t, h, "1")
 	// The address run is followed by a counted round in the added allowance.
@@ -67,7 +67,7 @@ func TestFR10AC2_Rule3_FindingsRunRepliesKeepTheRoundKind(t *testing.T) {
 func TestFR10AC2_Rule4_UnreviewedHeadIsReviewed(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed([]Finding{open4})
 	escalate(h) // escalated while addressing
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindOwnerPush)
 	wantRule(t, h, "4")
 }
@@ -104,7 +104,7 @@ func TestFR6AC8_PreStageCheck1_CountedRoundRefusedWhenAllowanceUsedUp(t *testing
 	// Without the resume rule, a round would now be refused: force a wait
 	// that comes back through rule 4.
 	h.s.Escalation.AfterBlockingRound = false
-	h.do(HeadMoved{At: h.at(), Commit: "h3", Pusher: PusherCoder})
+	h.s.Change.Head = "h3"                                   // the coder pushed it
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound) // allowance 3 after the resume
 	h.reviewed([]Finding{open4})
 	h.escalation(ReasonRoundLimit)
@@ -200,7 +200,7 @@ func TestFR6AC6_LiveRoundCountingPerKind(t *testing.T) {
 	h.baseUpdate()
 	h.do(BaseUpdated{At: h.at(), Head: "h3"}).reviewed(nil)
 	h.s.State, h.s.Escalation = StateEscalated, &Escalation{Reason: ReasonNeedsOwner}
-	h.do(HeadMoved{At: h.at(), Commit: "h4", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h4"})
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindOwnerPush).reviewed(nil)
 	if h.s.RoundsUsed != 2 || h.s.BaseUpdates != 1 {
 		t.Fatalf("rounds = %d, base updates = %d", h.s.RoundsUsed, h.s.BaseUpdates)
@@ -212,7 +212,7 @@ func TestFR6AC6_OwnerPushBeforeAPendingReviewKeepsItsKind(t *testing.T) {
 	// that review owner_push.
 	h := inReview(t, Policy{}).reviewed([]Finding{open4}).addressed("h2")
 	h.do(DailyLimitReached{At: h.at(), RunID: h.runID()})
-	h.do(HeadMoved{At: h.at(), Commit: "h3", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h3"})
 	h.do(DayBoundary{At: h.at()}).reviewKind(contract.KindRound)
 }
 
@@ -225,7 +225,7 @@ func TestFR6AC6_CoderPushIsNotAnOwnerPush(t *testing.T) {
 
 func TestD36_OwnerPushDuringRoundReviewCostsNoRound(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed([]Finding{open4}).addressed("h2").reviewKind(contract.KindRound)
-	h.do(HeadMoved{At: h.at(), Commit: "h3", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h3"})
 	h.reviewed([]Finding{fixed4}).reviewKind(contract.KindRound) // stale; replacement is still round
 	if h.s.RoundsUsed != 1 || h.runStage().Review.Round != 2 {
 		t.Fatalf("rounds = %d, next round %d", h.s.RoundsUsed, h.runStage().Review.Round)
@@ -355,7 +355,7 @@ func TestNFR1AC2_EveryStartHasItsOwnRunID(t *testing.T) {
 	h.addressed("h2")
 	note(h, "review 2")
 	stale := h.runID()
-	h.do(HeadMoved{At: h.at(), Commit: "h3", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h3"})
 	h.reviewed([]Finding{open4})
 	note(h, "stale replacement")
 	// The probe: a late clean result carrying the stale review's run_id.

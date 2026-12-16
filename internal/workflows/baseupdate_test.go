@@ -176,7 +176,7 @@ func TestFR5AC6_BaseUpdateWithConflictsRunsAddressInBaseUpdateMode(t *testing.T)
 
 	// The core turns the conflicts into an address run in base_update mode.
 	s := core.ItemState{State: core.StateAddressing, WorkflowID: "item/p/42", Item: "42", Claim: 1,
-		Change: &core.Change{Ref: "7", Head: head, Pusher: core.PusherCoder}, UpdatingBase: true,
+		Change: &core.Change{Ref: "7", Head: head}, UpdatingBase: true,
 		LatestReview: &core.Review{Commit: head, Kind: contract.KindRound}, RoundsUsed: 1}
 	_, acts := core.Decide(s, rep.Event(), core.Policy{})
 	var rs *core.RunStage

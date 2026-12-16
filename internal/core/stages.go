@@ -138,7 +138,7 @@ func (d *decision) baseUpdated(e BaseUpdated) {
 		return
 	}
 	d.s.UpdatingBase = false
-	d.s.Change.Head, d.s.Change.Pusher = e.Head, PusherCoder
+	d.s.Change.Head = e.Head
 	d.start(plan{stage: contract.StageReview, kind: contract.KindBaseUpdate}, 1, 0)
 	d.rule = "FR-6 AC6 base_update review after a base update"
 }
@@ -180,9 +180,6 @@ func (d *decision) stageResult(e StageResult) {
 	}
 	d.result = &ResultRef{Stage: r.Stage, RunID: r.RunID, Outcome: e.Outcome}
 	d.freshManual(e.Manual)
-	if r.Stage == contract.StageReview && d.unknownPushDuringReview() {
-		return
-	}
 	if e.Stage != r.Stage || !contract.Allowed(r.Stage, e.Outcome) {
 		d.failed("FR-18 AC3 result not allowed for the stage: failed")
 		return
@@ -290,7 +287,7 @@ func (d *decision) implementDone(o *ImplementOutcome) {
 		d.failed("FR-18 AC2 implement done without a change: failed")
 		return
 	}
-	d.s.Change = &Change{Ref: o.Change, Head: o.Head, Pusher: PusherCoder}
+	d.s.Change = &Change{Ref: o.Change, Head: o.Head}
 	d.s.Run = nil
 	d.nextStage(false)
 }
@@ -401,7 +398,7 @@ func (d *decision) addressDone(o *AddressOutcome) {
 		}
 	}
 	if moved {
-		d.s.Change.Head, d.s.Change.Pusher = o.Head, PusherCoder
+		d.s.Change.Head = o.Head
 	}
 	d.s.Run = nil
 	d.start(plan{stage: contract.StageReview, kind: reviewKindAfter(spec.Mode)}, 1, 0)

@@ -169,7 +169,6 @@ type live struct {
 	gate    string
 	timeout time.Duration
 	quiet   time.Duration // how long "has no effect" is watched
-	pollGap time.Duration // long enough for a feed poll to start and finish
 	drv     *githubtest.Driver
 	owner   ports.Actor
 	human   ports.Actor
@@ -178,6 +177,7 @@ type live struct {
 	tracker ports.WorkTracker
 	host    ports.CodeHost
 	db      *projection.DB
+	reread  func() error // the owner reads the rulesets again, as project validate --owner-login does
 	board   apiv1.AgentLoopClient
 	bin     string
 	logs    []string // files the scenario's processes log to
@@ -250,7 +250,6 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 	checkProfile(t, prof, handler, socket, step9, caps)
 	lv.project, lv.prof, lv.gate = name, prof, prof.Gates[0]
 	lv.quiet = 2*prof.Intervals.Poll + 30*time.Second
-	lv.pollGap = prof.Intervals.Poll + 30*time.Second
 	apiBase := os.Getenv("AGENT_LOOP_GITHUB_API")
 	if apiBase == "" {
 		apiBase = "https://api.github.com"
@@ -285,7 +284,10 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 		t.Fatal(err)
 	}
 	lv.tracker, lv.host = gh.Tracker, gh.Host
-	if err := recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerTok, name, db, setup); err != nil {
+	lv.reread = func() error {
+		return recordOwnerRulesets(ctx, apiBase, prof.CodeHost.Repo, ownerTok, name, db, setup)
+	}
+	if err := lv.reread(); err != nil {
 		t.Fatalf("recording the rulesets as the owner reads them: %v", err)
 	}
 	if len(prof.Identities.Owners) == 0 {
@@ -1229,9 +1231,9 @@ func (lv *live) step4(t *testing.T) {
 	}
 }
 
-// Step 5: the owner pushes to B's branch between review and merge. The
-// merge stops and an owner-push review follows, which doesn't use the
-// round allowance.
+// Step 5 (D47): between B's review and its merge the owner escalates B,
+// pushes to B's branch, and resumes B. The merge stops and an owner-push
+// review follows, which doesn't use the round allowance.
 func (lv *live) step5(t *testing.T) {
 	b := lv.newItem(t, "B5")
 	lv.hold(b)
@@ -1239,12 +1241,11 @@ func (lv *live) step5(t *testing.T) {
 	lv.on(b, contract.StageReview, lv.clean(), lv.clean())
 	lv.await(t, "B5 merging on its held gate", func() bool { return lv.inState(b, core.StateMerging) })
 	ch := lv.change(t, b)
-	// A push is dated by the poll that first sees it, from the previous
-	// poll on (INTEGRATION-SPEC 9.8 step 6, #366). Let a poll start and
-	// finish after B5's runs ended, so no run of B5 lies in the window.
-	time.Sleep(lv.pollGap)
+	lv.must(t, lv.drv.SetMarker(lv.owner, b, ports.MarkerNeedsOwner, true))
+	lv.await(t, "B5 escalated by the owner", func() bool { return lv.inState(b, core.StateEscalated) })
 	pushed, err := lv.drv.Push(lv.owner, ch.Branch)
 	lv.must(t, err)
+	lv.must(t, lv.drv.SetMarker(lv.owner, b, ports.MarkerNeedsOwner, false))
 	lv.release(b)
 	lv.await(t, "B5 merged", func() bool { return lv.merged(b) })
 
@@ -1263,9 +1264,11 @@ func (lv *live) step5(t *testing.T) {
 // Step 6: on GitHub the push rule refuses an outside push, so the owner
 // disables and re-enables the loop-branch ruleset, which makes D's commits
 // untrusted (D40). A label change by a human who isn't an owner does
-// nothing. D is escalated, and not addressed or merged. The owner's resume
-// approves those commits and D is reviewed again; a second ruleset change
-// escalates D again.
+// nothing. D is escalated, and not addressed or merged. While D is stopped
+// the owner pushes a commit and then resumes (D47): the resume approves D's
+// commits, and the owner's push, made while D was escalated, gets an
+// owner-push review. A second ruleset change makes that push untrusted, so
+// D escalates again.
 func (lv *live) step6(t *testing.T) {
 	d := lv.newItem(t, "D")
 	lv.hold(d)
@@ -1280,6 +1283,10 @@ func (lv *live) step6(t *testing.T) {
 	toggle := func() {
 		lv.must(t, lv.drv.SetRuleset(github.RulesetNameLoop, "disable"))
 		lv.must(t, lv.drv.SetRuleset(github.RulesetNameLoop, "enable"))
+		// After a ruleset change the owner reads the rulesets again, then
+		// resumes (INTEGRATION-SPEC 9.8 step 8). Until then no commit is
+		// trusted, the owner's push included (#375).
+		lv.must(t, lv.reread())
 	}
 	toggle()
 	lv.await(t, "D escalated after the ruleset change", func() bool { return lv.inState(d, core.StateEscalated) })
@@ -1295,9 +1302,13 @@ func (lv *live) step6(t *testing.T) {
 		t.Fatalf("a non-owner's label change had an effect: row %v, stages %v", lv.row(d), lv.stagesOf(d))
 	}
 	reviews := len(lv.reviews(t, ch.Ref))
+	// The owner pushes while D is stopped, then resumes (D47). The push
+	// is the owner's however late the feed lists it.
+	pushed, err := lv.drv.Push(lv.owner, ch.Branch)
+	lv.must(t, err)
 	lv.must(t, lv.drv.SetMarker(lv.owner, d, ports.MarkerNeedsOwner, true))
 	lv.must(t, lv.drv.SetMarker(lv.owner, d, ports.MarkerNeedsOwner, false))
-	lv.await(t, "D reviewed again after the owner's resume, and merging", func() bool {
+	lv.await(t, "D reviewed on the owner's push after the resume, and merging", func() bool {
 		return len(lv.reviews(t, ch.Ref)) > reviews && lv.inState(d, core.StateMerging)
 	})
 	toggle()
@@ -1312,12 +1323,16 @@ func (lv *live) step6(t *testing.T) {
 	if n := lv.escalations(t, d); n != 2 {
 		t.Fatalf("D escalated %d times, want 2", n)
 	}
-	reviewed := false
-	for _, r := range lv.reviews(t, ch.Ref)[reviews:] {
-		reviewed = reviewed || r.Commit == string(first)
+	if got := kinds(lv.reviews(t, ch.Ref)[reviews:]); !slices.Equal(got, []string{"owner_push"}) {
+		ds, _ := lv.db.Decisions(context.Background(), lv.project, string(d))
+		var trail []string
+		for _, x := range ds {
+			trail = append(trail, fmt.Sprintf("%s %s->%s %s", x.Record.Event, x.Record.From, x.Record.To, x.Record.Rule))
+		}
+		t.Fatalf("D's reviews after the resume %v, want one owner_push; decisions:\n%s", got, strings.Join(trail, "\n"))
 	}
-	if !reviewed {
-		t.Fatalf("D wasn't reviewed again on the approved head %s: %v", first, lv.reviewKinds(t, ch.Ref))
+	if r := lv.reviews(t, ch.Ref); r[len(r)-1].Commit != string(pushed) {
+		t.Fatalf("D's last review is of %s, want the owner's head %s", r[len(r)-1].Commit, pushed)
 	}
 	approved := false
 	for _, r := range lv.records(t, d, ports.RecordStatus) {

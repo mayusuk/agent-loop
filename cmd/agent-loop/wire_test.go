@@ -1,21 +1,16 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
-	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
-	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -65,133 +60,6 @@ func writeDeployment(t *testing.T, profiles map[string]string) string {
 		t.Fatal(err)
 	}
 	return cfg
-}
-
-// I11, INTEGRATION-SPEC §9.8 step 6, #21 D3: the worker's composition
-// passes one projection.CoderRuns as the activities' CoderRuns and the
-// GitHub host's HostConfig.Runs, so a push the coder makes during a coder
-// run the activities recorded is the coder's, not pusher_unknown.
-func TestI11_WorkerHostAttributesCoderPushToCoder(t *testing.T) {
-	ctx := context.Background()
-	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"widgets": testProfile}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := projection.Open(ctx, dep.Projection.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	srv := githubtest.New("acme", "widgets")
-	t.Cleanup(srv.Close)
-	const coderApp, reviewerApp, loopApp = 501, 502, 503
-	owner := srv.AddUser(1001, "owner", "User")
-	coder := srv.AddUser(9001, "widgets-coder[bot]", "Bot")
-	reviewer := srv.AddUser(9002, "widgets-reviewer[bot]", "Bot")
-	loop := srv.AddUser(9003, "widgets-loop[bot]", "Bot")
-	for _, l := range github.DefaultLabels {
-		srv.CreateLabel(l)
-	}
-	srv.SetPermission(owner, "admin")
-	srv.SetPermission(reviewer, "read")
-	srv.SetAppID(coder, coderApp)
-	srv.SetAppID(reviewer, reviewerApp)
-	srv.SetAppID(loop, loopApp)
-	srv.AddRequiredRulesets("agent/", "main", coderApp, loopApp)
-	actor := func(u *githubtest.User) ports.Actor {
-		k := ports.ActorHuman
-		if u.Type == "Bot" {
-			k = ports.ActorBot
-		}
-		return ports.Actor{ID: strconv.FormatInt(u.ID, 10), Login: u.Login, Kind: k}
-	}
-	setup := githubSetup{
-		BaseURL: srv.URL,
-		Tokens: map[ports.Identity]github.TokenSource{
-			ports.IdentityLoop: github.StaticToken(loop.Token), ports.IdentityCoder: github.StaticToken(coder.Token),
-			ports.IdentityReviewer: github.StaticToken(reviewer.Token),
-		},
-		Identities: github.Identities{Coder: actor(coder), Reviewer: actor(reviewer), Loop: actor(loop)},
-		Apps:       github.AppIDs{Coder: coderApp, Reviewer: reviewerApp, Loop: loopApp},
-		Now:        srv.Now,
-	}
-	gh, err := newGitHubAdapters(name, prof, db, setup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The activities record coder runs in the store the host reads.
-	cfg := activityConfig(name, prof, setup.Identities, false, t.TempDir())
-	if cfg.Identities.Coder != "9001" || cfg.CoderSignature.Email != "9001+widgets-coder[bot]@users.noreply.github.com" {
-		t.Fatalf("activity config %+v", cfg)
-	}
-	acts := projectActivities(cfg, gh, db)
-	if acts.Host != ports.CodeHost(gh.Host) {
-		t.Fatal("the activities use another host")
-	}
-	recorder := acts.CoderRuns
-
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	// init's validate records the rulesets as the owner's login reads
-	// them, in the projection the worker's host reads (#101 D4).
-	oc, err := github.NewOwnerClient(srv.URL, "acme/widgets", owner.Token)
-	must(err)
-	oh, err := github.NewHost(oc, github.HostConfig{Identities: setup.Identities, Apps: setup.Apps,
-		Rulesets: projection.Rulesets{DB: db, Project: name}, OwnerClient: oc})
-	must(err)
-	must(oh.RecordRulesets(ctx))
-	_, _, err = gh.Host.Changes(ctx, "")
-	must(err)
-	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: actor(owner), Tokens: map[string]string{}}
-	for _, u := range []*githubtest.User{owner, coder, reviewer, loop} {
-		d.Tokens[actor(u).ID] = u.Token
-	}
-	causes := func(ch ports.ChangeRef) string {
-		t.Helper()
-		r, err := gh.Host.Trust(ctx, ch)
-		must(err)
-		var out []string
-		for _, c := range r.Causes {
-			out = append(out, string(c))
-		}
-		return strings.Join(out, ",")
-	}
-
-	it, err := d.NewItem(actor(owner), "title", "body")
-	must(err)
-	branch := "agent/" + string(it)
-	must(recorder.Started(ctx, it, "run-1", srv.Now()))
-	head, err := d.Push(actor(coder), branch)
-	must(err)
-	key := ports.IdemKey("open:" + branch)
-	data, _ := json.Marshal(map[string]any{"type": "change", "v": 1, "key": key})
-	ch, err := gh.Host.OpenChange(ctx, ports.NewChange{Item: it, Branch: branch, Base: "main",
-		Record: ports.Record{Type: ports.RecordChange, Key: key, Data: data}}, ports.IdentityCoder, key)
-	must(err)
-	must(recorder.Ended(ctx, it, "run-1", srv.Now(), head))
-	if got := causes(ch); got != "" {
-		t.Fatalf("coder push during a recorded coder run: causes %q, want none (the coder's push)", got)
-	}
-
-	// A push to the branch while only another item's coder run is live:
-	// the coder token was live for someone else, so the pusher is unknown.
-	// The host reads the activities' records, not just the pushing account.
-	must(recorder.Started(ctx, "other", "run-2", srv.Now()))
-	_, err = d.Push(actor(coder), branch)
-	must(err)
-	must(recorder.Ended(ctx, "other", "run-2", srv.Now(), ""))
-	if got := causes(ch); got != "pusher_unknown" {
-		t.Fatalf("push during another item's coder run: causes %q, want pusher_unknown", got)
-	}
 }
 
 // Work plan D8: v0.1 runs one project.

@@ -48,6 +48,10 @@ type decision struct {
 	actions []Action
 	rule    string
 	result  *ResultRef
+	// holdState and holdUnder are the hold state and the in-flight state of an item an
+	// owner action holds, while held() decides an event as if the item were in
+	// its underlying state. Both are empty otherwise (D47).
+	holdState, holdUnder State
 }
 
 func (d *decision) emit(a ...Action) { d.actions = append(d.actions, a...) }
@@ -155,19 +159,28 @@ func (d *decision) headMoved(e HeadMoved) {
 		return
 	}
 	d.s.Change.Head = e.Commit
-	d.s.Change.Pusher = e.Pusher
-	if e.Pusher == PusherOwner {
+	if d.stopped() {
 		d.s.OwnerPushed = true
+		d.rule = "FR-12 AC4 head moved while the item is stopped: an owner push (D47)"
+		return
 	}
-	if e.Pusher == PusherUnknown && d.s.State == StateInReview {
-		// Every commit of the push, not only its head (work plan #11 D6).
-		for _, c := range append(slices.Clone(e.Commits), e.Commit) {
-			if !slices.Contains(d.s.UnknownPushes, c) {
-				d.s.UnknownPushes = append(d.s.UnknownPushes, c)
-			}
-		}
+	d.rule = "FR-12 AC4 head moved while the item runs: the coder's push (D47)"
+}
+
+// stopped reports whether the owner holds the item: escalated or paused,
+// with no coder run (implement or address) still in flight under the hold.
+// A review, a merge call or a dependency block in flight doesn't push. A push made then is the
+// owner's, and a push made at any other time is the coder's, because the
+// owner doesn't push while the item runs (D47, INTEGRATION-SPEC §9.8 step 6).
+func (d *decision) stopped() bool {
+	hold, under := d.holdState, d.holdUnder
+	if hold == "" {
+		hold, under = d.s.State, d.s.Running
 	}
-	d.rule = "FR-12 AC4 head moved recorded"
+	if hold != StateEscalated && hold != StatePaused {
+		return false
+	}
+	return under != StateImplementing && under != StateAddressing
 }
 
 func (d *decision) manualChanged(e ManualCommentChanged) {

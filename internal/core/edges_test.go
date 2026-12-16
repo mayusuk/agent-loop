@@ -31,7 +31,7 @@ func TestFR3AC1_ImplementDoneGoesToRoundOneReview(t *testing.T) {
 }
 
 func TestFR3AC3_ExistingChangeIsAdoptedNotImplemented(t *testing.T) {
-	h := newHarness(t, Policy{}).start(&Change{Ref: "57", Head: "h1", Pusher: PusherOwner})
+	h := newHarness(t, Policy{}).start(&Change{Ref: "57", Head: "h1"})
 	h.reviewKind(contract.KindRound) // first review is round (D4)
 }
 
@@ -234,7 +234,7 @@ func TestFR6AC3_UncountedReviewWithAllowanceUsedEscalates(t *testing.T) {
 	h := inReview(t, Policy{MaxRounds: 1}).reviewed([]Finding{open2}) // round 1, clean
 	h.s.State, h.s.Run = StateEscalated, nil                          // a wait, so rules choose
 	h.s.Escalation = &Escalation{Reason: ReasonNeedsOwner}
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindOwnerPush)
 	h.reviewed([]Finding{open2, open5})
 	h.escalation(ReasonRoundLimit)
@@ -308,7 +308,7 @@ func TestFR4AC3_StaleReviewIsReviewedAgainWithTheSameKind(t *testing.T) {
 			h := inReview(t, Policy{})
 			h.s.Run.Review.Kind = kind // as if this kind was chosen
 			h.s.NextKind = kind
-			h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+			h.do(HeadMoved{At: h.at(), Commit: "h2"})
 			used, bu := h.s.RoundsUsed, h.s.BaseUpdates
 			h.reviewed([]Finding{open2}) // on h1, now stale
 			h.reviewKind(kind)
@@ -354,7 +354,7 @@ func TestFR4AC8_StaleReviewRulingsAreIgnored(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed([]Finding{open2})
 	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
 	h.startAddress(contract.ModeManual).addressed("h1")
-	h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
 	h.reviewed(nil, ManualRuling{Comment: "MC-1", Ruling: contract.RulingAddressed})
 	if len(h.s.UnclearedManual()) != 1 || !slices.Equal(h.s.PendingRulings, []string{"MC-1"}) {
 		t.Fatalf("stale ruling applied: %+v", h.s.ManualComments)

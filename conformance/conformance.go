@@ -186,7 +186,7 @@ func RunTracker(t *testing.T, f Factory) {
 var trustCases = map[string]bool{
 	"TestC10_TrustReportsEachCause":               true,
 	"TestC13_CoderTokenRefusedOnBaseMergeAndTags": true,
-	"TestC15_PusherAttribution":                   true,
+	"TestC15_HeadMovedForEveryPush":               true,
 	"TestC17_BypassActorAddedIsUntrusted":         true,
 }
 
@@ -228,7 +228,7 @@ var cases = []struct {
 	{"TestC12_ChangesNeverSkipAcrossPages", c12},
 	{"TestC13_CoderTokenRefusedOnBaseMergeAndTags", c13},
 	{"TestC14_ReviewerApprovalSatisfiesRequiredApproval", c14},
-	{"TestC15_PusherAttribution", c15},
+	{"TestC15_HeadMovedForEveryPush", c15},
 	{"TestC16_ManualCommentsInFindingThreadsAndEmptyReviews", c16},
 	{"TestC17_BypassActorAddedIsUntrusted", c17},
 	{"TestC18_FindingThreadResolvedByLoopIdentity", c18},

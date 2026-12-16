@@ -87,9 +87,8 @@ type Fake struct {
 	admins        map[string]*admin
 	runs          []*coderRun
 
-	trackerLog   []ports.ItemEvent
-	hostLog      []hostEvent
-	lastHostPoll time.Time
+	trackerLog []ports.ItemEvent
+	hostLog    []hostEvent
 
 	keys  map[string]string // idempotency ledger for writes that leave no record
 	kills map[string]Phase
@@ -322,9 +321,6 @@ type commit struct {
 	branch  string      // the branch it was pushed to
 	seq     int         // creation order, for "latest" (#156 D2)
 	files   map[string]string
-	// The Pusher attribution, decided when the push is first observed (I11).
-	attributed bool
-	attr       ports.Pusher
 }
 
 func (f *Fake) newCommit(parents []ports.Commit, by ports.Actor, branch string) *commit {
@@ -427,10 +423,6 @@ type interval struct{ from, to time.Time } // to is zero while open
 
 func (iv interval) contains(t time.Time) bool {
 	return !t.Before(iv.from) && (iv.to.IsZero() || !t.After(iv.to))
-}
-
-func (iv interval) overlaps(from, to time.Time) bool {
-	return !iv.from.After(to) && (iv.to.IsZero() || !iv.to.Before(from))
 }
 
 // coderRun is a run that held a coder push token (I11): a handler run, or

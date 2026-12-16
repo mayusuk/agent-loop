@@ -93,9 +93,7 @@ func TestLiveConformance(t *testing.T) {
 		liveLabel(t, api, repo, tokens["OWNER"], l)
 	}
 	conformance.Run(t, func(t *testing.T) conformance.Env {
-		runs := &githubtest.RunLog{}
 		records := &githubtest.RulesetRecords{}
-		d.Runs = runs
 		c, err := github.NewClient(github.ClientConfig{
 			BaseURL: api, Repo: repo,
 			Tokens: map[ports.Identity]github.TokenSource{
@@ -116,7 +114,6 @@ func TestLiveConformance(t *testing.T) {
 			PageSize:          5,
 			Owners:            []string{actors["OWNER"].ID},
 			Apps:              apps,
-			Runs:              runs,
 			Rulesets:          records,
 			// The trust cases change rulesets and admins and check at
 			// once; the stub's clock moves past the cache, GitHub's doesn't.

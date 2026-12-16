@@ -207,31 +207,32 @@ func c13(s *suite) {
 	}
 }
 
-// c15: HeadMoved.Pusher is Coder for a push during the item's coder run or
-// the worker's base merge, Owner for a push with no live coder token, and
-// Unknown for a push during another item's coder run (I11).
+// c15: every head move is a HeadMoved naming its commit, whoever pushed it:
+// a push during the item's coder run, the worker's base merge and an owner
+// push. The event doesn't say who pushed, since the core decides that from
+// the item's state (INTEGRATION-SPEC §9.8 step 6, D47).
 func c15(s *suite) {
 	e := s.env()
-	a, b := s.item(), s.item()
+	a := s.item()
 	ch, _ := s.loopChange(a)
 	branch := s.getChange(ch).Branch
 	_, cur := s.hostFeed("")
-	pusher := func(want ports.Commit) ports.Pusher {
+	moved := func(want ports.Commit) int {
 		s.t.Helper()
 		evs, next := s.hostFeed(cur)
 		cur = next
+		n := 0
 		for _, ev := range evs {
 			if hm, ok := ev.Detail.(ports.HeadMoved); ok && ev.Change == ch && hm.Commit == want {
-				return hm.Pusher
+				n++
 			}
 		}
-		s.t.Fatalf("no HeadMoved for %s", want)
-		return ""
+		return n
 	}
 
 	coder := s.coderPush(a, ch)
-	if p := pusher(coder); p != ports.PusherCoder {
-		s.t.Errorf("push during the item's coder run: %s, want coder", p)
+	if n := moved(coder); n != 1 {
+		s.t.Errorf("push during the item's coder run: %d HeadMoved, want 1", n)
 	}
 
 	_, err := e.Driver.Push(e.Owner, e.BaseBranch)
@@ -241,90 +242,17 @@ func c15(s *suite) {
 		merge, err = e.Driver.MergeBaseInto(e.Coder, branch)
 		s.must(err)
 	})
-	if p := pusher(merge); p != ports.PusherCoder {
-		s.t.Errorf("the worker's base merge: %s, want coder", p)
+	if n := moved(merge); n != 1 {
+		s.t.Errorf("the worker's base merge: %d HeadMoved, want 1", n)
 	}
 
 	owner, err := e.Driver.Push(e.Owner, branch)
 	s.must(err)
-	if p := pusher(owner); p != ports.PusherOwner {
-		s.t.Errorf("owner push with no live coder token: %s, want owner", p)
+	if n := moved(owner); n != 1 {
+		s.t.Errorf("owner push: %d HeadMoved, want 1", n)
 	}
-
-	var unknown ports.Commit
-	end, err := e.Driver.StartCoderRun(b)
-	s.must(err)
-	unknown, err = e.Driver.Push(e.Owner, branch)
-	s.must(err)
-	if p := pusher(unknown); p != ports.PusherUnknown {
-		s.t.Errorf("push during another item's coder run: %s, want unknown", p)
+	// A repeat read reports none again.
+	if n := moved(owner); n != 0 {
+		s.t.Errorf("owner push read again: %d HeadMoved, want 0", n)
 	}
-	end()
-	s.untrusted(s.trust(ch), ports.TrustPusherUnknown, unknown)
-
-	// The run ended before the poll: the window is [previous poll, now],
-	// so the push is still Unknown.
-	ended := func() ports.Commit {
-		s.t.Helper()
-		end, err := e.Driver.StartCoderRun(b)
-		s.must(err)
-		c, err := e.Driver.Push(e.Owner, branch)
-		s.must(err)
-		end()
-		return c
-	}
-	before := ended()
-	if p := pusher(before); p != ports.PusherUnknown {
-		s.t.Errorf("push during another item's run that ended before the poll: %s, want unknown", p)
-	}
-	s.untrusted(s.trust(ch), ports.TrustPusherUnknown, before)
-
-	// The head move is on a later page of the poll than the first.
-	head := s.getChange(ch).Head
-	for i := 0; i <= e.FeedPage; i++ {
-		state := ports.GatePending
-		if i%2 == 1 {
-			state = ports.GateFail
-		}
-		s.must(e.Driver.SetGate(head, e.Gates[0], state))
-	}
-	later := ended()
-	if p := pusher(later); p != ports.PusherUnknown {
-		s.t.Errorf("head move on a later page of the poll: %s, want unknown", p)
-	}
-	s.untrusted(s.trust(ch), ports.TrustPusherUnknown, later)
-
-	// The push window starts at the previous poll whether or not it returned
-	// events, less ports.PushWindowMargin for the lag in listing a push
-	// (#360). These cases need no waiting: a run that ended before the
-	// previous poll is always inside the margin here. Another item's run
-	// that ended long before the poll is Owner; that case needs a clock the
-	// driver doesn't have, and is in the adapters' own tests
-	// (TestC15_PushWindowStartsAtThePreviousPollLessTheMargin). So are D3
-	// (the margin does not widen the item's own runs) and D2 (a page-limited
-	// call is not a poll): after the runs of b above, every owner push here
-	// is within the margin of one, so only a clock can tell them apart.
-	poll := func() {
-		s.t.Helper()
-		_, cur = s.hostFeed(cur)
-	}
-	// Another item's run that ended just before the previous poll: Unknown.
-	s.coderRun(b, func() {})
-	poll()
-	margin, err := e.Driver.Push(e.Owner, branch)
-	s.must(err)
-	if p := pusher(margin); p != ports.PusherUnknown {
-		s.t.Errorf("push after another item's run that ended inside the margin: %s, want unknown", p)
-	}
-	// This item's run is live at the previous poll and another item's run
-	// ended just before it: the item's push during its run is Coder.
-	s.coderRun(b, func() {})
-	s.coderRun(a, func() {
-		poll()
-		live, err := e.Driver.Push(e.Coder, branch)
-		s.must(err)
-		if p := pusher(live); p != ports.PusherCoder {
-			s.t.Errorf("push during the item's run live at the poll, after another item's run: %s, want coder", p)
-		}
-	})
 }

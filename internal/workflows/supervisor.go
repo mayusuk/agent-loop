@@ -238,6 +238,19 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 		var e core.Event
 		switch d := ev.Detail.(type) {
 		case ports.MarkerChanged:
+			if !d.On && (d.Marker == ports.MarkerNeedsOwner || d.Marker == ports.MarkerPaused) {
+				// The owner pushes while the item is stopped and resumes
+				// after, but the code host's feed can list the push late.
+				// Read the head now and route it ahead of the resume, so
+				// the push is the owner's however late the feed is (D47).
+				hm, err := a.headBeforeResume(ctx, ev.Item, at)
+				if err != nil {
+					return rep, err
+				}
+				if hm != nil {
+					rep.Events = append(rep.Events, Routed{Item: item, Signal: MustSignal(*hm)})
+				}
+			}
 			e = core.MarkerChanged{At: at, By: a.role(d.Actor), Marker: string(d.Marker), Added: d.On}
 		case ports.AssigneeChanged:
 			if d.Human {
@@ -299,25 +312,38 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 	return rep, nil
 }
 
+// HeadBeforeResume is the activity form of headBeforeResume, for a resume by
+// command, which reaches the item workflow without passing Poll. Its Commit
+// is empty when the item has no open change.
+func (a *Activities) HeadBeforeResume(ctx context.Context, item string) (core.HeadMoved, error) {
+	hm, err := a.headBeforeResume(ctx, ports.ItemRef(item), core.At{Time: a.now()})
+	if err != nil || hm == nil {
+		return core.HeadMoved{}, err
+	}
+	return *hm, nil
+}
+
+// headBeforeResume is the item's change head as the code host reports it
+// now, as a HeadMoved to route ahead of the resume; the core ignores it when
+// the head is the one it knows. Nil when the item has no open change.
+func (a *Activities) headBeforeResume(ctx context.Context, item ports.ItemRef, at core.At) (*core.HeadMoved, error) {
+	ch, err := a.Host.ChangeForItem(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil || ch.State != ports.ChangeStateOpen || ch.Head == "" {
+		return nil, nil
+	}
+	return &core.HeadMoved{At: at, Commit: string(ch.Head)}, nil
+}
+
 // changeEvents turns one code-host event into core events.
 func (a *Activities) changeEvents(ctx context.Context, ch ports.Change, ev ports.ChangeEvent) ([]core.Event, error) {
 	at := core.At{Time: ev.At}
 	ref := string(ch.Ref)
 	switch d := ev.Detail.(type) {
 	case ports.HeadMoved:
-		e := core.HeadMoved{At: at, Commit: string(d.Commit), Pusher: core.Pusher(d.Pusher)}
-		if d.Pusher == ports.PusherUnknown {
-			// Every commit the push added, so an untrusted push escalates
-			// and is approved as a whole (#11 D6, work plan D12).
-			tr, err := a.Host.Trust(ctx, ch.Ref)
-			if err != nil {
-				return nil, err
-			}
-			for _, c := range tr.Commits {
-				e.Commits = append(e.Commits, string(c))
-			}
-		}
-		return []core.Event{e}, nil
+		return []core.Event{core.HeadMoved{At: at, Commit: string(d.Commit)}}, nil
 	case ports.Merged:
 		return []core.Event{core.ChangeMerged{At: at, By: a.role(d.Actor), Change: ref}}, nil
 	case ports.ChangeClosed:

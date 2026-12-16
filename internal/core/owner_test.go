@@ -314,7 +314,7 @@ func TestFR12AC4_ResultUnderAnAbortIsRecordedAndNothingStarts(t *testing.T) {
 
 func TestFR12AC4_MergeCallUnderAPauseStillMerges(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed(nil)
-	h.do(MergeChecked{At: h.at(), Head: "h1", Pusher: PusherCoder, ContainsBase: true})
+	h.do(MergeChecked{At: h.at(), Head: "h1", ContainsBase: true})
 	if h.s.Merge == nil || !h.s.Merge.Calling {
 		t.Fatal("no merge call")
 	}
@@ -324,7 +324,7 @@ func TestFR12AC4_MergeCallUnderAPauseStillMerges(t *testing.T) {
 
 func TestFR12AC4_PausedMergingItemStopsChecking(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed(nil).cmd(CommandPause)
-	h.do(MergeChecked{At: h.at(), Head: "h1", Pusher: PusherCoder, ContainsBase: true}).state(StatePaused)
+	h.do(MergeChecked{At: h.at(), Head: "h1", ContainsBase: true}).state(StatePaused)
 	if h.has(func(a Action) bool { _, ok := a.(Merge); return ok }) {
 		t.Fatal("merged while paused")
 	}
@@ -408,41 +408,93 @@ func TestFR12AC4_OwnerCommentIsDataOnly(t *testing.T) {
 func TestFR12AC4_OwnerPushes(t *testing.T) {
 	t.Run("running review is stale, its replacement keeps the kind", func(t *testing.T) {
 		h := inReview(t, Policy{})
-		h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner})
+		h.do(HeadMoved{At: h.at(), Commit: "h2"})
 		h.reviewed(nil).reviewKind(contract.KindRound)
 		if h.runStage().Review.Commit != "h2" {
 			t.Fatal("replacement review not on the owner's head")
 		}
 	})
-	t.Run("pending merge gets an owner_push review", func(t *testing.T) {
+	t.Run("pending merge, head moved while running, is the coder's: a round (D47)", func(t *testing.T) {
 		h := inReview(t, Policy{}).reviewed(nil)
-		h.do(MergeChecked{At: h.at(), Head: "h2", Pusher: PusherOwner, ContainsBase: true}).reviewKind(contract.KindOwnerPush)
+		h.do(MergeChecked{At: h.at(), Head: "h2", ContainsBase: true}).reviewKind(contract.KindRound)
+		if h.s.OwnerPushed {
+			t.Fatal("a push while the item runs was taken as the owner's")
+		}
+	})
+	t.Run("pending merge, owner escalates, pushes and resumes: owner_push (D47)", func(t *testing.T) {
+		h := inReview(t, Policy{}).reviewed(nil)
+		h.owner(MarkerNeedsOwner, true).state(StateEscalated)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}).state(StateEscalated)
+		h.owner(MarkerNeedsOwner, false).reviewKind(contract.KindOwnerPush)
+	})
+	t.Run("head read before the resume is the owner's push, however late the feed (D47)", func(t *testing.T) {
+		h := inReview(t, Policy{}).reviewed(nil)
+		h.owner(MarkerNeedsOwner, true).state(StateEscalated)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"})
+		h.owner(MarkerNeedsOwner, false).reviewKind(contract.KindOwnerPush)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}) // the feed lists it late: nothing changes
+		h.state(StateInReview)
 	})
 	t.Run("running implement or address continues", func(t *testing.T) {
 		h := inReview(t, Policy{}).reviewed([]Finding{open4})
 		id := h.runID()
-		h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner}).state(StateAddressing)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}).state(StateAddressing)
 		if h.runID() != id {
 			t.Fatal("address run replaced")
 		}
 	})
 	t.Run("paused item chooses by FR-10 AC2 on resume", func(t *testing.T) {
 		h := inReview(t, Policy{}).reviewed(nil).cmd(CommandPause)
-		h.do(HeadMoved{At: h.at(), Commit: "h2", Pusher: PusherOwner}).state(StatePaused)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}).state(StatePaused)
 		h.cmd(CommandResume).reviewKind(contract.KindOwnerPush)
 	})
 }
 
-func TestFR12AC4_UntrustedPushEscalatesAfterTheHandler(t *testing.T) {
-	h := inReview(t, Policy{})
-	h.do(HeadMoved{At: h.at(), Commit: "x1", Pusher: PusherUnknown}).state(StateInReview)
-	h.reviewed(nil).escalation(ReasonPusherUnknown)
+// D47: a head that moved while the owner holds the item (paused or
+// escalated) is the owner's, whatever is in flight under the hold, except a
+// coder run (implement or address), which may still push and is the coder's.
+func TestFR12AC4_HeadMovedUnderAHoldIsTheOwnersUnlessACoderRunIsInFlight(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func(*testing.T) *harness
+		owner bool
+	}{
+		{"review in flight", func(t *testing.T) *harness { return inReview(t, Policy{}) }, true},
+		{"merge check pending", func(t *testing.T) *harness { return inReview(t, Policy{}).reviewed(nil) }, true},
+		{"merge call in flight", func(t *testing.T) *harness { return merging(t, Policy{}).check(clean()) }, true},
+		{"blocked on a dependency", func(t *testing.T) *harness {
+			h := inReview(t, Policy{}).reviewed([]Finding{open4})
+			return h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeBlocked,
+				Blocked: &BlockedOutcome{Dependency: "61", State: DependencyOpen}})
+		}, true},
+		{"address run in flight", func(t *testing.T) *harness { return inReview(t, Policy{}).reviewed([]Finding{open4}) }, false},
+		{"implement run in flight", func(t *testing.T) *harness { return newHarness(t, Policy{}).start(nil) }, false},
+	}
+	holds := map[string]func(*harness){
+		"paused":    func(h *harness) { h.cmd(CommandPause).state(StatePaused) },
+		"escalated": func(h *harness) { h.owner(MarkerNeedsOwner, true).state(StateEscalated) },
+	}
+	for _, c := range cases {
+		for name, hold := range holds {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				h := c.build(t)
+				if c.name == "implement run in flight" {
+					h.s.Change = &Change{Ref: "57", Head: "h1"}
+				}
+				hold(h)
+				h.do(HeadMoved{At: h.at(), Commit: "h2"})
+				if h.s.OwnerPushed != c.owner {
+					t.Fatalf("OwnerPushed = %v, want %v (rule %q)", h.s.OwnerPushed, c.owner, h.record().Rule)
+				}
+			})
+		}
+	}
 }
 
 func TestFR12AC4_ManualReviewRows(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed(nil)
 	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
-	h.do(MergeChecked{At: h.at(), Head: "h1", Pusher: PusherCoder, ContainsBase: true}).addressMode(contract.ModeManual)
+	h.do(MergeChecked{At: h.at(), Head: "h1", ContainsBase: true}).addressMode(contract.ModeManual)
 	// A thread resolved by a loop identity arrives without HumanCleared: it
 	// still blocks.
 	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
@@ -553,7 +605,7 @@ func TestFR12AC4_MergeUnderAHoldClearsTheHoldLabels(t *testing.T) {
 	}{{CommandAbort, MarkerAborted}, {CommandPause, MarkerPaused}} {
 		t.Run(c.marker, func(t *testing.T) {
 			h := inReview(t, Policy{}).reviewed(nil)
-			h.do(MergeChecked{At: h.at(), Head: "h1", Pusher: PusherCoder, ContainsBase: true})
+			h.do(MergeChecked{At: h.at(), Head: "h1", ContainsBase: true})
 			h.cmd(c.cmd)
 			h.mergeResult(MergeMerged).state(StateMerged)
 			if !h.markerSet(c.marker, false, false) {
@@ -570,7 +622,7 @@ func TestFR12AC4_MergeUnderAHoldClearsTheHoldLabels(t *testing.T) {
 // stays held (review R6, negative case).
 func TestFR12AC4_FailedMergeUnderAnAbortKeepsTheLabels(t *testing.T) {
 	h := inReview(t, Policy{}).reviewed(nil)
-	h.do(MergeChecked{At: h.at(), Head: "h1", Pusher: PusherCoder, ContainsBase: true})
+	h.do(MergeChecked{At: h.at(), Head: "h1", ContainsBase: true})
 	h.cmd(CommandAbort).mergeResult(MergeFailed).state(StateAborted)
 	if h.markerSet(MarkerAborted, false, false) || h.markerSet(MarkerAborted, false, true) {
 		t.Fatal("aborted removed from an item that is still aborted")

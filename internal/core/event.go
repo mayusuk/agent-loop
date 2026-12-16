@@ -156,15 +156,12 @@ type DailyLimitReached struct {
 	RunID string
 }
 
-// HeadMoved: the change's head moved (FR-12 AC4 owner-push row). Commits
-// are the commits the push added, the head among them (INTEGRATION-SPEC
-// §9.8 step 3); a push with several commits names them all, so an untrusted
-// push escalates, and is approved, as a whole (work plan #11 D6).
+// HeadMoved: the change's head moved (FR-12 AC4 owner-push row). The event
+// does not say who pushed: the core decides that from the item's state when
+// it hears of the move (D47, headMoved).
 type HeadMoved struct {
 	At
-	Commit  string
-	Pusher  Pusher
-	Commits []string
+	Commit string
 }
 
 // ManualCommentChanged: a manual review comment appeared or its clearing

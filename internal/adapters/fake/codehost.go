@@ -90,8 +90,7 @@ type review struct {
 	findings    map[ports.FindingID]ports.ThreadRef // "" for a finding with no thread
 }
 
-// hostEvent is a change event. A HeadMoved's Pusher is filled in when the
-// event is read (D4).
+// hostEvent is a change event, with the commit a HeadMoved moved to.
 type hostEvent struct {
 	ev     ports.ChangeEvent
 	commit ports.Commit
@@ -178,8 +177,7 @@ func (h *Host) Change(ctx context.Context, ref ports.ChangeRef) (ports.Change, e
 	return f.view(c), nil
 }
 
-// Changes returns change events after since. Each head move gets its Pusher
-// the first time it is observed (D4).
+// Changes returns change events after since.
 func (h *Host) Changes(ctx context.Context, since ports.Cursor) ([]ports.ChangeEvent, ports.Cursor, error) {
 	f := (*Fake)(h)
 	if err := f.begin(ctx); err != nil {
@@ -193,16 +191,6 @@ func (h *Host) Changes(ctx context.Context, since ports.Cursor) ([]ports.ChangeE
 	out := make([]ports.ChangeEvent, len(evs))
 	for i, e := range evs {
 		out[i] = e.ev
-		if hm, ok := e.ev.Detail.(ports.HeadMoved); ok {
-			hm.Pusher = f.attribute(f.commits[e.commit])
-			out[i].Detail = hm
-		}
-	}
-	if rest, _, _ := page(f.hostLog, next, 1); len(rest) == 0 {
-		// A call that reads the log to its end ends the poll, with or
-		// without events (#360 D1); the next poll's window starts a margin
-		// before it.
-		f.lastHostPoll = f.tick()
 	}
 	return out, next, nil
 }

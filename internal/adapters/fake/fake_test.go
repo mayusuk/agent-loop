@@ -212,8 +212,8 @@ func TestFR12AC4_ManualActionsCanBeScripted(t *testing.T) {
 		h, err := p.f.Push(fake.Owner, "agent/"+string(p.item))
 		must(t, err)
 		ev := only(t, p.changeEvents(t))
-		if hm, ok := ev.Detail.(ports.HeadMoved); !ok || hm.Commit != h || hm.Pusher != ports.PusherOwner {
-			t.Fatalf("event %+v, want HeadMoved by the owner", ev.Detail)
+		if hm, ok := ev.Detail.(ports.HeadMoved); !ok || hm.Commit != h {
+			t.Fatalf("event %+v, want HeadMoved", ev.Detail)
 		}
 	})
 	t.Run("UntrustedPush", func(t *testing.T) {
@@ -671,84 +671,6 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// TestC15_PusherIndependentOfPaging: a push during another item's coder run
-// is Unknown whatever page of the poll its HeadMoved is on (review R1).
-func TestC15_PusherIndependentOfPaging(t *testing.T) {
-	for _, size := range []int{1, 2, 100} {
-		cfg := fake.DefaultConfig()
-		cfg.PageSize = size
-		f := fake.New(cfg)
-		a, _ := f.NewItem(fake.Owner, "a", "a")
-		b, _ := f.NewItem(fake.Owner, "b", "b")
-		end, _ := f.StartCoderRun(a)
-		head, err := f.Push(fake.Coder, "agent/"+string(a))
-		must(t, err)
-		end()
-		ch, err := f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-		must(t, err)
-		var cur ports.Cursor
-		drain := func() []ports.ChangeEvent {
-			var all []ports.ChangeEvent
-			for {
-				evs, next, err := f.Host().Changes(ctx, cur)
-				must(t, err)
-				cur = next
-				if len(evs) == 0 {
-					return all
-				}
-				all = append(all, evs...)
-			}
-		}
-		drain()
-		must(t, f.SetGate(head, "ci", ports.GatePending)) // one event before the push
-		endB, _ := f.StartCoderRun(b)
-		pushed, err := f.Push(fake.Owner, "agent/"+string(a))
-		must(t, err)
-		endB()
-		var got ports.Pusher
-		for _, ev := range drain() {
-			if hm, ok := ev.Detail.(ports.HeadMoved); ok && hm.Commit == pushed {
-				got = hm.Pusher
-			}
-		}
-		if got != ports.PusherUnknown {
-			t.Errorf("page size %d: pusher %q, want unknown", size, got)
-		}
-		r, _ := f.Host().Trust(ctx, ch)
-		if len(r.Causes) == 0 || r.Causes[len(r.Causes)-1] != ports.TrustPusherUnknown {
-			t.Errorf("page size %d: trust %+v, want pusher_unknown", size, r)
-		}
-	}
-}
-
-// TestC15_PusherUsesOpenChangeOnSharedBranch: when two changes used the
-// same branch, the open one decides the item (review R5).
-func TestC15_PusherUsesOpenChangeOnSharedBranch(t *testing.T) {
-	for i := 0; i < 20; i++ {
-		f := fake.New(fake.DefaultConfig())
-		one, _ := f.NewItem(fake.Owner, "1", "1")
-		two, _ := f.NewItem(fake.Owner, "2", "2")
-		_, err := f.Push(fake.Owner, "feature-x")
-		must(t, err)
-		old, err := f.OpenChange(fake.Owner, one, "feature-x")
-		must(t, err)
-		must(t, f.CloseChange(fake.Owner, old))
-		ch, err := f.OpenChange(fake.Owner, two, "feature-x")
-		must(t, err)
-		_, cur, _ := f.Host().Changes(ctx, "")
-		end, _ := f.StartCoderRun(two)
-		pushed, err := f.Push(fake.Coder, "feature-x")
-		must(t, err)
-		end()
-		evs, _, _ := f.Host().Changes(ctx, cur)
-		for _, ev := range evs {
-			if hm, ok := ev.Detail.(ports.HeadMoved); ok && ev.Change == ch && hm.Commit == pushed && hm.Pusher != ports.PusherCoder {
-				t.Fatalf("run %d: pusher %s, want coder", i, hm.Pusher)
-			}
-		}
-	}
-}
-
 // TestCoverageGaps covers the small paths the suite and other tests miss.
 func TestCoverageGaps(t *testing.T) {
 	f := fake.New(fake.Config{}) // zero fields take the defaults
@@ -800,16 +722,6 @@ func TestCoverageGaps(t *testing.T) {
 		t.Errorf("author %+v", c.Author)
 	}
 
-	// Pusher on a branch whose only change is closed: its item still counts.
-	must(t, f.CloseChange(fake.Owner, ch))
-	end, _ := f.StartCoderRun(it)
-	pushed, err := f.Push(fake.Owner, "agent/plan/x")
-	must(t, err)
-	end()
-	if got := f.PusherOf(pushed); got != ports.PusherCoder {
-		t.Errorf("push on a branch whose only change is closed: pusher %q, want coder", got)
-	}
-
 	// The bot and reviewer can't push; a review in an unknown state fails.
 	if _, err := f.Push(fake.Bot, "feature"); !errors.Is(err, ports.ErrPermission) {
 		t.Errorf("bot push: %v", err)
@@ -819,74 +731,6 @@ func TestCoverageGaps(t *testing.T) {
 	}
 	if err := f.CloseItem(fake.Owner, it, ports.CloseOpen); !errors.Is(err, ports.ErrConflict) {
 		t.Errorf("close with reason open: %v", err)
-	}
-}
-
-// TestC15_PushWindowStartsAtThePreviousPollLessTheMargin: the window starts
-// at the previous Changes poll even if it returned events, less
-// ports.PushWindowMargin: another item's run that ended well before that
-// poll doesn't make an owner's push Unknown; one inside the margin does
-// (§9.8 step 6, #360 D1).
-func TestC15_PushWindowStartsAtThePreviousPollLessTheMargin(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		gap  time.Duration
-		want ports.Pusher
-	}{
-		{"OtherRunEndedWellBeforeABusyPoll", 5 * time.Minute, ports.PusherOwner},
-		{"OtherRunInsideTheMargin", 5 * time.Second, ports.PusherUnknown},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := fake.New(fake.DefaultConfig())
-			a, _ := f.NewItem(fake.Owner, "a", "a")
-			b, _ := f.NewItem(fake.Owner, "b", "b")
-			endA, _ := f.StartCoderRun(a)
-			head, err := f.Push(fake.Coder, "agent/"+string(a))
-			must(t, err)
-			endA()
-			ch, err := f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-			must(t, err)
-			cur := ports.Cursor("")
-			for { // read the feed to its end
-				evs, next, err := f.Host().Changes(ctx, cur)
-				must(t, err)
-				cur = next
-				if len(evs) == 0 && cur != "" {
-					break
-				}
-			}
-			endB, _ := f.StartCoderRun(b)
-			f.Advance(2 * time.Second)
-			endB()
-			f.Advance(tc.gap)
-			must(t, f.SetGate(head, "ci", ports.GatePending)) // a busy poll
-			evs, cur, err := f.Host().Changes(ctx, cur)
-			must(t, err)
-			if len(evs) == 0 {
-				t.Fatal("the poll returned no events")
-			}
-			f.Advance(5 * time.Second)
-			pushed, err := f.Push(fake.Owner, "agent/"+string(a))
-			must(t, err)
-			var got ports.Pusher
-			for {
-				evs, next, err := f.Host().Changes(ctx, cur)
-				must(t, err)
-				cur = next
-				if len(evs) == 0 {
-					break
-				}
-				for _, ev := range evs {
-					if hm, ok := ev.Detail.(ports.HeadMoved); ok && hm.Commit == pushed {
-						got = hm.Pusher
-					}
-				}
-			}
-			if got != tc.want {
-				t.Errorf("pusher %q, want %q", got, tc.want)
-			}
-			_ = ch
-		})
 	}
 }
 
@@ -902,130 +746,5 @@ func drain(t *testing.T, f *fake.Fake, cur ports.Cursor) ([]ports.ChangeEvent, p
 			return all, cur
 		}
 		all = append(all, evs...)
-	}
-}
-
-// headMovePusher is the pusher of the head move of commit in evs.
-func headMovePusher(t *testing.T, evs []ports.ChangeEvent, commit ports.Commit) ports.Pusher {
-	t.Helper()
-	for _, ev := range evs {
-		if hm, ok := ev.Detail.(ports.HeadMoved); ok && hm.Commit == commit {
-			return hm.Pusher
-		}
-	}
-	t.Fatalf("no head move of %s", commit)
-	return ""
-}
-
-// TestC15_OwnRunEndedInsideTheMarginIsNotWidened: the margin applies to other
-// items' runs only (#360 D3): the item's own run that ended just before the
-// previous poll leaves an owner's push after it Owner.
-func TestC15_OwnRunEndedInsideTheMarginIsNotWidened(t *testing.T) {
-	f := fake.New(fake.DefaultConfig())
-	a, _ := f.NewItem(fake.Owner, "a", "a")
-	endA, _ := f.StartCoderRun(a)
-	_, err := f.Push(fake.Coder, "agent/"+string(a))
-	must(t, err)
-	endA()
-	_, err = f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-	must(t, err)
-	_, cur := drain(t, f, "")
-	pushed, err := f.Push(fake.Owner, "agent/"+string(a))
-	must(t, err)
-	evs, _ := drain(t, f, cur)
-	if got := headMovePusher(t, evs, pushed); got != ports.PusherOwner {
-		t.Errorf("pusher %q, want owner", got)
-	}
-}
-
-// TestC15_OwnLiveRunIsNotUndoneByAnotherRunBeforeTheWindow: this item's run is
-// live at the poll, another item's run ended just before it, inside the
-// margin: the item's push during its run is the coder's (#360 D3, review R1).
-func TestC15_OwnLiveRunIsNotUndoneByAnotherRunBeforeTheWindow(t *testing.T) {
-	f := fake.New(fake.DefaultConfig())
-	a, _ := f.NewItem(fake.Owner, "a", "a")
-	b, _ := f.NewItem(fake.Owner, "b", "b")
-	endA, _ := f.StartCoderRun(a)
-	_, err := f.Push(fake.Coder, "agent/"+string(a))
-	must(t, err)
-	endA()
-	_, err = f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-	must(t, err)
-	endB, _ := f.StartCoderRun(b)
-	f.Advance(15 * time.Second)
-	endB()
-	f.Advance(5 * time.Second)
-	endA, _ = f.StartCoderRun(a) // live at the poll
-	f.Advance(20 * time.Second)
-	_, cur := drain(t, f, "")
-	pushed, err := f.Push(fake.Coder, "agent/"+string(a))
-	must(t, err)
-	evs, _ := drain(t, f, cur)
-	endA()
-	if got := headMovePusher(t, evs, pushed); got != ports.PusherCoder {
-		t.Errorf("pusher %q, want coder", got)
-	}
-}
-
-// TestC15_OwnerPushAfterOwnEndedRunInTheSameWindowIsCoder: an owner push first
-// seen in a poll window that also holds this item's own coder run, already
-// ended, with no other run, is attributed to the coder: the accepted gap of
-// INTEGRATION-SPEC 9.8 step 6 that the owner kept (#366 D1).
-func TestC15_OwnerPushAfterOwnEndedRunInTheSameWindowIsCoder(t *testing.T) {
-	f := fake.New(fake.DefaultConfig())
-	a, _ := f.NewItem(fake.Owner, "a", "a")
-	endA, _ := f.StartCoderRun(a)
-	_, err := f.Push(fake.Coder, "agent/"+string(a))
-	must(t, err)
-	endA()
-	_, err = f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-	must(t, err)
-	_, cur := drain(t, f, "") // the previous poll, before the run below
-	endA, _ = f.StartCoderRun(a)
-	f.Advance(14 * time.Second)
-	endA()
-	f.Advance(30 * time.Second)
-	pushed, err := f.Push(fake.Owner, "agent/"+string(a))
-	must(t, err)
-	f.Advance(25 * time.Second)
-	evs, _ := drain(t, f, cur)
-	if got := headMovePusher(t, evs, pushed); got != ports.PusherCoder {
-		t.Errorf("pusher %q, want coder", got)
-	}
-}
-
-// TestC15_PageLimitedChangesCallIsNotAPoll: a Changes call that stops at a full
-// page doesn't move the previous poll (#360 D2), so a head move on a later page
-// still has another item's run in its window, however late the call is.
-func TestC15_PageLimitedChangesCallIsNotAPoll(t *testing.T) {
-	cfg := fake.DefaultConfig()
-	cfg.PageSize = 2
-	f := fake.New(cfg)
-	a, _ := f.NewItem(fake.Owner, "a", "a")
-	b, _ := f.NewItem(fake.Owner, "b", "b")
-	endA, _ := f.StartCoderRun(a)
-	head, err := f.Push(fake.Coder, "agent/"+string(a))
-	must(t, err)
-	endA()
-	_, err = f.Host().OpenChange(ctx, ports.NewChange{Item: a, Branch: "agent/" + string(a), Record: rec(ports.RecordChange, "k")}, ports.IdentityCoder, "k")
-	must(t, err)
-	_, cur := drain(t, f, "") // the previous poll
-	endB, _ := f.StartCoderRun(b)
-	endB()
-	f.Advance(2 * ports.PushWindowMargin)          // the push is past the margin of that run
-	for _, g := range []string{"g1", "g2", "g3"} { // more events than a page
-		must(t, f.SetGate(head, g, ports.GatePending))
-	}
-	pushed, err := f.Push(fake.Owner, "agent/"+string(a))
-	must(t, err)
-	f.Advance(2 * ports.PushWindowMargin)
-	evs, next, err := f.Host().Changes(ctx, cur) // stops at the page
-	must(t, err)
-	if len(evs) != 2 {
-		t.Fatalf("the first call returned %d events, want a full page of 2", len(evs))
-	}
-	rest, _ := drain(t, f, next)
-	if got := headMovePusher(t, rest, pushed); got != ports.PusherUnknown {
-		t.Errorf("pusher %q, want unknown", got)
 	}
 }
