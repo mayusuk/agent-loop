@@ -9,6 +9,7 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"go.temporal.io/sdk/activity"
 )
 
 // The adapter activities: the writes and reads the core's actions need,
@@ -228,7 +229,20 @@ func (a *Activities) TrustCheck(ctx context.Context, change string) (core.TrustR
 	if err != nil {
 		return core.TrustReport{}, err
 	}
+	logUntrusted(ctx, change, tr)
 	return trustReport(tr), nil
+}
+
+// logUntrusted logs the causes and commits of a trust report that has any,
+// before the owner's approvals apply: the escalation's reason code doesn't
+// name the cause (issue #398).
+func logUntrusted(ctx context.Context, change string, tr ports.TrustReport) {
+	if len(tr.Causes) == 0 || !activity.IsActivity(ctx) {
+		return
+	}
+	r := trustReport(tr)
+	activity.GetLogger(ctx).Warn("trust check found untrusted commits", "change", change,
+		"causes", strings.Join(r.Causes, ","), "commits", strings.Join(r.Commits, ","))
 }
 
 func trustReport(tr ports.TrustReport) core.TrustReport {
@@ -261,6 +275,7 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 	if err != nil {
 		return core.MergeChecked{}, err
 	}
+	logUntrusted(ctx, req.Action.Change, tr)
 	hasBase, err := a.Host.ContainsBase(ctx, ref)
 	if err != nil {
 		return core.MergeChecked{}, err
