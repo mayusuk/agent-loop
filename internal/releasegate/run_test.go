@@ -1047,11 +1047,18 @@ func TestIssue380_EveryLiveTierAfterTheFirstStartsFromAFreshReset(t *testing.T) 
 	f := passing(t)
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { f.events = append(f.events, "tier0"); return nil }}}
+	var seq []string // one shared sequence: resets and go test runs in order
 	n := 0
 	r.Reset = func(context.Context) ([]string, error) {
 		n++
 		f.events = append(f.events, "reset")
+		seq = append(seq, "reset")
 		return []string{"o/a"}, nil
+	}
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		seq = append(seq, run.Name)
+		return inner(ctx, run, env)
 	}
 	res := r.Execute(context.Background(), []int{0, 2, 3}, "c", nil)
 	if n != 2 || len(res.Resets) != 2 || !strings.HasPrefix(res.Resets[1], "before tier 3: ") {
@@ -1059,6 +1066,42 @@ func TestIssue380_EveryLiveTierAfterTheFirstStartsFromAFreshReset(t *testing.T) 
 	}
 	if got := strings.Join(f.events, ","); !strings.HasPrefix(got, "reset,tier0") {
 		t.Fatalf("events %s", got)
+	}
+	// Order: tier 2's runs, then the reset, then tier 3's runs.
+	second := -1
+	for i, e := range seq[1:] {
+		if e == "reset" {
+			second = i + 1
+		}
+	}
+	if second < 0 {
+		t.Fatalf("no second reset: %v", seq)
+	}
+	tierOf := func(name string) int {
+		for _, tr := range Tiers() {
+			for _, run := range tr.Runs {
+				if run.Name == name {
+					return tr.N
+				}
+			}
+		}
+		return -1
+	}
+	if second < 2 {
+		t.Fatalf("reset ran before any tier 2 run: %v", seq)
+	}
+	for i, e := range seq {
+		switch {
+		case i == 0 && e != "reset":
+			t.Fatalf("first event %q, want reset: %v", e, seq)
+		case i > 0 && i < second && tierOf(e) != 2:
+			t.Fatalf("before the second reset only tier 2 runs: %v", seq)
+		case i > second && tierOf(e) != 3:
+			t.Fatalf("after the second reset only tier 3 runs: %v", seq)
+		}
+	}
+	if second == len(seq)-1 {
+		t.Fatalf("no tier 3 run after the reset: %v", seq)
 	}
 }
 

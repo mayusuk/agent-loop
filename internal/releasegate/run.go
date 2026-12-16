@@ -193,8 +193,9 @@ type Result struct {
 	Started  time.Time         `json:"started"`
 	Duration time.Duration     `json:"duration_ns"`
 	Tiers    []TierResult      `json:"tiers"`
-	// Resets records the reset of every gate repository that ran before
-	// the first live tier (TECHNICAL-SPEC §14, issue #330).
+	// Resets records the reset of every gate repository: the run's first
+	// reset, then one more before each later live tier, its lines prefixed
+	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380).
 	Resets []string `json:"resets,omitempty"`
 	// Complete is true when every required tier ran; a --tiers subset never
 	// is. Passed is Complete with every tier passing: the only value the
