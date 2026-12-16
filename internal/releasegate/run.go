@@ -193,8 +193,9 @@ type Result struct {
 	Started  time.Time         `json:"started"`
 	Duration time.Duration     `json:"duration_ns"`
 	Tiers    []TierResult      `json:"tiers"`
-	// Resets records the reset of every gate repository that ran before
-	// the first live tier (TECHNICAL-SPEC §14, issue #330).
+	// Resets records the reset of every gate repository: the run's first
+	// reset, then one more before each later live tier, its lines prefixed
+	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380).
 	Resets []string `json:"resets,omitempty"`
 	// Complete is true when every required tier ran; a --tiers subset never
 	// is. Passed is Complete with every tier passing: the only value the
@@ -329,7 +330,7 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 	// A run with any live tier (1 to 4) resets the repositories first, before
 	// tier 0: tier 0's init --check counts a missing ruleset as drift, and the
 	// reset is what repairs it. A tier 0 only run changes nothing.
-	skipRest := false
+	skipRest, liveRan := false, false
 	for _, t := range Tiers() {
 		if t.N > 0 && (subset == nil || containsInt(subset, t.N)) && r.Reset != nil {
 			lines, err := r.Reset(ctx)
@@ -347,6 +348,22 @@ func (r *Runner) Execute(ctx context.Context, subset []int, commit string, tools
 		}
 		if subset != nil && !containsInt(subset, t.N) {
 			continue
+		}
+		// A live tier leaves items, PRs and branches behind (tier 2's
+		// conformance items took tier 3's WIP slots, issue #380), so every
+		// live tier after the first starts from a fresh reset too.
+		if t.N > 0 && liveRan && r.Reset != nil {
+			lines, err := r.Reset(ctx)
+			for _, l := range lines {
+				res.Resets = append(res.Resets, fmt.Sprintf("before tier %d: %s", t.N, l))
+			}
+			if err != nil {
+				res.FirstFailure = fmt.Sprintf("reset before tier %d: %s", t.N, r.scrub(err.Error()))
+				break
+			}
+		}
+		if t.N > 0 {
+			liveRan = true
 		}
 		r.say("tier %d: %s", t.N, t.Name)
 		tr := r.runTier(ctx, t)

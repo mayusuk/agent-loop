@@ -793,12 +793,14 @@ func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T)
 	resets, ranAtReset := 0, -1
 	r.Reset = func(context.Context) ([]string, error) {
 		resets++
-		ranAtReset = len(f.ran)
+		if resets == 1 {
+			ranAtReset = len(f.ran)
+		}
 		f.events = append(f.events, "reset")
 		return []string{"o/a: closed 2", "o/b: closed 0"}, nil
 	}
 	res := r.Execute(context.Background(), nil, "c", nil)
-	if resets != 1 || ranAtReset != 0 || !res.Passed {
+	if resets != 4 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
 	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {
@@ -1036,5 +1038,99 @@ func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
 		if err := CheckScenarioProfile(prof, Variant{Scripted: true}, cfg.Handler, cfg.HandlerSocket); err != nil {
 			t.Errorf("daily_agent_runs %d refused: %v", n, err)
 		}
+	}
+}
+
+// Issue #380: tier 2's conformance items stayed open and took tier 3's WIP
+// slots, so each live tier after the first runs after a fresh reset.
+func TestIssue380_EveryLiveTierAfterTheFirstStartsFromAFreshReset(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { f.events = append(f.events, "tier0"); return nil }}}
+	var seq []string // one shared sequence: resets and go test runs in order
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) {
+		n++
+		f.events = append(f.events, "reset")
+		seq = append(seq, "reset")
+		return []string{"o/a"}, nil
+	}
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		seq = append(seq, run.Name)
+		return inner(ctx, run, env)
+	}
+	res := r.Execute(context.Background(), []int{0, 2, 3}, "c", nil)
+	if n != 2 || len(res.Resets) != 2 || !strings.HasPrefix(res.Resets[1], "before tier 3: ") {
+		t.Fatalf("resets %d, %q", n, res.Resets)
+	}
+	if got := strings.Join(f.events, ","); !strings.HasPrefix(got, "reset,tier0") {
+		t.Fatalf("events %s", got)
+	}
+	// Order: tier 2's runs, then the reset, then tier 3's runs.
+	second := -1
+	for i, e := range seq[1:] {
+		if e == "reset" {
+			second = i + 1
+		}
+	}
+	if second < 0 {
+		t.Fatalf("no second reset: %v", seq)
+	}
+	tierOf := func(name string) int {
+		for _, tr := range Tiers() {
+			for _, run := range tr.Runs {
+				if run.Name == name {
+					return tr.N
+				}
+			}
+		}
+		return -1
+	}
+	if second < 2 {
+		t.Fatalf("reset ran before any tier 2 run: %v", seq)
+	}
+	for i, e := range seq {
+		switch {
+		case i == 0 && e != "reset":
+			t.Fatalf("first event %q, want reset: %v", e, seq)
+		case i > 0 && i < second && tierOf(e) != 2:
+			t.Fatalf("before the second reset only tier 2 runs: %v", seq)
+		case i > second && tierOf(e) != 3:
+			t.Fatalf("after the second reset only tier 3 runs: %v", seq)
+		}
+	}
+	if second == len(seq)-1 {
+		t.Fatalf("no tier 3 run after the reset: %v", seq)
+	}
+}
+
+func TestIssue380_NoExtraResetForASingleLiveTier(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) { n++; return nil, nil }
+	r.Execute(context.Background(), []int{0, 3}, "c", nil)
+	if n != 1 {
+		t.Fatalf("resets %d", n)
+	}
+}
+
+func TestIssue380_AFailedResetBetweenTiersStopsTheRun(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
+	n := 0
+	r.Reset = func(context.Context) ([]string, error) {
+		n++
+		if n == 2 {
+			return nil, errors.New("boom")
+		}
+		return nil, nil
+	}
+	res := r.Execute(context.Background(), []int{0, 2, 3}, "c", nil)
+	if res.Passed || !strings.Contains(res.FirstFailure, "reset before tier 3: boom") || len(res.Tiers) != 2 {
+		t.Fatalf("result %+v", res)
 	}
 }
