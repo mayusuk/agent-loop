@@ -21,6 +21,10 @@ var acts *Activities
 // decision, so histories recorded before it replay (work plan #255).
 const runStartWithDecisionVersion = "run-start-with-decision"
 
+// resumeReadsHeadVersion guards the head read before a resume by command
+// (work plan #376 D47): a run that started before it resumes without it.
+const resumeReadsHeadVersion = "resume-reads-head"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -218,7 +222,8 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		if next == nil {
 			continue
 		}
-		if c, ok := next.(core.OwnerCommand); ok && c.Command == core.CommandResume {
+		if c, ok := next.(core.OwnerCommand); ok && c.Command == core.CommandResume &&
+			workflow.GetVersion(ctx, resumeReadsHeadVersion, workflow.DefaultVersion, 1) >= 1 {
 			// Read the head before the resume, as Poll does for a marker
 			// removal, so a push made while stopped is the owner's however
 			// late the feed lists it (D47).

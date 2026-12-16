@@ -39,7 +39,97 @@ var histories = []string{
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
 	providerHistories[0], providerHistories[1],
-	itemRunStartHistory, mintRunIDHistory,
+	itemRunStartHistory, mintRunIDHistory, itemResumeHeadHistory, itemResumePreHeadHistory,
+}
+
+// itemResumeHeadHistory is an item that is paused, pushed to by the owner
+// and resumed by command, recorded after the resume began to read the head
+// (work plan #376 D47): it covers the GetVersion("resume-reads-head") path.
+const itemResumeHeadHistory = "item_resume_reads_head.json"
+
+// itemResumePreHeadHistory is the same run recorded by the code from before
+// that change, with no head read on the resume: it must still replay (the
+// guard's old branch). It was recorded once and stays as it was.
+const itemResumePreHeadHistory = "item_resume_pre_head_read.json"
+
+// TestFR10AC2_RecordResumeHeadHistory writes itemResumeHeadHistory from a
+// run on a local Temporal dev server. It runs only with AGENT_LOOP_LIVE=1
+// and AGENT_LOOP_RECORD=1.
+func TestFR10AC2_RecordResumeHeadHistory(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newWF(t)
+	w.a.Now = time.Now
+	item := w.item()
+	branch := "agent/" + string(item)
+	// The implement run leaves the gate pending, so the item waits.
+	w.handle(contract.StageImplement, implementer(branch))
+	w.handle(contract.StageReview, approving())
+	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
+		if q == CoreQueue {
+			RegisterWorkflows(wk)
+		}
+		RegisterActivities(wk, w.a)
+		if err := wk.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer wk.Stop()
+	}
+	cfg := w.cfg
+	cfg.PollInterval = time.Second
+	cfg.Item.PollInterval = time.Second
+	cfg.SupervisorInterval = time.Hour
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	itemID := core.ClaimFor("p", string(item), 0).WorkflowID
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(time.Minute); !ok(); time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: not within a minute", what)
+			}
+		}
+	}
+	until("the change opens", func() bool {
+		ch, err := w.f.Host().ChangeForItem(ctx, item)
+		return err == nil && ch != nil
+	})
+	command := func(cmd core.Command) {
+		t.Helper()
+		if err := c.SignalWorkflow(ctx, itemID, "", SignalEvent, MustSignal(core.OwnerCommand{At: core.At{Time: time.Now()}, Command: cmd})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command(core.CommandPause)
+	time.Sleep(3 * time.Second)
+	pushed, err := w.f.Push(fake.Owner, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command(core.CommandResume)
+	if err := w.f.SetGate(pushed, "ci", ports.GatePass); err != nil {
+		t.Fatal(err)
+	}
+	until("the item merges", func() bool {
+		it, err := w.f.Tracker().Item(ctx, item)
+		return err == nil && it.CloseReason == ports.CloseCompleted
+	})
+	if err := c.GetWorkflow(ctx, itemID, "").Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	saveHistory(t, c, itemID, "", w.a.RunsDir, itemResumeHeadHistory)
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
 }
 
 // mintRunIDHistory is a mint run from the owner's mint to the proposal,
