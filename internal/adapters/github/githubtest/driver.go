@@ -556,21 +556,19 @@ func (d *Driver) ReviewComment(as ports.Actor, change ports.ChangeRef, path stri
 // ReviewComments starts one thread per body on path and line in a single
 // review, so a poll never sees some of them without the rest (issue #365).
 // The threads come back in the order of the bodies; they are found by the
-// review just made, not by their text.
+// review just made, not by their text. The line must be in the diff:
+// GitHub's create-review comments can't be file-level (issue #407).
 func (d *Driver) ReviewComments(as ports.Actor, change ports.ChangeRef, path string, line int, bodies ...string) ([]ports.ThreadRef, error) {
+	if line < 1 {
+		return nil, fmt.Errorf("githubtest: ReviewComments needs a line in the diff, not %d", line)
+	}
 	head, err := d.head(as, change)
 	if err != nil {
 		return nil, err
 	}
 	var cs []any
 	for _, b := range bodies {
-		c := map[string]any{"body": b, "path": path}
-		if line > 0 {
-			c["line"], c["side"] = line, "RIGHT"
-		} else {
-			c["subject_type"] = "file"
-		}
-		cs = append(cs, c)
+		cs = append(cs, map[string]any{"body": b, "path": path, "line": line, "side": "RIGHT"})
 	}
 	in := map[string]any{"event": "COMMENT", "commit_id": head, "comments": cs}
 	var rv struct {

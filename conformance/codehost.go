@@ -58,6 +58,10 @@ func c1Host(s *suite, it ports.ItemRef) {
 	k = s.key("review")
 	post := ports.ReviewPost{Commit: head, Record: rec(ports.RecordReview, k), Findings: []ports.FindingPost{
 		{ID: "F1", Score: 3, Status: "open", Path: ChangedFile, Line: 1, Record: rec(ports.RecordFinding, s.key("f1"))},
+		// A line outside the diff and a path with no line are file-level
+		// threads in the same review (I8, I16, issue #407).
+		{ID: "F2", Score: 2, Status: "open", Path: ChangedFile, Line: 9000, Record: rec(ports.RecordFinding, s.key("f2"))},
+		{ID: "F3", Score: 1, Status: "open", Path: ChangedFile, Record: rec(ports.RecordFinding, s.key("f3"))},
 	}}
 	r1, err := e.Host.PostReview(ctx, ch, post, k)
 	s.must(err)
@@ -71,6 +75,11 @@ func c1Host(s *suite, it ports.ItemRef) {
 	thread := rrs[0].Threads["F1"]
 	if thread == "" {
 		s.t.Fatal("the finding with a path has no thread (I8)")
+	}
+	for _, f := range []ports.FindingID{"F2", "F3"} {
+		if rrs[0].Threads[f] == "" {
+			s.t.Errorf("file-level finding %s has no thread in the review (I8, I16)", f)
+		}
 	}
 
 	for _, to := range []ports.ThreadRef{thread, ports.ThreadRef(ch)} { // a thread, and the change (D3)

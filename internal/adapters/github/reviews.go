@@ -17,6 +17,7 @@ import (
 // prReview is a review as the REST API returns it.
 type prReview struct {
 	ID          int64     `json:"id"`
+	NodeID      string    `json:"node_id"`
 	User        user      `json:"user"`
 	Body        string    `json:"body"`
 	State       string    `json:"state"`
@@ -174,7 +175,7 @@ func (h *Host) PostReview(ctx context.Context, ref ports.ChangeRef, p ports.Revi
 	}
 	earlier := h.findingThreads(d)
 
-	var comments []map[string]any
+	var comments, files []map[string]any
 	var text []string
 	where := map[ports.FindingID]string{}
 	for _, f := range p.Findings {
@@ -211,8 +212,7 @@ func (h *Host) PostReview(ctx context.Context, ref ports.ChangeRef, p ports.Revi
 			if f.Line > 0 {
 				head = "`" + location(f) + "` " + head
 			}
-			comments = append(comments, map[string]any{"path": f.Path, "subject_type": "file",
-				"body": withMarker(joinText(head, body), fm)})
+			files = append(files, map[string]any{"path": f.Path, "body": withMarker(joinText(head, body), fm)})
 			where[f.ID] = f.Path + " (file)"
 		default:
 			text = append(text, joinText(findingHead(f)+" · "+location(f), body))
@@ -272,7 +272,57 @@ func (h *Host) PostReview(ctx context.Context, ref ports.ChangeRef, p ports.Revi
 		in["comments"] = comments
 	}
 	var out prReview
-	if err := h.c.Send(ctx, asReviewer, http.MethodPost, h.c.RepoPath("/pulls/%d/reviews", n), in, &out); err != nil {
+	if len(files) == 0 {
+		if err := h.c.Send(ctx, asReviewer, http.MethodPost, h.c.RepoPath("/pulls/%d/reviews", n), in, &out); err != nil {
+			return "", err
+		}
+		return ports.ReviewRef(strconv.FormatInt(out.ID, 10)), nil
+	}
+	return h.postPendingReview(ctx, n, in, files)
+}
+
+const addReviewThreadMutation = `mutation AddReviewThread($review: ID!, $path: String!, $body: String!, $subject: PullRequestReviewThreadSubjectType!) { addPullRequestReviewThread(input: {pullRequestReviewId: $review, path: $path, body: $body, subjectType: $subject}) { thread { id } } }`
+
+// postPendingReview posts a review with file-level findings. GitHub's
+// create-review call takes only comments on a line in the diff, so the
+// review is made pending, each file-level thread is added to it with
+// addPullRequestReviewThread, and it is then submitted with its event: it
+// is still one review (§5.2, I8, I16, issue #407 D1). GitHub allows one
+// pending review per user on a pull request, so a pending review the
+// reviewer left (an interrupted post) is deleted first. Pending reviews are
+// seen only by their author, so nothing else ever sees a part of it.
+func (h *Host) postPendingReview(ctx context.Context, n int, in map[string]any, files []map[string]any) (ports.ReviewRef, error) {
+	mine, err := List[prReview](ctx, h.c, asReviewer, h.c.RepoPath("/pulls/%d/reviews", n), nil)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range mine {
+		if r.State != "PENDING" {
+			continue
+		}
+		if err := h.c.Send(ctx, asReviewer, http.MethodDelete, h.c.RepoPath("/pulls/%d/reviews/%d", n, r.ID), nil, nil); err != nil {
+			return "", err
+		}
+	}
+	event, body := in["event"], in["body"]
+	pending := map[string]any{"body": body}
+	for _, k := range []string{"commit_id", "comments"} {
+		if v, ok := in[k]; ok {
+			pending[k] = v
+		}
+	}
+	var out prReview
+	if err := h.c.Send(ctx, asReviewer, http.MethodPost, h.c.RepoPath("/pulls/%d/reviews", n), pending, &out); err != nil {
+		return "", err
+	}
+	for _, f := range files {
+		vars := map[string]any{"review": out.NodeID, "path": f["path"], "body": f["body"], "subject": "FILE"}
+		if err := h.c.GraphQL(ctx, asReviewer, addReviewThreadMutation, vars, nil); err != nil {
+			return "", err
+		}
+	}
+	submit := map[string]any{"event": event, "body": body}
+	if err := h.c.Send(ctx, asReviewer, http.MethodPost, h.c.RepoPath("/pulls/%d/reviews/%d/events", n, out.ID), submit, &out); err != nil {
 		return "", err
 	}
 	return ports.ReviewRef(strconv.FormatInt(out.ID, 10)), nil

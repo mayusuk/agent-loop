@@ -143,11 +143,46 @@ type StatusError struct {
 	Method, Path string
 	Code         int
 	Message      string // GitHub's "message", if any
-	class        error
+	// Details are the reasons in GitHub's "errors" list, which a 422 uses
+	// to say what it refused (issue #407 D3).
+	Details []string
+	class   error
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("github: %s %s: %d %s", e.Method, e.Path, e.Code, e.Message)
+	s := fmt.Sprintf("github: %s %s: %d %s", e.Method, e.Path, e.Code, e.Message)
+	if len(e.Details) > 0 {
+		s += " (" + strings.Join(e.Details, "; ") + ")"
+	}
+	return s
+}
+
+// errorDetails reads GitHub's "errors" list: each entry is a string or an
+// object with a message, or a resource, field and code.
+func errorDetails(list []json.RawMessage) []string {
+	var out []string
+	for _, raw := range list {
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			if str != "" {
+				out = append(out, str)
+			}
+			continue
+		}
+		var o struct {
+			Resource, Field, Code, Message string
+		}
+		if json.Unmarshal(raw, &o) != nil {
+			continue
+		}
+		switch {
+		case o.Message != "":
+			out = append(out, o.Message)
+		case o.Code != "":
+			out = append(out, strings.Trim(o.Resource+"."+o.Field, ".")+" "+o.Code)
+		}
+	}
+	return out
 }
 
 // Unwrap returns the port error class.
@@ -253,6 +288,10 @@ func (c *Client) GraphQL(ctx context.Context, id ports.Identity, query string, v
 			return ports.RateLimited(c.now().Add(time.Minute), fmt.Errorf("github: graphql: %s", e.Message))
 		case "FORBIDDEN":
 			return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrPermission)
+		case "UNPROCESSABLE":
+			// GitHub refused the input, as a REST 422 does: a rerun of
+			// the same call fails the same way (issue #407 D4).
+			return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrConflict)
 		}
 		return fmt.Errorf("github: graphql: %s: %w", e.Message, ports.ErrTransient)
 	}
@@ -403,10 +442,11 @@ func (c *Client) Budget(id ports.Identity, resource string) (remaining int, rese
 // classify maps an error response to a port error class (work plan D11).
 func (c *Client) classify(method, path string, res *http.Response, data []byte) error {
 	var m struct {
-		Message string `json:"message"`
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
 	}
 	_ = json.Unmarshal(data, &m)
-	se := &StatusError{Method: method, Path: path, Code: res.StatusCode, Message: m.Message}
+	se := &StatusError{Method: method, Path: path, Code: res.StatusCode, Message: m.Message, Details: errorDetails(m.Errors)}
 	h := res.Header
 	limited := h.Get("X-RateLimit-Remaining") == "0" || h.Get("Retry-After") != ""
 	switch {

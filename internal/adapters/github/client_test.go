@@ -82,6 +82,17 @@ func TestErrorClasses(t *testing.T) {
 			}
 		})
 	}
+	// GitHub's errors list says what a 422 refused (issue #407 D3).
+	t.Run("422 details", func(t *testing.T) {
+		p := newStub(t, 100)
+		it := p.item(t, actorOf(p.owner))
+		p.srv.Fail("GET", `/issues/\d+$`, 422, nil, `{"message":"Unprocessable Entity","errors":["Line could not be resolved",{"resource":"PullRequestReviewComment","field":"line","code":"invalid"},{"message":"Path is invalid"}]}`, 1)
+		_, err := p.tracker.Item(ctx, it)
+		want := "422 Unprocessable Entity (Line could not be resolved; PullRequestReviewComment.line invalid; Path is invalid)"
+		if !errors.Is(err, ports.ErrConflict) || err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("got %v, want ErrConflict ending %q", err, want)
+		}
+	})
 	t.Run("network", func(t *testing.T) {
 		p := newStub(t, 100)
 		it := p.item(t, actorOf(p.owner))
@@ -112,7 +123,7 @@ func TestGraphQLErrorClasses(t *testing.T) {
 	p := newStub(t, 100)
 	for typ, want := range map[string]error{
 		"NOT_FOUND": ports.ErrNotFound, "RATE_LIMITED": ports.ErrRateLimited,
-		"FORBIDDEN": ports.ErrPermission, "SOMETHING": ports.ErrTransient,
+		"FORBIDDEN": ports.ErrPermission, "UNPROCESSABLE": ports.ErrConflict, "SOMETHING": ports.ErrTransient,
 	} {
 		p.srv.Fail("POST", `^/graphql$`, 200, nil, `{"errors":[{"type":"`+typ+`","message":"x"}]}`, 1)
 		if err := p.client.GraphQL(ctx, ports.IdentityLoop, "query { x }", nil, nil); !errors.Is(err, want) {
