@@ -914,13 +914,17 @@ func TestD13_MissingOrEmptyAgentSecretNamesTheSecretNotAValue(t *testing.T) {
 	}
 }
 
-// refusingHost fails PostReview with err.
+// refusingHost fails PostReview with err, after calling cancel if set.
 type refusingHost struct {
 	ports.CodeHost
-	err error
+	err    error
+	cancel context.CancelFunc
 }
 
 func (r refusingHost) PostReview(context.Context, ports.ChangeRef, ports.ReviewPost, ports.IdemKey) (ports.ReviewRef, error) {
+	if r.cancel != nil {
+		r.cancel()
+	}
 	return "", r.err
 }
 
@@ -966,5 +970,25 @@ func TestFR16AC1_RefusedPostIsAFailedRunNotACrash(t *testing.T) {
 		if i == 0 && !strings.Contains(rep.Result.Reason, "Line could not be resolved") {
 			t.Errorf("reason %q lacks GitHub's detail", rep.Result.Reason)
 		}
+	}
+}
+
+// TestFR16AC1_RefusedPostAfterCancelIsACrash: a permanent post error when
+// the activity's context is already cancelled stays a crash, not a failed
+// run that uses an attempt (issue #407 D2).
+func TestFR16AC1_RefusedPostAfterCancelIsACrash(t *testing.T) {
+	h := newHarness(t)
+	item := h.item()
+	ch := h.implemented(item)
+	h.files["main.go"] = 50
+	c, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.a.Host = refusingHost{CodeHost: h.a.Host, err: fmt.Errorf("x: %w", ports.ErrConflict), cancel: cancel}
+	h.next = reviewer(nil, []newF{{2, "main.go", 20}})
+	req := h.req(item, core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
+		Review: &core.ReviewSpec{Kind: contract.KindRound, Commit: string(ch.Head), Round: 1}})
+	rep, err := h.a.RunStage(c, req)
+	if err == nil || !errors.Is(err, ports.ErrConflict) || rep.Result != nil {
+		t.Fatalf("RunStage = %+v, %v; want the error and no failed run", rep.Result, err)
 	}
 }
