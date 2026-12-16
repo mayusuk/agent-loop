@@ -619,6 +619,42 @@ func TestIssue404_ResetMovesMainAheadOfTheSeedForwardWithoutForce(t *testing.T) 
 	}
 }
 
+// Issue #404 R2: when main is a different commit with the seed's files (a
+// change undone by a later commit), reset makes no commit: only the tag moves
+// to main, and main is not reported reset.
+func TestIssue404_ResetWithTheSeedsFilesOnAnotherCommitMovesOnlyTheTag(t *testing.T) {
+	r := newRig(t, testSeed)
+	ctx := context.Background()
+	if err := r.g.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	full := "owner/agent-loop-e2e-project"
+	e := r.g.Open(full)
+	seed := r.e2e.Tag(SeedTag)
+	orig, sha, _ := e.File(ctx, "main.go")
+	if err := e.PutFile(ctx, "main.go", "package changed\n", sha); err != nil {
+		t.Fatal(err)
+	}
+	_, sha, _ = e.File(ctx, "main.go")
+	if err := e.PutFile(ctx, "main.go", orig, sha); err != nil {
+		t.Fatal(err)
+	}
+	undone := r.e2e.Branch("main")
+	if undone == seed {
+		t.Fatal("main did not move")
+	}
+	res, err := r.g.Reset(ctx, full)
+	if err != nil || res.MainReset {
+		t.Fatalf("res %+v, err %v: want no main reset", res, err)
+	}
+	if got := r.e2e.Branch("main"); got != undone {
+		t.Fatalf("main %s, want it left at %s (no new commit)", got, undone)
+	}
+	if got := r.e2e.Tag(SeedTag); got != undone {
+		t.Fatalf("tag %s, want it moved to main %s (seed was %s)", got, undone, seed)
+	}
+}
+
 // Only the owner, an admin, may move main past the base-branch ruleset.
 func TestIssue404_ANonAdminCannotRestoreMain(t *testing.T) {
 	r := newRig(t, testSeed)
