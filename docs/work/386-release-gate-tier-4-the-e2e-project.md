@@ -1,0 +1,44 @@
+# Work plan: Release gate tier 4: the e2e-project profile has no gate, so TestRealDelivery_Live skips and the gate fails on a missing delivery.json
+
+**Issue:** [#386](https://github.com/mayusuk/agent-loop/issues/386) (bug)
+**Branch:** `issue/386-release-gate-tier-4-the-e2e-project`
+**Base:** `origin/main @ 7fae2f3` (checked before branching)
+**Status:** Draft
+
+## Summary
+
+Tier 4 now gets `gates = ["ci"]` in its profile, and a wrong delivery profile fails the subtest instead of skipping it.
+
+## Context
+
+Root cause: the e2e-project starter profile has no `gates` (INTEGRATION-SPEC 9.7: they default to the base branch's required checks, which init reports). The live test read the literal `prof.Gates` and skipped on empty, so tier 4 did nothing and the gate failed later on a missing delivery.json.
+
+## Approach
+
+`writeConfig` sets `gates = [CIStatus]` for every Claude variant. `checkDeliveryProfile` returns (msg, skip): only the other-runner mismatch skips; any other mismatch is t.Fatal.
+
+## Steps
+
+- [x] Set gates for Claude variants; make profile mismatches fatal; unit tests.
+
+## Acceptance criteria
+
+- Tier 4 profile gates on ci.
+- A profile problem fails with a clear error, not a skip.
+
+## Decisions
+
+- **D1** [ambiguity] INTEGRATION-SPEC 9.7 / PRODUCT-SPEC FR-7 AC3: an empty profile `gates` is valid (the base branch's required checks apply), so the fix names the gate in the run profile the gate writes instead of editing the e2e-project template. Why: the delivery must not depend on branch rules.
+- **D2** [gap] LIVE-SCENARIO tier 4: the other-runner mismatch stays a skip, because one server runs one runner and each runner has its own subtest.
+
+## Verification
+
+Live: `release-gate-bootstrap.sh run --tiers 0,4`.
+
+## Risks and open questions
+
+_If a question needs the owner, block the issue instead of guessing._
+
+## Outcome
+
+_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._

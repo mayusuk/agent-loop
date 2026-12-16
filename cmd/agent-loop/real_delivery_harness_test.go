@@ -414,16 +414,23 @@ func TestRealDeliveryHarness_ProfileCheck(t *testing.T) {
 		name string
 		s    profileStage
 		want string
+		skip bool
 	}{
-		{"fine", stage("local", "/x/agent-loop-claude", "ANTHROPIC_API_KEY"), ""},
-		{"other runner", stage("docker", "agent-loop-claude", "ANTHROPIC_API_KEY"), "needs \"local\""},
-		{"other handler", stage("local", "scripthandler", "ANTHROPIC_API_KEY"), "not agent-loop-claude"},
-		{"no secret", stage("local", "agent-loop-claude"), "agent_secrets"},
+		{"fine", stage("local", "/x/agent-loop-claude", "ANTHROPIC_API_KEY"), "", false},
+		{"other runner", stage("docker", "agent-loop-claude", "ANTHROPIC_API_KEY"), "needs \"local\"", true},
+		{"other handler", stage("local", "scripthandler", "ANTHROPIC_API_KEY"), "not agent-loop-claude", false},
+		{"no secret", stage("local", "agent-loop-claude"), "agent_secrets", false},
 	} {
-		got := checkDeliveryProfile(tc.s.profile(), "local")
-		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		got, skip := checkDeliveryProfile(tc.s.profile(), "local")
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) || skip != tc.skip {
+			t.Errorf("%s: got %q skip %v, want %q skip %v", tc.name, got, skip, tc.want, tc.skip)
 		}
+	}
+	// No gate is a failure, never a skip (issue #386).
+	p := stage("local", "agent-loop-claude", "ANTHROPIC_API_KEY").profile()
+	p.Gates = nil
+	if got, skip := checkDeliveryProfile(p, "local"); !strings.Contains(got, "no gate") || skip {
+		t.Errorf("no gates: got %q skip %v", got, skip)
 	}
 }
 

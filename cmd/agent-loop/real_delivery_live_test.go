@@ -398,8 +398,13 @@ func realDelivery(t *testing.T, runner string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := checkDeliveryProfile(prof, runner); got != "" {
-		t.Skip(got)
+	if got, skip := checkDeliveryProfile(prof, runner); got != "" {
+		if skip {
+			t.Skip(got)
+		}
+		// A profile the gate wrote wrong is a failure: a skip here only
+		// shows up later as a missing delivery.json (issue #386).
+		t.Fatal(got)
 	}
 	deadline := defaultDeliveryDeadline
 	if s := os.Getenv("AGENT_LOOP_LIVE_DELIVERY_DEADLINE"); s != "" {
@@ -523,28 +528,30 @@ func realDelivery(t *testing.T, runner string) {
 
 // checkDeliveryProfile returns why the profile is not the one the runner's
 // subtest needs, or "" when it is: agent-loop-claude on implement, review and
-// address with the runner and the agent secret (work plan #274 D1, D6).
-func checkDeliveryProfile(prof *profile.Profile, runner string) string {
+// address with the runner and the agent secret (work plan #274 D1, D6). skip
+// is true only when the profile uses the other runner, which is the one
+// legitimate skip; every other mismatch is a failure (issue #386).
+func checkDeliveryProfile(prof *profile.Profile, runner string) (msg string, skip bool) {
 	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
 		sc := prof.Stages[string(st)]
 		if sc.Runner != runner {
-			return fmt.Sprintf("stage %s uses runner %q, this subtest needs %q", st, sc.Runner, runner)
+			return fmt.Sprintf("stage %s uses runner %q, this subtest needs %q", st, sc.Runner, runner), true
 		}
 		if len(sc.Command) == 0 || !strings.HasSuffix(sc.Command[0], "agent-loop-claude") {
-			return fmt.Sprintf("stage %s runs %v, not agent-loop-claude", st, sc.Command)
+			return fmt.Sprintf("stage %s runs %v, not agent-loop-claude", st, sc.Command), false
 		}
 		has := false
 		for _, c := range releasegate.AgentCredentials {
 			has = has || slices.Contains(sc.AgentSecrets, c.Var)
 		}
 		if !has {
-			return fmt.Sprintf("stage %s has no agent credential in agent_secrets (%v)", st, sc.AgentSecrets)
+			return fmt.Sprintf("stage %s has no agent credential in agent_secrets (%v)", st, sc.AgentSecrets), false
 		}
 	}
 	if len(prof.Gates) == 0 {
-		return "the profile has no gate"
+		return "the profile has no gate", false
 	}
-	return ""
+	return "", false
 }
 
 // postedTextsOf returns every text posted on the item and its changes: the

@@ -1134,3 +1134,26 @@ func TestIssue380_AFailedResetBetweenTiersStopsTheRun(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 }
+
+// Issue #386: the real-delivery profile names the gate even though the
+// init-written profile has none, for both runners.
+func TestI386_ClaudeVariantsGateOnCI(t *testing.T) {
+	r := passing(t).runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, runner := range []string{DeliveryLocal, DeliveryDocker} {
+		cfg, err := r.writeConfig(context.Background(), fmt.Sprintf("d%d", i), r.Base, Variant{Claude: runner, E2E: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := profile.LoadDeployment(cfg.Deployment)
+		prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(prof.Gates, []string{CIStatus}) {
+			t.Errorf("%s: gates %v, want [%s]", runner, prof.Gates, CIStatus)
+		}
+	}
+}

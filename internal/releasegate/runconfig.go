@@ -104,6 +104,10 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		if err := r.claudeStages(prof, v.Claude); err != nil {
 			return runConfig{}, err
 		}
+		// The gate's own profile has no gates (the loop would read them from
+		// the base branch), but the real delivery needs the required check
+		// named, so a delivery never depends on the base branch's rules (#386).
+		prof["gates"] = []string{CIStatus}
 	}
 	if len(v.ReviewCapabilities) > 0 {
 		stages, _ := prof["stages"].(map[string]any)
