@@ -3,7 +3,7 @@
 **Issue:** [#393](https://github.com/mayusuk/agent-loop/issues/393) (feature)
 **Branch:** `issue/393-ci-run-the-macos-leg-on-a-self-hosted`
 **Base:** `origin/main @ e866b18` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -48,4 +48,4 @@ GitHub-hosted macOS runners keep cancelling CI jobs before any step runs. The ma
 
 ## Outcome
 
-_Filled in before shipping._
+`ci.yml` now picks the self-hosted Mac for the macOS leg on pushes and same-repository PRs and `macos-latest` for fork PRs, with a workflow-level read-only token; job names are unchanged. TECHNICAL-SPEC §14 "Platform" row records the rule, `docs/CI-RUNNER.md` the setup, and CLAUDE.md links it. No deviation from the approach. `actionlint` is not installed locally (running it via `go run` was not permitted here), so the check was a YAML parse plus a hand evaluation of the expression, in the PR body. No follow-up issues.
