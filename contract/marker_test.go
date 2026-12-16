@@ -259,6 +259,7 @@ func TestRecordsSchemaRejects(t *testing.T) {
 		"review bad score":      `{"type":"review","key":"k","item":"42","change":"57","commit":"c","kind":"round","findings":[{"id":"F1","score":9,"status":"open"}]}`,
 		"status bad event":      `{"type":"status","key":"k","event":"poke"}`,
 		"status bad reason":     `{"type":"status","key":"k","event":"escalate","reason":"Round Limit"}`,
+		"status bad cause":      `{"type":"status","key":"k","event":"escalate","reason":"untrusted_commit","trust_causes":["unknown"]}`,
 		"reply bad kind":        `{"type":"reply","key":"k","finding":"F1","kind":"done"}`,
 		"change without n":      `{"type":"change","key":"k","item":"42"}`,
 		"v 2":                   `{"type":"followup","key":"k","change":"57","v":2}`,
@@ -268,5 +269,44 @@ func TestRecordsSchemaRejects(t *testing.T) {
 		if err := schemaCheck(t, RecordsSchema, []byte(doc)); err == nil {
 			t.Errorf("%s: records schema accepted %s", name, doc)
 		}
+	}
+}
+
+// TestIssue401_StatusRecordTrustCauses: a status record carries its trust
+// causes (work plan #401 D1), and a record written before the field still
+// decodes and validates.
+func TestIssue401_StatusRecordTrustCauses(t *testing.T) {
+	old := `<!-- agent-loop:v1 {"type":"status","key":"k","item":"42","event":"escalate","reason":"untrusted_commit","claim":1,"commits":["c1"]} -->`
+	rec, err := DecodeMarker(old)
+	if err != nil {
+		t.Fatalf("old record: %v", err)
+	}
+	if rec.TrustCauses != nil || rec.Reason != ReasonUntrustedCommit || len(rec.Commits) != 1 {
+		t.Fatalf("old record = %+v", rec)
+	}
+	if err := schemaCheck(t, RecordsSchema, []byte(old[len("<!-- agent-loop:v1 "):len(old)-len(" -->")])); err != nil {
+		t.Fatalf("old record fails records.schema.json: %v", err)
+	}
+	rec.TrustCauses = []string{"fork", "branch_outside_prefix", "ruleset_missing", "ruleset_changed", "admin_not_owner", "pushed_before_ruleset"}
+	m, err := EncodeMarker(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m, `"trust_causes":["fork","branch_outside_prefix","ruleset_missing","ruleset_changed","admin_not_owner","pushed_before_ruleset"]`) {
+		t.Fatalf("marker = %s", m)
+	}
+	if err := schemaCheck(t, RecordsSchema, []byte(m[len("<!-- agent-loop:v1 "):len(m)-len(" -->")])); err != nil {
+		t.Fatalf("%s fails records.schema.json: %v", m, err)
+	}
+	got, err := DecodeMarker(m)
+	if err != nil || !reflect.DeepEqual(got, rec) {
+		t.Fatalf("round trip = %+v, %v; want %+v", got, err, rec)
+	}
+	if strings.Contains(old, "trust_causes") {
+		t.Fatal("old record has the field")
+	}
+	none, _ := EncodeMarker(Record{Type: RecordStatus, Key: "k", Event: EventClaim})
+	if strings.Contains(none, "trust_causes") {
+		t.Errorf("a record with no causes writes the field: %s", none)
 	}
 }

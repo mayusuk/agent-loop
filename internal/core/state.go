@@ -260,6 +260,8 @@ type Escalation struct {
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool
 	Fork  bool
+	// TrustCauses are a trust escalation's causes (TECHNICAL-SPEC §8.3).
+	TrustCauses []string
 }
 
 // Allowance is the item's round allowance (§5, FR-6 AC8).
@@ -350,6 +352,7 @@ func (s ItemState) Clone() ItemState {
 		e.CommentIDs = slices.Clone(e.CommentIDs)
 		e.Commits = slices.Clone(e.Commits)
 		e.Gates = slices.Clone(e.Gates)
+		e.TrustCauses = slices.Clone(e.TrustCauses)
 		c.Escalation = &e
 	}
 	c.ApprovedCommits = slices.Clone(s.ApprovedCommits)

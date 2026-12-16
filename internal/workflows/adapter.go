@@ -57,7 +57,7 @@ func (a *Activities) PostStatus(ctx context.Context, req StatusRequest) (string,
 	rec, err := record(contract.Record{
 		Type: contract.RecordStatus, Key: act.Key, Item: req.Item, Event: act.Event, Reason: act.Reason,
 		Claim: req.Claim, FindingIDs: act.FindingIDs, CommentIDs: act.CommentIDs, Commits: act.Commits,
-		RoundsAdded: act.RoundsAdded,
+		RoundsAdded: act.RoundsAdded, TrustCauses: act.TrustCauses,
 	})
 	if err != nil {
 		return "", err
@@ -122,6 +122,17 @@ var reasonText = map[string]string{
 	core.ReasonMergedByNonOwner:          "the plan or a change to it was merged by an account that is not an owner, so materialise didn't run",
 }
 
+// trustCauseText is what failed for each trust cause and what the owner
+// does about it (INTEGRATION-SPEC §9.8, work plan #401 D3).
+var trustCauseText = map[string]string{
+	core.CauseFork:                "the change comes from a fork, and the loop never trusts or approves a fork's commits. Push them to the item's loop branch in this repository, or abort the item",
+	core.CauseBranchOutsidePrefix: "the change's branch isn't under the loop's branch prefix. Push the commits to the item's loop branch, or check them and resume to approve them",
+	core.CauseRulesetMissing:      "a required ruleset (loop branches, base branch or tags) is missing or not active. Restore it (`agent-loop init` creates it), check `agent-loop project validate`, then check the commits and resume to approve them",
+	core.CauseRulesetChanged:      "a required ruleset changed, or its bypass list can't be verified. Run `agent-loop project validate --owner-login` so the loop reads the bypass lists again, then check the commits and resume to approve them",
+	core.CauseAdminNotOwner:       "a repository admin isn't an owner account. Remove their admin permission or add them to the owners, check `agent-loop project validate`, then check the commits and resume to approve them",
+	core.CausePushedBeforeRuleset: "commits were pushed before the loop-branch ruleset was in force. Check them and resume to approve them",
+}
+
 // statusText is the comment's plain-language text. It names references
 // only: reason codes, stages and IDs.
 func (a *Activities) statusText(act core.PostStatus) string {
@@ -161,6 +172,15 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	}
 	list("Findings", act.FindingIDs)
 	list("Manual comments", act.CommentIDs)
+	if len(act.TrustCauses) > 0 {
+		b.WriteString("\n\nTrust checks that failed:")
+		for _, c := range act.TrustCauses {
+			b.WriteString("\n- `" + c + "`")
+			if t := trustCauseText[c]; t != "" {
+				b.WriteString(": " + t + ".")
+			}
+		}
+	}
 	list("Commits", act.Commits)
 	list("Gates", act.Gates)
 	if act.Event == contract.EventEscalate {

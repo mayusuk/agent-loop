@@ -3,7 +3,7 @@
 **Issue:** [#401](https://github.com/mayusuk/agent-loop/issues/401) (bug)
 **Branch:** `issue/401-an-untrusted-escalation-doesn-t-name`
 **Base:** `origin/main @ 7bf370b` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -23,7 +23,7 @@ An untrusted-change escalation now names its trust causes. The status comment sa
 
 ## Steps
 
-- [ ] Test (fails before the fix): an untrusted escalation before a stage and at merge carries the causes on its `PostStatus`; one test per cause asserts the comment text and the record's `trust_causes`; a status record without the field still decodes and validates. Then the fix in `contract`, `internal/core` and `internal/workflows`.
+- [x] Test (fails before the fix): an untrusted escalation before a stage and at merge carries the causes on its `PostStatus`; one test per cause asserts the comment text and the record's `trust_causes`; a status record without the field still decodes and validates. Then the fix in `contract`, `internal/core` and `internal/workflows`.
 
 ## Acceptance criteria
 
@@ -55,4 +55,4 @@ An untrusted-change escalation now names its trust causes. The status comment sa
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `TrustVerdict.Causes` carries the report's causes to `Escalation.TrustCauses` and `PostStatus.TrustCauses`; the status record writes them as `trust_causes` (schema enum), and the comment lists each cause with what failed and what to do. Tests: `TestFR13AC5_UntrustedEscalationNamesTheTrustCauses` (core, before a stage and at merge), `TestFR10AC1_UntrustedEscalationNamesEachTrustCause` (one subtest per cause: comment text and record field), `TestIssue401_StatusRecordTrustCauses` and a schema-reject case (contract: old records still decode and validate, an unknown cause is refused). No follow-up issues besides the spec follow-up.
