@@ -13,13 +13,18 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
 
    ```sh
    git switch --detach <commit>
-   go run ./tools/release-gate run            # tiers 0 to 4, writes release-gate-report.md and release-gate-result.json
-   go run ./tools/release-gate status --post  # posts the release-gate commit status
+   go run ./tools/release-gate run --release vX.Y.Z   # the tiers the tag needs; writes release-gate-report.md and release-gate-result.json
+   go run ./tools/release-gate status --post          # posts the release-gate commit status
    ```
 
-   `status --post` refuses a partial run, a failed run, a run on a dirty work
-   tree, a result for another commit, and a token that is not the owner's. The
-   status description gives the tiers passed and the SHA-256 of the report. The
+   A major release (`vX.0.0` with X ≥ 1) needs tiers 0 to 4; any other,
+   including every `v0.Y.0`, needs tiers 0, 1, 2 and 4 (#392). `--release`
+   also takes `major` or `minor`, and defaults to `minor`. A failed tier 3 run
+   is reset and retried once. `status --post` refuses a partial run, a failed
+   run, a run on a dirty work tree, a result for another commit, and a token
+   that is not the owner's. The status description lists the tiers passed
+   (`tiers 0,1,2,4 passed; report sha256:...`) and gives the SHA-256 of the
+   report. The
    gate can also run in GitHub Actions (`release-gate.yml`, see below).
 3. Tag that commit and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
 4. `release.yml` runs `scripts/check-release-gate.sh` before GoReleaser. It
@@ -27,8 +32,10 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    anything is published, naming the gate command:
    - the tag is a patch tag `vX.Y.Z` with Z > 0 (release-gate plan D5);
    - the tag's commit has a `release-gate` status of `success` created by the
-     account in the repository variable `AGENT_LOOP_GATE_OWNER`. A success
-     created by anyone else does not count (D11);
+     account in the repository variable `AGENT_LOOP_GATE_OWNER`, whose
+     description lists every tier the tag needs (so a minor run's status does
+     not release a major tag). A success created by anyone else does not
+     count (D11);
    - the version's `CHANGELOG.md` section has a line
      `release-gate-waived: <reason>` with a reason (D2).
 
@@ -52,12 +59,13 @@ the repository variables in `docs/LIVE-SCENARIO.md` ("Run it in GitHub
 Actions") are set, dispatch the workflow with the commit you will tag:
 
 ```sh
-gh workflow run release-gate.yml -f ref=<commit-sha-or-branch>
+gh workflow run release-gate.yml -f ref=<commit-sha-or-branch> -f release=minor   # or major for vX.0.0
 gh run watch                                    # tiers 3 and 4 take hours
 ```
 
-The workflow resolves `ref` to one commit, runs tiers 0 to 3 and then tier 4
-(its local and Docker runners as two jobs), and stops at the first failed tier.
+The workflow resolves `ref` to one commit, runs tiers 0 to 2, tier 3 for a
+major release only, and then tier 4 (its local and Docker runners as two jobs),
+and stops at the first failed tier.
 Its last job merges the results and posts the `release-gate` status on that
 commit as the owner, only when every tier job succeeded. Download the
 `release-gate-report` artifact for the merged report. Only one gate run goes at
