@@ -2,7 +2,7 @@
 
 **Issue:** [#429](https://github.com/mayusuk/agent-loop/issues/429) (feature)
 **Branch:** `issue/429-live-mint-smoke-test`
-**Base:** `origin/main @ 4578ccf` (checked before branching)
+**Base:** `origin/mint-0.3.0 @ f7fc6bc` (the mint-0.3.0 integration branch; branched from 4578ccf, which is on both)
 **Status:** Done
 
 ## Summary
