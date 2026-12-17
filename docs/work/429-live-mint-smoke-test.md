@@ -24,7 +24,7 @@ Adds a mint case to agent-loop-claude's live smoke test (`handlers/e2e`): a bare
 
 ## Steps
 
-- [ ] Mint smoke harness, dry run and live test.
+- [x] Mint smoke harness, dry run and live test.
 - [ ] Run the live test once; tune the mint prompt if it shows a problem.
 
 ## Acceptance criteria

@@ -98,7 +98,8 @@ Please give Sub a doc comment that says what it returns.
 `
 
 // ghScript is the fake gh (work plan D1): it answers "gh issue view <item>"
-// and "gh pr view <change>" from files next to it, and refuses the rest.
+// and "gh pr view <change>" from files next to it, "gh issue list" with no
+// issues (work plan #429 D1), and refuses the rest.
 // It logs each call to $AGENT_LOOP_SMOKE_GH_LOG, which run sets to a path
 // the stage's sandbox lets it write (ghLog), or nowhere when it is unset.
 const ghScript = `#!/bin/sh
@@ -106,6 +107,7 @@ dir=$(cd "$(dirname "$0")" && pwd)
 [ -n "$AGENT_LOOP_SMOKE_GH_LOG" ] && printf '%s\n' "$*" >> "$AGENT_LOOP_SMOKE_GH_LOG"
 case "$1 $2 $3" in
 "issue view ` + itemRef + `") cat "$dir/item.txt"; exit 0 ;;
+"issue list "*) exit 0 ;;
 "pr view ` + changeRef + `") cat "$dir/change.txt"; exit 0 ;;
 esac
 echo "gh (agent-loop-claude smoke test): offline, there is no GitHub here." >&2
@@ -160,13 +162,19 @@ func writeFile(t *testing.T, path, data string, mode os.FileMode) {
 // writes the fake gh with the item.
 func newSmoke(t *testing.T) *smoke {
 	t.Helper()
+	return newSmokeWith(t, seed)
+}
+
+// newSmokeWith is newSmoke with the files to seed main with.
+func newSmokeWith(t *testing.T, files map[string]string) *smoke {
+	t.Helper()
 	root := t.TempDir()
 	s := &smoke{t: t, root: root, remote: filepath.Join(root, "remote.git"), ghDir: filepath.Join(root, "gh"), stageEnv: map[contract.Stage][]string{}}
 	git(t, root, "init", "-q", "--bare", "-b", "main", s.remote)
 	src := filepath.Join(root, "seed")
 	git(t, root, "clone", "-q", s.remote, src)
 	identity(t, src)
-	for name, data := range seed {
+	for name, data := range files {
 		writeFile(t, filepath.Join(src, name), data, 0o644)
 	}
 	git(t, src, "add", "-A")
@@ -562,7 +570,7 @@ func ghLog(dir string) string {
 // ghCalls is what the agent asked the fake gh, stage by stage.
 func (s *smoke) ghCalls() string {
 	var b strings.Builder
-	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
+	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageMint} {
 		data, _ := os.ReadFile(ghLog(filepath.Join(s.root, "run-"+string(st))))
 		b.Write(data)
 	}

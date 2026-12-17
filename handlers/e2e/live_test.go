@@ -26,10 +26,31 @@ const (
 // the real Claude Code and costs money, so it is skipped unless
 // AGENT_LOOP_LIVE=1. It never calls GitHub (work plan D1).
 func TestPlanT9_LiveSmoke(t *testing.T) {
+	s := liveSmoke(t, seed)
+	defer func() { t.Logf("gh calls:\n%s", s.ghCalls()) }()
+	s.flow()
+}
+
+// TestPlanT5_LiveMint runs "agent-loop-claude mint" with the real claude
+// on a bare local remote holding two tiny specs and an empty plans/, and
+// checks the result is done and the pushed branch holds one plan
+// directory that passes tasklist.ValidateTasks (real-mint plan T5). It is
+// skipped unless AGENT_LOOP_LIVE=1 and never calls GitHub.
+func TestPlanT5_LiveMint(t *testing.T) {
+	s := liveSmoke(t, mintSeed)
+	defer func() { t.Logf("gh calls:\n%s", s.ghCalls()) }()
+	s.mintFlow()
+}
+
+// liveSmoke is a smoke run seeded with files that uses the real claude, in
+// the sandbox unless the owner says otherwise. It skips the test unless
+// AGENT_LOOP_LIVE=1.
+func liveSmoke(t *testing.T, files map[string]string) *smoke {
+	t.Helper()
 	if os.Getenv(EnvLive) != "1" {
 		t.Skipf("set %s=1 to run the live smoke test with the real claude (see the README)", EnvLive)
 	}
-	s := newSmoke(t)
+	s := newSmokeWith(t, files)
 	s.claudeBin = os.Getenv(claude.EnvBin)
 	if s.claudeBin == "" {
 		bin, err := exec.LookPath(claude.DefaultBin)
@@ -48,6 +69,5 @@ func TestPlanT9_LiveSmoke(t *testing.T) {
 		s.sandbox = true
 	}
 	t.Logf("claude: %s; workspaces under %s", s.claudeBin, s.root)
-	defer func() { t.Logf("gh calls:\n%s", s.ghCalls()) }()
-	s.flow()
+	return s
 }
