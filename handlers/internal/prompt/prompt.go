@@ -78,7 +78,7 @@ type Prompt struct {
 }
 
 // Stages lists the stages that have a built-in prompt.
-var Stages = []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress}
+var Stages = []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageMint}
 
 // OverridePath is the stage's prompt file in a project repository.
 func OverridePath(stage contract.Stage) string {
@@ -99,6 +99,9 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	}
 	if in.Repo.BaseBranch == "" {
 		return Prompt{}, errors.New("the input names no base branch")
+	}
+	if stage == contract.StageMint && in.Mint == nil {
+		return Prompt{}, errors.New("the input has no mint object")
 	}
 	dir := opts.Dir
 	if dir == "" {
@@ -204,6 +207,8 @@ type facts struct {
 	Change        *contract.ChangeRef
 	Review        *contract.ReviewInput
 	Address       *contract.AddressInput
+	Mint          *contract.MintInput
+	PlansDir      string
 	DraftPath     string
 }
 
@@ -231,6 +236,10 @@ func newFacts(opts Options) facts {
 	}
 	if in.Stage == contract.StageAddress {
 		f.Address = in.Address
+	}
+	if in.Stage == contract.StageMint && in.Mint != nil {
+		f.Mint = in.Mint
+		f.PlansDir = in.Mint.PlansDir
 	}
 	return f
 }

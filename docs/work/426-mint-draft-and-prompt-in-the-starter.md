@@ -3,7 +3,7 @@
 **Issue:** [#426](https://github.com/mayusuk/agent-loop/issues/426) (feature)
 **Branch:** `issue/426-mint-draft-and-prompt-in-the-starter`
 **Base:** `origin/main @ ccdaaf0` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -26,7 +26,7 @@ Adds the mint stage to the starter handler's draft and prompt packages: the agen
 ## Steps
 
 - [x] Mint draft: schema, parse, convert, tests, docs.
-- [ ] Mint prompt: built-in prompt, draft template, facts, `Stages`, golden tests (built-in, override, `--skill`).
+- [x] Mint prompt: built-in prompt, draft template, facts, `Stages`, golden tests (built-in, override, `--skill`).
 
 ## Acceptance criteria
 
@@ -53,4 +53,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `handlers/internal/draft` gains the mint schema defs, `Done.PlanKey`/`Proposal`, `Complete`, and the mint/complete conversion (head left for T3's stage); `handlers/docs/agent-draft.md` documents the shapes. `handlers/internal/prompt` gains `builtin/mint.md`, `draft-mint.md.tmpl`, mint run facts, `StageMint` in `Stages`, a mint wording in the skill prompt, and a check that a mint input has its `mint` object; golden files `mint`, `override-mint` and `skill-mint`. The stage is not wired into `agent-loop-claude` (T3, #427). Targets the `mint-0.2.1` integration branch. No follow-ups.
