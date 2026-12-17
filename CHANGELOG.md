@@ -72,6 +72,17 @@ Or build both from source with Go 1.25 or later: `go install ./cmd/agent-loop
 
 Most of these were found by running the release gate against real GitHub:
 
+- A merge pinned to an old head returns `head_moved` even when GitHub refuses it with 405 "Base
+  branch was modified" first, instead of `not_mergeable`.
+- `agent-loop init` repairs the loop's stale "agent-loop: other branches" ruleset even when
+  another ruleset covers other branches, and `project validate` warns about it
+  (`ruleset_other_branches_stale`).
+- On macOS, git's credential helper no longer fails a push now and then with "socket is not
+  connected" when the worker answers before git finishes its request.
+- The release gate: tier 4 fails at once with the worker's output when its worker dies; the
+  bootstrap's `actions` step removes the Claude credential you don't use; the scenario profile
+  check reads its values from one place; and the gate's unit tests no longer rewrite a running
+  gate's deployment config.
 - A review whose findings are outside the diff no longer fails to post with 422 and escalates the
   item as `worker_lost`. Such findings become file-level comments, and a review GitHub refuses for
   good fails the run instead.
