@@ -33,10 +33,6 @@ const (
 	Skip = "skip"
 )
 
-// AllowedSkip is the one skip the gate accepts: §11.2 step 10's mint, until
-// a starter mint handler exists.
-const AllowedSkip = "TestScenario11_2_Live/Step10_MintAndMaterialise"
-
 // Run is one `go test` invocation, with the server it needs.
 type Run struct {
 	Name    string
@@ -55,6 +51,10 @@ type Run struct {
 	// Sub names the run within its tier ("local", "docker" in tier 4), so
 	// `--tiers 4local` can run it as its own Actions job (work plan #274 D12).
 	Sub string
+	// Retry resets a failed run and runs it once more, as every tier 3 run
+	// is: tier 4's step-10 run is a §11.2 run too (TECHNICAL-SPEC §14, work
+	// plan #430 D7).
+	Retry bool
 }
 
 // Variant is how a run's profile differs from the one `agent-loop init`
@@ -72,6 +72,11 @@ type Variant struct {
 	Claude string
 	// E2E uses the e2e project's profile, not the sandbox's.
 	E2E bool
+	// Mint puts agent-loop-claude on [stages.mint] with the local runner and
+	// the agent secret, points source_of_truth at MintSpec, and makes the
+	// other stages need MintHoldCapability, which no worker of the run has
+	// (§11.2 step 10, work plan #430 D4).
+	Mint bool
 }
 
 // Tier 4's profile (work plan #274 D7).
@@ -81,6 +86,12 @@ const (
 	// Delivery runners.
 	DeliveryLocal  = "local"
 	DeliveryDocker = "docker"
+	// SubMint is tier 4's third run, §11.2 step 10 with the real mint
+	// (`--tiers 4mint`, work plan #430 D1).
+	SubMint = "mint"
+	// mintTimeout bounds the step-10 run: one mint (with its fix pass), the
+	// proposal's ci, and materialise.
+	mintTimeout = 90 * time.Minute
 	// deliveryTimeout bounds one tier-4 run: three issues, each with one
 	// retry, within the issue deadline the test defaults to. One run's worst
 	// case is 3 issues x 2 attempts x (40m deadline + 10m settle) = 5h, so it
@@ -154,6 +165,10 @@ func Tiers() []Tier {
 			{Name: "real delivery, docker runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^DockerRunner$",
 				Expect: []string{"TestRealDelivery_Live/DockerRunner"}, Timeout: deliveryTimeout, Delivery: true, Sub: DeliveryDocker,
 				Variant: &Variant{Claude: DeliveryDocker, E2E: true}},
+			// Last, so the delivery runs start from the seed (#430 D1).
+			{Name: "real mint, 11.2 step 10", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live_Step10$",
+				Expect: []string{"TestScenario11_2_Live_Step10"}, Timeout: mintTimeout, Sub: SubMint, Retry: true,
+				Variant: &Variant{Mint: true, E2E: true}},
 		}},
 	}
 }
@@ -220,12 +235,12 @@ type TierResult struct {
 	// worker logs, the go test output), as paths relative to the report's
 	// directory (issue #359).
 	Logs []string `json:"logs,omitempty"`
-	// Retried holds the failed first attempt of every tier 3 run that was
-	// reset and run once more (#392). Tests holds the second attempt's.
+	// Retried holds the failed first attempt of every tier 3 run, and of
+	// tier 4's step-10 run, that was reset and run once more (#392, #430 D7). Tests holds the second attempt's.
 	Retried []RunAttempt `json:"retried,omitempty"`
 }
 
-// RunAttempt is a failed first attempt of a tier 3 run that was retried.
+// RunAttempt is a failed first attempt of a run that was retried.
 type RunAttempt struct {
 	Run     string       `json:"run"`
 	Failure string       `json:"failure"`
@@ -234,7 +249,8 @@ type RunAttempt struct {
 	Resets []string `json:"resets,omitempty"`
 }
 
-// RetryTier is the tier whose failed runs are retried once (#392).
+// RetryTier is the tier whose failed runs are retried once (#392); a run
+// of another tier is retried when it sets Retry.
 const RetryTier = 3
 
 // Result is what a run writes to release-gate-result.json.
@@ -256,7 +272,7 @@ type Result struct {
 	// value the commit status may use (T6).
 	Complete bool `json:"complete"`
 	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
-	// "local", "docker"); empty runs them all. A limited run is never
+	// "local", "docker", "mint"); empty runs them all. A limited run is never
 	// Complete.
 	Subs []string `json:"subs,omitempty"`
 	// Dirty is true when the work tree had uncommitted changes: what ran is
@@ -300,7 +316,8 @@ type Runner struct {
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
 	// the first run's profile for every later run.
 	StartTemporal func(ctx context.Context, dir string) (addr string, stop func() error, err error)
-	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker");
+	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker",
+	// "mint");
 	// empty runs them all. A limited run is never Complete.
 	Subs []string
 	// Release is the release kind (ReleaseMajor, ReleaseMinor): a run with
@@ -479,7 +496,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 			fail("%s", f)
 		}
 	}
-	delivered := false
+	ranOne := false
 	for i, run := range t.Runs {
 		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
 			continue
@@ -487,10 +504,11 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 		if tr.Status == Fail {
 			break
 		}
-		// Each delivery run after the first starts from the seed: the one
-		// before it merged its issues into the e2e project's main, so the
-		// next would find them done (issue #404).
-		if run.Delivery && delivered && r.Reset != nil {
+		// Each tier-4 run after the first starts from the seed: a delivery
+		// run merged its issues into the e2e project's main, so the next
+		// would find them done (issue #404), and the real mint plans from
+		// the seed (#430).
+		if t.N == 4 && ranOne && r.Reset != nil {
 			lines, err := r.Reset(ctx)
 			for _, l := range lines {
 				*resets = append(*resets, fmt.Sprintf("before tier %d (%s): %s", t.N, run.Name, l))
@@ -500,7 +518,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 				break
 			}
 		}
-		delivered = delivered || run.Delivery
+		ranOne = true
 		name := fmt.Sprintf("tier%d-%d", t.N, i)
 		tests, delivery, err := r.runOne(ctx, t.N, name, run)
 		logs := r.takeLogs()
@@ -514,9 +532,10 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 			fail("%s (the gate was cancelled: %v)", f, ctx.Err())
 			break
 		}
-		// A failed tier 3 run is reset and run once more; a skip is not
-		// retried, since it would skip again (#392).
-		if f := runFailure(run.Name, tests, err); t.N == RetryTier && f != "" && !unexpectedSkip(tests) {
+		// A failed tier 3 run, or tier 4's step-10 run, is reset and run once
+		// more; a skip is not retried, since it would skip again (#392, #430
+		// D7).
+		if f := runFailure(run.Name, tests, err); (t.N == RetryTier || run.Retry) && f != "" && !hasSkip(tests) {
 			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
 			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
 			tr.Logs = append(tr.Logs, logs...)
@@ -547,26 +566,25 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 	return tr
 }
 
-func allowedSkip(name string) bool { return name == AllowedSkip }
-
 // runFailure is why a run failed, or "" when it passed: its error first,
-// then its first test that neither passed nor is the allowed skip.
+// then its first test that did not pass. A skip fails too: the gate accepts
+// none (real-mint plan D8).
 func runFailure(run string, tests []TestResult, err error) string {
 	if err != nil {
 		return fmt.Sprintf("%s: %v", run, err)
 	}
 	for _, tt := range tests {
-		if tt.Status != Pass && !(tt.Status == Skip && allowedSkip(tt.Name)) {
+		if tt.Status != Pass {
 			return fmt.Sprintf("%s: %s %s", tt.Name, tt.Status, firstLine(tt.Detail))
 		}
 	}
 	return ""
 }
 
-// unexpectedSkip reports a skipped test other than the allowed one.
-func unexpectedSkip(tests []TestResult) bool {
+// hasSkip reports a skipped test.
+func hasSkip(tests []TestResult) bool {
 	for _, tt := range tests {
-		if tt.Status == Skip && !allowedSkip(tt.Name) {
+		if tt.Status == Skip {
 			return true
 		}
 	}

@@ -71,19 +71,15 @@ func TestScenario11_1_Live_Step9(t *testing.T) {
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
 }
 
-// TestScenario11_2_Live is PRODUCT-SPEC §11.2 on the GitHub test
-// repository: step 10's mint is skipped, with a message, until a starter
-// mint handler exists (v0.2 plan D2, T12); step 11 runs with two workers.
-// Its profile is the 11.1 one plus `capabilities = ["x", "agent"]` on
-// [stages.review] (docs/LIVE-SCENARIO.md).
+// TestScenario11_2_Live is PRODUCT-SPEC §11.2 step 11 on the GitHub test
+// repository, with two workers. Its profile is the 11.1 one plus
+// `capabilities = ["x", "agent"]` on [stages.review] (docs/LIVE-SCENARIO.md).
+// Step 10, the real mint, needs the e2e project and its own profile, so it
+// is TestScenario11_2_Live_Step10 (work plan #430 D2).
 func TestScenario11_2_Live(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
 		t.Skip("the live scenario runs only with AGENT_LOOP_LIVE=1")
 	}
-	t.Run("Step10_MintAndMaterialise", func(t *testing.T) {
-		t.Skip("step 10 mints with a handler on the mint stage, and the starter handlers have no mint handler yet: " +
-			"the fake run (TestScenario11_2_Step10_MintMaterialiseAndFix) proves mint, materialise, the worker kill and the plan fix")
-	})
 	lv := newLiveMode(t, false, true)
 	lv.steps(t, []liveStep{{"Step11_CapabilityHosts", lv.step11}})
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })

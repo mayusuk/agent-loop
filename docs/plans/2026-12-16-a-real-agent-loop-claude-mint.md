@@ -104,7 +104,7 @@ Add a mint case to the handlers' live test (behind `AGENT_LOOP_LIVE=1`, like the
 - The PR says the test was run live and what it printed.
 
 ### T6: Live §11.2 step 10 in the release gate (#430)
-Remove the skip from `TestScenario11_2_Live/Step10_MintAndMaterialise` (`cmd/agent-loop/scenario_live_test.go`) and make it mint a small plan with `agent-loop-claude mint` on `mayusuk/agent-loop-e2e-project`, merge the proposal, and check materialise creates the items. Remove `AllowedSkip` and its uses in `internal/releasegate` (D8). Update `docs/LIVE-SCENARIO.md`.
+Replace the skipped subtest `TestScenario11_2_Live/Step10_MintAndMaterialise` with its own top-level test, `TestScenario11_2_Live_Step10` (`cmd/agent-loop/scenario_live_step10_test.go`, #430 D2), that mints a small plan with `agent-loop-claude mint` on `mayusuk/agent-loop-e2e-project`, merges the proposal, and checks materialise creates the items. The gate runs it in tier 4, not tier 3, as the sub-tier `mint` (`--tiers 4mint`, Actions job `tier4mint`, #430 D1); a failed run is reset and run once more, as a §11.2 run in tier 3 is (#430 D7). Remove `AllowedSkip` and its uses in `internal/releasegate` (D8). Update `docs/LIVE-SCENARIO.md`.
 
 **Depends on:** T5
 
