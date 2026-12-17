@@ -20,7 +20,7 @@ import (
 // Release is this release of agent-loop-claude, without a leading "v"; its
 // git tag is "v" + Release (work plan #11 D1). CHANGELOG.md and README.md
 // name the same release.
-const Release = "0.1.0"
+const Release = "0.2.0"
 
 // version is what `version` reports: Release, unless a build overrides it
 // with -ldflags "-X main.version=...".
