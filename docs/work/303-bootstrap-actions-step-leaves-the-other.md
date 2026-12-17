@@ -3,7 +3,7 @@
 **Issue:** [#303](https://github.com/mayusuk/agent-loop/issues/303) (bug)
 **Branch:** `issue/303-bootstrap-actions-step-leaves-the-other`
 **Base:** `origin/main @ 4c20b1d` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -46,4 +46,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+`step_actions` now deletes the environment secret of each Claude credential not stored locally after the uploads (404 / Not Found tolerated, other errors stop the step). Tests `TestI303_ActionsStepDeletesTheOtherClaudeCredential` (both directions, not found, both stored) and `TestI303_ActionsStepStopsWhenTheDeleteFails` use the fake `gh`. LIVE-SCENARIO §0, #300's D2 and spec issue #301's D2 now say the step mirrors the local choice. No deviations, no follow-ups.
