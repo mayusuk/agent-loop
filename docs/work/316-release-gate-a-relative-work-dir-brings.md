@@ -3,7 +3,7 @@
 **Issue:** [#316](https://github.com/mayusuk/agent-loop/issues/316) (bug)
 **Branch:** `issue/316-release-gate-a-relative-work-dir-brings`
 **Base:** `origin/main @ 855a353` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -25,7 +25,7 @@
 ## Steps
 
 - [x] Tests that fail: a relative `--work-dir` resolves to an absolute one; CheckConfig with a relative base registers an absolute profile and real `init --check` passes with it; tier 0's init --check on a clone with no profile names `release-gate setup`.
-- [ ] Fix `defaultWorkDir`, `CheckConfig` and the preflight check.
+- [x] Fix `defaultWorkDir`, `CheckConfig` and the preflight check.
 
 ## Acceptance criteria
 
@@ -46,4 +46,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `defaultWorkDir` returns `filepath.Abs` of the work dir (given or default); `Runner.CheckConfig` registers the absolute profile path; tier 0's init --check wraps a missing profile as `the sandbox profile: ... (run release-gate setup)`. Tests: `TestI316_InitCheckPassesWithARelativeWorkDir` (cmd/agent-loop, real `init --check` from a relative clone path), `TestI316_RelativeWorkDirIsMadeAbsolute` and `TestI316_PreflightInitCheckWithoutAProfileHintsAtSetup` (tools/release-gate), `TestI316_CheckConfigRegistersAnAbsoluteProfile` (internal/releasegate). Each failed before the fix. `setupInit`'s own `filepath.Abs` (from #317) is now redundant but kept. #423 fixed neither part. No follow-up issues.

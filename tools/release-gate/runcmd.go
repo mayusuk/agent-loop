@@ -46,15 +46,19 @@ type runOptions struct {
 // directory so they never write the real gate work dir (issue #421).
 var userCacheDir = os.UserCacheDir
 
+// defaultWorkDir is the absolute work directory: --work-dir resolved
+// against the current directory, or the default under the user cache
+// directory. init resolves the clone paths it is given, so a relative one
+// here would register profiles it then refuses (issue #316).
 func defaultWorkDir(workDir string) (string, error) {
-	if workDir != "" {
-		return workDir, nil
+	if workDir == "" {
+		cache, err := userCacheDir()
+		if err != nil {
+			return "", err
+		}
+		workDir = filepath.Join(cache, "agent-loop-release-gate")
 	}
-	cache, err := userCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(cache, "agent-loop-release-gate"), nil
+	return filepath.Abs(workDir)
 }
 
 // cloneDir is where setup keeps the clone of a repository.
@@ -396,7 +400,7 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 			releasegate.Check{Name: "apps and accounts on " + full, Do: func(ctx context.Context) error { return g.CheckRepo(ctx, full) }},
 			releasegate.Check{Name: "agent-loop init --check on " + full, Do: func(ctx context.Context) error {
 				if err := releasegate.UseSharedIdentities(base); err != nil {
-					return err
+					return fmt.Errorf("the sandbox profile: %w (run release-gate setup)", err)
 				}
 				dep, err := r.CheckConfig(ctx, "pre-"+name, base)
 				if err != nil {
