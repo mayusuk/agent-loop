@@ -1,0 +1,51 @@
+# Work plan: Live mint smoke test
+
+**Issue:** [#429](https://github.com/mayusuk/agent-loop/issues/429) (feature)
+**Branch:** `issue/429-live-mint-smoke-test`
+**Base:** `origin/main @ 4578ccf` (checked before branching)
+**Status:** Draft
+
+## Summary
+
+Adds a mint case to agent-loop-claude's live smoke test (`handlers/e2e`): a bare local repository with two tiny spec files and an empty `plans/`, the real `claude` running `agent-loop-claude mint`, and checks that the result validates, is `done`, and the pushed branch holds exactly one plan directory that passes `tasklist.ValidateTasks`. A dry run with the fake claude tests the same harness in CI.
+
+## Context
+
+- Real-mint plan T5 (`docs/plans/2026-12-16-a-real-agent-loop-claude-mint.md`), handlers plan D15: the live test is skipped unless `AGENT_LOOP_LIVE=1`, runs the real `claude` against a bare local remote, and never calls GitHub.
+- `handlers/e2e/harness_test.go` has the smoke harness (fake gh, isolated HOME/PATH, sandbox settings); `handlers/internal/stage/mint.go` is the mint stage with its self-check and fix pass.
+- The mint prompt (`handlers/internal/prompt/builtin/mint.md`) tells the agent to run `gh issue list --state open`.
+
+## Approach
+
+- `newSmoke` takes the seed files, so the mint smoke seeds its own repository (`CLAUDE.md`, `specs/01-greet.md`, `specs/02-farewell.md`, `plans/.gitkeep`).
+- The fake gh answers `gh issue list` with no issues.
+- `mintFlow` in `handlers/e2e/mint_test.go` builds the input (plan branch `agent/plan/mint-1` from `origin/main`), runs the handler, requires `done`, the head on the remote, exactly one directory under `plans/` changed since main, and `ValidateTasks` passing on it as pushed.
+- `TestPlanT5_LiveMint` (live, skipped without `AGENT_LOOP_LIVE=1`) and `TestPlanT5_MintDryRun` (fake claude) share it. The live setup moves into a helper both live tests use.
+
+## Steps
+
+- [ ] Mint smoke harness, dry run and live test.
+- [ ] Run the live test once; tune the mint prompt if it shows a problem.
+
+## Acceptance criteria
+
+- The test is skipped without `AGENT_LOOP_LIVE=1`.
+- With it, a real mint returns `done`, and the pushed plan passes `ValidateTasks`.
+- The PR says the test was run live and what it printed.
+
+## Decisions
+
+- **D1** [gap] Real-mint plan T5: the fake gh answers `gh issue list` with an empty list (exit 0), so the mint prompt's step 4 works offline; every other call but the item and change views is still refused. Why: the smoke repository has no issues, and a refusal would make the agent guess.
+- **D2** [gap] Real-mint plan T5: the smoke plan branch is `agent/plan/mint-1` and the provisional key `mint-1`, with item type `plan` and identity `coder`, matching the stage tests. Why: the worker's naming is not needed to test the handler.
+
+## Verification
+
+`AGENT_LOOP_LIVE=1 go test -run TestPlanT5_LiveMint ./handlers/e2e/`, once, reported in the PR.
+
+## Risks and open questions
+
+A live run costs one or two Opus runs; the specs are kept tiny.
+
+## Outcome
+
+_Filled in before shipping._
