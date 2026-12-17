@@ -22,8 +22,8 @@ A pinned merge that GitHub refuses with 405 now checks the change's branch tip b
 
 ## Steps
 
-- [ ] Failing tests in `internal/adapters/github`: old pin under pull lag + 405 "Base branch was modified" is `head_moved`; pin at the head under 405 stays `not_mergeable` (no extra behaviour).
-- [ ] Fix `Host.Merge`: read the branch tip after a 405 refusal.
+- [x] Failing tests in `internal/adapters/github`: old pin under pull lag + 405 "Base branch was modified" is `head_moved`; pin at the head under 405 stays `not_mergeable` (no extra behaviour).
+- [x] Fix `Host.Merge`: read the branch tip after a 405 refusal.
 - [ ] Conformance C7: old pin before the new head's gates pass is `head_moved` (fake and stub).
 
 ## Acceptance criteria
@@ -35,7 +35,7 @@ A pinned merge that GitHub refuses with 405 now checks the change's branch tip b
 ## Decisions
 
 - **D1** [ambiguity] INTEGRATION-SPEC §9.7 Merge / C7: "405 is NotMergeable" is read as "405 while the head is still the pin". After a 405 the adapter reads the head branch's tip, and a tip that is not the pin is `HeadMoved`. Why: GitHub can answer 405 "Base branch was modified" before it checks `sha`, and the pull request's `head.sha` lags a push, so neither answer alone shows a moved head (C7 says an old pin is `HeadMoved`).
-- **D2** [gap] INTEGRATION-SPEC §9.7 Merge: the tip read after a 405 uses `GET /branches/{head.ref}` for a same-repository head and re-reads the pull request for a fork head; a 404 branch keeps `NotMergeable`, any other read failure is returned as an error (retried by the activity), not mapped to an outcome. Why: the spec does not say how the adapter learns the current head.
+- **D2** [gap] INTEGRATION-SPEC §9.7 Merge: the tip read after a 405 uses `GET /branches/{head.ref}` for a same-repository head and re-reads the pull request for a fork head; a 404 branch (deleted head) keeps `NotMergeable`, any other read failure is returned as an error (retried by the activity), not mapped to an outcome. Why: the spec does not say how the adapter learns the current head.
 - **D3** [gap] INTEGRATION-SPEC §11 C7: the conformance suite has no hook to make a code host refuse in a chosen order or lag its reads, so the GitHub-specific ordering (405 before 409, stale `head.sha`) is tested against the HTTP stub only. C7 gains the generic part: an old pin is `HeadMoved` even while the change is not mergeable at its new head. Why: the suite's Driver is code-host-neutral.
 
 ## Verification
