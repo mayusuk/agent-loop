@@ -208,6 +208,19 @@ func (h *Host) staleOthers(d rulesetDetail) bool {
 		!slices.Contains(d.Conditions.RefName.Exclude, loopInclude(h.prefix))
 }
 
+// staleOthersRuleset returns the loop's own "other branches" ruleset (a
+// repository ruleset named RulesetNameOther) when it is stale, or nil. It
+// is reported and repaired whether or not another ruleset covers other
+// branches, because GitHub enforces it either way (work plan #336 D1).
+func (h *Host) staleOthersRuleset(ds []rulesetDetail) *rulesetDetail {
+	for i := range ds {
+		if ds[i].Name == RulesetNameOther && isRepoRuleset(ds[i]) && h.staleOthers(ds[i]) {
+			return &ds[i]
+		}
+	}
+	return nil
+}
+
 // aimsAt reports whether d is meant to be the ruleset of kind k: its target
 // and an include pattern are k's.
 func (h *Host) aimsAt(d rulesetDetail, k rulesetKind, base string) bool {

@@ -287,7 +287,9 @@ func rulesetName(k rulesetKind) string {
 
 // Rulesets is step 5's push rules: changes that create or repair the three
 // rulesets of §9.8 step 1, and, separately, the optional ruleset for other
-// branches when nothing covers them. A ruleset counts as in place by the
+// branches: its repair when the loop's own one is stale (whether or not
+// another ruleset covers other branches, work plan #336 D1), or else its
+// creation when nothing covers them. A ruleset counts as in place by the
 // same rules project validate uses.
 func (s *Setup) Rulesets(ctx context.Context) (required, other []SetupChange, err error) {
 	if s.cfg.Apps.Coder == 0 || s.cfg.Apps.Loop == 0 {
@@ -329,31 +331,27 @@ func (s *Setup) Rulesets(ctx context.Context) (required, other []SetupChange, er
 		}
 		s.planRuleset(&required, k, candidate)
 	}
+	target, include, exclude, rules, bypass := s.wantRuleset(rulesetKind(3))
+	// The loop's own stale ruleset is repaired even when another ruleset
+	// covers other branches: it still keeps the coder off <prefix>plan/<key>
+	// (work plan #336 D1).
+	if stale := s.h.staleOthersRuleset(ds); stale != nil {
+		id := stale.ID
+		other = append(other, SetupChange{
+			Summary: fmt.Sprintf("repair the optional ruleset %q: it excludes %s, which on GitHub misses nested branches such as %splan/<key> and keeps the coder off them; exclude %s",
+				RulesetNameOther, s.h.legacyIncludes(rulesetLoop)[0], s.cfg.BranchPrefix, loopInclude(s.cfg.BranchPrefix)),
+			Apply: func(ctx context.Context) error {
+				var raw map[string]any
+				if err := s.c.Get(ctx, AsOwner, s.c.RepoPath("/rulesets/%d", id), nil, &raw); err != nil {
+					return err
+				}
+				existing, _ := raw["rules"].([]any)
+				return s.c.Send(ctx, AsOwner, http.MethodPut, s.c.RepoPath("/rulesets/%d", id),
+					rulesetBody(RulesetNameOther, target, include, exclude, ruleList(existing, rules), bypass), nil)
+			}})
+		return required, other, nil
+	}
 	if !s.h.othersCovered(ds, fit) {
-		target, include, exclude, rules, bypass := s.wantRuleset(rulesetKind(3))
-		var stale *rulesetDetail
-		for i := range ds {
-			if ds[i].Name == RulesetNameOther && isRepoRuleset(ds[i]) && s.h.staleOthers(ds[i]) {
-				stale = &ds[i]
-				break
-			}
-		}
-		if stale != nil {
-			id := stale.ID
-			other = append(other, SetupChange{
-				Summary: fmt.Sprintf("repair the optional ruleset %q: it excludes %s, which on GitHub misses nested branches such as %splan/<key> and keeps the coder off them; exclude %s",
-					RulesetNameOther, s.h.legacyIncludes(rulesetLoop)[0], s.cfg.BranchPrefix, loopInclude(s.cfg.BranchPrefix)),
-				Apply: func(ctx context.Context) error {
-					var raw map[string]any
-					if err := s.c.Get(ctx, AsOwner, s.c.RepoPath("/rulesets/%d", id), nil, &raw); err != nil {
-						return err
-					}
-					existing, _ := raw["rules"].([]any)
-					return s.c.Send(ctx, AsOwner, http.MethodPut, s.c.RepoPath("/rulesets/%d", id),
-						rulesetBody(RulesetNameOther, target, include, exclude, ruleList(existing, rules), bypass), nil)
-				}})
-			return required, other, nil
-		}
 		other = append(other, SetupChange{
 			Summary: fmt.Sprintf("create the optional ruleset %q: every branch outside %s and %s gets %s, bypassed only by repository admins (keeps the coder app off them; other collaborators can't push them either)",
 				RulesetNameOther, loopInclude(s.cfg.BranchPrefix), s.base, strings.Join(rules, ", ")),

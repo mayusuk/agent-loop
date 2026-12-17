@@ -152,3 +152,85 @@ func TestI329_ValidateOldPatternRulesetNotInPlace(t *testing.T) {
 		})
 	}
 }
+
+// coveringOthers is an owner's ruleset that keeps the coder app off every
+// branch outside the loop's prefix and the base branch.
+func coveringOthers() githubtest.Ruleset {
+	return githubtest.Ruleset{Name: "owner: other branches", Target: "branch", Include: []string{"~ALL"},
+		Exclude: []string{"refs/heads/agent/**/*", "refs/heads/main"}, Rules: []string{"update"}, Bypass: adminOnly}
+}
+
+// TestI336_StaleOthersRepairedWhenCovered: another ruleset covers other
+// branches and the "agent-loop: other branches" ruleset still has the old
+// exclude: init repairs the stale one in place, the owner's ruleset is
+// untouched, and a second run offers nothing (#336 AC, D1).
+func TestI336_StaleOthersRepairedWhenCovered(t *testing.T) {
+	p := newStub(t, 100)
+	srv := p.srv
+	srv.AddRuleset(coveringOthers())
+	srv.AddRuleset(othersRuleset("refs/heads/agent/**", "refs/heads/main"))
+	owner, err := github.NewOwnerClient(srv.URL, "acme/widgets", p.owner.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSetup(t, owner)
+	req, other, err := s.Rulesets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req) != 0 || len(other) != 1 || !strings.HasPrefix(other[0].Summary, "repair the optional ruleset") {
+		t.Fatalf("required %+v other %+v", req, other)
+	}
+	n := len(srv.Rulesets())
+	apply(t, other)
+	if len(srv.Rulesets()) != n {
+		t.Errorf("repair added a ruleset")
+	}
+	for _, rs := range srv.Rulesets() {
+		switch rs.Name {
+		case github.RulesetNameOther:
+			if !slices.Equal(rs.Exclude, []string{"refs/heads/agent/**/*", "refs/heads/main"}) {
+				t.Errorf("repaired exclude %v", rs.Exclude)
+			}
+		case coveringOthers().Name:
+			if !slices.Equal(rs.Exclude, coveringOthers().Exclude) || !slices.Equal(rs.Include, coveringOthers().Include) {
+				t.Errorf("owner's ruleset changed: %+v", rs)
+			}
+		}
+	}
+	if req, other, err = s.Rulesets(context.Background()); err != nil || len(req) != 0 || len(other) != 0 {
+		t.Errorf("second run: %+v %+v %v", req, other, err)
+	}
+}
+
+// TestI336_ValidateStaleOthersWhenCovered: validate warns
+// ruleset_other_branches_stale about a stale "agent-loop: other branches"
+// ruleset when another ruleset covers other branches, and not about an
+// owner's ruleset with the old exclude or a repaired one; without cover
+// only ruleset_other_branches_missing is warned (#336, D1).
+func TestI336_ValidateStaleOthersWhenCovered(t *testing.T) {
+	ownersOld := othersRuleset("refs/heads/agent/**", "refs/heads/main")
+	ownersOld.Name = "owner: legacy"
+	for _, tc := range []struct {
+		name string
+		rs   []githubtest.Ruleset
+		want string
+	}{
+		{"CoveredStale", []githubtest.Ruleset{coveringOthers(), othersRuleset("refs/heads/agent/**", "refs/heads/main")}, "warning:ruleset_other_branches_stale"},
+		{"CoveredRepaired", []githubtest.Ruleset{coveringOthers(), othersRuleset("refs/heads/agent/**/*", "refs/heads/main")}, ""},
+		{"CoveredOwnersOld", []githubtest.Ruleset{coveringOthers(), ownersOld}, ""},
+		{"UncoveredStale", []githubtest.Ruleset{othersRuleset("refs/heads/agent/**", "refs/heads/main")}, "warning:ruleset_other_branches_missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStub(t, 100)
+			p.srv.RequireUpToDate(true)
+			for _, rs := range tc.rs {
+				p.srv.AddRuleset(rs)
+			}
+			p.recordRulesets(t)
+			if got := problems(t, p.ownerHost(t).Validate(context.Background(), goodHostProfile())); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

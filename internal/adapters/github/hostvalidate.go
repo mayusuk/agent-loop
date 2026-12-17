@@ -227,6 +227,9 @@ func (h *Host) validateRulesets(ctx context.Context, base string) []ports.Proble
 	if !h.othersCovered(ds, fit) {
 		add(ports.SeverityWarning, "ruleset_other_branches_missing", "no ruleset keeps the coder app off branches outside the loop's prefix, so it can push to them (they stay untrusted until the owner approves them)",
 			"let agent-loop init create the optional ruleset for other branches")
+	} else if d := h.staleOthersRuleset(ds); d != nil {
+		add(ports.SeverityWarning, "ruleset_other_branches_stale", fmt.Sprintf("ruleset %q excludes %s, which on GitHub misses nested branches such as %splan/<key>, so it keeps the coder app off them", d.Name, h.legacyIncludes(rulesetLoop)[0], h.prefix),
+			fmt.Sprintf("run agent-loop init to repair it, or change the exclude to %s", loopInclude(h.prefix)))
 	}
 	return out
 }
