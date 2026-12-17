@@ -546,6 +546,8 @@ With two hosts, one of which has a capability `x` the other lacks:
 | **v0.3** | Multiple projects (FR-15), host bootstrap (FR-14 AC4), remote notifications (FR-11 AC5), remote server (NFR-3 AC2) | Sections 11.1 to 11.3 pass |
 | **Later** | Milestone gates (FR-9 AC4 is reserved for them). To be defined | Defined with the requirement |
 
+These rows are milestones, not version numbers. Release 0.3.0 ships the starter handlers' real mint (D38, real-mint plan D9) and is not the v0.3 milestone: v0.3's scope is unchanged, and the 0.3.0 changelog says its features are not in that release (#431 D2).
+
 ## 13. Decisions
 
 - **D1** Resuming after the round limit allows one more round by default, configurable (FR-10 AC5).
