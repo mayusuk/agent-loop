@@ -1360,14 +1360,48 @@ func TestIssue430_CheckMintProfileRefusesAWrongProfile(t *testing.T) {
 		"address not held": func(p *profile.Profile) {
 			stage(p, "address", func(s *profile.Stage) { s.Capabilities = []string{"agent"} })
 		},
+		"review not held": func(p *profile.Profile) {
+			stage(p, "review", func(s *profile.Stage) { s.Capabilities = []string{"agent"} })
+		},
+		"the right binary, another stage": func(p *profile.Profile) {
+			stage(p, "mint", func(s *profile.Stage) { s.Command = []string{s.Command[0], "implement"} })
+		},
+		"the right binary, no stage": func(p *profile.Profile) {
+			stage(p, "mint", func(s *profile.Stage) { s.Command = s.Command[:1] })
+		},
 		"gates from the branch": func(p *profile.Profile) { p.Gates = nil },
+	}
+	want := map[string]string{
+		"review not held":                 "[stages.review] capabilities",
+		"the right binary, another stage": "step 10 needs agent-loop-claude mint",
+		"the right binary, no stage":      "step 10 needs agent-loop-claude mint",
 	}
 	for name, mut := range cases {
 		p := load()
 		mut(p)
-		if err := CheckMintProfile(p); err == nil {
+		err := CheckMintProfile(p)
+		if err == nil {
 			t.Errorf("%s: accepted", name)
+		} else if w := want[name]; w != "" && !strings.Contains(err.Error(), w) {
+			t.Errorf("%s: %v, want it to name %q", name, err, w)
 		}
+	}
+	// mintStages refuses a base profile that lacks a stage it must hold.
+	for _, st := range []string{"implement", "review", "address"} {
+		base := strings.Replace(initDefaultProfile, "[stages."+st+"]\ncommand = [\"agent-loop-claude\", \""+st+"\"]\ncontract = \"1.0\"\n", "", 1)
+		if base == initDefaultProfile {
+			t.Fatalf("the test profile has no [stages.%s] to drop", st)
+		}
+		if err := os.WriteFile(r.Base, []byte(base), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.writeConfig(context.Background(), "s-"+st, r.Base, Variant{Mint: true, E2E: true})
+		if err == nil || !strings.Contains(err.Error(), "has no [stages."+st+"] to hold") {
+			t.Errorf("no [stages.%s]: %v", st, err)
+		}
+	}
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	r.AgentVar = ""
 	if _, err := r.writeConfig(context.Background(), "n", r.Base, Variant{Mint: true, E2E: true}); err == nil || !strings.Contains(err.Error(), "agent credential") {
