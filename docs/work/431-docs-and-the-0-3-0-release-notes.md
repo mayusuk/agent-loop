@@ -37,8 +37,8 @@ Docs and one constant. Turn the leave-mint-out test into one that requires a `[s
 ## Decisions
 
 - **D1** [gap] INTEGRATION-SPEC §12.4, real-mint plan T7: the README profile's `[stages.mint]` has the same defaults block as the other stages (`capabilities = ["agent"]`, `runner = "local"`, `time_limit = "2h"`), and `TestI12_4_ReadmeProfileHasMint` requires it with command `["agent-loop-claude", "mint"]` and contract `"1.0"`. Why: the profile example shows every stage the same way.
-- **D3** [gap] TECHNICAL-SPEC T10: the guide's Docker example moves to `agent-loop-base:0.3.0` with this release. Why: the guide must name the newest release's base image (#451 D4).
 - **D2** [ambiguity] PRODUCT-SPEC §12: release 0.3.0 is not the PRODUCT-SPEC v0.3 milestone (several projects, remote server). The guide keeps its "v0.2" milestone references, and the 0.3.0 CHANGELOG says v0.3's features are not in it. Why: D9 chose the version number for the real mint only; the milestone scope is unchanged.
+- **D3** [gap] TECHNICAL-SPEC T10: the guide's Docker example moves to `agent-loop-base:0.3.0` with this release. Why: the guide must name the newest release's base image (#451 D4).
 
 ## Verification
 
