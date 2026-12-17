@@ -21,7 +21,7 @@ INTEGRATION-SPEC §9.8 step 1 (optional fourth ruleset), work plan #329 D4/D5. R
 
 ## Steps
 
-- [ ] Tests that fail because of the bug: setup with a covering non-agent-loop ruleset plus a stale `agent-loop: other branches` ruleset offers and applies the repair; validate warns `ruleset_other_branches_stale` for the same repository.
+- [x] Tests that fail because of the bug: setup with a covering non-agent-loop ruleset plus a stale `agent-loop: other branches` ruleset offers and applies the repair; validate warns `ruleset_other_branches_stale` for the same repository.
 - [ ] Fix `Setup.Rulesets` and `validateRulesets` with the shared helper.
 
 ## Acceptance criteria
