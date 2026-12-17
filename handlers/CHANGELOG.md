@@ -3,6 +3,14 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## 0.2.1
+
+Released with agent-loop 0.2.1. No changes to the handlers beyond the version: the release
+publishes the base image `ghcr.io/mayusuk/agent-loop-base:0.2.1`, which ships `agent-loop-claude`
+for Docker stages (0.2.0's image was not published, agent-loop #451).
+
+Contract versions: 1.0
+
 ## 0.2.0
 
 For agent-loop v0.2, released with it from the agent-loop repository (one `v*` tag releases both,
