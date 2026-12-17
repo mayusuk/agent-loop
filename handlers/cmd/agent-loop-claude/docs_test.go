@@ -67,7 +67,7 @@ func TestI12_4_ReadmeNamesTheReleaseAndProfiles(t *testing.T) {
 }
 
 // TestI12_4_ReadmeProfileLeavesMintOut: the README profile has no
-// [stages.mint] entry, until the 0.2.1 docs add one with the real mint
+// [stages.mint] entry, until the 0.3.0 docs add one with the real mint
 // (work plan #11 D4, D11; review R4; real-mint plan T7).
 func TestI12_4_ReadmeProfileLeavesMintOut(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
