@@ -96,6 +96,8 @@ Before `done`, check that `plan.md` is a regular file and run `tasklist.Validate
 ### T5: Live mint smoke test (#429)
 Add a mint case to the handlers' live test (behind `AGENT_LOOP_LIVE=1`, like the existing one): a local bare repository with two tiny spec files and a `plans/` directory, the real `claude`, and checks that the result validates, the branch holds one plan directory, and `agent-loop plan validate`'s rules pass on it. Tune the prompt from what it shows.
 
+As built (#429 D1, D2): the fake `gh` answers `gh issue list` with an empty list (exit 0), so the prompt's open-issues step works offline, and refuses every other call but the item and change views. The smoke plan branch is `agent/plan/mint-1` with provisional key `mint-1`, item type `plan` and identity `coder`, as in the stage tests.
+
 **Depends on:** T4
 
 **Acceptance criteria:**
