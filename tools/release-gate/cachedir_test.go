@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -43,22 +42,23 @@ func runIsolated(tests func() int) int {
 	return code
 }
 
-// snapshotDir lists a directory's entries with their size and modification
-// time, one per line ("" when it doesn't exist).
+// gateFiles are the files the gate itself writes at the top of its work
+// dir. The clones beside them are left out: a running gate's reset checks
+// them out and pulls, which must not fail these tests (review R1).
+var gateFiles = []string{"deployment.toml", "projection.db", "api.sock"}
+
+// snapshotDir lists the gate's own files in a work dir with their size and
+// modification time, one per line (a missing file is listed as absent).
 func snapshotDir(dir string) string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
 	var lines []string
-	for _, e := range entries {
-		info, err := e.Info()
+	for _, name := range gateFiles {
+		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil {
+			lines = append(lines, name+" absent")
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s %d %s", e.Name(), info.Size(), info.ModTime().UTC().Format("2006-01-02T15:04:05.000000000")))
+		lines = append(lines, fmt.Sprintf("%s %d %s", name, info.Size(), info.ModTime().UTC().Format("2006-01-02T15:04:05.000000000")))
 	}
-	sort.Strings(lines)
 	return strings.Join(lines, "\n")
 }
 
@@ -75,22 +75,40 @@ func TestI421_TestsUseATemporaryCacheDir(t *testing.T) {
 	}
 }
 
-// The guard itself: a write under the watched dir changes its snapshot.
-func TestI421_GuardSeesAWriteToTheWorkDir(t *testing.T) {
+// The guard itself: a write of any of the gate's own files changes the
+// snapshot; a change inside a clone (what a running gate's reset does)
+// doesn't (review R1).
+func TestI421_GuardSeesTheGatesFilesNotTheClones(t *testing.T) {
 	dir := t.TempDir()
+	clone := cloneDir(dir, "o/agent-loop-sandbox")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range gateFiles {
+		before := snapshotDir(dir)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if snapshotDir(dir) == before {
+			t.Fatalf("a new %s left the snapshot unchanged", name)
+		}
+		before = snapshotDir(dir)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("yy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if snapshotDir(dir) == before {
+			t.Fatalf("a rewritten %s left the snapshot unchanged", name)
+		}
+	}
 	before := snapshotDir(dir)
-	if err := os.WriteFile(filepath.Join(dir, "deployment.toml"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(clone, "README.md"), []byte("pulled"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotDir(dir) == before {
-		t.Fatal("a new deployment.toml left the snapshot unchanged")
-	}
-	before = snapshotDir(dir)
-	if err := os.WriteFile(filepath.Join(dir, "deployment.toml"), []byte("yy"), 0o600); err != nil {
+	if err := os.MkdirAll(cloneDir(dir, "o/agent-loop-e2e-project"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if snapshotDir(dir) == before {
-		t.Fatal("a rewritten deployment.toml left the snapshot unchanged")
+	if after := snapshotDir(dir); after != before {
+		t.Fatalf("a change in a clone tripped the guard:\n%s\n%s", before, after)
 	}
 }
 
@@ -114,6 +132,34 @@ func TestI421_RefusedResetWritesNoDeploymentConfig(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(work, "deployment.toml")); !os.IsNotExist(err) {
 			t.Errorf("%v: a refused reset wrote %s (stat err %v)", args, filepath.Join(work, "deployment.toml"), err)
 		}
+	}
+}
+
+// D2 for setup: a setup that fails before init writes no deployment
+// config, whether it stops at the account check or at GitHub (review R2).
+func TestI421_FailedSetupWritesNoDeploymentConfig(t *testing.T) {
+	t.Setenv("AGENT_LOOP_GITHUB_OWNER_TOKEN", "unused")
+	t.Setenv("AGENT_LOOP_GITHUB_API", "http://127.0.0.1:1") // the first GitHub call fails
+	env, _ := envBackend(t, true)
+	for _, c := range []struct{ name, token, gh string }{
+		{"accounts differ", "me", "other"},
+		{"GitHub unreachable", "me", "me"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			accounts(t, c.token, c.gh)
+			work := t.TempDir()
+			var out, errb bytes.Buffer
+			args := []string{"setup", "--owner", "me", "--human", "h", "--bot", "b", "--work-dir", work,
+				"--secrets", "env-file", "--secrets-file", env, "--seed-dir", t.TempDir()}
+			if code := run(args, &out, &errb); code != 1 {
+				t.Fatalf("code %d, stderr %q", code, errb.String())
+			}
+			for _, name := range gateFiles {
+				if _, err := os.Stat(filepath.Join(work, name)); !os.IsNotExist(err) {
+					t.Errorf("a failed setup wrote %s (stat err %v); stderr %q", name, err, errb.String())
+				}
+			}
+		})
 	}
 }
 

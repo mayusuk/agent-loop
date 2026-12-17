@@ -46,8 +46,10 @@ The `tools/release-gate` unit tests ran the CLI with the default work dir, so `g
 
 ## Risks and open questions
 
-- The guard in `TestMain` compares the real default work dir before and after the package's tests; a human running `release-gate setup`/`reset` on the default work dir at the same moment would trip it. That is rare and the failure names the dir.
+- The guard in `TestMain` compares the gate's own files in the real default work dir (`deployment.toml`, `projection.db`, `api.sock`, not the clones) before and after the package's tests; a human running `release-gate setup`/`reset` on the default work dir at the same moment would trip it. That is rare and the failure names the dir.
 
 ## Outcome
 
 Done as planned, in one commit since the steps share the same few functions. `TestMain` (`tools/release-gate/cachedir_test.go`) points `userCacheDir` at a temp dir and fails the package run if the real default work dir changed; `TestI421_RefusedResetWritesNoDeploymentConfig` failed on the old `setupInit` (the reset that fails at the topic check wrote `deployment.toml`) and passes now. `release-gate run` uses `runDeployment`, `<run dir>/init/deployment.toml`, for its reset's init. No follow-up issues.
+
+Review round 1: R1 (the guard watched every top-level entry, so a running gate's pulls in the clones could fail the tests) and R2 (no test that a failed `setup` writes nothing) were both fixed: the guard now watches only the gate's own files, with `TestI421_GuardSeesTheGatesFilesNotTheClones`, and `TestI421_FailedSetupWritesNoDeploymentConfig` covers setup. No pushbacks.
