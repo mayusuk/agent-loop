@@ -1347,13 +1347,19 @@ func TestIssue430_CheckMintProfileRefusesAWrongProfile(t *testing.T) {
 		p.Stages[name] = sc
 	}
 	cases := map[string]func(p *profile.Profile){
-		"no mint stage":         func(p *profile.Profile) { delete(p.Stages, "mint") },
-		"another handler":       func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.Command = []string{"h", "mint"} }) },
-		"the docker runner":     func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.Runner = profile.RunnerDocker }) },
-		"no agent credential":   func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.AgentSecrets = nil }) },
-		"another spec":          func(p *profile.Profile) { p.SourceOfTruth = []string{"specs/x.md"} },
-		"implement not held":    func(p *profile.Profile) { stage(p, "implement", func(s *profile.Stage) { s.Capabilities = []string{"agent"} }) },
-		"address not held":      func(p *profile.Profile) { stage(p, "address", func(s *profile.Stage) { s.Capabilities = []string{"agent"} }) },
+		"no mint stage": func(p *profile.Profile) { delete(p.Stages, "mint") },
+		"another handler": func(p *profile.Profile) {
+			stage(p, "mint", func(s *profile.Stage) { s.Command = []string{"h", "mint"} })
+		},
+		"the docker runner":   func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.Runner = profile.RunnerDocker }) },
+		"no agent credential": func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.AgentSecrets = nil }) },
+		"another spec":        func(p *profile.Profile) { p.SourceOfTruth = []string{"specs/x.md"} },
+		"implement not held": func(p *profile.Profile) {
+			stage(p, "implement", func(s *profile.Stage) { s.Capabilities = []string{"agent"} })
+		},
+		"address not held": func(p *profile.Profile) {
+			stage(p, "address", func(s *profile.Stage) { s.Capabilities = []string{"agent"} })
+		},
 		"gates from the branch": func(p *profile.Profile) { p.Gates = nil },
 	}
 	for name, mut := range cases {
