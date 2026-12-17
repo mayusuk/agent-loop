@@ -45,7 +45,13 @@ Run `scripts/release-gate-bootstrap.sh` once from the repository root on your
 Mac: it sets up the apps, accounts, dummy repositories and secrets the gate
 needs (docs/LIVE-SCENARIO.md, section 0), including tier 4's Claude credential (its `claude` step: a subscription token from `claude setup-token`, or an API key), and with its `actions` step the
 `release-gate` environment. Then `scripts/release-gate-bootstrap.sh run` runs
-the gate on the checked-out commit and offers to post the status.
+the gate on the checked-out commit and offers to post the status. It first
+builds `agent-loop-base:dev` from that commit and passes it as
+`--docker-image`, since the default `ghcr.io/mayusuk/agent-loop-base:latest`
+is never published (images are tagged by version only, TECHNICAL-SPEC T10) and
+tier 4 must test this commit's `agent-loop-claude` (work plan #297 D4). It
+writes each run's report and result to
+`~/.config/agent-loop/runs/<time>-<commit>/`, outside the work tree (#297 D6).
 
 Set the repository variable `AGENT_LOOP_GATE_OWNER` to the owner's GitHub
 login (Settings, Secrets and variables, Actions, Variables). The workflow's
