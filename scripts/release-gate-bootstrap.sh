@@ -447,7 +447,10 @@ step_run() {
   [ -z "$(git status --porcelain)" ] || die "the work tree has changes: a dirty run never passes. Commit or stash them first"
   note "commit under test: $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
   note "building $IMAGE from this commit for tier 4's Docker runner"
-  docker build -t "$IMAGE" -f images/base/Dockerfile .
+  # Without the layer cache, so the gate builds what the base-image workflow
+  # will: a cached layer hid a pinned version its source no longer serves
+  # (#451 D3).
+  docker build --pull --no-cache -t "$IMAGE" -f images/base/Dockerfile .
   owner_env
   local out keep=""
   out="$RUNS_DIR/$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
