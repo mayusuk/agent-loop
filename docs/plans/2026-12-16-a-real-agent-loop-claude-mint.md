@@ -6,7 +6,7 @@
 
 ## Goal
 
-`agent-loop mint <project>` with `command = ["agent-loop-claude", "mint"]` opens a valid plan proposal written by real Claude (PRODUCT-SPEC FR-9, FR-18; INTEGRATION-SPEC §5.2 mint, §7, §12.4). This replaces the stub from the handlers' first-release plan D11, so an owner can start a new project from its specs with the starter handlers alone. It ships in release 0.2.1, and the release gate runs §11.2 step 10 live with real Claude.
+`agent-loop mint <project>` with `command = ["agent-loop-claude", "mint"]` opens a valid plan proposal written by real Claude (PRODUCT-SPEC FR-9, FR-18; INTEGRATION-SPEC §5.2 mint, §7, §12.4). This replaces the stub from the handlers' first-release plan D11, so an owner can start a new project from its specs with the starter handlers alone. It ships in release 0.3.0, and the release gate runs §11.2 step 10 live with real Claude.
 
 ## Context
 
@@ -33,7 +33,7 @@ The handler then checks what the worker will check (§5.2 mint): the key's patte
 - **D6** [gap] FR-9 AC5: `complete` is a draft with no new commits on the plan branch. A `complete` draft with commits is `failed`. Why: a `complete` that leaves an unpushed plan is a contradiction.
 - **D7** [gap] FR-9 AC2: Claude reads the `source_of_truth` files in their order, every directory under `plans_dir`, and open issues through `gh` as data only (PRODUCT-SPEC §8.5). Why: the input carries only paths, and open work shouldn't be planned twice.
 - **D8** [gap] PRODUCT-SPEC §11.2 step 10: the release gate runs the live mint with real Claude, not a separate manual check. Owner decision 2026-12-16.
-- **D9** [gap] Release: the real mint ships as 0.2.1, not 0.3.0. Owner decision 2026-12-16.
+- **D9** [gap] Release: the real mint ships as 0.3.0. Owner decision 2026-12-16, changed from 0.2.1 the same day because another line of work takes 0.2.1.
 
 ## Out of scope
 
@@ -113,12 +113,12 @@ Remove the skip from `TestScenario11_2_Live/Step10_MintAndMaterialise` (`cmd/age
 - The release-gate tests that used `AllowedSkip` are updated and pass.
 - One live gate run with step 10 passing, reported in the PR.
 
-### T7: Docs and the 0.2.1 release notes (#431)
-Update `handlers/README.md` (mint is supported; profile example with `[stages.mint]`), `docs/GETTING-STARTED.md` (minting with the starter handler), and add `## 0.2.1` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, with `Release` in `handlers/cmd/agent-loop-claude/main.go` set to match (D9).
+### T7: Docs and the 0.3.0 release notes (#431)
+Update `handlers/README.md` (mint is supported; profile example with `[stages.mint]`), `docs/GETTING-STARTED.md` (minting with the starter handler), and add `## 0.3.0` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, with `Release` in `handlers/cmd/agent-loop-claude/main.go` set to match (D9).
 
 **Depends on:** T4, T6
 
 **Acceptance criteria:**
 - No doc tells owners to leave `mint` out.
-- Both CHANGELOGs have a `## 0.2.1` section, and `Release` matches.
+- Both CHANGELOGs have a `## 0.3.0` section, and `Release` matches.
 - The release-notes and version tests pass.
