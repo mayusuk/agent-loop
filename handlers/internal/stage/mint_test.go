@@ -2,6 +2,7 @@ package stage
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/handlers/internal/claude"
+	"github.com/mayusuk/agent-loop/handlers/internal/prompt"
 )
 
 const (
@@ -342,9 +344,9 @@ const (
 
 // twoRuns is a fake agent that runs first on its first run and second on
 // any later one, and counts its runs in the file $RUNS. Both end by
-// writing the draft.
+// writing a draft: $DRAFT, or on a later run $DRAFT2 when it is set.
 func twoRuns(first, second string) string {
-	return `if [ -e "$RUNS" ]; then echo 2 >> "$RUNS" && ` + second + `true; else echo 1 > "$RUNS" && ` + first + `true; fi && ` + draftOnly
+	return `if [ -e "$RUNS" ]; then echo 2 >> "$RUNS" && ` + second + `printf '%s' "${DRAFT2:-$DRAFT}" > "$AGENT_LOOP_CLAUDE_DRAFT"; else echo 1 > "$RUNS" && ` + first + draftOnly + `; fi`
 }
 
 // mintRuns runs the mint stage with a twoRuns agent and returns the
@@ -499,27 +501,108 @@ func TestI12_4_BranchProblemsGetNoFixPass(t *testing.T) {
 }
 
 // TestPlanD4_FixRunIsCheckedLikeTheFirst: the fix run's branch is checked
-// again and fails at once on a change outside the plan directory, and a
-// fix run that isn't done is the result, with both runs' usage (work plan
-// D4).
+// again and fails at once on a change outside the plan directory, a
+// complete draft after commits (real-mint plan D6) or a taken plan key
+// (D5); a fix run that isn't done is the result. Each has both runs'
+// usage and pushes nothing (work plan D4).
 func TestPlanD4_FixRunIsCheckedLikeTheFirst(t *testing.T) {
 	one := oneRunUsage(t)
-	f := newMintFixture(t)
-	o, _ := f.mintRuns(invalidPlan, `echo x >> specs/001.md && git commit -qam x && `+fixPlan, mintDone)
-	if r := failedReason(t, o); r != "the plan branch changes 1 path(s) outside plans/login-flow/: specs/001.md; nothing was pushed" {
-		t.Errorf("reason = %q", r)
+	for name, tc := range map[string]struct {
+		second, draft2 string
+		want           func(f *fixture) string
+	}{
+		"outside the plan directory": {`echo x >> specs/001.md && git commit -qam x && ` + fixPlan, "",
+			func(*fixture) string {
+				return "the plan branch changes 1 path(s) outside plans/login-flow/: specs/001.md; nothing was pushed"
+			}},
+		"complete after commits": {"", completeDraft,
+			func(f *fixture) string {
+				return "the draft is complete, but the plan branch has commits since the base tip " + f.head + "; nothing was pushed"
+			}},
+		"plan key taken": {fixPlan, strings.Replace(mintDone, `"login-flow"`, `"old"`, 1),
+			func(f *fixture) string {
+				return `plan key "old" is taken: plans/old/ exists at the base tip ` + f.head + "; nothing was pushed"
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMintFixture(t)
+			o, n := f.mintRuns(invalidPlan, tc.second, mintDone, "DRAFT2", tc.draft2)
+			if r, want := failedReason(t, o), tc.want(f); r != want {
+				t.Errorf("reason = %q, want %q", r, want)
+			}
+			if n != 2 {
+				t.Errorf("claude ran %d times, want 2", n)
+			}
+			wantTwoRunsUsage(t, o.res.Usage, one)
+			f.wantNothingPushed()
+		})
 	}
-	wantTwoRunsUsage(t, o.res.Usage, one)
-	f.wantNothingPushed()
 
-	f = newMintFixture(t)
-	runs := filepath.Join(t.TempDir(), "runs")
-	shell := `if [ -e "$RUNS" ]; then printf '%s' '` + needsOwnerDraft + `' > "$AGENT_LOOP_CLAUDE_DRAFT"; else echo 1 > "$RUNS" && ` + invalidPlan + draftOnly + `; fi`
-	o = f.mint(shell, mintDone, "RUNS", runs)
-	if o.res.Result != contract.OutcomeNeedsOwner {
-		t.Fatalf("result = %s: %+v\n%s", o.res.Result, o.res.Failed, o.stderr)
+	t.Run("needs_owner", func(t *testing.T) {
+		f := newMintFixture(t)
+		o, n := f.mintRuns(invalidPlan, "", mintDone, "DRAFT2", needsOwnerDraft)
+		if o.res.Result != contract.OutcomeNeedsOwner || n != 2 {
+			t.Fatalf("result = %s after %d runs: %+v\n%s", o.res.Result, n, o.res.Failed, o.stderr)
+		}
+		wantTwoRunsUsage(t, o.res.Usage, one)
+		f.wantNothingPushed()
+	})
+}
+
+// TestPlan428D2_TasksYamlSizeLimit: a committed tasks.yaml of exactly
+// 1 MiB is checked as usual and pushed; one byte more is a self-check
+// problem with the worker's wording, failed after the fix run with
+// nothing pushed (work plan D2).
+func TestPlan428D2_TasksYamlSizeLimit(t *testing.T) {
+	// pad pads tasks.yaml with a YAML comment to $SIZE bytes.
+	const pad = `f=plans/login-flow/tasks.yaml && n=$(( SIZE - $(wc -c < $f) - 1 )) && { printf '#'; head -c $n /dev/zero | tr '\0' x; } >> $f && git commit -qam pad && `
+	t.Run("at the limit", func(t *testing.T) {
+		f := newMintFixture(t)
+		o, n := f.mintRuns(writePlan+pad, "", mintDone, "SIZE", "1048576")
+		if o.res.Result != contract.OutcomeDone || n != 1 {
+			t.Fatalf("result = %s after %d runs: %+v\n%s", o.res.Result, n, o.res.Failed, o.stderr)
+		}
+		if size := git(t, f.ws, "cat-file", "-s", "HEAD:plans/login-flow/tasks.yaml"); size != "1048576" {
+			t.Errorf("tasks.yaml is %s bytes, want 1048576", size)
+		}
+		if f.remoteMintHead() != o.res.Done.Mint.Head {
+			t.Errorf("not pushed")
+		}
+	})
+	t.Run("over the limit", func(t *testing.T) {
+		f := newMintFixture(t)
+		o, n := f.mintRuns(writePlan+pad, "", mintDone, "SIZE", "1048577")
+		if r := failedReason(t, o); r != "plans/login-flow/tasks.yaml is larger than 1 MiB; nothing was pushed" {
+			t.Errorf("reason = %q", r)
+		}
+		if n != 2 {
+			t.Errorf("claude ran %d times, want 2", n)
+		}
+		if size := git(t, f.ws, "cat-file", "-s", "HEAD:plans/login-flow/tasks.yaml"); size != "1048577" {
+			t.Errorf("tasks.yaml is %s bytes, want 1048577", size)
+		}
+		f.wantNothingPushed()
+	})
+}
+
+// TestPlan428D8_FixRunGetsABoundedProblemList: with more problems than
+// prompt.MaxProblems, the fix run's prompt and the run log list the
+// first ones and "and K more problem(s)" (work plan #428 D8).
+func TestPlan428D8_FixRunGetsABoundedProblemList(t *testing.T) {
+	f := newMintFixture(t)
+	rec := filepath.Join(t.TempDir(), "rec.json")
+	many := `i=1; while [ $i -lt 60 ]; do printf '  - key: a%d\n    type: chore\n    title: A\n    body: tasks/a.md\n' $i >> plans/login-flow/tasks.yaml; i=$((i+1)); done && git commit -qam many && `
+	o, n := f.mintRuns(invalidPlan+many, "", mintDone, "FAKECLAUDE_RECORD", rec)
+	if r := failedReason(t, o); r != choreProblem+"; nothing was pushed" || n != 2 {
+		t.Errorf("reason = %q after %d runs", r, n)
 	}
-	wantTwoRunsUsage(t, o.res.Usage, one)
+	more := fmt.Sprintf("and %d more problem(s)", 60-prompt.MaxProblems)
+	if args := strings.Join(recordedArgs(t, rec), "\n"); !strings.Contains(args, "- "+more+"\n") || strings.Contains(args, "tasks[50]") {
+		t.Errorf("the fix run's prompt doesn't bound the list:\n%s", args)
+	}
+	if !strings.Contains(o.stderr, "the plan fails the self-check with 60 problem(s)") || !strings.Contains(o.stderr, "  "+more) || strings.Contains(o.stderr, "tasks[50]") {
+		t.Errorf("the run log doesn't bound the list:\n%s", o.stderr)
+	}
 	f.wantNothingPushed()
 }
 
