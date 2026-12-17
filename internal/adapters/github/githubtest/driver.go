@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,6 +52,15 @@ type Driver struct {
 	// ruleset doesn't already list: GitHub refuses any other. Zero uses an
 	// arbitrary ID, which only the stub accepts.
 	BypassAppID int64
+
+	// ReadTries is how many times a read (a REST GET) is tried when GitHub
+	// answers it with a 5xx or a secondary rate limit; 4 when zero.
+	// ReadRetryStep is the first wait between tries, doubled each time;
+	// 1s when zero (issue #444).
+	ReadTries     int
+	ReadRetryStep time.Duration
+
+	sleep func(time.Duration) // time.Sleep when nil; tests replace it
 
 	pushes  int
 	removed map[string]map[string]any // rulesets removed by SetRuleset, to restore
@@ -124,7 +134,7 @@ func (d *Driver) callRepo(as ports.Actor, repo, method, path string, in, out any
 		if i > 0 {
 			time.Sleep(time.Duration(i) * ruleTimeoutStep)
 		}
-		err = d.callRepoOnce(as, repo, method, path, in, out)
+		err = d.callRepoRead(as, repo, method, path, in, out)
 		if err == nil || !strings.Contains(err.Error(), ruleTimeoutMessage) {
 			return err
 		}
@@ -141,6 +151,84 @@ const (
 	ruleTimeoutTries   = 6
 	ruleTimeoutStep    = 500 * time.Millisecond
 )
+
+// readRetryMaxWait caps one wait between read tries, whatever Retry-After
+// asks for.
+const readRetryMaxWait = time.Minute
+
+// callRepoRead makes the call once, or for a read (GET) up to ReadTries
+// times while the answer is transient: a 5xx, a secondary rate limit, or
+// no answer at all (a connection error). Each wait doubles from ReadRetryStep, or is the Retry-After
+// wait when that is longer, capped at readRetryMaxWait. Writes and every
+// other error are not retried: the driver's writes have no idempotency
+// key (issue #444, work plan D1).
+func (d *Driver) callRepoRead(as ports.Actor, repo, method, path string, in, out any) error {
+	if method != http.MethodGet {
+		return d.callRepoOnce(as, repo, method, path, in, out)
+	}
+	tries, step := d.ReadTries, d.ReadRetryStep
+	if tries <= 0 {
+		tries = 4
+	}
+	if step <= 0 {
+		step = time.Second
+	}
+	var err error
+	for i := 0; i < tries; i++ {
+		err = d.callRepoOnce(as, repo, method, path, in, out)
+		var ce *callError
+		if err == nil || !errors.As(err, &ce) || !ce.transient() {
+			return err
+		}
+		if i == tries-1 {
+			break
+		}
+		wait := step << i
+		if ce.retryAfter > wait {
+			wait = ce.retryAfter
+		}
+		sleep := d.sleep
+		if sleep == nil {
+			sleep = time.Sleep
+		}
+		sleep(min(wait, readRetryMaxWait))
+	}
+	if tries > 1 {
+		return fmt.Errorf("%w (after %d tries)", err, tries)
+	}
+	return err
+}
+
+// callError is a call GitHub answered with an error status. Its text is
+// the one the driver has always given; it keeps the status and the
+// Retry-After wait so that callRepoRead can tell a transient error.
+type callError struct {
+	msg        string
+	status     int
+	header     http.Header
+	body       []byte
+	retryAfter time.Duration
+	class      error // ports.ErrPermission for a refusal, the transport error, or nil
+	noAnswer   bool  // the request got no response
+}
+
+func (e *callError) Error() string { return e.msg }
+func (e *callError) Unwrap() error { return e.class }
+
+// transient reports whether there was no answer, or the answer is a 5xx or
+// a secondary rate limit:
+// a 429, or a 403 with Retry-After or GitHub's "secondary rate limit"
+// message. A 403 for an exhausted primary limit is not: its reset can be
+// an hour away (work plan #444 D1).
+func (e *callError) transient() bool {
+	switch {
+	case e.noAnswer, e.status >= 500, e.status == http.StatusTooManyRequests:
+		return true
+	case e.status == http.StatusForbidden:
+		return e.header.Get("Retry-After") != "" || bytes.Contains(bytes.ToLower(e.body), []byte("secondary rate limit"))
+	}
+	return false
+}
 
 func (d *Driver) callRepoOnce(as ports.Actor, repo, method, path string, in, out any) error {
 	tok, ok := d.token(as.ID)
@@ -172,18 +260,27 @@ func (d *Driver) callRepoOnce(as ports.Actor, repo, method, path string, in, out
 	}
 	res, err := hc.Do(req)
 	if err != nil {
-		return err
+		// No answer (a reset, EOF or timeout): transient, and a read
+		// can be asked again (work plan #444 D1).
+		return &callError{msg: err.Error(), class: err, noAnswer: true}
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(res.Body)
+	ce := &callError{status: res.StatusCode, header: res.Header, body: data}
+	if n, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && n > 0 {
+		ce.retryAfter = time.Duration(n) * time.Second
+	}
 	switch {
 	case res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusUnauthorized,
 		// A ruleset refusal, whatever status the endpoint gives it (work
 		// plan #16 D11: 403 in the stub; GitHub may answer 405, 409 or 422).
 		res.StatusCode >= 400 && bytes.Contains(data, []byte("Repository rule violations")) && !bytes.Contains(data, []byte(ruleTimeoutMessage)):
-		return fmt.Errorf("githubtest: %s %s as %s: %d %s: %w", method, path, as.Login, res.StatusCode, data, ports.ErrPermission)
+		ce.msg = fmt.Sprintf("githubtest: %s %s as %s: %d %s: %v", method, path, as.Login, res.StatusCode, data, ports.ErrPermission)
+		ce.class = ports.ErrPermission
+		return ce
 	case res.StatusCode >= 300:
-		return fmt.Errorf("githubtest: %s %s as %s: %d %s", method, path, as.Login, res.StatusCode, data)
+		ce.msg = fmt.Sprintf("githubtest: %s %s as %s: %d %s", method, path, as.Login, res.StatusCode, data)
+		return ce
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
