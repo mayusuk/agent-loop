@@ -3,7 +3,7 @@
 **Issue:** [#358](https://github.com/mayusuk/agent-loop/issues/358) (bug)
 **Branch:** `issue/358-release-gate-watch-the-tier-4-worker`
 **Base:** `origin/main @ 1175ba1` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -57,4 +57,4 @@ The live tier 4 path is exercised only by unit tests of `delivery` and `awaitUnt
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. Tests: `TestIssue358_AwaitFailsPromptlyWithTheOutputOfAWorkerThatDied`, `TestIssue358_AwaitPassesOnTheConditionAndTimesOutWithoutIt` (R3); `TestIssue358_AWorkerThatDiesMidAttemptFailsItPromptlyAndFilesNoMore`, `TestIssue358_AWorkerThatExitsAtStartFilesNoIssue`, `TestIssue358_ARunningWorkerDoesNotStopTheDelivery` (R2); `TestIssue358_Tier4ServersAndTestsStateIsInsideTheRunDirectory` (R1). No deviations, no follow-up issues.
