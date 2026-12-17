@@ -23,10 +23,10 @@ Each entry is written into the section it cites, or marked as already covered (w
 - **#332** D1 (owner ruling), D2, D3, D4: INT §9.8 step 1 patterns, pattern rules and drift. D5: INT §9.8 step 1 optional ruleset, in its final form with #411 D1.
 - **#337** D1 (owner ruling): INT §9.8 step 2 and §11 GitHub notes. D2: INT §11 C17 row and notes.
 - **#341** D1, D6: INT §9.7 Merge. D2: INT §9.7 ContainsBase. D3: INT §11 notes (stub). D4: INT §8.3 PlanAt. D5: TECH §14 (`--run`). D7, D9: INT §11 notes. D8: settled by the owner on #343; covered (PRODUCT D46, INT §9.1, §9.7, IQ4). D10: no change; explained by #344 D1 and #349 D1, folded here.
-- **#344** D1, D4: INT §11 notes. D2: INT §9.8 step 3 (how a commit is dated; the existing rule of work plan #16 D2, whose spec text went with the push window). D3: same as #341 D7.
+- **#344** D1, D4: INT §11 notes. D2: INT §9.8 step 3 (how a commit is dated; the existing rule of work plan #16 D2, whose spec text went with the push window), with the limit the code has: only a host with no cursor dates a head already there as pushed before every ruleset; after a restart the worker's kept cursor dates it. D3: same as #341 D7.
 - **#346** D1 (owner ruling), D4, D5, D6: covered by PRODUCT D46 and FR-13 AC2, INT §9.1 table, §9.7, C18. D2: covered by the INT §9.1 table (reviewer handler keeps `contents: read`). D3: covered by INT IQ4 (a). D7: INT §11 notes (stub).
 - **#349** D1: the suite's wait is written into INT §11 notes; whether the adapter should drop duplicate events is a question for the owner.
-- **#363** D1–D3: replaced by #377 and PRODUCT D47 (the push window and `pusher_unknown` are gone); nothing to fold.
+- **#363** D1, D2: INT §9.8 step 3 (the trust window starts just after the previous poll, which is the last `Changes` call that read the feed to its end, with or without events, and not one that stopped at a full page). D3: INT §9.8 step 3 (the trust window has no margin). Only the 30 s margin and the pusher-attribution parts of D1 and D3 were replaced by #377 and PRODUCT D47 (the push window and `pusher_unknown` are gone).
 - **#377** D1, D3, D4, D5: covered by PRODUCT D47 and INT §9.8 step 6. D2 (owner accepted): covered, `pusher_unknown` appears in no spec text but D47's history. D7 (owner accepted): covered by PRODUCT §11.1 step 5. D6: TECH §10 table gains `coder_runs`; INT §5.2 and §5.3 stop pointing at §9.8 step 6 for it.
 - **#384** D2: INT §9.7 Merge (pin check before the call). D1: question for the owner.
 - **#399** D1: TECH §14. D2: TECH §8.3. D3: INT §9.8 step 3. D4: answered by #402.
@@ -67,3 +67,5 @@ Not folded, questions for the owner (spec issues stay open):
 - #349 D1: whether the adapter should drop a label event GitHub's feed reports twice. The suite's workaround is folded (INT §11); the adapter's behaviour is not specified.
 
 Follow-up filed: #469 (bug), two `cmd/agent-loop` init hook tests fail when `agent-loop-claude` is installed on the host `PATH`; found while verifying, unrelated to this change.
+
+Review round 1 (PR #474): R2 and R3 led to changes. INT §9.8 step 3 now dates a push at the start of a window that ends at the first `Changes` read that saw it (the latest it can have happened) and starts just after the previous poll, and limits "pushed before every ruleset" to a host with no cursor (hostfeed.go `windowStart`, `feedEnd`, `dateHeadMoves`; trust_test.go `FreshHostWaitsForTheFeed`). #363 D1–D3's trust-window parts are folded there; only the margin and pusher attribution went with D47. R1 (macOS CI job cancelled without running) needed no change: the push re-runs CI.
