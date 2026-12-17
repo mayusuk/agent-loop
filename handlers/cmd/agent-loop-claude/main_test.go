@@ -82,17 +82,42 @@ func TestReviewIsRouted(t *testing.T) {
 	}
 }
 
-func TestD11_MintWritesValidFailed(t *testing.T) {
+// TestT3_MintIsRouted: mint runs the stage, which checks its input before
+// anything else (real-mint plan T3).
+func TestT3_MintIsRouted(t *testing.T) {
 	e := env(t, "mint")
 	var stdout, stderr bytes.Buffer
 	if code := realMain([]string{"mint"}, func(k string) string { return e[k] }, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if reason := readFailed(t, e, "mint"); reason != "mint is not supported in this release (agent-loop v0.2)" {
+	if reason := readFailed(t, e, "mint"); reason != "the input has no mint object" {
 		t.Errorf("reason = %q", reason)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("a stage wrote to stdout: %q", stdout.String())
+	}
+}
+
+// TestT3_HelpAndVersionDoNotSayMintIsUnsupported: neither the usage text
+// (help, mint --help) nor version says mint is unsupported (real-mint plan
+// T3).
+func TestT3_HelpAndVersionDoNotSayMintIsUnsupported(t *testing.T) {
+	e := env(t, "mint")
+	for _, args := range [][]string{{"help"}, {"mint", "--help"}, {"version"}, {"version", "--json"}} {
+		var stdout, stderr bytes.Buffer
+		realMain(args, func(k string) string { return e[k] }, &stdout, &stderr)
+		text := stdout.String() + stderr.String()
+		if data, err := os.ReadFile(e[run.EnvResult]); err == nil {
+			text += string(data)
+		}
+		if strings.Contains(text, "not supported") {
+			t.Errorf("%v says mint is not supported:\n%s", args, text)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	realMain([]string{"help"}, os.Getenv, &stdout, &stderr)
+	if !strings.Contains(stdout.String(), "  mint        propose the next plan\n") {
+		t.Errorf("help does not list mint:\n%s", stdout.String())
 	}
 }
 
