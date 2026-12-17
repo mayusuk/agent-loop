@@ -3,7 +3,7 @@
 **Issue:** [#466](https://github.com/mayusuk/agent-loop/issues/466) (feature)
 **Branch:** `issue/466-specs-fold-the-github-adapter-trust-and`
 **Base:** `origin/main @ 3a5c564` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -37,9 +37,9 @@ Each entry is written into the section it cites, or marked as already covered (w
 
 ## Steps
 
-- [ ] Edit INTEGRATION-SPEC
-- [ ] Edit TECHNICAL-SPEC
-- [ ] Verify
+- [x] Edit INTEGRATION-SPEC
+- [x] Edit TECHNICAL-SPEC
+- [x] Verify
 
 ## Acceptance criteria
 
@@ -59,4 +59,9 @@ Questions for the owner, left open (`Refs`): #384 D1 and #349 D1. See the PR.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach. PRODUCT-SPEC needed no change: its parts of these issues (D46, D47, FR-13 AC2, §11.1 step 5) were folded when the rulings were made.
+
+Not folded, questions for the owner (spec issues stay open):
+
+- #384 D1: INT §9.7 says only 409 "Head branch was modified" is `HeadMoved` and anything else `Failed`, but the adapter maps every 409 to `HeadMoved` (work plan #16 D15), so a 409 ruleset timeout is retried from the top instead of escalating as cause 5. The §9.7 line is left as it was.
+- #349 D1: whether the adapter should drop a label event GitHub's feed reports twice. The suite's workaround is folded (INT §11); the adapter's behaviour is not specified.
