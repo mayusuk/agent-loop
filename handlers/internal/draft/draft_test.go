@@ -35,6 +35,10 @@ func input(s contract.Stage) contract.Input {
 		in.Address = &contract.AddressInput{
 			Mode: contract.ModeFindings, AnswerFindings: []string{"F1", "F2"}, AnswerManual: []string{"MC-1"},
 		}
+	case contract.StageMint:
+		in.Workspace.Branch = "agent/plan/mint-7"
+		in.Item = contract.ItemRef{Ref: "mint-7", Type: "plan"}
+		in.Mint = &contract.MintInput{PlanKey: "mint-7", SourceOfTruth: []string{"specs/001.md"}, PlansDir: "plans/"}
 	}
 	return in
 }
@@ -63,6 +67,9 @@ func validate(t *testing.T, in contract.Input, res contract.Result, out string) 
 		}
 		if res.Done.Address != nil {
 			res.Done.Address.Head = sha2
+		}
+		if res.Done.Mint != nil {
+			res.Done.Mint.Head = sha2
 		}
 	}
 	data, err := json.Marshal(res)
@@ -94,6 +101,8 @@ const (
 	reviewDone        = `{"result":"done","done":{"summary":"Looks fine.","rulings":[{"finding":"F1","status":"addressed","note":"fixed in abc"}],"manual_rulings":[{"comment":"MC-1","ruling":"open"}],"new_findings":[{"score":4,"path":"api/login.go","line":88,"title":"Nil check","body":"Crashes when x is nil."},{"score":1,"path":null,"line":null,"title":"Docs","body":"Add docs."}]}}`
 	addressDone       = `{"result":"done","done":{"replies":[{"finding":"F1","kind":"fixed","body":"Fixed."},{"finding":"F2","kind":"deferred","deferred_to":"61","body":"Later."}],"manual_replies":[{"comment":"MC-1","kind":"explained","body":"Because."}]}}`
 	addressBaseUpdate = `{"result":"done","done":{"replies":[],"manual_replies":[]}}`
+	mintDone          = `{"result":"done","done":{"plan_key":"login-flow","proposal":{"title":"Plan: login flow","body":"Plans the login flow.\n\nTasks: 3."}}}`
+	completeDraft     = `{"result":"complete","complete":{}}`
 )
 
 // TestT4AC1_EveryAllowedOutcomeConverts: for each stage and each allowed
@@ -115,6 +124,11 @@ func TestT4AC1_EveryAllowedOutcomeConverts(t *testing.T) {
 		{contract.StageAddress, blockedDraft, contract.OutcomeBlocked},
 		{contract.StageAddress, needsOwnerDraft, contract.OutcomeNeedsOwner},
 		{contract.StageAddress, failedDraft, contract.OutcomeFailed},
+		{contract.StageMint, mintDone, contract.OutcomeDone},
+		{contract.StageMint, completeDraft, contract.OutcomeComplete},
+		{contract.StageMint, `{"result":"complete"}`, contract.OutcomeComplete},
+		{contract.StageMint, needsOwnerDraft, contract.OutcomeNeedsOwner},
+		{contract.StageMint, failedDraft, contract.OutcomeFailed},
 	}
 	for _, c := range cases {
 		t.Run(string(c.stage)+"/"+string(c.want), func(t *testing.T) {
@@ -274,6 +288,24 @@ func TestFR18AC3_BadDraftsFail(t *testing.T) {
 		{"reply with comment", contract.StageAddress, `{"result":"done","done":{"replies":[{"finding":"F1","comment":"MC-1","kind":"fixed","body":"b"}]}}`, "done.replies[0]"},
 		{"oversized body", contract.StageImplement, `{"result":"done","done":{"change":{"title":"t","body":"` + big + `"}}}`, "done.change.body is larger than 64 KiB"},
 		{"oversized reply", contract.StageAddress, `{"result":"done","done":{"replies":[{"finding":"F1","kind":"fixed","body":"` + big + `"}]}}`, "done.replies[0].body is larger than 64 KiB"},
+		{"mint bad key", contract.StageMint, `{"result":"done","done":{"plan_key":"Login Flow","proposal":{"title":"t","body":"b"}}}`, "done.plan_key: does not match [a-z0-9-]{1,64}"},
+		{"mint empty key", contract.StageMint, `{"result":"done","done":{"plan_key":"","proposal":{"title":"t","body":"b"}}}`, "done.plan_key: does not match"},
+		{"mint long key", contract.StageMint, `{"result":"done","done":{"plan_key":"` + strings.Repeat("a", 65) + `","proposal":{"title":"t","body":"b"}}}`, "done.plan_key: does not match"},
+		{"mint missing key", contract.StageMint, `{"result":"done","done":{"proposal":{"title":"t","body":"b"}}}`, "missing property 'plan_key'"},
+		{"mint missing proposal", contract.StageMint, `{"result":"done","done":{"plan_key":"k"}}`, "missing property 'proposal'"},
+		{"mint missing title", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"body":"b"}}}`, "missing property 'title'"},
+		{"mint blank title", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":" ","body":"b"}}}`, "done.proposal.title: is blank"},
+		{"mint two-line title", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"a\nb","body":"b"}}}`, "done.proposal.title: is more than one line"},
+		{"mint blank body", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"t","body":"\n"}}}`, "done.proposal.body: is blank"},
+		{"mint body outside out dir", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"t","body_file":"../../etc/passwd"}}}`, "done.proposal"},
+		{"mint body and body_file", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"t","body":"b","body_file":"/tmp/x.md"}}}`, "done.proposal: has unknown fields body_file"},
+		{"mint head set", contract.StageMint, `{"result":"done","done":{"plan_key":"k","head":"` + sha1 + `","proposal":{"title":"t","body":"b"}}}`, "done.head is set, but the handler fills it in"},
+		{"mint implement field", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"t","body":"b"},"change":{"title":"t","body":"b"}}}`, "unknown fields change"},
+		{"mint plan key in implement", contract.StageImplement, `{"result":"done","done":{"change":{"title":"t","body":"b"},"plan_key":"k"}}`, "unknown fields plan_key"},
+		{"mint blocked", contract.StageMint, blockedDraft, `result "blocked" is not allowed from mint`},
+		{"complete with fields", contract.StageMint, `{"result":"complete","complete":{"reason":"x"}}`, "complete: has unknown fields reason"},
+		{"complete not an object", contract.StageMint, `{"result":"complete","complete":true}`, "complete"},
+		{"oversized proposal", contract.StageMint, `{"result":"done","done":{"plan_key":"k","proposal":{"title":"t","body":"` + big + `"}}}`, "done.proposal.body is larger than 64 KiB"},
 		{"oversized note", contract.StageReview, `{"result":"done","done":{"summary":"s","rulings":[{"finding":"F1","status":"open","note":"` + big + `"}]}}`, "done.rulings[0].note is larger than 64 KiB"},
 	}
 	for _, c := range cases {
@@ -405,7 +437,7 @@ func TestT4_SchemaIsValidJSONWithStageDefs(t *testing.T) {
 	if err := json.Unmarshal(Schema(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"implement", "review", "address", "implement_done", "review_done", "address_done", "blocked", "needs_owner", "failed"} {
+	for _, name := range []string{"implement", "review", "address", "mint", "implement_done", "review_done", "address_done", "mint_done", "complete", "blocked", "needs_owner", "failed"} {
 		if _, err := def(name); err != nil {
 			t.Errorf("def %s: %v", name, err)
 		}
@@ -416,10 +448,11 @@ func TestT4_SchemaIsValidJSONWithStageDefs(t *testing.T) {
 // schemas for skill authors agree with Parse.
 func TestT4_StageSchemasMatchAllowedOutcomes(t *testing.T) {
 	drafts := map[contract.Outcome]map[contract.Stage]string{
-		contract.OutcomeDone:       {contract.StageImplement: implementDone, contract.StageReview: reviewDone, contract.StageAddress: addressDone},
-		contract.OutcomeBlocked:    {contract.StageImplement: blockedDraft, contract.StageReview: blockedDraft, contract.StageAddress: blockedDraft},
-		contract.OutcomeNeedsOwner: {contract.StageImplement: needsOwnerDraft, contract.StageReview: needsOwnerDraft, contract.StageAddress: needsOwnerDraft},
-		contract.OutcomeFailed:     {contract.StageImplement: failedDraft, contract.StageReview: failedDraft, contract.StageAddress: failedDraft},
+		contract.OutcomeDone:       {contract.StageImplement: implementDone, contract.StageReview: reviewDone, contract.StageAddress: addressDone, contract.StageMint: mintDone},
+		contract.OutcomeComplete:   {contract.StageImplement: completeDraft, contract.StageReview: completeDraft, contract.StageAddress: completeDraft, contract.StageMint: completeDraft},
+		contract.OutcomeBlocked:    {contract.StageImplement: blockedDraft, contract.StageReview: blockedDraft, contract.StageAddress: blockedDraft, contract.StageMint: blockedDraft},
+		contract.OutcomeNeedsOwner: {contract.StageImplement: needsOwnerDraft, contract.StageReview: needsOwnerDraft, contract.StageAddress: needsOwnerDraft, contract.StageMint: needsOwnerDraft},
+		contract.OutcomeFailed:     {contract.StageImplement: failedDraft, contract.StageReview: failedDraft, contract.StageAddress: failedDraft, contract.StageMint: failedDraft},
 	}
 	for o, byStage := range drafts {
 		for s, d := range byStage {
@@ -533,4 +566,58 @@ func TestT6D8_FixIsNotCalledForOtherOutcomes(t *testing.T) {
 	if res.Result != contract.OutcomeFailed {
 		t.Fatalf("result = %s", res.Result)
 	}
+}
+
+// TestT2_MintDoneWritesTheProposalBody: a mint done draft converts to a
+// MintDone with the chosen plan key, the title, the body in
+// proposal-body.md in the out directory, and no head, which the stage sets
+// after its push (#426 D1).
+func TestT2_MintDoneWritesTheProposalBody(t *testing.T) {
+	in := input(contract.StageMint)
+	res, out := convertJSON(t, in, mintDone)
+	if res.Result != contract.OutcomeDone || res.Done == nil || res.Done.Mint == nil {
+		t.Fatalf("result = %+v", res)
+	}
+	m := res.Done.Mint
+	if m.Head != "" {
+		t.Errorf("head = %q, want it left for the stage", m.Head)
+	}
+	if m.PlanKey != "login-flow" || m.Proposal.Title != "Plan: login flow" || m.Proposal.BodyFile != "proposal-body.md" {
+		t.Errorf("mint done = %+v %+v", m, m.Proposal)
+	}
+	if got := readOut(t, out, "proposal-body.md"); got != "Plans the login flow.\n\nTasks: 3." {
+		t.Errorf("body = %q", got)
+	}
+	if _, err := contract.ValidateResult(in, mustJSON(t, res), out); err == nil {
+		t.Error("ValidateResult accepted a mint done without head")
+	}
+	got := validate(t, in, res, out)
+	if got.Done.Mint.Head != sha2 || got.Done.Mint.PlanKey != "login-flow" {
+		t.Errorf("validated = %+v", got.Done.Mint)
+	}
+}
+
+// TestT2_MintCompleteConverts: complete, with or without its empty
+// object, converts to complete and writes no files (#426 D2).
+func TestT2_MintCompleteConverts(t *testing.T) {
+	for _, d := range []string{completeDraft, `{"result":"complete"}`} {
+		in := input(contract.StageMint)
+		res, out := convertJSON(t, in, d)
+		if res.Result != contract.OutcomeComplete || res.Complete == nil || res.Done != nil {
+			t.Fatalf("%s: result = %+v", d, res)
+		}
+		if entries, _ := os.ReadDir(out); len(entries) != 0 {
+			t.Errorf("%s: files written: %v", d, entries)
+		}
+		validate(t, in, res, out)
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

@@ -24,6 +24,10 @@ import (
 // MaxDraft is the largest draft file accepted, in bytes (work plan D3).
 const MaxDraft = 1 << 20
 
+// planKeyPattern is the schema's pattern for mint's done.plan_key, the
+// contract's plan key rule (INTEGRATION-SPEC §5.2 mint).
+const planKeyPattern = "^[a-z0-9-]{1,64}$"
+
 // SchemaURL is the $id of the embedded schema.
 const SchemaURL = "https://github.com/mayusuk/agent-loop/handlers/agent-draft.schema.json"
 
@@ -38,6 +42,7 @@ func Schema() []byte { return bytes.Clone(schemaJSON) }
 type Draft struct {
 	Result     contract.Outcome `json:"result"`
 	Done       *Done            `json:"done,omitempty"`
+	Complete   *Complete        `json:"complete,omitempty"`
 	Blocked    *Blocked         `json:"blocked,omitempty"`
 	NeedsOwner *NeedsOwner      `json:"needs_owner,omitempty"`
 	Failed     *Failed          `json:"failed,omitempty"`
@@ -55,7 +60,20 @@ type Done struct {
 	NewFindings   []NewFinding   `json:"new_findings,omitempty"`
 	Replies       []Reply        `json:"replies,omitempty"`
 	ManualReplies []ManualReply  `json:"manual_replies,omitempty"`
+	PlanKey       string         `json:"plan_key,omitempty"`
+	Proposal      *Proposal      `json:"proposal,omitempty"`
 }
+
+// Proposal is mint's plan proposal. The body is inline; the handler writes
+// it to a file in the out directory (work plan #426 D1).
+type Proposal struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// Complete is mint's complete object, which has no fields and may be left
+// out (work plan #426 D2).
+type Complete struct{}
 
 // Change is implement's new change.
 type Change struct {
@@ -242,11 +260,16 @@ func schemaError(ve *jsonschema.ValidationError) error {
 	var msg string
 	switch k := ve.ErrorKind.(type) {
 	case *kind.Pattern:
-		// The only patterns are the text and line rules (work plan D4);
-		// the text itself is not repeated.
-		msg = "is blank"
-		if strings.ContainsAny(k.Got, "\r\n") && strings.TrimSpace(k.Got) != "" {
+		// The patterns are the text and line rules (work plan D4) and
+		// mint's plan key (work plan #426 D3); the text itself is not
+		// repeated.
+		switch {
+		case k.Want == planKeyPattern:
+			msg = "does not match [a-z0-9-]{1,64}"
+		case strings.ContainsAny(k.Got, "\r\n") && strings.TrimSpace(k.Got) != "":
 			msg = "is more than one line"
+		default:
+			msg = "is blank"
 		}
 	case *kind.AdditionalProperties:
 		msg = "has unknown fields " + strings.Join(k.Properties, ", ")

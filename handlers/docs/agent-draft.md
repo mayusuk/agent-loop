@@ -2,7 +2,7 @@
 
 At the end of a stage run, the agent that `agent-loop-claude` starts writes a **draft**: one JSON file with its outcome and its text inline. The handler turns the draft into the `result.json` that agent-loop reads (INTEGRATION-SPEC §5): it writes each text to a file in `AGENT_LOOP_OUT`, fills in the fields it owns, and turns any problem into a `failed` result. A skill that runs through `--skill` writes the same draft.
 
-The built-in prompts tell the agent where to write it and which shapes to use. The JSON Schema is [`internal/draft/agent-draft.schema.json`](../internal/draft/agent-draft.schema.json): validate a draft against `$defs/implement`, `$defs/review` or `$defs/address`.
+The built-in prompts tell the agent where to write it and which shapes to use. The JSON Schema is [`internal/draft/agent-draft.schema.json`](../internal/draft/agent-draft.schema.json): validate a draft against `$defs/implement`, `$defs/review`, `$defs/address` or `$defs/mint`.
 
 ## Shape
 
@@ -12,12 +12,13 @@ The built-in prompts tell the agent where to write it and which shapes to use. T
 
 `result` names the outcome, and the object of that name is the only other field. Text is inline markdown.
 
-| Outcome | implement | review | address |
-|---|---|---|---|
-| `done` | yes | yes | yes |
-| `blocked` | yes | no | yes |
-| `needs_owner` | yes | yes | yes |
-| `failed` | yes | yes | yes |
+| Outcome | implement | review | address | mint |
+|---|---|---|---|---|
+| `done` | yes | yes | yes | yes |
+| `complete` | no | no | no | yes |
+| `blocked` | yes | no | yes | no |
+| `needs_owner` | yes | yes | yes | yes |
+| `failed` | yes | yes | yes | yes |
 
 ### implement `done`
 
@@ -51,6 +52,16 @@ The built-in prompts tell the agent where to write it and which shapes to use. T
 - `kind` is `fixed`, `explained`, `deferred`, `not_valid` or `needs_info`. A `deferred` reply names `deferred_to`, an open item.
 - In `base_update` mode both lists are empty.
 
+### mint `done` and `complete`
+
+```json
+{ "result": "done", "done": { "plan_key": "login-flow", "proposal": { "title": "Plan: login flow", "body": "What the plan covers." } } }
+{ "result": "complete", "complete": {} }
+```
+
+- `plan_key` is the key the agent chose, the name of the plan directory under `plans_dir`: it matches `[a-z0-9-]{1,64}`. The proposal title is one line and its body is inline, like the other texts.
+- `complete` means nothing is left to plan. Its object is empty and may be left out.
+
 ### `blocked`, `needs_owner`, `failed`
 
 ```json
@@ -63,7 +74,7 @@ The built-in prompts tell the agent where to write it and which shapes to use. T
 
 ## Rules
 
-- **No other fields.** Unknown fields, and keys in a different case, make the run `failed`. So do the fields the handler fills in itself: `run_id` and `contract_version`, and `head`, `commit` and `kind` in `done`. The handler sets the pushed head, the reviewed commit and the review kind.
+- **No other fields.** Unknown fields, and keys in a different case, make the run `failed`. So do the fields the handler fills in itself: `run_id` and `contract_version`, and `head`, `commit` and `kind` in `done`. The handler sets the pushed head (implement, address, mint), the reviewed commit and the review kind.
 - **Text.** Titles are one line. `body`, `summary`, `reason` and `question` must not be blank. Each text is at most 64 KiB. Optional fields (`note`, `dependency`, `deferred_to`, `path`, `line`) may be left out or `null`; an empty or blank optional string counts as left out. Lists may be left out, meaning empty.
 - **The file.** The draft is a regular file (not a symlink) of UTF-8 JSON, at most 1 MiB, at the path the prompt gives.
 
@@ -80,5 +91,6 @@ A draft that breaks a rule, or no draft at all, gives a `failed` result whose re
 | `done.new_findings[i].body` | `body_file` | `finding-<i+1>-body.md` |
 | `done.replies[i].body` | `body_file` | `reply-<i+1>-body.md` |
 | `done.manual_replies[i].body` | `body_file` | `manual-reply-<i+1>-body.md` |
+| `done.proposal.body` | `done.proposal.body_file` | `proposal-body.md` |
 | `blocked.reason` | `blocked.reason_file` | `blocked-reason.md` |
 | `needs_owner.question` | `needs_owner.question_file` | `needs-owner-question.md` |

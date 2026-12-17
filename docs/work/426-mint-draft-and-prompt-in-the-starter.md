@@ -25,7 +25,7 @@ Adds the mint stage to the starter handler's draft and prompt packages: the agen
 
 ## Steps
 
-- [ ] Mint draft: schema, parse, convert, tests, docs.
+- [x] Mint draft: schema, parse, convert, tests, docs.
 - [ ] Mint prompt: built-in prompt, draft template, facts, `Stages`, golden tests (built-in, override, `--skill`).
 
 ## Acceptance criteria

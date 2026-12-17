@@ -21,8 +21,8 @@ const FailedPrefix = "draft: "
 // Convert reads the draft at draftPath for the input's stage and turns it
 // into a result. Each text is written to a file in outDir and the matching
 // *_file field set; run_id, contract_version and review's commit and kind
-// come from the input. done.head is left empty for implement and address:
-// the stage sets it after its push (work plan D2).
+// come from the input. done.head is left empty for implement, address and
+// mint: the stage sets it after its push (work plan D2).
 //
 // Any problem with the draft gives a failed result whose reason starts
 // with FailedPrefix and names it (FR-18 AC3). A failed draft gives a
@@ -74,6 +74,8 @@ func convert(in contract.Input, draftPath, outDir string, fix Fix) (contract.Res
 	switch d.Result {
 	case contract.OutcomeFailed:
 		return run.Failed(d.Failed.Reason), nil
+	case contract.OutcomeComplete:
+		res.Complete = &contract.Complete{}
 	case contract.OutcomeBlocked:
 		res.Blocked = &contract.Blocked{
 			ReasonFile: w.add("blocked-reason.md", "blocked.reason", d.Blocked.Reason),
@@ -166,6 +168,15 @@ func convertDone(in contract.Input, d *Done, w *texts) (*contract.Done, error) {
 			})
 		}
 		return &contract.Done{Address: ad}, nil
+
+	case contract.StageMint:
+		return &contract.Done{Mint: &contract.MintDone{
+			PlanKey: d.PlanKey,
+			Proposal: &contract.NewProposal{
+				Title:    d.Proposal.Title,
+				BodyFile: w.add("proposal-body.md", "done.proposal.body", d.Proposal.Body),
+			},
+		}}, nil
 	}
 	return nil, fmt.Errorf("stage %q has no draft", in.Stage)
 }
