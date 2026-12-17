@@ -64,7 +64,8 @@ gh run watch                                    # tiers 3 and 4 take hours
 ```
 
 The workflow resolves `ref` to one commit, runs tiers 0 to 2, tier 3 for a
-major release only, and then tier 4 (its local and Docker runners as two jobs),
+major release only, and then tier 4 (its local and Docker delivery runners and
+the real mint of §11.2 step 10 as three jobs),
 and stops at the first failed tier.
 Its last job merges the results and posts the `release-gate` status on that
 commit as the owner, only when every tier job succeeded. Download the
