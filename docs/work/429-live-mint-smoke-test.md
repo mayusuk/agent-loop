@@ -49,3 +49,5 @@ A live run costs one or two Opus runs; the specs are kept tiny.
 ## Outcome
 
 Added `TestPlanT5_LiveMint` and `TestPlanT5_MintDryRun` (`handlers/e2e/mint_test.go`), with `newSmokeWith` and the shared `liveSmoke` setup, the fake gh's `issue list`, and a README section. Ran live once: `done` in 47s, cost 0.4124, plan `greet-hello` with 2 tasks passing `ValidateTasks`, no fix pass needed; the agent planned only the first spec, as the prompt asks. The prompt needed no change. The fake gh logged no calls, so the agent skipped `gh issue list` in that run. No follow-up issues.
+
+Review round 1 (PR #457): all three findings led to changes, none pushed back. R1: the fake gh prints `[]` for `gh issue list --json …` (`TestPlanT5_GhIssueListIsEmpty`). R2: mintFlow's plan-branch checks moved into `mintPlanProblems`, and `TestPlanT5_MintDryRunRejectsBadPlanBranch` shows each failing (stray file, second plan directory, missing plan.md) on a pushed branch broken after a good dry-run mint, since the handler itself refuses to push such a branch. R3: the base line names origin/mint-0.3.0.
