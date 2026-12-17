@@ -67,3 +67,4 @@ The release gate now runs §11.2 step 10 live with the real `agent-loop-claude m
 - `TestScenario11_2_Live_Step10` (`cmd/agent-loop/scenario_live_step10_test.go`) is the live step; `TestScenario11_2_Live` is step 11 only.
 - The e2e seed has `MINT-SPEC.md`. Docs: `docs/LIVE-SCENARIO.md`, `docs/RELEASING.md`, TECHNICAL-SPEC §14.
 - Deviation: the live run was not done. Auto mode refused the agent's use of the gate's secrets file and the owner's `gh` token, so the owner runs it once (command in the PR) before merging.
+- Review round 1 (PR #460): every finding led to a change, none pushed back. R1: a failed step-10 run is reset and run once more (D7, `Run.Retry`, `tier4mint` 200 minutes, TECHNICAL-SPEC §14). R2: real-mint plan T6 updated to D1, D2. R3: `CheckMintProfile` and `mintStages` refusal tests. R4: tier-4 subset reset tests. R5: D5 names `lines` and `chars`. R6: a timed-out proposal merge reports the last merge error.
