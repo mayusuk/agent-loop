@@ -59,3 +59,5 @@ None.
 ## Outcome
 
 Done as planned. `Mint` now settles each claude run (`settleMint`), self-checks the committed plan (`selfCheck`, `gitx.TreeFiles`) and runs one fix pass with the problem list (`prompt.Options.Problems`, `fix.md.tmpl`, golden `mint-fix`). `agent()` takes the problem list. The fake agent's `writePlan` in the existing mint tests now writes a valid `tasks.yaml`. The README still says mint isn't supported; T7 (#431) changes that. No follow-up issues.
+
+Review round 1 (PR #450): all four findings led to changes, none pushed back. R1 and R2 added tests (the fix run's complete-after-commits and taken-key re-checks; the `tasks.yaml` 1 MiB boundary). R3 made `gitx` run git with `GIT_NO_REPLACE_OBJECTS=1` (D7). R4 bounded the fix pass's problem list (D8).
