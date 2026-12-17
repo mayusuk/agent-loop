@@ -35,6 +35,8 @@ The specs now say the starter handler `agent-loop-claude` supports the mint stag
 
 - **D1** [ambiguity] PRODUCT-SPEC D38: the plan's decisions are recorded as an added owner ruling in the D38 entry (the decision list), and cited inline in INTEGRATION-SPEC §12.4 as "real-mint plan D<n>", rather than as new I-numbers. Why: they are handler behaviour under D38, not worker contract rules; INTEGRATION-SPEC already cites plan decisions inline (for example "plan D12" in §3.5).
 - **D2** [gap] INTEGRATION-SPEC §12.4: the spec text also cites the plan's D5 (the handler repeats the worker's key, directory and diff checks before pushing), though the issue lists only D1, D2, D4 and D6. Why: the self-check description is incomplete without it.
+- **D3** [ambiguity] INTEGRATION-SPEC §12.4, real-mint plan D4: only plan-file problems (`plan.md` not a regular file, `tasks.yaml` failing the task-list rules) get the fix pass; a bad key, an existing plan directory at the base tip, a change outside the plan directory or no commit is `failed` at once with nothing pushed (review R1). Why: matches the plan's Approach ("when the task list is invalid") and T3/T4's acceptance criteria; those failures aren't something a second plan-writing run should repair.
+- **D4** [gap] TECHNICAL-SPEC §15 v0.2 row: reworded "no `mint` handler yet" as history and added that from 0.2.1 `agent-loop-claude mint` supports the stage and T6 runs step 10 live (review R2). Why: the row read as current state after this change.
 
 ## Verification
 
@@ -47,3 +49,5 @@ None.
 ## Outcome
 
 Done as planned: INTEGRATION-SPEC §12.4 gains the mint profile example and a Mint bullet (self-check, fix pass, results, citing real-mint plan D1, D2, D4, D5, D6); the PRODUCT-SPEC §9 handler row says the starter handlers cover mint; D38 gains the 2026-12-16 decision citing D1, D2, D4, D6. Targets the `mint-0.2.1` integration branch, not main (owner instruction: main is releasing 0.2.0). No follow-ups.
+
+Review round 1 (PR #438): R1 led to the §12.4 wording that limits the fix pass to plan-file problems (D3); R2 led to the TECHNICAL-SPEC §15 v0.2 row update (D4). No pushbacks.
