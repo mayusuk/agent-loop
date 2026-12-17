@@ -44,8 +44,32 @@ func TestIssue451_GateBuildsTheBaseImageWithoutTheLayerCache(t *testing.T) {
 		t.Fatal("the bootstrap script builds no image")
 	}
 	for _, b := range builds {
-		if !strings.Contains(b, " --no-cache ") || !strings.Contains(b, "images/base/Dockerfile") {
-			t.Errorf("%q: want a --no-cache build of images/base/Dockerfile", b)
+		if !freshBaseBuild(b) {
+			t.Errorf("%q: want a --pull --no-cache build of images/base/Dockerfile", b)
+		}
+	}
+}
+
+// freshBaseBuild reports whether a docker build line builds
+// images/base/Dockerfile with --pull and --no-cache (D3).
+func freshBaseBuild(line string) bool {
+	f := strings.Fields(line)
+	return slices.Contains(f, "--pull") && slices.Contains(f, "--no-cache") &&
+		slices.Contains(f, "images/base/Dockerfile")
+}
+
+func TestIssue451_FreshBaseBuildNeedsPullAndNoCache(t *testing.T) {
+	for line, want := range map[string]bool{
+		`docker build --pull --no-cache -t "$IMAGE" -f images/base/Dockerfile .`: true,
+		`docker build --no-cache --pull -t "$IMAGE" -f images/base/Dockerfile .`: true,
+		`docker build --no-cache -t "$IMAGE" -f images/base/Dockerfile .`:        false,
+		`docker build --pull -t "$IMAGE" -f images/base/Dockerfile .`:            false,
+		`docker build -t "$IMAGE" -f images/base/Dockerfile .`:                   false,
+		`docker build --pull --no-cache -t "$IMAGE" -f other/Dockerfile .`:       false,
+		`docker build --pull=false --no-cache -f images/base/Dockerfile .`:       false,
+	} {
+		if got := freshBaseBuild(line); got != want {
+			t.Errorf("%q: fresh = %v, want %v", line, got, want)
 		}
 	}
 }
