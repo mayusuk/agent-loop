@@ -200,8 +200,6 @@ func TestT10_BaseImageContents(t *testing.T) {
 	src := read(t, dockerfile)
 	for _, want := range []string{
 		"ca-certificates curl git ripgrep",
-		"https://cli.github.com/packages stable main",
-		`"gh=${GH_VERSION}"`,
 		`"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"`,
 		"COPY contract ./contract",
 		"COPY handlers ./handlers",
@@ -231,6 +229,91 @@ func TestT10_BaseImageContents(t *testing.T) {
 	// The Go build cross-compiles instead of running under emulation (D3).
 	if !strings.Contains(src, "FROM --platform=$BUILDPLATFORM golang@sha256:") {
 		t.Error("the handler builder does not run on the build platform")
+	}
+}
+
+// ghRelease is the cli/cli release tarball of the pinned GH_VERSION for the
+// image's architecture (issue #451 D1).
+const ghRelease = "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"
+
+// ghInstallProblems returns why the Dockerfile's gh install can't be rebuilt
+// later at the pinned version: gh must come from the versioned release
+// tarball, checked against a SHA-256 pinned per architecture, never from
+// GitHub's apt repository, which keeps only the latest release (#451 D1).
+func ghInstallProblems(src string) []string {
+	var bad []string
+	ins := parseDockerfile(src)
+	args := map[string]string{}
+	var run []string
+	for _, in := range finalStage(ins) {
+		switch in.op {
+		case "ARG":
+			name, val, _ := strings.Cut(in.args, "=")
+			args[name] = val
+		case "RUN":
+			run = append(run, in.args)
+		}
+	}
+	runs := strings.Join(run, "\n")
+	if regexp.MustCompile(`apt-get install[^&;|]*\bgh(=|\b)`).MatchString(runs) || strings.Contains(src, "cli.github.com/packages") {
+		bad = append(bad, "gh is installed from GitHub's apt repository, which keeps only the latest version")
+	}
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(args["GH_VERSION"]) {
+		bad = append(bad, "no exact ARG GH_VERSION in the final stage")
+	}
+	if !strings.Contains(runs, ghRelease) {
+		bad = append(bad, "gh is not downloaded from "+ghRelease)
+	}
+	sha := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, a := range []string{"amd64", "arm64"} {
+		name := "GH_SHA256_" + strings.ToUpper(a)
+		if !sha.MatchString(args[name]) {
+			bad = append(bad, "no pinned ARG "+name)
+		}
+		if !strings.Contains(runs, a+") sum=\"$"+name+"\"") {
+			bad = append(bad, "the "+a+" build doesn't check against "+name)
+		}
+	}
+	if !strings.Contains(runs, `echo "${sum}  /tmp/gh.tar.gz" | sha256sum -c -`) {
+		bad = append(bad, "the tarball is not checked with sha256sum -c")
+	}
+	return bad
+}
+
+// TestIssue451_GhInstalledFromAVersionedReleaseWithChecksum: the base image
+// installs gh from the pinned version's release tarball, checked against a
+// pinned SHA-256 per architecture, so the image builds at any later time
+// from the tagged commit (TECHNICAL-SPEC T10, v0.2 plan D9; #451 D1).
+func TestIssue451_GhInstalledFromAVersionedReleaseWithChecksum(t *testing.T) {
+	if bad := ghInstallProblems(read(t, dockerfile)); len(bad) > 0 {
+		t.Fatalf("gh install: %q", bad)
+	}
+}
+
+func TestIssue451_GhInstallProblemsFindsTheAptPin(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	good := "FROM node@sha256:" + sha + "\n" +
+		"ARG GH_VERSION=2.106.0\nARG GH_SHA256_AMD64=" + sha + "\nARG GH_SHA256_ARM64=" + sha + "\n" +
+		"RUN arch=\"$(dpkg --print-architecture)\" \\\n" +
+		" && case \"$arch\" in amd64) sum=\"$GH_SHA256_AMD64\" ;; arm64) sum=\"$GH_SHA256_ARM64\" ;; *) exit 1 ;; esac \\\n" +
+		" && curl -fsSL -o /tmp/gh.tar.gz \"" + ghRelease + "\" \\\n" +
+		" && echo \"${sum}  /tmp/gh.tar.gz\" | sha256sum -c -\n"
+	if bad := ghInstallProblems(good); len(bad) != 0 {
+		t.Fatalf("the tarball install reported: %q", bad)
+	}
+	for name, src := range map[string]string{
+		"apt pin":                 "FROM n\nARG GH_VERSION=2.106.0\nRUN echo \"deb https://cli.github.com/packages stable main\" > x && apt-get install -y --no-install-recommends \"gh=${GH_VERSION}\"\n",
+		"apt, no pin":             strings.Replace(good, "&& echo", "&& apt-get install -y gh && echo", 1),
+		"no checksum":             strings.Replace(good, " | sha256sum -c -", "", 1),
+		"short checksum":          strings.Replace(good, "ARG GH_SHA256_ARM64="+sha, "ARG GH_SHA256_ARM64=abc", 1),
+		"one arch":                strings.Replace(good, `arm64) sum="$GH_SHA256_ARM64" ;; `, "", 1),
+		"latest download":         strings.Replace(good, ghRelease, "https://github.com/cli/cli/releases/latest/download/gh_linux_${arch}.tar.gz", 1),
+		"version not exact":       strings.Replace(good, "GH_VERSION=2.106.0", "GH_VERSION=2.106", 1),
+		"ARG in an earlier stage": "ARG GH_SHA256_AMD64=" + sha + "\n" + strings.Replace(good, "ARG GH_SHA256_AMD64="+sha+"\n", "", 1),
+	} {
+		if bad := ghInstallProblems(src); len(bad) == 0 {
+			t.Errorf("%s: not reported", name)
+		}
 	}
 }
 

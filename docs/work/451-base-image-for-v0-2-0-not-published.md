@@ -26,7 +26,7 @@ The base image installs the GitHub CLI from the release tarball of the pinned `G
 
 ## Steps
 
-- [ ] Test that fails on the apt install: `TestIssue451_...` in `images/images_test.go`.
+- [x] Test that fails on the apt install: `TestIssue451_...` in `images/images_test.go`.
 - [ ] Install `gh` from the release tarball with pinned checksums; build the image locally with `--no-cache` for linux/amd64 and linux/arm64.
 - [ ] Gate builds without the layer cache (bootstrap script, project image), with tests.
 - [ ] Test that the guide names the current release's base image.
