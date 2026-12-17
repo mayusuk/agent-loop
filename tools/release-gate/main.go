@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -53,7 +54,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		seedDir   = fs.String("seed-dir", "testdata/e2e-project", "the e2e project's seed")
 		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
-		deployCf  = fs.String("config", "", "the deployment config init uses (default <work-dir>/deployment.toml, the gate's own; never the user's default deployment)")
+		deployCf  = fs.String("config", "", "the deployment config init uses (default the gate's own: <work-dir>/deployment.toml for setup and reset, one in the run's directory for run; never the user's default deployment)")
 		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default the tiers --release needs; a subset is never a pass)")
 		release   = fs.String("release", releasegate.ReleaseMinor, "run only: the release kind, major (tiers 0-4) or minor (tiers 0,1,2,4), or the tag vX.Y.Z, whose kind is major when X >= 1 and Y and Z are 0")
 		filter    = fs.String("run", "", "run only: a regular expression that narrows tier 2 to the conformance cases it matches, such as '^TestC(7|14)_' (a filtered run is never a pass)")
@@ -425,7 +426,9 @@ func writeManifests(dir string) error {
 // setupInit builds setup's init step: it makes the work directory absolute,
 // defaults --config to the gate's own deployment, and stops before init
 // unless the shared apps are in the secrets init will read (the --config
-// file's own when one is given, else the --secrets ones).
+// file's own when one is given, else the --secrets ones). The default
+// config is written only when the first init runs, so a reset refused
+// before then writes nothing (issue #421, work plan D2).
 func setupInit(stdout, stderr io.Writer, workDir, backend, envFile, deployCfg, binary string, sb secrets.Backend) (func(ctx context.Context, full string) error, error) {
 	wd, err := defaultWorkDir(workDir)
 	if err != nil {
@@ -435,9 +438,17 @@ func setupInit(stdout, stderr io.Writer, workDir, backend, envFile, deployCfg, b
 		return nil, err
 	}
 	check := sb
+	var write func() (string, error)
 	if deployCfg == "" {
-		if deployCfg, err = gateDeployment(wd, backend, envFile); err != nil {
+		if _, err := gateDeploymentText(wd, backend, envFile); err != nil {
 			return nil, err
+		}
+		var once sync.Once
+		var path string
+		var werr error
+		write = func() (string, error) {
+			once.Do(func() { path, werr = gateDeployment(wd, backend, envFile) })
+			return path, werr
 		}
 	} else {
 		d, err := profile.LoadDeployment(deployCfg)
@@ -447,12 +458,17 @@ func setupInit(stdout, stderr io.Writer, workDir, backend, envFile, deployCfg, b
 		if check, err = secrets.Open(d.Secrets); err != nil {
 			return nil, err
 		}
+		write = func() (string, error) { return deployCfg, nil }
 	}
 	return func(ctx context.Context, full string) error {
 		if err := requireSharedApps(ctx, check); err != nil {
 			return err
 		}
-		return initRepo(ctx, stdout, stderr, wd, binary, deployCfg, full)
+		cfg, err := write()
+		if err != nil {
+			return err
+		}
+		return initRepo(ctx, stdout, stderr, wd, binary, cfg, full)
 	}, nil
 }
 
@@ -461,6 +477,19 @@ func setupInit(stdout, stderr io.Writer, workDir, backend, envFile, deployCfg, b
 // file, projection and API socket, and no projects up front (init registers
 // the clones there). It is never the user's default deployment (issue #317).
 func gateDeployment(workDir, backend, envFile string) (string, error) {
+	text, err := gateDeploymentText(workDir, backend, envFile)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(workDir, "deployment.toml")
+	return path, os.WriteFile(path, []byte(text), 0o600)
+}
+
+// gateDeploymentText is gateDeployment's file, checked but not written.
+func gateDeploymentText(workDir, backend, envFile string) (string, error) {
 	kind := backend
 	if backend == "env-file" {
 		kind = string(profile.SecretsEnvFile)
@@ -481,11 +510,7 @@ func gateDeployment(workDir, backend, envFile string) (string, error) {
 	default:
 		return "", fmt.Errorf("--secrets must be keychain or env-file, not %q", backend)
 	}
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(workDir, "deployment.toml")
-	return path, os.WriteFile(path, []byte(text), 0o600)
+	return text, nil
 }
 
 // requireSharedApps fails unless the gate's shared apps are in its secrets,

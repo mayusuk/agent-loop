@@ -3,7 +3,7 @@
 **Issue:** [#421](https://github.com/mayusuk/agent-loop/issues/421) (bug)
 **Branch:** `issue/421-release-gate-tools-release-gate-unit`
 **Base:** `origin/main @ 0270dd6` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -24,10 +24,10 @@ The `tools/release-gate` unit tests ran the CLI with the default work dir, so `g
 
 ## Steps
 
-- [ ] Tests that fail because of the bug: a refused reset writes no deployment config; the package's tests never resolve the real cache dir.
-- [ ] Isolate the cache dir in tests (`userCacheDir`, `TestMain` guard).
-- [ ] `setupInit` writes the deployment config lazily, on the first init.
-- [ ] `run` writes its own deployment config in its run directory; docs.
+- [x] Tests that fail because of the bug: a refused reset writes no deployment config; the package's tests never resolve the real cache dir.
+- [x] Isolate the cache dir in tests (`userCacheDir`, `TestMain` guard).
+- [x] `setupInit` writes the deployment config lazily, on the first init.
+- [x] `run` writes its own deployment config in its run directory; docs.
 
 ## Acceptance criteria
 
@@ -50,4 +50,4 @@ The `tools/release-gate` unit tests ran the CLI with the default work dir, so `g
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned, in one commit since the steps share the same few functions. `TestMain` (`tools/release-gate/cachedir_test.go`) points `userCacheDir` at a temp dir and fails the package run if the real default work dir changed; `TestI421_RefusedResetWritesNoDeploymentConfig` failed on the old `setupInit` (the reset that fails at the topic check wrote `deployment.toml`) and passes now. `release-gate run` uses `runDeployment`, `<run dir>/init/deployment.toml`, for its reset's init. No follow-up issues.

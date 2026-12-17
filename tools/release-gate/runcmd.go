@@ -42,11 +42,15 @@ type runOptions struct {
 	seedDir, deployCfg string
 }
 
+// userCacheDir is os.UserCacheDir; the tests point it at a temporary
+// directory so they never write the real gate work dir (issue #421).
+var userCacheDir = os.UserCacheDir
+
 func defaultWorkDir(workDir string) (string, error) {
 	if workDir != "" {
 		return workDir, nil
 	}
-	cache, err := os.UserCacheDir()
+	cache, err := userCacheDir()
 	if err != nil {
 		return "", err
 	}
@@ -126,6 +130,12 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// The run's own deployment config for reset's init, in its run
+	// directory: no other process writes it (issue #421).
+	initCfg, err := runDeployment(tmp, o)
+	if err != nil {
+		return err
+	}
 	bin := filepath.Join(tmp, "agent-loop")
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", bin, "./cmd/agent-loop"); err != nil {
 		return err
@@ -203,7 +213,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		if rg.OwnerLogin, rg.OwnerID, err = ownerAccount(ctx); err != nil {
 			return nil, err
 		}
-		if rg.Init, err = setupInit(stdout, stderr, o.workDir, o.backend, o.envFile, o.deployCfg, bin, backend); err != nil {
+		if rg.Init, err = setupInit(stdout, stderr, o.workDir, o.backend, o.envFile, initCfg, bin, backend); err != nil {
 			return nil, err
 		}
 		return rg.ResetAll(ctx)
@@ -237,6 +247,18 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	}
 	fmt.Fprintf(stdout, "wrote %s and %s\n", filepath.Join(o.out, "release-gate-report.md"), filepath.Join(o.out, "release-gate-result.json"))
 	return gateExit(res, stdout)
+}
+
+// runDeployment is the deployment config a gate run's reset runs init
+// with: --config when given, else one written in the run's own directory
+// (removed when the run ends), never the shared work dir's, which setup, a
+// standalone reset or another process may rewrite (issue #421, work plan
+// D1).
+func runDeployment(runDir string, o runOptions) (string, error) {
+	if o.deployCfg != "" {
+		return o.deployCfg, nil
+	}
+	return gateDeployment(filepath.Join(runDir, "init"), o.backend, o.envFile)
 }
 
 // gateExit is the exit status of `release-gate run` for a result: an error
