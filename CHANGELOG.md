@@ -3,6 +3,50 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## 0.3.0
+
+The starter handler mints: `agent-loop-claude mint` proposes the next plan from your specs with
+real Claude, so a new project can start from its specs with the starter handlers alone (the
+real-mint plan in `docs/plans/2026-12-16-a-real-agent-loop-claude-mint.md`). It ships with
+`agent-loop-claude` 0.3.0. This is not PRODUCT-SPEC's v0.3 milestone: several projects on one
+deployment and the remote server are still to come.
+
+Contract versions: 1.0
+
+Platforms: macOS (arm64, amd64) and Linux (amd64, arm64).
+
+### Install
+
+```bash
+brew install mayusuk/tap/agent-loop mayusuk/tap/agent-loop-claude
+agent-loop sign       # macOS: after installing and after every brew upgrade
+agent-loop version    # prints: agent-loop 0.3.0
+```
+
+Docker-runner projects should use `FROM ghcr.io/mayusuk/agent-loop-base:0.3.0`.
+
+### Added
+
+- [#425](https://github.com/mayusuk/agent-loop/issues/425)–[#429](https://github.com/mayusuk/agent-loop/issues/429):
+  `agent-loop-claude mint` is supported. With `[stages.mint]` pointing at it and a
+  `source_of_truth` list, `agent-loop mint <project>` has Claude read the specs, the existing plans
+  and the open issues and write the next plan. The handler checks the plan with the task-list rules
+  before it pushes, gives Claude one pass to fix what fails, and never pushes an invalid plan
+  (INTEGRATION-SPEC §12.4). See `handlers/CHANGELOG.md`.
+- [#430](https://github.com/mayusuk/agent-loop/issues/430): the release gate runs PRODUCT-SPEC
+  §11.2 step 10 live, with the real `agent-loop-claude mint` on the e2e project. Tier 4 has a third
+  run, `real mint, 11.2 step 10` (sub-tier `mint`, `--tiers 4mint`, its own Actions job
+  `tier4mint`): it mints a plan from a small two-feature spec, checks the proposal and that no item
+  exists before the merge, merges as the owner, and checks that materialise creates every task once
+  with its dependencies under one tracking item. The gate no longer accepts a skipped test: a skip
+  fails its run.
+
+### Known issues
+
+- [#138](https://github.com/mayusuk/agent-loop/issues/138): the macOS binaries are not signed
+  with an Apple Developer ID or notarized. Each Mac signs its own copy with `agent-loop sign`,
+  which you must run again after every `brew upgrade`.
+
 ## 0.2.1
 
 A patch release for 0.2.0: it publishes the base image 0.2.0 could not, and fixes three release-gate

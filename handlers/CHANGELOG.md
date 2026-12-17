@@ -3,6 +3,34 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## 0.3.0
+
+Released with agent-loop 0.3.0 (real-mint plan, `docs/plans/2026-12-16-a-real-agent-loop-claude-mint.md`).
+
+Contract versions: 1.0
+
+### Added
+
+- `agent-loop-claude mint` proposes the next plan (#425–#429; INTEGRATION-SPEC §12.4). It
+  replaces 0.2's stub, which always returned `failed`. On the plan branch, Claude reads the
+  `source_of_truth` files in their order, every plan under `plans_dir` and the open issues (as data
+  only), chooses a plan key, writes `<plans_dir><key>/plan.md`, `tasks.yaml` and
+  `tasks/<task>.md`, commits, and returns `done`, `complete` (nothing left to plan, and no commits)
+  or `needs_owner`.
+- The mint self-check: before it pushes, the handler checks what the worker checks: the key
+  matches `[a-z0-9-]{1,64}`, `<plans_dir><key>/` is new at the base tip and is the only thing the
+  branch changes, `plan.md` is a regular file, and `tasks.yaml` passes the task-list rules with
+  task types `feature` and `bug`. External `depends_on` refs are left to the worker. A bad key, an
+  existing plan directory, a change outside it, no commit or a `complete` with commits is `failed`
+  with nothing pushed.
+- The fix pass: when the plan files fail the self-check, Claude runs once more in the same
+  workspace with the list of problems. A plan still invalid after that is `failed` with the first
+  problem, and nothing is pushed. The run reports the usage of both passes.
+- The mint prompt can be replaced like the others: `.agent-loop/prompts/mint.md` on the base
+  branch, or `--skill <name>`.
+- `TestPlanT5_LiveMint`, a live smoke test of `mint` with the real Claude, skipped unless
+  `AGENT_LOOP_LIVE=1`.
+
 ## 0.2.1
 
 Released with agent-loop 0.2.1. No changes to the handlers beyond the version: the release

@@ -3,7 +3,7 @@
 **Issue:** [#431](https://github.com/mayusuk/agent-loop/issues/431) (feature)
 **Branch:** `issue/431-docs-and-the-0-3-0-release-notes`
 **Base:** `origin/mint-0.3.0` (integration branch, owner decision; baseline checked on `origin/main @ fd8348e`)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -23,10 +23,10 @@ Docs and one constant. Turn the leave-mint-out test into one that requires a `[s
 
 ## Steps
 
-- [ ] Test: README profile has `[stages.mint]` and does not say mint is unsupported (fails first).
-- [ ] `handlers/README.md`: mint supported, `[stages.mint]` in the profile, self-check and fix pass, prompt override `mint.md`.
-- [ ] `docs/GETTING-STARTED.md`: minting with the starter handler, base image 0.3.0.
-- [ ] `## 0.3.0` in `CHANGELOG.md` and `handlers/CHANGELOG.md`; `Release = "0.3.0"`.
+- [x] Test: README profile has `[stages.mint]` and does not say mint is unsupported (fails first).
+- [x] `handlers/README.md`: mint supported, `[stages.mint]` in the profile, self-check and fix pass, prompt override `mint.md`.
+- [x] `docs/GETTING-STARTED.md`: minting with the starter handler, base image 0.3.0.
+- [x] `## 0.3.0` in `CHANGELOG.md` and `handlers/CHANGELOG.md`; `Release = "0.3.0"`.
 
 ## Acceptance criteria
 
@@ -37,6 +37,7 @@ Docs and one constant. Turn the leave-mint-out test into one that requires a `[s
 ## Decisions
 
 - **D1** [gap] INTEGRATION-SPEC §12.4, real-mint plan T7: the README profile's `[stages.mint]` has the same defaults block as the other stages (`capabilities = ["agent"]`, `runner = "local"`, `time_limit = "2h"`), and `TestI12_4_ReadmeProfileHasMint` requires it with command `["agent-loop-claude", "mint"]` and contract `"1.0"`. Why: the profile example shows every stage the same way.
+- **D3** [gap] TECHNICAL-SPEC T10: the guide's Docker example moves to `agent-loop-base:0.3.0` with this release. Why: the guide must name the newest release's base image (#451 D4).
 - **D2** [ambiguity] PRODUCT-SPEC §12: release 0.3.0 is not the PRODUCT-SPEC v0.3 milestone (several projects, remote server). The guide keeps its "v0.2" milestone references, and the 0.3.0 CHANGELOG says v0.3's features are not in it. Why: D9 chose the version number for the real mint only; the milestone scope is unchanged.
 
 ## Verification
@@ -49,4 +50,4 @@ Docs and one constant. Turn the leave-mint-out test into one that requires a `[s
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `TestI12_4_ReadmeProfileLeavesMintOut` became `TestI12_4_ReadmeProfileHasMint`, which also checks the guide; `TestI12_4_VersionIsTheRelease` moved to 0.3.0. The guide's base image moved to `agent-loop-base:0.3.0`, as `TestIssue451_GuideNamesTheCurrentReleaseBaseImage` requires. The 0.3.0 CHANGELOG describes #430's gate change from PR #460's body, which is not merged into `mint-0.3.0` yet. No follow-up issues.

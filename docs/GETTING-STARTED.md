@@ -172,7 +172,17 @@ Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop projec
 
 ## 6a. Plan the next milestone (v0.2)
 
-Instead of writing issues yourself, you can have an agent propose the next milestone from your specs and create the issues once you approve. This needs two things in `.agent-loop.toml`: `source_of_truth`, an ordered list of the spec files, and a `[stages.mint]` handler. The starter handler `agent-loop-claude` doesn't support `mint` yet (it reports "mint is not supported in this release"), so for now `mint` needs a handler of your own (`specs/INTEGRATION-SPEC.md` §5.2). Without both settings the minter is off.
+Instead of writing issues yourself, you can have an agent propose the next milestone from your specs and create the issues once you approve. This needs two things in `.agent-loop.toml`: `source_of_truth`, an ordered list of the spec files, and a `[stages.mint]` handler. From 0.3.0 the starter handler mints:
+
+```toml
+source_of_truth = ["specs/PRODUCT-SPEC.md", "specs/TECHNICAL-SPEC.md"]
+
+[stages.mint]
+command  = ["agent-loop-claude", "mint"]
+contract = "1.0"
+```
+
+Without both settings the minter is off. A handler of your own works too (`specs/INTEGRATION-SPEC.md` §5.2). `agent-loop-claude mint` runs Claude Code on the plan branch: it reads the spec files in their order, your existing plans and the open issues, writes the next plan and commits it. Before it pushes, it checks the plan with the same task-list rules as `agent-loop plan validate`; if they fail, Claude gets one more pass to fix the listed problems, and a plan that is still invalid fails the run with nothing pushed. You can replace its prompt with `.agent-loop/prompts/mint.md` or a skill, as for the other stages (`handlers/README.md`).
 
 ```bash
 agent-loop mint my-project
@@ -213,7 +223,7 @@ worker polls the stage's queue, so a docker stage waits like any other stage tha
 capability if no worker has it. The stage's command is looked up in the image, not on your machine.
 
 agent-loop publishes a base image for each release, `ghcr.io/mayusuk/agent-loop-base:<version>`
-(for example `0.2.1`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
+(for example `0.3.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
 It has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`, and runs as the
 non-root user `agent` in `/workspace`. It holds no credentials: agent-loop hands a run its
 credentials when it starts the container. `agent-loop-claude` is there so the default stage
@@ -224,7 +234,7 @@ Your project extends it with its own toolchain. Add a Dockerfile, for example
 rather than installing Debian's older `golang-go`:
 
 ```dockerfile
-FROM ghcr.io/mayusuk/agent-loop-base:0.2.1
+FROM ghcr.io/mayusuk/agent-loop-base:0.3.0
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 USER agent
