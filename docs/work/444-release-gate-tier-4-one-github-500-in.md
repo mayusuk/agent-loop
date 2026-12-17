@@ -3,7 +3,7 @@
 **Issue:** [#444](https://github.com/mayusuk/agent-loop/issues/444) (bug)
 **Branch:** `issue/444-release-gate-tier-4-one-github-500-in`
 **Base:** `origin/main @ 1f706aa` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -49,4 +49,4 @@ A persistent outage now takes up to about 7s longer per read to fail. Stub tests
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+`githubtest.Driver` retries reads (REST `GET`) on a 5xx or a secondary rate limit, as planned; `callRepoOnce` now returns a `callError` with the same text. Tests in `internal/adapters/github/githubtest/readretry_test.go` cover the three acceptance criteria, the rate-limit cases and that writes are not retried. No deviations; no follow-up issues.
