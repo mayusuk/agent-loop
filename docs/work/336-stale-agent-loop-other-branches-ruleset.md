@@ -3,7 +3,7 @@
 **Issue:** [#336](https://github.com/mayusuk/agent-loop/issues/336) (bug)
 **Branch:** `issue/336-stale-agent-loop-other-branches-ruleset`
 **Base:** `origin/main @ 1175ba1` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -22,7 +22,7 @@ INTEGRATION-SPEC §9.8 step 1 (optional fourth ruleset), work plan #329 D4/D5. R
 ## Steps
 
 - [x] Tests that fail because of the bug: setup with a covering non-agent-loop ruleset plus a stale `agent-loop: other branches` ruleset offers and applies the repair; validate warns `ruleset_other_branches_stale` for the same repository.
-- [ ] Fix `Setup.Rulesets` and `validateRulesets` with the shared helper.
+- [x] Fix `Setup.Rulesets` and `validateRulesets` with the shared helper.
 
 ## Acceptance criteria
 
@@ -42,4 +42,4 @@ None: the change only widens when the existing repair and a warning apply.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned: `staleOthersRuleset` in `trust.go` is used by `Setup.Rulesets` (repair offered before the coverage check) and `validateRulesets` (new warning `ruleset_other_branches_stale` when other branches are covered). Tests `TestI336_StaleOthersRepairedWhenCovered` and `TestI336_ValidateStaleOthersWhenCovered` in `internal/adapters/github/rulesetnested_test.go`. No deviations, no follow-ups.
