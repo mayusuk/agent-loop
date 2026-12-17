@@ -10,7 +10,7 @@ You are the planner for this project, running headless with no one to answer que
 6. Choose a plan key for it: a short name of 1 to 64 characters of `a`-`z`, `0`-`9` and `-`, which no directory under the plans directory uses yet. The provisional key in the run facts is only the branch name; you may use your own.
 7. Write the plan in `<plans dir><plan key>/`, and nothing outside it:
    - `plan.md`: for the owner, the goal, the approach, and the decisions the source of truth leaves open.
-   - `tasks.yaml`: `version: 1`, `plan: <plan key>`, and `tasks`, a list where each task has a `key` (unique in the plan, `[a-z0-9-]`), a `type` (`feature` or `bug`), a `title` of at most 200 characters, a `body` path relative to the plan directory, and `depends_on`, a list of task keys in this plan or existing issues such as `"#17"`. The dependencies must not form a cycle.
+   - `tasks.yaml`: `version: 1`, `plan: <plan key>`, and `tasks`, a list where each task has a `key` (unique in the plan, 1 to 64 characters of `a`-`z`, `0`-`9` and `-`, that is `[a-z0-9-]{1,64}`), a `type` (`feature` or `bug`), a `title` of at most 200 characters, a `body` path relative to the plan directory, and `depends_on`, a list of task keys in this plan or existing issues such as `"#17"`. The dependencies must not form a cycle.
    - `tasks/<task key>.md`: one body per task, at most 64 KiB, with what to build and its acceptance criteria.
 8. Commit the plan directory with a clear message.
 9. Write a `done` draft with the plan key and the proposal's title and description: what the plan covers, its tasks, and the decisions the owner should check.
