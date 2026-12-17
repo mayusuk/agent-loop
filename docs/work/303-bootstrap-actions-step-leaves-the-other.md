@@ -22,8 +22,8 @@ In `step_actions`, after the uploads, for each of `claude_code_oauth_token` and 
 
 ## Steps
 
-- [ ] Test (fails on the bug): the actions step deletes the other credential's environment secret in both directions, tolerates "not found", stops on another error, and deletes nothing when both are stored.
-- [ ] Fix `step_actions`; update LIVE-SCENARIO §0 and #300's D2 (work plan and spec issue #301).
+- [x] Test (fails on the bug): the actions step deletes the other credential's environment secret in both directions, tolerates "not found", stops on another error, and deletes nothing when both are stored.
+- [x] Fix `step_actions`; update LIVE-SCENARIO §0 and #300's D2 (work plan and spec issue #301).
 
 ## Acceptance criteria
 

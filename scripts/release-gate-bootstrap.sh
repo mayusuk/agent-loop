@@ -418,6 +418,21 @@ step_actions() {
     esac
     get_secret "$name" | gh secret set "$akey" --env release-gate --repo "$repo"
   done
+  # Mirror the local choice: a Claude credential that isn't stored here is
+  # deleted from the environment, or an old token would still win there over
+  # a newly uploaded key (#303). "Not found" means it was never uploaded.
+  for name in claude_code_oauth_token anthropic_api_key; do
+    has_secret "$name" && continue
+    akey=$(env_key "$name"); akey=${akey#AGENT_LOOP_SECRET_}
+    if ! err=$(gh secret delete "$akey" --env release-gate --repo "$repo" 2>&1); then
+      case "$err" in
+        *404*|*"Not Found"*|*"not found"*) ;;
+        *) die "couldn't delete the old $akey from the release-gate environment: $err" ;;
+      esac
+    else
+      note "deleted $akey from the release-gate environment (not stored here)"
+    fi
+  done
   gh auth token | gh secret set AGENT_LOOP_GATE_OWNER_TOKEN --env release-gate --repo "$repo"
   gh variable set AGENT_LOOP_GATE_OWNER --body "$AGENT_LOOP_GATE_OWNER" --repo "$repo"
   gh variable set AGENT_LOOP_GATE_HUMAN --body "$AGENT_LOOP_GATE_HUMAN" --repo "$repo"

@@ -396,6 +396,11 @@ case "$*" in
 "api repos/"*deployment-branch-policies*) echo main ;;
 "auth token") echo ghp_ownertoken ;;
 "secret set"*) cat > "` + bin + `/secret.$3" ;;
+"secret delete"*)
+  case "${FAKE_GH_DELETE:-}" in
+  404) echo "failed to delete secret $3: HTTP 404: Not Found (https://api.github.com/...)" >&2; exit 1 ;;
+  fail) echo "failed to delete secret $3: HTTP 500: Server Error" >&2; exit 1 ;;
+  esac ;;
 *) ;;
 esac
 `
@@ -454,6 +459,71 @@ func TestI300_ActionsStepUploadsTheStoredClaudeCredential(t *testing.T) {
 				t.Fatalf("%s: %q reached gh's argv:\n%s", tc.secret, v, argv)
 			}
 		}
+	}
+}
+
+func deleted(t *testing.T, log string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(log)
+	var names []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 2 && f[0] == "secret" && f[1] == "delete" {
+			if !strings.Contains(l, "--env release-gate") || !strings.Contains(l, "--repo me/agent-loop") {
+				t.Fatalf("delete outside the release-gate environment: %s", l)
+			}
+			names = append(names, f[2])
+		}
+	}
+	return names
+}
+
+// The actions step mirrors the local choice: it deletes the environment secret
+// of the Claude credential that isn't stored, in both directions, so a stale
+// token can't win over a newly uploaded key (issue #303). "Not found" is
+// tolerated (D1); both stored deletes nothing (D2).
+func TestI303_ActionsStepDeletesTheOtherClaudeCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name, store, ghDelete string
+		wantUp, wantDel       []string
+	}{
+		{"token", "printf t | put_secret claude_code_oauth_token\n", "", []string{"CLAUDE_CODE_OAUTH_TOKEN"}, []string{"ANTHROPIC_API_KEY"}},
+		{"key", "printf k | put_secret anthropic_api_key\n", "", []string{"ANTHROPIC_API_KEY"}, []string{"CLAUDE_CODE_OAUTH_TOKEN"}},
+		{"key, token never uploaded", "printf k | put_secret anthropic_api_key\n", "404", []string{"ANTHROPIC_API_KEY"}, []string{"CLAUDE_CODE_OAUTH_TOKEN"}},
+		{"both", "printf t | put_secret claude_code_oauth_token\nprintf k | put_secret anthropic_api_key\n", "", []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}, nil},
+	} {
+		dir := t.TempDir()
+		bin, log := fakeActionsGH(t)
+		snippet := "FAKE_GH_DELETE=" + tc.ghDelete + "; export FAKE_GH_DELETE\n" + storeAll + tc.store + "step_actions"
+		out, err := runStep(t, dir, bin, snippet, "y\n")
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out)
+		}
+		up := uploaded(t, log)
+		for _, w := range tc.wantUp {
+			if !slices.Contains(up, w) {
+				t.Fatalf("%s: uploaded %v, want %s", tc.name, up, w)
+			}
+		}
+		if del := deleted(t, log); !slices.Equal(del, tc.wantDel) {
+			t.Fatalf("%s: deleted %v, want %v", tc.name, del, tc.wantDel)
+		}
+		for _, d := range tc.wantDel {
+			if slices.Contains(up, d) {
+				t.Fatalf("%s: %s both uploaded and deleted", tc.name, d)
+			}
+		}
+	}
+}
+
+// A delete that fails for another reason than "not found" stops the step,
+// naming the secret, so a stale credential isn't left behind unnoticed (D1).
+func TestI303_ActionsStepStopsWhenTheDeleteFails(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := fakeActionsGH(t)
+	snippet := "FAKE_GH_DELETE=fail; export FAKE_GH_DELETE\n" + storeAll + "printf k | put_secret anthropic_api_key\nstep_actions"
+	out, err := runStep(t, dir, bin, snippet, "y\n")
+	if err == nil || !strings.Contains(out, "CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(out, "HTTP 500") {
+		t.Fatalf("err=%v\n%s", err, out)
 	}
 }
 
