@@ -49,4 +49,4 @@ None. No decision in the listed issues changes product behaviour beyond what an 
 
 ## Outcome
 
-Done as in Approach. All seven spec issues are fully folded.
+Done as in Approach. All seven spec issues are fully folded. Filed #470: two `cmd/agent-loop` hook tests fail when `agent-loop-claude` is installed on `PATH` (found while running the checks; not fixed here).
