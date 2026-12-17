@@ -23,7 +23,7 @@ Each entry is written into the section it cites, or marked as already covered:
 - **#447** (#427): D1, D2, D3 added as §12.4 Mint details (base tip ref, commits counted from the base tip, HEAD must build on the workspace head). D4 added to §5.2 mint (the worker's `plans_dir` reading) and referenced from §12.4.
 - **#449** (#428): D1 to D6 added as §12.4 Mint details (committed tree at HEAD, `tasks.yaml` file problems in the fix pass, fix-pass prompt, fix-run draft and re-check, summed usage, failure reason).
 - **#456** (#429): D1, D2 are fixtures of the handlers' live smoke test; no spec section covers handler live-test fixtures, so they are recorded under the real-mint plan's T5, the place they cite.
-- **#461** (#431): D1 added to §12.4 after the profile example (README profile and `TestI12_4_ReadmeProfileHasMint`). D2 added to PRODUCT §12 (0.3.0 is not the v0.3 milestone; already in `CHANGELOG.md` 0.3.0). D3 added to TECHNICAL T10 (the guide's Docker example names the newest release's base image; `docs/GETTING-STARTED.md` already uses `0.3.0`).
+- **#461** (#431): D1 added to §12.4 after the profile example (README profile and `TestI12_4_ReadmeProfileHasMint`). D2 added to PRODUCT §12 (0.3.0 is not the v0.3 milestone; already in `CHANGELOG.md` 0.3.0), including that `docs/GETTING-STARTED.md` keeps its "v0.2" milestone references (lines 3, 131, 173, 218), which need no change. D3 added to TECHNICAL T10 (the guide's Docker example names the newest release's base image; `docs/GETTING-STARTED.md` already uses `0.3.0`).
 
 ## Steps
 
@@ -50,3 +50,5 @@ None. No decision in the listed issues changes product behaviour beyond what an 
 ## Outcome
 
 Done as in Approach. All seven spec issues are fully folded. Filed #470: two `cmd/agent-loop` hook tests fail when `agent-loop-claude` is installed on `PATH` (found while running the checks; not fixed here).
+
+Review round 1: R2 (PRODUCT §12 note said "its features") led to a change: the note now names the v0.3 milestone's features and says the guide keeps its "v0.2" milestone references; the work plan records that part of #461 D2. No pushbacks.
