@@ -3,7 +3,7 @@
 **Issue:** [#429](https://github.com/mayusuk/agent-loop/issues/429) (feature)
 **Branch:** `issue/429-live-mint-smoke-test`
 **Base:** `origin/main @ 4578ccf` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -25,7 +25,7 @@ Adds a mint case to agent-loop-claude's live smoke test (`handlers/e2e`): a bare
 ## Steps
 
 - [x] Mint smoke harness, dry run and live test.
-- [ ] Run the live test once; tune the mint prompt if it shows a problem.
+- [x] Run the live test once; tune the mint prompt if it shows a problem.
 
 ## Acceptance criteria
 
@@ -48,4 +48,4 @@ A live run costs one or two Opus runs; the specs are kept tiny.
 
 ## Outcome
 
-_Filled in before shipping._
+Added `TestPlanT5_LiveMint` and `TestPlanT5_MintDryRun` (`handlers/e2e/mint_test.go`), with `newSmokeWith` and the shared `liveSmoke` setup, the fake gh's `issue list`, and a README section. Ran live once: `done` in 47s, cost 0.4124, plan `greet-hello` with 2 tasks passing `ValidateTasks`, no fix pass needed; the agent planned only the first spec, as the prompt asks. The prompt needed no change. The fake gh logged no calls, so the agent skipped `gh issue list` in that run. No follow-up issues.
