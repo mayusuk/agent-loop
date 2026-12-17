@@ -3,6 +3,101 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## 0.2.0
+
+Minting and materialising plans, several hosts with capabilities, agent-run slots and the Docker
+runner (PRODUCT-SPEC §12 v0.2, the v0.2 plan in
+`docs/plans/2026-11-25-v0-2-minter-materialise-and-multiple.md`), and the real-integration
+release gate (`docs/plans/2026-12-08-real-integration-release-gate.md`). The starter handlers,
+`agent-loop-claude` 0.2.0, now live in this repository under `handlers/` and are released with the
+same tag.
+
+Contract versions: 1.0
+
+Platforms: macOS (arm64, amd64) and Linux (amd64, arm64).
+
+### Install
+
+```bash
+brew install mayusuk/tap/agent-loop mayusuk/tap/agent-loop-claude
+agent-loop sign       # macOS: after installing and after every brew upgrade
+agent-loop version    # prints: agent-loop 0.2.0
+```
+
+Or build both from source with Go 1.25 or later: `go install ./cmd/agent-loop
+./handlers/cmd/agent-loop-claude` in a checkout, then `agent-loop sign` on macOS.
+
+### Added
+
+- Minting: `agent-loop mint <project>` runs a mint handler that proposes a plan from the
+  project's source of truth (FR-9). The plan is a pull request with `plan.md`, `tasks.yaml` and
+  `tasks/<task>.md` under the profile's `plans_dir` (INTEGRATION-SPEC §7). The handler contract
+  gains the mint stage and task-list validation, still as contract 1.0.
+- Materialising: once a plan merges, `MaterialiseWorkflow` creates its tracking item and one item
+  per task, with their dependencies, and keeps them in step with later edits to the plan.
+  `agent-loop plan validate <dir>` checks a task list before you merge it, and
+  `agent-loop plan abandon <plan>` gives up a plan stuck in `materialise_escalated`. The board
+  shows plans and their tasks.
+- Several hosts: `agent-loop worker --capabilities <list> [--name <name>]` names each worker and
+  what it can run. The board shows each host's health and the items waiting for a capable host.
+- Agent-run slots limit how many handler runs go at once across the deployment.
+- The Docker runner (`runner = "docker"`): a stage runs in a container from a project image that
+  extends the base image `ghcr.io/mayusuk/agent-loop-base:<version>`, published for each release.
+  Containers and networks left by a crashed worker are removed.
+- AI provider limits: a handler that hits its provider's rate or usage limit returns `failed`
+  with `retry_at`. The project then waits in `waiting_limit` (reason `provider_limit`) and resumes
+  by itself, up to `limits.provider_wait` (default 7 days).
+- `agent-loop secrets set <NAME>` stores an agent's provider credential in the secrets backend,
+  and a profile's `agent_secrets` passes it to the handler's run.
+- `agent-loop init` runs each handler's own repository setup (`<handler> init`, and
+  `init --check` for `agent-loop init --check`).
+- An escalation for an untrusted commit names the trust checks that failed, in its comment and
+  in its status record (`trust_causes`).
+- The release gate: `scripts/release-gate.sh` (and `scripts/release-gate-bootstrap.sh` for the
+  one-time setup) runs every live tier against real GitHub, Temporal and Claude: preflight,
+  Temporal, the adapter conformance suite on GitHub, the §11 scenarios, and real delivery of three
+  issues by `agent-loop-claude` under the local and Docker runners. It posts a `release-gate`
+  commit status that `release.yml` requires before publishing a minor or major tag
+  (`docs/RELEASING.md`). It can also run in GitHub Actions (`release-gate.yml`).
+- The adapter conformance suite grows to C1–C24.
+
+### Changed
+
+- The starter handlers moved here from `mayusuk/agent-loop-handlers`, which is archived.
+- A board row no longer shows the previous stage while the next stage's run is queued.
+- An empty `base_branch` is resolved to the repository's default branch once.
+- Branch rulesets cover nested branches under the coder's prefix (such as `agent/plan/<key>`).
+
+### Fixed
+
+Most of these were found by running the release gate against real GitHub:
+
+- A review whose findings are outside the diff no longer fails to post with 422 and escalates the
+  item as `worker_lost`. Such findings become file-level comments, and a review GitHub refuses for
+  good fails the run instead.
+- Trust checks read the owner's ruleset, so a commit pushed by the coder no longer escalates at
+  merge with `untrusted_commit`.
+- An owner's push while the item is stopped is attributed to the owner, not `pusher_unknown`.
+- Merges retry GitHub's `405` responses ("Base branch was modified", not mergeable yet) and read
+  the merge back, instead of failing.
+- `CreateItem` no longer creates duplicates, and reads tolerate GitHub's read-after-write lag.
+- The coder's token can open pull requests (it was minted without pull-request access).
+- Reading an app's bot user is authenticated, so it no longer hits GitHub's 60-an-hour limit.
+
+### Not in this release
+
+- v0.3: several projects on one deployment, host bootstrap (`agent-loop host check`), remote
+  notifications and a remote server. `agent-loop host check` prints "not implemented yet".
+- `agent-loop-claude mint` still returns `failed`: minting with the starter handlers comes later.
+  Use your own mint handler with `agent-loop mint` until then.
+
+### Known issues
+
+- [#138](https://github.com/mayusuk/agent-loop/issues/138): the macOS binaries are not signed
+  with an Apple Developer ID or notarized. Each Mac signs its own copy with `agent-loop sign`,
+  which you must run again after every `brew upgrade`. Until you do, `server start` and `worker`
+  stop on the upgraded build once your keys are in the Keychain, and tell you to run it.
+
 ## 0.1.0
 
 The first release: one project on GitHub, run locally on the owner's machine (PRODUCT-SPEC
