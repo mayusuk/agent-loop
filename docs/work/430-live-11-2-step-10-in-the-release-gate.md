@@ -3,7 +3,7 @@
 **Issue:** [#430](https://github.com/mayusuk/agent-loop/issues/430) (feature)
 **Branch:** `issue/430-live-11-2-step-10-in-the-release-gate`
 **Base:** `origin/mint-0.3.0` (the 0.3.0 integration branch, owner decision; merged after branching from `origin/main @ fd8348e`)
-**Status:** Draft
+**Status:** Done, except the live run (pending the owner)
 
 ## Summary
 
@@ -28,11 +28,11 @@ The release gate now runs §11.2 step 10 live with the real `agent-loop-claude m
 
 ## Steps
 
-- [ ] Gate: `Variant.Mint`, `CheckMintProfile`, the tier-4 `mint` run and sub-tier, `Merge`, `--tiers 4mint`; drop `AllowedSkip`; tests.
-- [ ] The e2e seed's `MINT-SPEC.md`.
-- [ ] Live test `TestScenario11_2_Live_Step10`; `TestScenario11_2_Live` without the skip.
-- [ ] `release-gate.yml` job `tier4mint`.
-- [ ] Docs and TECHNICAL-SPEC §14.
+- [x] Gate: `Variant.Mint`, `CheckMintProfile`, the tier-4 `mint` run and sub-tier, `Merge`, `--tiers 4mint`; drop `AllowedSkip`; tests.
+- [x] The e2e seed's `MINT-SPEC.md`.
+- [x] Live test `TestScenario11_2_Live_Step10`; `TestScenario11_2_Live` without the skip.
+- [x] `release-gate.yml` job `tier4mint`.
+- [x] Docs and TECHNICAL-SPEC §14.
 - [ ] One live run of `--tiers 4mint`.
 
 ## Acceptance criteria
@@ -62,4 +62,7 @@ The release gate now runs §11.2 step 10 live with the real `agent-loop-claude m
 
 ## Outcome
 
-_Filled in before shipping._
+- The gate runs §11.2 step 10 as tier 4's third run, `real mint, 11.2 step 10` (sub-tier `mint`, `--tiers 4mint`, Actions job `tier4mint`), with `Variant.Mint` and `CheckMintProfile`; `Merge` needs the mint run; every tier-4 run after the first starts from a reset (was: every delivery run). `AllowedSkip` is gone: any skip fails its run.
+- `TestScenario11_2_Live_Step10` (`cmd/agent-loop/scenario_live_step10_test.go`) is the live step; `TestScenario11_2_Live` is step 11 only.
+- The e2e seed has `MINT-SPEC.md`. Docs: `docs/LIVE-SCENARIO.md`, `docs/RELEASING.md`, TECHNICAL-SPEC §14.
+- Deviation: the live run was not done. Auto mode refused the agent's use of the gate's secrets file and the owner's `gh` token, so the owner runs it once (command in the PR) before merging.
