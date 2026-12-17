@@ -66,15 +66,26 @@ func TestI12_4_ReadmeNamesTheReleaseAndProfiles(t *testing.T) {
 	}
 }
 
-// TestI12_4_ReadmeProfileLeavesMintOut: the README profile has no
-// [stages.mint] entry, until the 0.3.0 docs add one with the real mint
-// (work plan #11 D4, D11; review R4; real-mint plan T7).
-func TestI12_4_ReadmeProfileLeavesMintOut(t *testing.T) {
+// TestI12_4_ReadmeProfileHasMint: since 0.3.0 the starter handler mints
+// (INTEGRATION-SPEC §12.4, real-mint plan T7), so the README profile has a
+// [stages.mint] entry with the §12.4 command and contract, and no README
+// text, nor the guide's, says mint is unsupported or to leave it out
+// (work plan #431 D1).
+func TestI12_4_ReadmeProfileHasMint(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
-	if regexp.MustCompile(`(?m)^\[stages\.mint\]`).MatchString(readme) {
-		t.Error("README.md profile has a [stages.mint] entry; mint is not supported in this release")
+	block := regexp.MustCompile(`(?m)^\[stages\.mint\]\ncommand +=\s+\["agent-loop-claude", "mint"\]\ncontract +=\s+"1\.0"\n`)
+	if !block.MatchString(readme) {
+		t.Error(`README.md has no [stages.mint] entry with command ["agent-loop-claude", "mint"] and contract "1.0"`)
 	}
-	if regexp.MustCompile(`(?m)^command +=\s+\["agent-loop-claude", "mint"`).MatchString(readme) {
-		t.Error(`README.md profile has a command ["agent-loop-claude", "mint"]; mint is not supported in this release`)
+	for name, doc := range map[string]string{
+		"README.md":               readme,
+		"docs/GETTING-STARTED.md": readRootFile(t, filepath.Join("docs", "GETTING-STARTED.md")),
+	} {
+		flat := strings.Join(strings.Fields(doc), " ")
+		for _, stale := range []string{"mint is not supported", "`mint` is not supported", "doesn't support `mint`", "Leave `mint` out", "leave `mint` out"} {
+			if strings.Contains(flat, stale) {
+				t.Errorf("%s still says %q", name, stale)
+			}
+		}
 	}
 }
