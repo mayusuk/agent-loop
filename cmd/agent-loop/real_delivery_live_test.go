@@ -68,6 +68,9 @@ type delivery struct {
 	// filed is called after each issue is filed; the harness uses it to
 	// start its stand-in loop.
 	filed func(item ports.ItemRef, title string, attempt int)
+	// workerDied reports the loop's worker exiting without being stopped,
+	// with its output (issue #358); nil when no worker is watched.
+	workerDied func() error
 
 	changes map[ports.ItemRef][]ports.ChangeRef // changes seen for each item
 	bad     []string                            // board rows with no state, or no next action and no wait
@@ -77,6 +80,14 @@ type delivery struct {
 	// zero means one.
 	minRows  int
 	boardErr bool // the last board read failed
+}
+
+// deadWorker returns why the watched worker is gone, or nil.
+func (d *delivery) deadWorker() error {
+	if d.workerDied == nil {
+		return nil
+	}
+	return d.workerDied()
 }
 
 func (d *delivery) log(format string, args ...any) {
@@ -110,6 +121,11 @@ func (d *delivery) attempt(ctx context.Context, s releasegate.SeedIssue, n int) 
 	start := time.Now()
 	d.bad = nil
 	d.rows = 0
+	// No worker, no delivery: filing the issue would only leave one more
+	// to clean up (issue #358 D1).
+	if err := d.deadWorker(); err != nil {
+		return releasegate.DeliveryAttempt{Failures: []string{"the worker is not running: " + err.Error()}, Duration: time.Since(start)}
+	}
 	item, err := d.drv.NewItem(d.owner, s.Title, s.Body, ports.MarkerReady, ports.MarkerTypeFeature)
 	if err != nil {
 		return releasegate.DeliveryAttempt{Failures: []string{"filing the issue: " + err.Error()}, Duration: time.Since(start)}
@@ -138,6 +154,9 @@ func (d *delivery) wait(ctx context.Context, item ports.ItemRef) string {
 	for {
 		if ctx.Err() != nil {
 			return "the test was stopped"
+		}
+		if err := d.deadWorker(); err != nil {
+			return "the worker stopped: " + err.Error()
 		}
 		if it, err := d.tracker.Item(ctx, item); err == nil && it.CloseReason == ports.CloseCompleted {
 			return ""
@@ -347,8 +366,10 @@ func (d *delivery) reset(ctx context.Context, item ports.ItemRef) error {
 		}
 	}
 	deadline := time.Now().Add(d.settle)
-	// A failed read is not proof the item left the board.
-	for d.readBoard(item) != nil || d.boardErr {
+	// A failed read is not proof the item left the board. With the worker
+	// gone the loop never sees the close, so there is nothing to wait for
+	// (issue #358 D2).
+	for d.deadWorker() == nil && (d.readBoard(item) != nil || d.boardErr) {
 		if time.Now().After(deadline) {
 			errs = append(errs, fmt.Sprintf("#%s is still on the board, or the board is unreadable, after %s", item, d.settle))
 			break
@@ -488,15 +509,13 @@ func realDelivery(t *testing.T, runner string) {
 		t.Fatal(err)
 	}
 	logs = append(logs, wlog.Name())
-	w := exec.Command(bin, "worker", "--capabilities", caps, "--config", cfgPath)
-	w.Stdout, w.Stderr = wlog, wlog
-	if err := w.Start(); err != nil {
+	// Watched like the scenario's worker (#354): one that dies at start
+	// fails the issue at the next poll, with its output (issue #358).
+	w, err := startWatched(exec.Command(bin, "worker", "--capabilities", caps, "--config", cfgPath), wlog)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		w.Process.Signal(syscall.SIGTERM)
-		w.Wait()
-	})
+	t.Cleanup(func() { w.stop(syscall.SIGTERM) })
 	root, err := workspace.DefaultRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +530,7 @@ func realDelivery(t *testing.T, runner string) {
 			return c.Board(ctx, &apiv1.BoardRequest{Project: name})
 		},
 		threshold: prof.BlockingThreshold, gate: prof.Gates[0], deadline: deadline, poll: 15 * time.Second, settle: 10 * time.Minute,
-		logf: t.Logf}
+		logf: t.Logf, workerDied: w.diedEarly}
 	issues := d.run(ctx, seeds)
 	writeDeliveryReport(t, releasegate.DeliveryRun{Runner: runner, Issues: issues})
 	for _, is := range issues {

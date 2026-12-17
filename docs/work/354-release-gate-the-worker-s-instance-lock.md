@@ -38,8 +38,8 @@ Unit tests only; the live gate was not run.
 
 ## Risks and open questions
 
-_If a question needs the owner, block the issue instead of guessing._
+None needed the owner. The fix was checked with unit tests only, and the live gate was left to the owner. Tier 4's real-delivery worker was not watched by this change (filed as #358).
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned, in PR #356: `releasegate.StateEnv` puts `XDG_STATE_HOME` in the run directory for the tier 0 check, every variant's server and the `go test` env, and the scenario test's workers are watched (`procwatch_test.go`), so `await` fails with the worker's output when one exits unasked. No deviations. The review's follow-ups (tier 4's worker, a tier 4 env test, a test of `await`'s fail path, and this section) were filed as #358.

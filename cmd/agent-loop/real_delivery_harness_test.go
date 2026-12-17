@@ -529,3 +529,78 @@ func TestRealDeliveryHarness_ClosedWithoutAChangeIsNotMerged(t *testing.T) {
 		t.Fatalf("%+v %v", a, fails)
 	}
 }
+
+// Issue #358 (R2): a worker that dies while an issue is in hand fails that
+// attempt at the next poll, with the worker's output, not at the deadline;
+// the reset does not wait for a board the dead loop can't clear (D2), and no
+// further issue is filed (D1).
+func TestIssue358_AWorkerThatDiesMidAttemptFailsItPromptlyAndFilesNoMore(t *testing.T) {
+	h := newDeliveryHarness(t, behave{stall: true})
+	h.d.deadline = time.Minute
+	h.d.settle = time.Minute
+	h.boardErr = true // without D2 the reset would wait out settle
+	h.d.workerDied = func() error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.attempts == 0 {
+			return nil
+		}
+		return errors.New("agent-loop exited early (exit status 1); its output:\ninstance lock: permission denied")
+	}
+	start := time.Now()
+	got := h.run(oneSeed)
+	if took := time.Since(start); took > 30*time.Second {
+		t.Fatalf("took %s, want well before the deadline", took)
+	}
+	if got[0].Passed || len(got[0].Attempts) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	first, second := got[0].Attempts[0], got[0].Attempts[1]
+	if first.Item == "" || !strings.Contains(first.Failures[0], "the worker stopped: ") || !strings.Contains(first.Failures[0], "instance lock: permission denied") {
+		t.Fatalf("first attempt %+v", first)
+	}
+	if second.Item != "" || !strings.Contains(second.Failures[0], "the worker is not running: ") {
+		t.Fatalf("second attempt %+v", second)
+	}
+	if h.attempts != 1 {
+		t.Fatalf("filed %d issues, want 1", h.attempts)
+	}
+	it, err := h.d.tracker.Item(context.Background(), ports.ItemRef(first.Item))
+	if err != nil || it.CloseReason != ports.CloseNotDone {
+		t.Fatalf("the failed issue was not closed: %+v %v", it, err)
+	}
+}
+
+// A worker process that exits at start, watched with procwatch: no issue is
+// filed and each attempt carries the worker's output.
+func TestIssue358_AWorkerThatExitsAtStartFilesNoIssue(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "worker-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := startWatched(exec.Command("sh", "-c", "echo 'instance lock: permission denied' >&2; exit 1"), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.done
+	h := newDeliveryHarness(t, behave{})
+	h.d.workerDied = p.diedEarly
+	got := h.run(oneSeed)
+	if got[0].Passed || len(got[0].Attempts) != 2 || h.attempts != 0 {
+		t.Fatalf("filed %d: %+v", h.attempts, got)
+	}
+	for _, a := range got[0].Attempts {
+		if a.Item != "" || len(a.Failures) != 1 || !strings.Contains(a.Failures[0], "instance lock: permission denied") {
+			t.Fatalf("attempt %+v", a)
+		}
+	}
+}
+
+// A watched worker that is running changes nothing.
+func TestIssue358_ARunningWorkerDoesNotStopTheDelivery(t *testing.T) {
+	h := newDeliveryHarness(t, behave{})
+	h.d.workerDied = func() error { return nil }
+	if got := h.run(oneSeed); !got[0].Passed || len(got[0].Attempts) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}

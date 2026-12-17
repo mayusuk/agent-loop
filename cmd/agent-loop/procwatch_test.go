@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // watchedProc is a process the live scenario starts and watches, so a
@@ -59,4 +60,24 @@ func (p *watchedProc) stop(sig syscall.Signal) {
 		p.cmd.Process.Signal(sig)
 	}
 	<-p.done
+}
+
+// awaitUntil polls cond every poll until it holds. It fails, before the
+// deadline, as soon as died reports a worker that exited unasked (issue
+// #354), and fails when timeout passes first. live.await is this with
+// t.Fatalf (issue #358).
+func awaitUntil(what string, timeout, poll time.Duration, cond func() bool, died func() error) error {
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if died != nil {
+			if err := died(); err != nil {
+				return fmt.Errorf("while waiting for %s: %w", what, err)
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s", what)
+		}
+		time.Sleep(poll)
+	}
+	return nil
 }
