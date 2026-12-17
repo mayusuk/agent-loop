@@ -25,8 +25,8 @@ In `internal/adapters/github/githubtest/driver.go`:
 
 ## Steps
 
-- [ ] Tests (fail before the fix): a read that gets 500 then 200 passes; 5xx on every try fails naming the request, status and tries; 404 and a non-limit 403 are tried once; 429 and a secondary-limit 403 are retried; a `POST` 500 is not retried.
-- [ ] Retry transient reads in `githubtest.Driver`.
+- [x] Tests (fail before the fix): a read that gets 500 then 200 passes; 5xx on every try fails naming the request, status and tries; 404 and a non-limit 403 are tried once; 429 and a secondary-limit 403 are retried; a `POST` 500 is not retried.
+- [x] Retry transient reads in `githubtest.Driver`.
 
 ## Acceptance criteria
 
