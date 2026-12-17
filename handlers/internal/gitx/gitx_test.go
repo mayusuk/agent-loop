@@ -328,3 +328,59 @@ func TestPlan428D1_TreeFilesReadsTheCommittedTree(t *testing.T) {
 		t.Error("an empty directory is not an error")
 	}
 }
+
+// TestI5_2_GitIgnoresReplaceRefs: gitx's git reads the real objects, not
+// the ones a refs/replace/ ref the agent wrote points to, as the worker's
+// git does (INTEGRATION-SPEC §5.2 mint, GIT_NO_REPLACE_OBJECTS=1).
+func TestI5_2_GitIgnoresReplaceRefs(t *testing.T) {
+	ctx := context.Background()
+	ws, _ := clone(t)
+	os.MkdirAll(filepath.Join(ws, "plans", "k"), 0o755)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "tasks.yaml"), []byte("bad\n"), 0o644)
+	run(t, ws, "add", "plans")
+	run(t, ws, "commit", "-q", "-m", "plan")
+	head := run(t, ws, "rev-parse", "HEAD")
+	bad := run(t, ws, "rev-parse", "HEAD:plans/k/tasks.yaml")
+	good := filepath.Join(t.TempDir(), "good")
+	os.WriteFile(good, []byte("a good tasks.yaml\n"), 0o644)
+	run(t, ws, "replace", bad, run(t, ws, "hash-object", "-w", good))
+	if got := run(t, ws, "cat-file", "blob", bad); got != "a good tasks.yaml" {
+		t.Fatalf("plain git does not follow the replace ref: %q", got)
+	}
+
+	files, err := TreeFiles(ctx, ws, head, "plans/k", 100)
+	if err != nil || len(files) != 1 || string(files[0].Data) != "bad\n" {
+		t.Errorf("TreeFiles = %+v, %v; want the committed tasks.yaml", files, err)
+	}
+	if out, err := Git(ctx, ws, "cat-file", "blob", bad); err != nil || string(out) != "bad\n" {
+		t.Errorf("Git cat-file = %q, %v; want the real blob", out, err)
+	}
+}
+
+// TestPlan428D2_TreeFilesReadsABlobAtTheLimit: a blob of exactly limit
+// bytes is read; one byte more is not (work plan #428 D2).
+func TestPlan428D2_TreeFilesReadsABlobAtTheLimit(t *testing.T) {
+	ctx := context.Background()
+	ws, _ := clone(t)
+	os.MkdirAll(filepath.Join(ws, "plans", "k"), 0o755)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "at.md"), bytes.Repeat([]byte("a"), 10), 0o644)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "over.md"), bytes.Repeat([]byte("o"), 11), 0o644)
+	run(t, ws, "add", "plans")
+	run(t, ws, "commit", "-q", "-m", "plan")
+	files, err := TreeFiles(ctx, ws, run(t, ws, "rev-parse", "HEAD"), "plans/k", 10)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	for _, f := range files {
+		switch f.Path {
+		case "at.md":
+			if string(f.Data) != strings.Repeat("a", 10) {
+				t.Errorf("at.md = %q, want its 10 bytes", f.Data)
+			}
+		case "over.md":
+			if !bytes.Equal(f.Data, make([]byte, 11)) {
+				t.Errorf("over.md = %q, want 11 zero bytes", f.Data)
+			}
+		}
+	}
+}

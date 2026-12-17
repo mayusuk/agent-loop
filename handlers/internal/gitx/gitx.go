@@ -22,7 +22,9 @@ const Remote = "origin"
 
 // Git runs git in dir and returns its stdout. An error includes the last
 // line git wrote to stderr. Git never prompts (GIT_TERMINAL_PROMPT=0), so
-// a run stays headless (INTEGRATION-SPEC §3.1).
+// a run stays headless (INTEGRATION-SPEC §3.1), and it ignores
+// refs/replace/ (GIT_NO_REPLACE_OBJECTS=1), so what the handler checks is
+// what the worker reads (INTEGRATION-SPEC §5.2 mint, §12.4).
 func Git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return git(ctx, dir, nil, args...)
 }
@@ -31,7 +33,7 @@ func git(ctx context.Context, dir string, log io.Writer, args ...string) ([]byte
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 	cmd.Stdin = nil
 	cmd.Stdout = &stdout
 	if log != nil {
@@ -100,7 +102,7 @@ func Branch(ctx context.Context, dir string) (string, error) {
 func IsAncestor(ctx context.Context, dir, a, b string) (bool, error) {
 	cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", a, b)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()

@@ -45,6 +45,7 @@ Before the mint stage pushes, `agent-loop-claude` checks the committed plan as `
 - **D4** [gap] real-mint plan D4: the fix run's draft replaces the first one; if it is not `done` (blocked, needs_owner, failed, a provider limit) it is the result as it is, and a `complete` after commits is failed by D6. The D5/D6 checks run again on the fix run's HEAD and fail at once. Why: the second run is a full run, and its draft is the latest word.
 - **D5** [gap] INTEGRATION-SPEC §6 usage: the result's usage is the sum of both runs: cost and tokens added, the currency of the first run that has one; a field missing from one run counts as that run's 0. Why: the AC asks for "the usage of both runs".
 - **D6** [gap] §12.4: the failure reason when the plan is still invalid is the first problem, as `<plan dir>tasks.yaml: <problem>` or the `plan.md` / `tasks.yaml` file problem, followed by "; nothing was pushed". Why: the AC names the first problem; the suffix matches T3's other failures.
+- **D7** [gap] INTEGRATION-SPEC §5.2 mint, §12.4: every git command the handler runs (`gitx`) sets `GIT_NO_REPLACE_OBJECTS=1`, as the worker's do, so a `refs/replace/` ref the agent wrote can't make the self-check or the branch checks read other objects than the worker will. Why: §12.4 says the handler checks what the worker checks (review R3).
 
 ## Verification
 
