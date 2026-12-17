@@ -26,7 +26,7 @@ Before the mint stage pushes, `agent-loop-claude` checks the committed plan as `
 ## Steps
 
 - [x] Prompt: `Options.Problems` and the fix-pass section, with a golden test.
-- [ ] `gitx.TreeFiles` with tests.
+- [x] `gitx.TreeFiles` with tests.
 - [ ] Mint self-check and the fix pass, usage summed, tests with the fake claude for every acceptance criterion.
 
 ## Acceptance criteria

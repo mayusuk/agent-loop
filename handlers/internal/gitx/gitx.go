@@ -9,8 +9,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -206,4 +208,69 @@ func Push(ctx context.Context, dir, sha, branch string, log io.Writer) error {
 		}
 	}
 	return err
+}
+
+// TreeFile is a file under a directory in a commit's tree.
+type TreeFile struct {
+	// Path is relative to the directory.
+	Path string
+	// Mode is 0 for a regular file, fs.ModeSymlink for a symlink and
+	// fs.ModeIrregular for a submodule.
+	Mode fs.FileMode
+	// Data is a regular file's or symlink's contents. A blob larger than
+	// the limit TreeFiles was given is not read: Data is limit+1 zero
+	// bytes, so its length still shows it is too large.
+	Data []byte
+}
+
+// TreeFiles returns the files under sub/ in commit's tree, as committed:
+// untracked and uncommitted files are never included (work plan #428
+// D1). Blobs larger than limit bytes are not read.
+func TreeFiles(ctx context.Context, dir, commit, sub string, limit int64) ([]TreeFile, error) {
+	sub = strings.Trim(sub, "/")
+	if sub == "" {
+		return nil, fmt.Errorf("gitx: no directory to list")
+	}
+	if _, err := Git(ctx, dir, "rev-parse", "--verify", "--quiet", commit+"^{commit}"); err != nil {
+		return nil, err
+	}
+	out, err := Git(ctx, dir, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", sub+"/")
+	if err != nil {
+		return nil, err
+	}
+	var files []TreeFile
+	for _, ent := range strings.Split(string(out), "\x00") {
+		if ent == "" {
+			continue
+		}
+		meta, p, ok := strings.Cut(ent, "\t")
+		f := strings.Fields(meta)
+		if !ok || len(f) != 4 {
+			return nil, fmt.Errorf("gitx: ls-tree: unexpected entry %q", ent)
+		}
+		rel, ok := strings.CutPrefix(p, sub+"/")
+		if !ok {
+			continue
+		}
+		tf := TreeFile{Path: rel}
+		if f[1] == "commit" {
+			tf.Mode = fs.ModeIrregular
+			files = append(files, tf)
+			continue
+		}
+		if f[0] == "120000" {
+			tf.Mode = fs.ModeSymlink
+		}
+		size, err := strconv.ParseInt(f[3], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("gitx: ls-tree: size of %q: %v", p, err)
+		}
+		if size > limit {
+			tf.Data = make([]byte, limit+1)
+		} else if tf.Data, err = Git(ctx, dir, "cat-file", "blob", f[2]); err != nil {
+			return nil, err
+		}
+		files = append(files, tf)
+	}
+	return files, nil
 }
