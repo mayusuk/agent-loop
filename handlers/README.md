@@ -273,3 +273,13 @@ stage prints the end of its run log.
 
 `TestPlanT9_HarnessDryRun` runs the same flow with the fake `claude` in every `go test`, so the
 harness itself stays tested.
+
+`TestPlanT5_LiveMint` is the mint case, with the same switches: a bare remote holding two tiny specs
+and an empty `plans/`, one `agent-loop-claude mint` run (one headless session, two if the plan
+needs the fix pass), and checks that the result is `done`, its head is on the remote, and the plan
+branch holds exactly one plan directory whose `tasks.yaml` passes `tasklist.ValidateTasks`. The fake
+`gh` answers `gh issue list` with no issues. `TestPlanT5_MintDryRun` is its dry run.
+
+```sh
+AGENT_LOOP_LIVE=1 go test -count=1 -timeout 30m -run TestPlanT5_LiveMint -v ./e2e/
+```
