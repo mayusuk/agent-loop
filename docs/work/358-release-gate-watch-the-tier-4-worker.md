@@ -32,7 +32,7 @@ R3: `live.await` (scenario_live_test.go) calls `t.Fatalf`, so its died path has 
 - [x] Plan.
 - [x] R3: `awaitUntil` with tests; `live.await` uses it.
 - [x] R2: the delivery stops on a dead worker; harness tests; `realDelivery` watches its worker.
-- [ ] R1: tier 4 state env test.
+- [x] R1: tier 4 state env test.
 - [ ] R4: the #354 work plan's Risks and Outcome.
 
 ## Acceptance criteria

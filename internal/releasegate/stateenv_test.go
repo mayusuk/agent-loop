@@ -52,3 +52,31 @@ func TestIssue354_TierZerosServerCheckAlsoGetsItsOwnState(t *testing.T) {
 		t.Skip("tier 0's server check did not run in this fixture")
 	}
 }
+
+// Issue #358 (R1): tier 4's servers, and the go test env its real-delivery
+// test starts the worker from, keep their state inside the run directory.
+func TestIssue358_Tier4ServersAndTestsStateIsInsideTheRunDirectory(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if res := r.Execute(context.Background(), []int{4}, "c", nil); res.Tiers[0].Status != Pass {
+		t.Fatalf("%+v", res)
+	}
+	if len(f.specs) != 2 {
+		t.Fatalf("servers started %d, want 2", len(f.specs))
+	}
+	for _, s := range f.specs {
+		want := filepath.Join(filepath.Dir(s.Config), "state")
+		if got := envValue(s.Env, "XDG_STATE_HOME"); got != want {
+			t.Errorf("server %s: XDG_STATE_HOME = %q, want %q", s.Config, got, want)
+		}
+		if !strings.HasPrefix(want, r.Dir) {
+			t.Errorf("%q is outside the run directory %q", want, r.Dir)
+		}
+	}
+	for i, name := range []string{"real delivery, local runner", "real delivery, docker runner"} {
+		want := filepath.Join(filepath.Dir(f.specs[i].Config), "state")
+		if got := envValue(f.envs[name], "XDG_STATE_HOME"); got != want {
+			t.Errorf("%s: XDG_STATE_HOME = %q, want %q", name, got, want)
+		}
+	}
+}
