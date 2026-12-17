@@ -39,18 +39,24 @@ FROM node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6e
 # Claude Code, pinned to its stable channel's release so a rebuild doesn't
 # change the agent (D3).
 ARG CLAUDE_CODE_VERSION=2.1.326
-# The GitHub CLI, from GitHub's apt repository, pinned (D3). The starter
-# handlers' prompts read the item and the change with gh.
+# The GitHub CLI, pinned (D3). The starter handlers' prompts read the item
+# and the change with gh. It comes from the cli/cli release tarball for
+# GH_VERSION, checked against the SHA-256 in that release's
+# gh_<version>_checksums.txt, not from GitHub's apt repository, which keeps
+# only the latest release (#451 D1). Bumping GH_VERSION means updating both
+# checksums.
 ARG GH_VERSION=2.106.0
+ARG GH_SHA256_AMD64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_ARM64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep \
- && install -d -m 0755 /etc/apt/keyrings \
- && curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg \
- && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
- && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update \
- && apt-get install -y --no-install-recommends "gh=${GH_VERSION}" \
+ && arch="$(dpkg --print-architecture)" \
+ && case "$arch" in amd64) sum="$GH_SHA256_AMD64" ;; arm64) sum="$GH_SHA256_ARM64" ;; *) echo "no pinned gh checksum for $arch" >&2; exit 1 ;; esac \
+ && curl -fsSL -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" \
+ && echo "${sum}  /tmp/gh.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/gh.tar.gz -C /usr/local/bin --no-same-owner --strip-components=2 "gh_${GH_VERSION}_linux_${arch}/bin/gh" \
+ && rm /tmp/gh.tar.gz \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 

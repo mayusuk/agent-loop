@@ -432,3 +432,63 @@ func TestT6_ReleaseWorkflowChecksTheGateBeforeGoReleaser(t *testing.T) {
 		}
 	}
 }
+
+// latestRelease returns the first "## <version>" heading of a CHANGELOG:
+// the newest release.
+func latestRelease(changelog string) string {
+	m := regexp.MustCompile(`(?m)^## (\d+\.\d+\.\d+)\s*$`).FindStringSubmatch(changelog)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// baseImageVersions returns every version of the base image a document names.
+func baseImageVersions(doc string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`ghcr\.io/mayusuk/agent-loop-base:(\d+\.\d+\.\d+)`).FindAllStringSubmatch(doc, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// TestIssue451_GuideNamesTheCurrentReleaseBaseImage: the guide's Docker
+// runner example extends the base image of the newest release in
+// CHANGELOG.md, so a release can't leave it naming an older or missing image
+// (TECHNICAL-SPEC T10; #451 D4).
+func TestIssue451_GuideNamesTheCurrentReleaseBaseImage(t *testing.T) {
+	changelog, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := latestRelease(string(changelog))
+	if want == "" {
+		t.Fatal("CHANGELOG.md has no release section")
+	}
+	got := baseImageVersions(string(guide))
+	if len(got) == 0 {
+		t.Fatal("GETTING-STARTED.md names no ghcr.io/mayusuk/agent-loop-base:<version> image")
+	}
+	for _, v := range got {
+		if v != want {
+			t.Errorf("GETTING-STARTED.md names agent-loop-base:%s, want the current release %s", v, want)
+		}
+	}
+}
+
+func TestIssue451_LatestReleaseAndBaseImageVersions(t *testing.T) {
+	if got := latestRelease(sampleChangelog); got != "0.2.0" {
+		t.Errorf("latest release %q, want 0.2.0", got)
+	}
+	if got := latestRelease("# Changelog\n\n### 1.0.0\n"); got != "" {
+		t.Errorf("latest release %q from a ### heading, want none", got)
+	}
+	doc := "FROM ghcr.io/mayusuk/agent-loop-base:0.2.0\nghcr.io/mayusuk/agent-loop-base:<version>\nFROM ghcr.io/mayusuk/agent-loop-base:0.1.9 AS x\n"
+	if got := baseImageVersions(doc); strings.Join(got, ",") != "0.2.0,0.1.9" {
+		t.Errorf("base image versions %q, want 0.2.0 and 0.1.9", got)
+	}
+}
