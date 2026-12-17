@@ -89,8 +89,9 @@ func TestScenario11_2_Live(t *testing.T) {
 	t.Run("NoCredentials", func(t *testing.T) { lv.noCredentials(t) })
 }
 
-// liveCapability is the capability the §11.2 profile's review stage needs.
-const liveCapability = "x"
+// liveCapability is the capability the §11.2 profile's review stage needs:
+// releasegate's, so the profile check and the test agree (#357).
+const liveCapability = releasegate.ScenarioCapability
 
 // Step 11: with only the agent worker running, the review waits for a host
 // with x and the board says so; a second worker with x joins and runs the
@@ -99,7 +100,7 @@ func (lv *live) step11(t *testing.T) {
 	a := lv.newItem(t, "A11")
 	lv.on(a, contract.StageImplement, lv.impl())
 	lv.on(a, contract.StageReview, lv.clean())
-	want := api.CapableHostWait([]string{liveCapability, "agent"})
+	want := api.CapableHostWait(releasegate.ScenarioReviewCapabilities())
 	lv.await(t, "A11's review to wait for a host with x", func() bool {
 		r := lv.row(a)
 		return r != nil && r.WaitReason == want
@@ -124,9 +125,9 @@ func (lv *live) step11(t *testing.T) {
 	}
 }
 
-// step9Limit is the daily limit step 9 needs, as in the fake run: both
-// implements and both round reviews, so Y's base-update review waits.
-const step9Limit = 4
+// step9Limit is the daily limit step 9 needs, as in the fake run:
+// releasegate's, which the profile check also uses (#357).
+const step9Limit = releasegate.Step9Limit
 
 // liveHandler is one scripted handler run: whether scripthandler commits
 // and pushes first, and the out/ files and the result it writes. kill
@@ -214,7 +215,7 @@ func checkProfile(t *testing.T, prof *profile.Profile, handler, socket string, s
 	t.Helper()
 	v := releasegate.Variant{Scripted: true, Step9: step9}
 	if caps {
-		v.ReviewCapabilities = []string{liveCapability, "agent"}
+		v.ReviewCapabilities = releasegate.ScenarioReviewCapabilities()
 	}
 	if err := releasegate.CheckScenarioProfile(prof, v, handler, socket); err != nil {
 		t.Fatal(err)

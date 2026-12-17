@@ -3,7 +3,7 @@
 **Issue:** [#357](https://github.com/mayusuk/agent-loop/issues/357) (bug)
 **Branch:** `issue/357-release-gate-checkscenarioprofile`
 **Base:** `origin/main @ 4c20b1d` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -18,7 +18,7 @@
 ## Approach
 
 - `internal/releasegate/runconfig.go`: export `Step9Limit` (was `step9Limit`), add `ScenarioCapability = "x"` and `ScenarioReviewCapabilities()` (a fresh `[]string{"x", "agent"}` per call, so no caller can change the shared value).
-- `CheckScenarioProfile`: the review stage's capabilities must be the Variant's `ReviewCapabilities` as a set (order and duplicates ignored); with none in the Variant the review stage must need none. No literal capability remains in the check.
+- `CheckScenarioProfile`: the review stage's capabilities must be the Variant's `ReviewCapabilities` as a set (order and duplicates ignored); with none in the Variant the review stage must have the default, `["agent"]` (TECHNICAL-SPEC §6.4, `profile.DefaultCapabilities`). No literal capability remains in the check.
 - `internal/releasegate/run.go`: the 11.2 run's Variant uses `ScenarioReviewCapabilities()`.
 - `cmd/agent-loop/scenario_live_test.go`: drop its own `liveCapability` and `step9Limit` and use the releasegate ones.
 
@@ -34,7 +34,7 @@
 
 ## Decisions
 
-- **D1** [gap] docs/LIVE-SCENARIO.md §3, §11.2 setup: the check compares `[stages.review] capabilities` with the Variant's as a set, and refuses any review capability for a Variant with none (before, only `x` was refused, so `["agent"]` passed for steps 1–8). Why: the 11.1 setup names no review capabilities, and a review stage needing one the test's worker lacks would stall the scenario.
+- **D1** [gap] docs/LIVE-SCENARIO.md §3, §11.2 setup: the scenario check compares the loaded `[stages.review] capabilities` with the Variant's as a set (order and duplicates ignored), and for a Variant with none requires the default `["agent"]` (TECHNICAL-SPEC §6.4). Before, it only checked whether `x` was present, so a steps 1–8 profile whose review needed, say, `docker` passed. Why: the 11.1 setup names no review capabilities, and a review stage needing one the test's worker lacks would stall the scenario.
 
 ## Verification
 
@@ -46,4 +46,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. `releasegate` exports `Step9Limit`, `ScenarioCapability` and `ScenarioReviewCapabilities()`; the tier 3 run list and the live scenario test use them, and `CheckScenarioProfile` reads the review capabilities from the Variant (default `["agent"]` when it names none, D1). Tests: `TestI357_TheScenarioCheckReadsTheVariantsCapabilities` (fails on the old check: a Variant needing `gpu,agent` passed a profile with `x,agent`, and a steps 1–8 profile needing `docker` passed), `TestI357_TheGateUsesTheExportedScenarioValues`. Deviation: an empty Variant means the default capability set, not none, because the profile loader fills in `["agent"]`. No follow-up issues.

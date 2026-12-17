@@ -928,7 +928,7 @@ func TestI351_EveryTier3ProfilePassesTheScenarioCheck(t *testing.T) {
 	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for i, v := range []Variant{{Scripted: true}, {Scripted: true, Step9: true}, {Scripted: true, ReviewCapabilities: []string{"x", "agent"}}} {
+	for i, v := range []Variant{{Scripted: true}, {Scripted: true, Step9: true}, {Scripted: true, ReviewCapabilities: ScenarioReviewCapabilities()}} {
 		cfg, err := r.writeConfig(context.Background(), fmt.Sprintf("v%d", i), r.Base, v)
 		if err != nil {
 			t.Fatalf("variant %d: %v", i, err)
@@ -1005,7 +1005,7 @@ func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
 		}
 		return prof, cfg
 	}
-	caps := Variant{Scripted: true, ReviewCapabilities: []string{"x", "agent"}}
+	caps := Variant{Scripted: true, ReviewCapabilities: ScenarioReviewCapabilities()}
 	cases := []struct {
 		name string
 		v    Variant
@@ -1026,12 +1026,12 @@ func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
 			sc := p.Stages["review"]
 			sc.Capabilities = nil
 			p.Stages["review"] = sc
-		}, "capability x"},
+		}, "[stages.review] capabilities"},
 		{"capability present but not wanted", Variant{Scripted: true}, func(p *profile.Profile) {
 			sc := p.Stages["review"]
 			sc.Capabilities = []string{"x"}
 			p.Stages["review"] = sc
-		}, "capability x"},
+		}, "[stages.review] capabilities"},
 		{"wrong runner", Variant{Scripted: true}, func(p *profile.Profile) {
 			sc := p.Stages["address"]
 			sc.Runner = ""
@@ -1199,5 +1199,85 @@ func TestI386_ClaudeVariantKeepsBaseBranch(t *testing.T) {
 	}
 	if !slices.Equal(prof.Gates, []string{CIStatus}) {
 		t.Errorf("gates %v, want [%s]", prof.Gates, CIStatus)
+	}
+}
+
+// Issue #357: the scenario check reads the review capabilities from the
+// Variant, not a hardcoded "x".
+func TestI357_TheScenarioCheckReadsTheVariantsCapabilities(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := Variant{Scripted: true, ReviewCapabilities: []string{"gpu", "agent"}}
+	cfg, err := r.writeConfig(context.Background(), "caps", r.Base, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := profile.LoadDeployment(cfg.Deployment)
+	prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(caps ...string) {
+		sc := prof.Stages["review"]
+		sc.Capabilities = caps
+		prof.Stages["review"] = sc
+	}
+	cases := []struct {
+		name string
+		caps []string
+		v    Variant
+		ok   bool
+	}{
+		{"the variant's own", []string{"gpu", "agent"}, v, true},
+		{"another order, a duplicate", []string{"agent", "gpu", "agent"}, v, true},
+		{"the default scenario capabilities", ScenarioReviewCapabilities(), v, false},
+		{"one missing", []string{"gpu"}, v, false},
+		{"one extra", []string{"gpu", "agent", "x"}, v, false},
+		{"the default for a variant with none", []string{"agent"}, Variant{Scripted: true}, true},
+		{"x for a variant with none", []string{"x", "agent"}, Variant{Scripted: true}, false},
+		{"docker for a variant with none", []string{"docker", "agent"}, Variant{Scripted: true}, false},
+	}
+	for _, c := range cases {
+		set(c.caps...)
+		err := CheckScenarioProfile(prof, c.v, cfg.Handler, cfg.HandlerSocket)
+		if c.ok && err != nil {
+			t.Errorf("%s: refused: %v", c.name, err)
+		}
+		if !c.ok && (err == nil || !strings.Contains(err.Error(), "[stages.review] capabilities")) {
+			t.Errorf("%s: error %v, want one naming the review capabilities", c.name, err)
+		}
+	}
+}
+
+// Issue #357: the gate's tier 3 runs and the profiles it writes use the
+// exported scenario values, the ones the live test reads.
+func TestI357_TheGateUsesTheExportedScenarioValues(t *testing.T) {
+	if Step9Limit != 4 || ScenarioCapability != "x" {
+		t.Fatalf("Step9Limit %d, ScenarioCapability %q: docs/LIVE-SCENARIO.md §3 names 4 and x", Step9Limit, ScenarioCapability)
+	}
+	caps := ScenarioReviewCapabilities()
+	if !slices.Equal(caps, []string{"x", "agent"}) {
+		t.Fatalf("ScenarioReviewCapabilities %v", caps)
+	}
+	caps[0] = "changed"
+	if ScenarioReviewCapabilities()[0] != ScenarioCapability {
+		t.Fatal("a caller changed the shared capabilities")
+	}
+	var found bool
+	for _, tier := range Tiers() {
+		for _, run := range tier.Runs {
+			if run.Variant != nil && len(run.Variant.ReviewCapabilities) > 0 {
+				found = true
+				if !slices.Equal(run.Variant.ReviewCapabilities, ScenarioReviewCapabilities()) {
+					t.Errorf("run %s review capabilities %v", run.Name, run.Variant.ReviewCapabilities)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no tier 3 run has review capabilities")
 	}
 }

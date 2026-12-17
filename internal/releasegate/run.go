@@ -145,7 +145,7 @@ func Tiers() []Tier {
 			{Name: "11.1 step 9", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_1_Live_Step9$", Expect: []string{"TestScenario11_1_Live_Step9"},
 				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, Step9: true}},
 			{Name: "11.2", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live$", Expect: []string{"TestScenario11_2_Live"},
-				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, ReviewCapabilities: []string{"x", "agent"}}},
+				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, ReviewCapabilities: ScenarioReviewCapabilities()}},
 		}},
 		{N: 4, Name: "real delivery", Runs: []Run{
 			{Name: "real delivery, local runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^LocalRunner$",
