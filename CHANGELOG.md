@@ -20,11 +20,11 @@ Platforms: macOS (arm64, amd64) and Linux (amd64, arm64).
   versioned release download, checked against pinned SHA-256 sums, and
   `ghcr.io/mayusuk/agent-loop-base:0.2.1` is published with this release. Docker-runner projects
   should use `FROM ghcr.io/mayusuk/agent-loop-base:0.2.1`.
-- The release gate builds the images it uses without Docker's layer cache, so it builds what the
+- [#451](https://github.com/mayusuk/agent-loop/issues/451): the release gate builds the images it uses without Docker's layer cache, so it builds what the
   release workflow builds.
-- The release gate retries GitHub's transient errors (5xx, rate limits, dropped connections) on
+- [#444](https://github.com/mayusuk/agent-loop/issues/444): the release gate retries GitHub's transient errors (5xx, rate limits, dropped connections) on
   the reads of its credential-leak check, instead of failing a run that delivered every issue.
-- The release gate accepts a relative `--work-dir`, and tier 0 says to run `release-gate setup`
+- [#316](https://github.com/mayusuk/agent-loop/issues/316): the release gate accepts a relative `--work-dir`, and tier 0 says to run `release-gate setup`
   again when a clone has no profile.
 
 ### Known issues
@@ -134,6 +134,10 @@ Most of these were found by running the release gate against real GitHub:
 
 ### Known issues
 
+- [#451](https://github.com/mayusuk/agent-loop/issues/451): the base image
+  `ghcr.io/mayusuk/agent-loop-base:0.2.0` was not published (its build pins a `gh` version GitHub's
+  apt repository no longer has). Docker-runner projects should use `agent-loop-base:0.2.1`, which
+  comes with v0.2.1.
 - [#138](https://github.com/mayusuk/agent-loop/issues/138): the macOS binaries are not signed
   with an Apple Developer ID or notarized. Each Mac signs its own copy with `agent-loop sign`,
   which you must run again after every `brew upgrade`. Until you do, `server start` and `worker`
