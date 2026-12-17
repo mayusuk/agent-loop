@@ -283,3 +283,45 @@ func TestPlanDir(t *testing.T) {
 		}
 	}
 }
+
+// TestD1_MintWorkspaceWithoutBaseRefIsFailed: a workspace with no
+// origin/<base> to read the base tip from is failed before claude runs,
+// with nothing pushed (work plan D1).
+func TestD1_MintWorkspaceWithoutBaseRefIsFailed(t *testing.T) {
+	f := newMintFixture(t)
+	git(t, f.ws, "update-ref", "-d", "refs/remotes/origin/main")
+	rec := filepath.Join(t.TempDir(), "ran")
+	o := f.mint(`touch `+rec+` && `+writePlan+draftOnly, mintDone)
+	if r := failedReason(t, o); r != "the workspace has no origin/main to read the base tip from" {
+		t.Errorf("reason = %q", r)
+	}
+	if _, err := os.Stat(rec); !os.IsNotExist(err) {
+		t.Errorf("claude ran: %v", err)
+	}
+	f.wantNothingPushed()
+}
+
+// TestD3_MintHeadNotOnWorkspaceHeadIsFailed: on a rerun whose plan branch
+// holds an interrupted run's pushes, claude resets to the base tip and
+// commits a new plan; that HEAD doesn't build on the workspace head, so
+// the run is failed and the remote branch is left as it was (work plan D3).
+func TestD3_MintHeadNotOnWorkspaceHeadIsFailed(t *testing.T) {
+	f := newMintFixture(t)
+	push := exec.Command("sh", "-c", writePlan+"git push -q origin HEAD:"+mintBranch)
+	push.Dir = f.ws
+	if out, err := push.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	f.head = git(t, f.ws, "rev-parse", "HEAD")
+	o := f.mint(`git reset -q --hard origin/main && `+
+		strings.Replace(writePlan, "echo plan", "echo other", 1)+draftOnly, mintDone)
+	if r := failedReason(t, o); !strings.HasPrefix(r, "HEAD ") || !strings.HasSuffix(r, " does not build on "+f.head+"; nothing was pushed") {
+		t.Errorf("reason = %q", r)
+	}
+	if o.res.Usage == nil {
+		t.Error("usage is missing")
+	}
+	if h := f.remoteMintHead(); h != f.head {
+		t.Errorf("remote plan branch = %s, want the earlier push %s", h, f.head)
+	}
+}
