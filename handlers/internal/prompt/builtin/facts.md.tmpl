@@ -6,8 +6,16 @@
 - Deadline: {{.Deadline}}
 - Repository: {{.RepoURL}}, base branch `{{.BaseBranch}}` (read it as `origin/{{.BaseBranch}}`)
 - Workspace: `{{.WorkspacePath}}`, branch `{{.Branch}}`, head `{{.Head}}`
+{{- if .Mint}}
+- Mint: {{.ItemRef}} (plan), {{.ItemURL}}
+- Provisional plan key: `{{.Mint.PlanKey}}`
+- Source of truth, in order: {{range $i, $p := .Mint.SourceOfTruth}}{{if $i}}, {{end}}`{{$p}}`{{else}}none{{end}}
+- Plans directory: `{{.Mint.PlansDir}}`
+{{- else}}
 - Item: {{.ItemRef}} ({{.ItemType}}), {{.ItemURL}}
-{{- if .Change}}
+{{- end}}
+{{- if .Mint}}
+{{- else if .Change}}
 - Change: {{.Change.Ref}}, {{.Change.URL}}, head `{{.Change.Head}}`, base tip `{{.Change.BaseTip}}`
 {{- else}}
 - Change: none
