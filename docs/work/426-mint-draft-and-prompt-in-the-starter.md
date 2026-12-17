@@ -54,3 +54,5 @@ None.
 ## Outcome
 
 Done as planned. `handlers/internal/draft` gains the mint schema defs, `Done.PlanKey`/`Proposal`, `Complete`, and the mint/complete conversion (head left for T3's stage); `handlers/docs/agent-draft.md` documents the shapes. `handlers/internal/prompt` gains `builtin/mint.md`, `draft-mint.md.tmpl`, mint run facts, `StageMint` in `Stages`, a mint wording in the skill prompt, and a check that a mint input has its `mint` object; golden files `mint`, `override-mint` and `skill-mint`. The stage is not wired into `agent-loop-claude` (T3, #427). Targets the `mint-0.2.1` integration branch. No follow-ups.
+
+Review round 1 (PR #443): R2 (mint prompt now gives the 1-64 limit on task keys, golden regenerated) and R3 (the body_file and complete bad-draft cases assert the exact reasons, plus a body+body_file traversal case) both led to changes. No pushbacks.
