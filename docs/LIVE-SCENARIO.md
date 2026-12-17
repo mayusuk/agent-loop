@@ -67,7 +67,7 @@ Create a personal access token for each. HUMAN's token needs `repo`. BOT's needs
 
 ### Secrets
 
-Every secret the gate reads. On the owner's Mac they are Keychain items (service `agent-loop`, account = the name below), written with `agent-loop secrets set` once it exists or with `security add-generic-password -s agent-loop -a <name> -w`. In GitHub Actions they are environment secrets of the `release-gate` environment (work plan #276 D9), which the gate workflow writes to the env file as `AGENT_LOOP_SECRET_<NAME>` (every character that isn't a letter or digit becomes `_`, in upper case).
+Every secret the gate reads. On the owner's Mac they are Keychain items (service `agent-loop`, account = the name below). Write the two Claude rows with `agent-loop secrets set CLAUDE_CODE_OAUTH_TOKEN` or `agent-loop secrets set ANTHROPIC_API_KEY`, which store them under the lower-case name. `secrets set` takes only names that match `^[A-Z][A-Z0-9_]*$` (TECHNICAL-SPEC §11), so write every other row with `security add-generic-password -s agent-loop -a <name> -w`. In GitHub Actions they are environment secrets of the `release-gate` environment (work plan #276 D9), which the gate workflow writes to the env file as `AGENT_LOOP_SECRET_<NAME>` (every character that isn't a letter or digit becomes `_`, in upper case).
 
 | What | Keychain name | Actions environment secret |
 | --- | --- | --- |

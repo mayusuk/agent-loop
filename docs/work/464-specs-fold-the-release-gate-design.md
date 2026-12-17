@@ -60,3 +60,5 @@ None: every entry is either an owner decision, replaced by a later ruling, or de
 ## Outcome
 
 Done as in Approach. All sixteen spec issues are fully folded.
+
+Review round 1 (PR #471): R2 led to a change. docs/LIVE-SCENARIO.md "Secrets" now says `agent-loop secrets set` stores only the two Claude rows, since it takes only names matching `^[A-Z][A-Z0-9_]*$`, and the other rows are written with `security add-generic-password`. No pushbacks.
