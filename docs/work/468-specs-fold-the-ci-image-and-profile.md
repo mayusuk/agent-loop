@@ -58,3 +58,5 @@ Done as in Approach. PRODUCT-SPEC and INTEGRATION-SPEC needed no change: none of
 Not folded, question for the owner (spec issue stays open):
 
 - #394 D1–D3: the self-hosted macOS runner rule belongs in TECH §14 Platform once PR #395 is merged. #395 already makes that edit, so merging it folds #394; closing it unmerged closes #394 too, as the issue says.
+
+Review round 1: merged `origin/main` (the T10 conflict kept both sides: this branch's #451 D1–D5 text plus main's `agent-loop-base:0.3.0` / #431 D3 reference). R1 led to a change: §7.3 now says the `ENOTCONN` rule covers only the local runner's `agent-loop credential-helper` (`credhelper.go`), not the `node` client in a docker run. The nit led to a change: `ResolveBaseBranch`'s comment cites TECHNICAL-SPEC §13. No pushbacks.
