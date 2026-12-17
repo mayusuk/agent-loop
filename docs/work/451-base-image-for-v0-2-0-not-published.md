@@ -3,7 +3,7 @@
 **Issue:** [#451](https://github.com/mayusuk/agent-loop/issues/451) (bug)
 **Branch:** `issue/451-base-image-for-v0-2-0-not-published`
 **Base:** `origin/main @ 4578ccf` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -29,7 +29,7 @@ The base image installs the GitHub CLI from the release tarball of the pinned `G
 - [x] Test that fails on the apt install: `TestIssue451_...` in `images/images_test.go`.
 - [x] Install `gh` from the release tarball with pinned checksums; build the image locally with `--no-cache` for linux/amd64 and linux/arm64.
 - [x] Gate builds without the layer cache (bootstrap script, project image), with tests.
-- [ ] Test that the guide names the current release's base image.
+- [x] Test that the guide names the current release's base image.
 
 ## Acceptance criteria
 
@@ -56,4 +56,7 @@ The base image installs the GitHub CLI from the release tarball of the pinned `G
 
 ## Outcome
 
-_Filled in before shipping._
+- `images/base/Dockerfile` installs `gh` 2.106.0 from the cli/cli release tarball, checked against the SHA-256s in `gh_2.106.0_checksums.txt` (amd64 `a476449f…a033`, arm64 `5e8a0c51…3a67`, which also match `shasum -a 256` of the downloaded tarballs). `TestIssue451_GhInstalledFromAVersionedReleaseWithChecksum` failed on main and passes now.
+- `docker build --pull --no-cache -f images/base/Dockerfile .` passed natively and with buildx for `linux/arm64` and `linux/amd64` (`--load`, tags `agent-loop-base:issue451*`, not pushed). In both images `sha256sum -c` printed OK, `gh --version` is 2.106.0, uid is 10001, curl is gone, and git, node, claude 2.1.326 and agent-loop-claude 0.2.0 run.
+- The gate's tier 4 builds (bootstrap script, project image) skip the layer cache; the release tests keep the guide's base image on the newest CHANGELOG release.
+- No deviation from the approach. `.github/workflows/release-gate.yml` and `base-image.yml` are unchanged: both build on a fresh runner. Publishing an image for the release the guide names is D5, for the owner.
