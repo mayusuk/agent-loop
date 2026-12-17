@@ -89,6 +89,22 @@ func TestT4_CheckConfigRegistersTheProjectUnderTheClonesProfile(t *testing.T) {
 	}
 }
 
+// Issue #316 (review R6 of #315): a relative profile path is registered as
+// the absolute one init resolves, not as written.
+func TestI316_CheckConfigRegistersAnAbsoluteProfile(t *testing.T) {
+	r := perProjectRunner(t)
+	t.Chdir(filepath.Dir(r.Base))
+	rel := filepath.Base(r.Base)
+	dep, err := r.CheckConfig(context.Background(), "pre-x", rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(dep)
+	if !strings.Contains(string(b), "profile = "+`"`+r.Base+`"`) {
+		t.Errorf("check config does not register %s:\n%s", r.Base, b)
+	}
+}
+
 // Review R2: the starter profile loads and carries the shared refs and the
 // owner.
 func TestT4_StarterProfileLoadsWithTheSharedRefs(t *testing.T) {
