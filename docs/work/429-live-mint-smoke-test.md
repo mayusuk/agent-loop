@@ -35,7 +35,7 @@ Adds a mint case to agent-loop-claude's live smoke test (`handlers/e2e`): a bare
 
 ## Decisions
 
-- **D1** [gap] Real-mint plan T5: the fake gh answers `gh issue list` with an empty list (exit 0), so the mint prompt's step 4 works offline; every other call but the item and change views is still refused. Why: the smoke repository has no issues, and a refusal would make the agent guess.
+- **D1** [gap] Real-mint plan T5: the fake gh answers `gh issue list` with an empty list (exit 0; `[]` when `--json` is given, as real gh prints), so the mint prompt's step 4 works offline; every other call but the item and change views is still refused. Why: the smoke repository has no issues, and a refusal would make the agent guess.
 - **D2** [gap] Real-mint plan T5: the smoke plan branch is `agent/plan/mint-1` and the provisional key `mint-1`, with item type `plan` and identity `coder`, matching the stage tests. Why: the worker's naming is not needed to test the handler.
 
 ## Verification

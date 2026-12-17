@@ -107,7 +107,7 @@ dir=$(cd "$(dirname "$0")" && pwd)
 [ -n "$AGENT_LOOP_SMOKE_GH_LOG" ] && printf '%s\n' "$*" >> "$AGENT_LOOP_SMOKE_GH_LOG"
 case "$1 $2 $3" in
 "issue view ` + itemRef + `") cat "$dir/item.txt"; exit 0 ;;
-"issue list "*) exit 0 ;;
+"issue list "*) case " $* " in *" --json"*) echo '[]' ;; esac; exit 0 ;;
 "pr view ` + changeRef + `") cat "$dir/change.txt"; exit 0 ;;
 esac
 echo "gh (agent-loop-claude smoke test): offline, there is no GitHub here." >&2
