@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -46,6 +47,16 @@ built after Hello and in the same style. A table test covers it.
 func (s *smoke) mintFlow() {
 	t := s.t
 	t.Helper()
+	for _, p := range s.mintPlanProblems(s.mint()) {
+		t.Error(p)
+	}
+}
+
+// mint runs mint on a new plan branch from origin/main and checks the
+// result is done and its head is on the remote.
+func (s *smoke) mint() *contract.MintDone {
+	t := s.t
+	t.Helper()
 	ws := s.workspace("mint", "--no-track", "-b", mintBranch, "origin/main")
 	in := s.input(contract.StageMint, ws, s.base)
 	in.Workspace.Branch = mintBranch
@@ -61,25 +72,38 @@ func (s *smoke) mintFlow() {
 		t.Fatalf("mint head %s is not on the bare remote (%s = %q)", d.Head, mintBranch, rh)
 	}
 	t.Logf("mint: plan %s, proposal %q", d.PlanKey, d.Proposal.Title)
+	return d
+}
 
+// mintPlanProblems checks the pushed plan branch holds exactly one plan
+// directory, d's, with a plan.md and a tasks.yaml that passes
+// ValidateTasks. It returns what is wrong, so the dry run can show each
+// check failing.
+func (s *smoke) mintPlanProblems(d *contract.MintDone) []string {
+	t := s.t
+	t.Helper()
+	var probs []string
 	changed := strings.Fields(git(t, s.remote, "diff", "--name-only", "main..."+mintBranch))
 	dirs := map[string]bool{}
 	for _, p := range changed {
 		rest, ok := strings.CutPrefix(p, plansDir)
 		key, _, nested := strings.Cut(rest, "/")
 		if !ok || !nested {
-			t.Errorf("the plan branch changes %s, outside a plan directory", p)
+			probs = append(probs, fmt.Sprintf("the plan branch changes %s, outside a plan directory", p))
 			continue
 		}
 		dirs[key] = true
 	}
 	if len(dirs) != 1 || !dirs[d.PlanKey] {
-		t.Fatalf("the plan branch changes plan directories %v, want only %s (files: %v)", keys(dirs), d.PlanKey, changed)
+		return append(probs, fmt.Sprintf("the plan branch changes plan directories %v, want only %s (files: %v)", keys(dirs), d.PlanKey, changed))
 	}
 
 	dir := plansDir + d.PlanKey + "/"
 	tree := fstest.MapFS{}
 	for _, p := range changed {
+		if !strings.HasPrefix(p, dir) {
+			continue
+		}
 		data, err := command("git", "-C", s.remote, "show", d.Head+":"+p)
 		if err != nil {
 			t.Fatalf("git show %s:%s: %v\n%s", d.Head, p, err, data)
@@ -87,17 +111,18 @@ func (s *smoke) mintFlow() {
 		tree[strings.TrimPrefix(p, dir)] = &fstest.MapFile{Data: []byte(data)}
 	}
 	if _, ok := tree["plan.md"]; !ok {
-		t.Errorf("%s has no plan.md: %v", dir, changed)
+		probs = append(probs, fmt.Sprintf("%s has no plan.md: %v", dir, changed))
 	}
 	tasks, ok := tree["tasks.yaml"]
 	if !ok {
-		t.Fatalf("%s has no tasks.yaml: %v", dir, changed)
+		return append(probs, fmt.Sprintf("%s has no tasks.yaml: %v", dir, changed))
 	}
-	list, probs := tasklist.ValidateTasks(d.PlanKey, tasks.Data, tree, []string{"feature", "bug"}, nil)
-	for _, p := range probs {
-		t.Errorf("%stasks.yaml: %v", dir, p)
+	list, tprobs := tasklist.ValidateTasks(d.PlanKey, tasks.Data, tree, []string{"feature", "bug"}, nil)
+	for _, p := range tprobs {
+		probs = append(probs, fmt.Sprintf("%stasks.yaml: %v", dir, p))
 	}
 	t.Logf("mint: %d task(s) in %s", len(list.Tasks), dir)
+	return probs
 }
 
 // branchHead is the bare remote's branch name, or "".
@@ -139,5 +164,63 @@ func TestPlanT5_MintDryRun(t *testing.T) {
 	s.mintFlow()
 	if calls := s.ghCalls(); !strings.Contains(calls, "issue list --state open") {
 		t.Errorf("gh calls lack the issue list:\n%s", calls)
+	}
+}
+
+// TestPlanT5_MintDryRunRejectsBadPlanBranch shows each of mintFlow's plan
+// branch checks failing. The handler refuses to push such a branch, so each
+// case runs the good dry-run mint and then breaks the pushed branch, as a
+// handler regression would (real-mint plan T5, review R2).
+func TestPlanT5_MintDryRunRejectsBadPlanBranch(t *testing.T) {
+	cases := []struct {
+		name, change, want string
+	}{
+		{"stray file", "printf 'x\\n' > notes.txt", "the plan branch changes notes.txt, outside a plan directory"},
+		{"second plan directory", "mkdir -p plans/other && printf '# Other\\n' > plans/other/plan.md", "the plan branch changes plan directories [greet other], want only greet"},
+		{"missing plan.md", "rm plans/greet/plan.md", "plans/greet/ has no plan.md"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSmokeWith(t, mintSeed)
+			s.claudeBin = fakeClaude
+			s.sandbox = true
+			s.stageEnv[contract.StageMint] = []string{"FAKECLAUDE_SHELL=" + dryMint}
+			d := s.mint()
+			if probs := s.mintPlanProblems(d); len(probs) != 0 {
+				t.Fatalf("the good dry-run plan has problems: %q", probs)
+			}
+			ws := s.workspace("break", mintBranch)
+			if out, err := command("sh", "-c", "cd \"$1\" && "+c.change+" && git add -A && git commit -qm break", "sh", ws); err != nil {
+				t.Fatalf("break the plan branch: %v\n%s", err, out)
+			}
+			git(t, ws, "push", "-q", "origin", mintBranch)
+			broken := *d
+			broken.Head = s.branchHead(mintBranch)
+			probs := s.mintPlanProblems(&broken)
+			if len(probs) != 1 || !strings.Contains(probs[0], c.want) {
+				t.Errorf("problems = %q, want one containing %q", probs, c.want)
+			}
+		})
+	}
+}
+
+// TestPlanT5_GhIssueListIsEmpty: the fake gh answers "gh issue list" with no
+// issues, printing [] when JSON is asked for, as real gh does (work plan
+// #429 D1, review R1).
+func TestPlanT5_GhIssueListIsEmpty(t *testing.T) {
+	s := newSmoke(t)
+	gh := s.ghDir + "/gh"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"issue", "list", "--state", "open"}, ""},
+		{[]string{"issue", "list", "--state", "open", "--json", "number,title"}, "[]"},
+		{[]string{"issue", "list", "--json=number"}, "[]"},
+	} {
+		out, err := command(gh, c.args...)
+		if err != nil || strings.TrimSpace(out) != c.want {
+			t.Errorf("gh %v = %q, %v; want %q", c.args, out, err, c.want)
+		}
 	}
 }
