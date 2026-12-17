@@ -516,10 +516,11 @@ const ProjectImageTag = "agent-loop-e2e-project:gate"
 
 // projectImage builds the e2e project's image, the base image plus the
 // project's toolchain (TECHNICAL-SPEC T10), with the seed as the build
-// context. docker runs a docker CLI command.
+// context, without the layer cache (#451 D3). docker runs a docker CLI
+// command.
 func projectImage(seed string, docker func(ctx context.Context, args ...string) error) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, base string) (string, error) {
-		err := docker(ctx, "build", "-f", filepath.Join(seed, releasegate.ProjectDockerfile),
+		err := docker(ctx, "build", "--no-cache", "-f", filepath.Join(seed, releasegate.ProjectDockerfile),
 			"--build-arg", "BASE="+base, "-t", ProjectImageTag, seed)
 		if err != nil {
 			return "", err
