@@ -569,6 +569,53 @@ func TestT2_MintSkill(t *testing.T) {
 	golden(t, "skill-mint", p.Text)
 }
 
+// TestPlanD4_MintFixPassPromptGolden: a fix pass's prompt is the stage
+// prompt followed by a section listing every problem, then the rules,
+// facts and draft (real-mint plan D4, work plan #428 D3). It follows an
+// override or a skill too.
+func TestPlanD4_MintFixPassPromptGolden(t *testing.T) {
+	r := newRepo(t)
+	var log []string
+	o := opts(r, input(contract.StageMint), &log)
+	o.Problems = []string{
+		"plans/login-flow/plan.md is missing or not a regular file",
+		`plans/login-flow/tasks.yaml: tasks[0].type: type "chore" is not configured (configured: feature, bug)`,
+	}
+	p, err := Build(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix := strings.Index(p.Text, "# Fix the plan")
+	if fix < 0 || fix < strings.Index(p.Text, "# Plan the next part of the project") || fix > strings.Index(p.Text, "- Plans directory:") {
+		t.Errorf("the fix section is missing or out of place:\n%s", p.Text)
+	}
+	for _, want := range o.Problems {
+		if !strings.Contains(p.Text, "- "+want+"\n") {
+			t.Errorf("fix prompt lacks %q", want)
+		}
+	}
+	if len(log) != 2 || log[1] != "prompt: fix pass for 2 problem(s)" {
+		t.Errorf("log = %q", log)
+	}
+	golden(t, "mint-fix", p.Text)
+
+	r.pushOverride(contract.StageMint, "# Our mint prompt\n")
+	o.Skill = "plan-work"
+	for _, skill := range []string{"", "plan-work"} {
+		o.Skill = skill
+		p, err := Build(context.Background(), o)
+		if err != nil || !strings.Contains(p.Text, "# Fix the plan") {
+			t.Errorf("skill %q: fix section missing (%v)", skill, err)
+		}
+	}
+
+	o.Problems = nil
+	p, err = Build(context.Background(), o)
+	if err != nil || strings.Contains(p.Text, "# Fix the plan") {
+		t.Errorf("a first run's prompt has the fix section (%v)", err)
+	}
+}
+
 // TestPlanD3D13_ParseFlagsClaudeAndMargin: --claude and --deadline-margin
 // are read in both forms, alongside --skill; an absent margin is the
 // default (plan D3, D13).

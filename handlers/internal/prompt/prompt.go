@@ -67,6 +67,10 @@ type Options struct {
 	Dir string
 	// Logf logs to the run log; nil discards.
 	Logf func(format string, a ...any)
+	// Problems, when not empty, makes this a fix pass: a section that
+	// lists them follows the stage prompt (real-mint plan D4, work plan
+	// #428 D3).
+	Problems []string
 }
 
 // Prompt is a built prompt.
@@ -162,7 +166,16 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	if err != nil {
 		return Prompt{}, err
 	}
-	p.Text = strings.TrimSpace(head) + Separator + tail
+	head = strings.TrimSpace(head)
+	if len(opts.Problems) > 0 {
+		fix, err := render("fix.md.tmpl", struct{ Problems []string }{opts.Problems})
+		if err != nil {
+			return Prompt{}, err
+		}
+		head += Separator + strings.TrimSpace(fix)
+		logf("prompt: fix pass for %d problem(s)", len(opts.Problems))
+	}
+	p.Text = head + Separator + tail
 	return p, nil
 }
 
