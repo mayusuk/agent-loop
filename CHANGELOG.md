@@ -83,8 +83,6 @@ Most of these were found by running the release gate against real GitHub:
 - `CreateItem` no longer creates duplicates, and reads tolerate GitHub's read-after-write lag.
 - The coder's token can open pull requests (it was minted without pull-request access).
 - Reading an app's bot user is authenticated, so it no longer hits GitHub's 60-an-hour limit.
-- A provider-limit hold notifies the owner once.
-- A worker whose name another worker took no longer keeps polling with the wrong capabilities.
 
 ### Not in this release
 
