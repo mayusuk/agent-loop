@@ -50,6 +50,95 @@ func TestIssue404_ASingleTier4RunIsResetOnce(t *testing.T) {
 	}
 }
 
+// Work plan #430: a sub-tier subset resets before each of its runs after
+// the first; a run left out neither runs nor counts as the first.
+func TestIssue430_ATier4SubsetResetsBeforeEachRunAfterItsFirst(t *testing.T) {
+	for _, c := range []struct {
+		subs   []string
+		want   string
+		resets int
+	}{
+		{[]string{DeliveryDocker, SubMint}, "reset,real delivery, docker runner,reset,real mint, 11.2 step 10", 2},
+		{[]string{SubMint}, "reset,real mint, 11.2 step 10", 1},
+		{[]string{DeliveryLocal, SubMint}, "reset,real delivery, local runner,reset,real mint, 11.2 step 10", 2},
+	} {
+		f := passing(t)
+		r := f.runner()
+		r.Subs = c.subs
+		var seq []string
+		r.Reset = func(context.Context) ([]string, error) {
+			seq = append(seq, "reset")
+			return []string{"o/e2e: main reset true"}, nil
+		}
+		inner := r.GoTest
+		r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+			seq = append(seq, run.Name)
+			return inner(ctx, run, env)
+		}
+		res := r.Execute(context.Background(), []int{4}, "c", nil)
+		if got := strings.Join(seq, ","); got != c.want || len(res.Resets) != c.resets || res.Tiers[0].Status != Pass {
+			t.Errorf("subs %v: sequence %q, want %q; resets %q, want %d", c.subs, got, c.want, res.Resets, c.resets)
+		}
+	}
+}
+
+// Work plan #430 D7: tier 4's step-10 run is a §11.2 run, so a failure is
+// reset and run once more, as tier 3's are (TECHNICAL-SPEC §14).
+func TestIssue430_AFailedMintRunIsResetAndRetriedOnce(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{SubMint}
+	resets := 0
+	r.Reset = func(context.Context) ([]string, error) { resets++; return []string{"o/e2e: main reset true"}, nil }
+	failFirst(r, "^TestScenario11_2_Live_Step10$", [][2]string{{"TestScenario11_2_Live_Step10", "fail"}})
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	tier := res.Tiers[0]
+	if tier.Status != Pass || res.FirstFailure != "" {
+		t.Fatalf("tier %+v, first failure %q", tier, res.FirstFailure)
+	}
+	if !slices.Equal(f.ran, []string{"real mint, 11.2 step 10", "real mint, 11.2 step 10"}) || resets != 2 {
+		t.Fatalf("ran %v, resets %d", f.ran, resets)
+	}
+	if len(tier.Retried) != 1 || tier.Retried[0].Run != "real mint, 11.2 step 10" || len(tier.Retried[0].Resets) != 1 {
+		t.Fatalf("retried %+v", tier.Retried)
+	}
+	if !strings.Contains(f.started[1], "tier4-2-retry") {
+		t.Fatalf("server configs %v: the retry needs its own run directory", f.started)
+	}
+}
+
+func TestIssue430_AMintRunThatFailsTwiceFailsTheTier(t *testing.T) {
+	f := passing(t)
+	f.results["^TestScenario11_2_Live_Step10$"] = [][2]string{{"TestScenario11_2_Live_Step10", "fail"}}
+	r := f.runner()
+	r.Subs = []string{SubMint}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "TestScenario11_2_Live_Step10: fail") || len(f.ran) != 2 || len(res.Tiers[0].Retried) != 1 {
+		t.Fatalf("ran %v, %+v", f.ran, res)
+	}
+}
+
+func TestIssue430_ASkippedMintRunIsNotRetried(t *testing.T) {
+	f := passing(t)
+	f.results["^TestScenario11_2_Live_Step10$"] = [][2]string{{"TestScenario11_2_Live_Step10", "skip"}}
+	r := f.runner()
+	r.Subs = []string{SubMint}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || len(f.ran) != 1 || len(res.Tiers[0].Retried) != 0 {
+		t.Fatalf("ran %v, %+v", f.ran, res)
+	}
+}
+
+// The delivery runs retry per issue inside the test, not as a whole run.
+func TestIssue430_AFailedDeliveryRunIsNotRetriedAsAWhole(t *testing.T) {
+	f := passing(t)
+	f.results["^TestRealDelivery_Live$/^LocalRunner$"] = [][2]string{{"TestRealDelivery_Live/LocalRunner", "fail"}}
+	res := f.runner().Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !slices.Equal(f.ran, []string{"real delivery, local runner"}) || len(res.Tiers[0].Retried) != 0 {
+		t.Fatalf("ran %v, %+v", f.ran, res)
+	}
+}
+
 func TestIssue404_AFailedResetBetweenTier4RunsFailsTheTier(t *testing.T) {
 	f := passing(t)
 	r := f.runner()

@@ -51,6 +51,10 @@ type Run struct {
 	// Sub names the run within its tier ("local", "docker" in tier 4), so
 	// `--tiers 4local` can run it as its own Actions job (work plan #274 D12).
 	Sub string
+	// Retry resets a failed run and runs it once more, as every tier 3 run
+	// is: tier 4's step-10 run is a §11.2 run too (TECHNICAL-SPEC §14, work
+	// plan #430 D7).
+	Retry bool
 }
 
 // Variant is how a run's profile differs from the one `agent-loop init`
@@ -163,7 +167,7 @@ func Tiers() []Tier {
 				Variant: &Variant{Claude: DeliveryDocker, E2E: true}},
 			// Last, so the delivery runs start from the seed (#430 D1).
 			{Name: "real mint, 11.2 step 10", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live_Step10$",
-				Expect: []string{"TestScenario11_2_Live_Step10"}, Timeout: mintTimeout, Sub: SubMint,
+				Expect: []string{"TestScenario11_2_Live_Step10"}, Timeout: mintTimeout, Sub: SubMint, Retry: true,
 				Variant: &Variant{Mint: true, E2E: true}},
 		}},
 	}
@@ -231,12 +235,12 @@ type TierResult struct {
 	// worker logs, the go test output), as paths relative to the report's
 	// directory (issue #359).
 	Logs []string `json:"logs,omitempty"`
-	// Retried holds the failed first attempt of every tier 3 run that was
-	// reset and run once more (#392). Tests holds the second attempt's.
+	// Retried holds the failed first attempt of every tier 3 run, and of
+	// tier 4's step-10 run, that was reset and run once more (#392, #430 D7). Tests holds the second attempt's.
 	Retried []RunAttempt `json:"retried,omitempty"`
 }
 
-// RunAttempt is a failed first attempt of a tier 3 run that was retried.
+// RunAttempt is a failed first attempt of a run that was retried.
 type RunAttempt struct {
 	Run     string       `json:"run"`
 	Failure string       `json:"failure"`
@@ -245,7 +249,8 @@ type RunAttempt struct {
 	Resets []string `json:"resets,omitempty"`
 }
 
-// RetryTier is the tier whose failed runs are retried once (#392).
+// RetryTier is the tier whose failed runs are retried once (#392); a run
+// of another tier is retried when it sets Retry.
 const RetryTier = 3
 
 // Result is what a run writes to release-gate-result.json.
@@ -527,9 +532,10 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 			fail("%s (the gate was cancelled: %v)", f, ctx.Err())
 			break
 		}
-		// A failed tier 3 run is reset and run once more; a skip is not
-		// retried, since it would skip again (#392).
-		if f := runFailure(run.Name, tests, err); t.N == RetryTier && f != "" && !hasSkip(tests) {
+		// A failed tier 3 run, or tier 4's step-10 run, is reset and run once
+		// more; a skip is not retried, since it would skip again (#392, #430
+		// D7).
+		if f := runFailure(run.Name, tests, err); (t.N == RetryTier || run.Retry) && f != "" && !hasSkip(tests) {
 			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
 			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
 			tr.Logs = append(tr.Logs, logs...)
