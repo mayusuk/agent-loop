@@ -23,7 +23,7 @@
 
 ## Steps
 
-- [ ] Test `TestT8_CredentialHelperReadsTheAnswerWhenTheServerClosesFirst`: the server answers and closes before the helper half-closes; the helper must print the answer and exit 0. Fails on macOS before the fix.
+- [x] Test `TestT8_CredentialHelperReadsTheAnswerWhenTheServerClosesFirst`: the server answers and closes before the helper half-closes; the helper must print the answer and exit 0. Fails on macOS before the fix.
 - [ ] Fix: ignore ENOTCONN from the half-close in `CredentialHelperMain`.
 
 ## Acceptance criteria

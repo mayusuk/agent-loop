@@ -137,6 +137,11 @@ func (s *credAnswers) answer(r io.Reader) string {
 	return fmt.Sprintf("username=x-access-token\npassword=%s\n", tok.Secret())
 }
 
+// credHelperBeforeCloseWrite runs between the helper writing its request
+// and half-closing the socket. Tests use it to make the server answer and
+// close first; it does nothing otherwise.
+var credHelperBeforeCloseWrite = func() {}
+
 // CredentialHelperMain is the client git runs as the credential helper:
 // args are the socket and git's operation (get, store or erase). It
 // forwards the operation and git's attributes from stdin to the run's
@@ -164,6 +169,7 @@ func CredentialHelperMain(args []string, stdin io.Reader, stdout, stderr io.Writ
 		_, err = io.WriteString(c, op+"\n"+string(req))
 	}
 	if err == nil {
+		credHelperBeforeCloseWrite()
 		err = c.(*net.UnixConn).CloseWrite()
 	}
 	if err == nil {
