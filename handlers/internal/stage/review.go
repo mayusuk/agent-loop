@@ -40,7 +40,7 @@ func Review(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.R
 
 	res := agent(ctx, r, f, env, func(d *draft.Done) error {
 		return fixLocations(ctx, dir, commit, d, r.Logf)
-	})
+	}, nil)
 
 	// The review is of review.commit whatever the agent did to the tree
 	// (work plan D3).

@@ -3,6 +3,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,5 +274,113 @@ func TestParents(t *testing.T) {
 	}
 	if _, err := Parents(ctx, ws, "0123456789012345678901234567890123456789"); err == nil {
 		t.Errorf("Parents of a missing commit gave no error")
+	}
+}
+
+// TestPlan428D1_TreeFilesReadsTheCommittedTree: TreeFiles lists the files
+// under a directory as committed, with symlinks and submodules marked,
+// untracked files left out and large blobs not read (work plan #428 D1).
+func TestPlan428D1_TreeFilesReadsTheCommittedTree(t *testing.T) {
+	ctx := context.Background()
+	ws, _ := clone(t)
+	base := commit(t, ws, "a.txt")
+	os.MkdirAll(filepath.Join(ws, "plans", "k", "tasks"), 0o755)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "plan.md"), []byte("plan\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "tasks", "big.md"), bytes.Repeat([]byte("x"), 100), 0o644)
+	os.WriteFile(filepath.Join(ws, "plans", "kk.md"), []byte("sibling\n"), 0o644)
+	os.Symlink("plan.md", filepath.Join(ws, "plans", "k", "l"))
+	run(t, ws, "add", "plans")
+	run(t, ws, "update-index", "--add", "--cacheinfo", "160000,"+base+",plans/k/sub")
+	run(t, ws, "commit", "-q", "-m", "plan")
+	head := run(t, ws, "rev-parse", "HEAD")
+	os.WriteFile(filepath.Join(ws, "plans", "k", "untracked.md"), []byte("u"), 0o644)
+
+	files, err := TreeFiles(ctx, ws, head, "plans/k/", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]TreeFile{}
+	for _, f := range files {
+		got[f.Path] = f
+	}
+	if len(got) != 4 {
+		t.Fatalf("files = %+v, want plan.md, tasks/big.md, l and sub", files)
+	}
+	if f := got["plan.md"]; f.Mode != 0 || string(f.Data) != "plan\n" {
+		t.Errorf("plan.md = %+v", f)
+	}
+	if f := got["tasks/big.md"]; len(f.Data) != 11 {
+		t.Errorf("big.md has %d bytes, want limit+1", len(f.Data))
+	}
+	if f := got["l"]; f.Mode != fs.ModeSymlink || string(f.Data) != "plan.md" {
+		t.Errorf("l = %+v", f)
+	}
+	if f := got["sub"]; f.Mode != fs.ModeIrregular {
+		t.Errorf("sub = %+v", f)
+	}
+	if files, err := TreeFiles(ctx, ws, base, "plans/k", 10); err != nil || len(files) != 0 {
+		t.Errorf("TreeFiles at the base = %+v, %v; want none", files, err)
+	}
+	if _, err := TreeFiles(ctx, ws, strings.Repeat("0", 40), "plans/k", 10); err == nil {
+		t.Error("an unknown commit is not an error")
+	}
+	if _, err := TreeFiles(ctx, ws, head, "/", 10); err == nil {
+		t.Error("an empty directory is not an error")
+	}
+}
+
+// TestI5_2_GitIgnoresReplaceRefs: gitx's git reads the real objects, not
+// the ones a refs/replace/ ref the agent wrote points to, as the worker's
+// git does (INTEGRATION-SPEC §5.2 mint, GIT_NO_REPLACE_OBJECTS=1).
+func TestI5_2_GitIgnoresReplaceRefs(t *testing.T) {
+	ctx := context.Background()
+	ws, _ := clone(t)
+	os.MkdirAll(filepath.Join(ws, "plans", "k"), 0o755)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "tasks.yaml"), []byte("bad\n"), 0o644)
+	run(t, ws, "add", "plans")
+	run(t, ws, "commit", "-q", "-m", "plan")
+	head := run(t, ws, "rev-parse", "HEAD")
+	bad := run(t, ws, "rev-parse", "HEAD:plans/k/tasks.yaml")
+	good := filepath.Join(t.TempDir(), "good")
+	os.WriteFile(good, []byte("a good tasks.yaml\n"), 0o644)
+	run(t, ws, "replace", bad, run(t, ws, "hash-object", "-w", good))
+	if got := run(t, ws, "cat-file", "blob", bad); got != "a good tasks.yaml" {
+		t.Fatalf("plain git does not follow the replace ref: %q", got)
+	}
+
+	files, err := TreeFiles(ctx, ws, head, "plans/k", 100)
+	if err != nil || len(files) != 1 || string(files[0].Data) != "bad\n" {
+		t.Errorf("TreeFiles = %+v, %v; want the committed tasks.yaml", files, err)
+	}
+	if out, err := Git(ctx, ws, "cat-file", "blob", bad); err != nil || string(out) != "bad\n" {
+		t.Errorf("Git cat-file = %q, %v; want the real blob", out, err)
+	}
+}
+
+// TestPlan428D2_TreeFilesReadsABlobAtTheLimit: a blob of exactly limit
+// bytes is read; one byte more is not (work plan #428 D2).
+func TestPlan428D2_TreeFilesReadsABlobAtTheLimit(t *testing.T) {
+	ctx := context.Background()
+	ws, _ := clone(t)
+	os.MkdirAll(filepath.Join(ws, "plans", "k"), 0o755)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "at.md"), bytes.Repeat([]byte("a"), 10), 0o644)
+	os.WriteFile(filepath.Join(ws, "plans", "k", "over.md"), bytes.Repeat([]byte("o"), 11), 0o644)
+	run(t, ws, "add", "plans")
+	run(t, ws, "commit", "-q", "-m", "plan")
+	files, err := TreeFiles(ctx, ws, run(t, ws, "rev-parse", "HEAD"), "plans/k", 10)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	for _, f := range files {
+		switch f.Path {
+		case "at.md":
+			if string(f.Data) != strings.Repeat("a", 10) {
+				t.Errorf("at.md = %q, want its 10 bytes", f.Data)
+			}
+		case "over.md":
+			if !bytes.Equal(f.Data, make([]byte, 11)) {
+				t.Errorf("over.md = %q, want 11 zero bytes", f.Data)
+			}
+		}
 	}
 }
