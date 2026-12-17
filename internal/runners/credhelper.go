@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -171,6 +172,13 @@ func CredentialHelperMain(args []string, stdin io.Reader, stdout, stderr io.Writ
 	if err == nil {
 		credHelperBeforeCloseWrite()
 		err = c.(*net.UnixConn).CloseWrite()
+		if errors.Is(err, syscall.ENOTCONN) {
+			// The server has the whole request (git ends it with a blank
+			// line) and has already answered and closed. macOS reports
+			// that as ENOTCONN on the half-close; the answer is still
+			// waiting to be read (#328).
+			err = nil
+		}
 	}
 	if err == nil {
 		_, err = io.Copy(stdout, c)

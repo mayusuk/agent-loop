@@ -3,7 +3,7 @@
 **Issue:** [#328](https://github.com/mayusuk/agent-loop/issues/328) (bug)
 **Branch:** `issue/328-flaky-on-macos`
 **Base:** `origin/main @ 1175ba1` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -24,7 +24,7 @@
 ## Steps
 
 - [x] Test `TestT8_CredentialHelperReadsTheAnswerWhenTheServerClosesFirst`: the server answers and closes before the helper half-closes; the helper must print the answer and exit 0. Fails on macOS before the fix.
-- [ ] Fix: ignore ENOTCONN from the half-close in `CredentialHelperMain`.
+- [x] Fix: ignore ENOTCONN from the half-close in `CredentialHelperMain`.
 
 ## Acceptance criteria
 
@@ -46,4 +46,4 @@
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `CredentialHelperMain` ignores ENOTCONN from its half-close; other errors stay fatal. The new test failed 20 of 20 runs on macOS before the fix and passes 200 of 200 after; the original flake (1 failure in 9000 runs of `TestCredentialHelperServerRules` with `-count=3000 -cpu=1,2,8`) passes 9000 of 9000 after, and `TestCredentialHelperServesThePushTokenAndNothingForReview` passes 100 of 100. No follow-up issues.
