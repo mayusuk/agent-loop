@@ -45,8 +45,19 @@ func (c runConfig) setTemporal(addr string) error {
 	return os.WriteFile(c.Deployment, []byte(strings.Replace(c.profile, old, fmt.Sprintf("address = %q", addr), 1)), 0o600)
 }
 
-// Step 9's daily limit (docs/LIVE-SCENARIO.md §3).
-const step9Limit = 4
+// Step9Limit is step 9's daily limit (docs/LIVE-SCENARIO.md §3): both
+// implements and both round reviews, so Y's base-update review waits. The
+// live scenario test uses it too (#357).
+const Step9Limit = 4
+
+// ScenarioCapability is the capability §11.2's review stage needs and its
+// second worker has (docs/LIVE-SCENARIO.md, #357).
+const ScenarioCapability = "x"
+
+// ScenarioReviewCapabilities are the §11.2 profile's [stages.review]
+// capabilities. It returns a new slice, so no caller can change the shared
+// value.
+func ScenarioReviewCapabilities() []string { return []string{ScenarioCapability, "agent"} }
 
 // scenarioDailyRuns is the daily limit of steps 1 to 8 (at least 100, and 1000
 // is the most the profile allows).
@@ -135,7 +146,7 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			limits = map[string]any{}
 			prof["limits"] = limits
 		}
-		limits["daily_agent_runs"] = int64(step9Limit)
+		limits["daily_agent_runs"] = int64(Step9Limit)
 		prof["timezone"] = Step9Zone
 	}
 	var pb bytes.Buffer
@@ -511,9 +522,14 @@ var scenarioProfileCheck = CheckScenarioProfile
 // It is the one copy of the scenario's profile checks (docs/LIVE-SCENARIO.md
 // §3): the live scenario test calls it too.
 func CheckScenarioProfile(prof *profile.Profile, v Variant, handler, socket string) error {
-	hasCap := slices.Contains(prof.Stages["review"].Capabilities, "x")
-	if want := len(v.ReviewCapabilities) > 0; want != hasCap {
-		return fmt.Errorf("[stages.review] capability x is %v, the variant needs %v", hasCap, want)
+	// The review stage needs the Variant's capabilities, or the default
+	// (TECHNICAL-SPEC §6.4) when it names none (#357).
+	want := v.ReviewCapabilities
+	if len(want) == 0 {
+		want = profile.DefaultCapabilities
+	}
+	if got := prof.Stages["review"].Capabilities; !sameSet(got, want) {
+		return fmt.Errorf("[stages.review] capabilities are %v; the scenario needs %v", got, want)
 	}
 	for _, st := range []string{"implement", "review", "address"} {
 		sc := prof.Stages[st]
@@ -528,10 +544,20 @@ func CheckScenarioProfile(prof *profile.Profile, v Variant, handler, socket stri
 		return fmt.Errorf("wip %d, max_rounds %d, resume_rounds %d, blocking_threshold %d; the scenario needs 2, 3, 1, 4", prof.WIP, prof.MaxRounds, prof.ResumeRounds, prof.BlockingThreshold)
 	}
 	switch n := prof.Limits.DailyAgentRuns; {
-	case v.Step9 && n != step9Limit:
-		return fmt.Errorf("step 9 needs limits.daily_agent_runs = %d, not %d", step9Limit, n)
+	case v.Step9 && n != Step9Limit:
+		return fmt.Errorf("step 9 needs limits.daily_agent_runs = %d, not %d", Step9Limit, n)
 	case !v.Step9 && n != 0 && n < 100:
 		return fmt.Errorf("steps 1 to 8 need limits.daily_agent_runs of at least 100 (or none), not %d", n)
 	}
 	return nil
+}
+
+// sameSet reports whether a and b hold the same strings, ignoring order and
+// duplicates.
+func sameSet(a, b []string) bool {
+	return slices.Equal(setOf(a), setOf(b))
+}
+
+func setOf(s []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(s)))
 }
