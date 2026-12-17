@@ -42,15 +42,23 @@ type runOptions struct {
 	seedDir, deployCfg string
 }
 
+// userCacheDir is os.UserCacheDir; the tests point it at a temporary
+// directory so they never write the real gate work dir (issue #421).
+var userCacheDir = os.UserCacheDir
+
+// defaultWorkDir is the absolute work directory: --work-dir resolved
+// against the current directory, or the default under the user cache
+// directory. init resolves the clone paths it is given, so a relative one
+// here would register profiles it then refuses (issue #316).
 func defaultWorkDir(workDir string) (string, error) {
-	if workDir != "" {
-		return workDir, nil
+	if workDir == "" {
+		cache, err := userCacheDir()
+		if err != nil {
+			return "", err
+		}
+		workDir = filepath.Join(cache, "agent-loop-release-gate")
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(cache, "agent-loop-release-gate"), nil
+	return filepath.Abs(workDir)
 }
 
 // cloneDir is where setup keeps the clone of a repository.
@@ -126,6 +134,12 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	// The run's own deployment config for reset's init, in its run
+	// directory: no other process writes it (issue #421).
+	initCfg, err := runDeployment(tmp, o)
+	if err != nil {
+		return err
+	}
 	bin := filepath.Join(tmp, "agent-loop")
 	if err := runCmd(ctx, stdout, stderr, "", "go", "build", "-o", bin, "./cmd/agent-loop"); err != nil {
 		return err
@@ -203,7 +217,7 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 		if rg.OwnerLogin, rg.OwnerID, err = ownerAccount(ctx); err != nil {
 			return nil, err
 		}
-		if rg.Init, err = setupInit(stdout, stderr, o.workDir, o.backend, o.envFile, o.deployCfg, bin, backend); err != nil {
+		if rg.Init, err = setupInit(stdout, stderr, o.workDir, o.backend, o.envFile, initCfg, bin, backend); err != nil {
 			return nil, err
 		}
 		return rg.ResetAll(ctx)
@@ -237,6 +251,18 @@ func runTiers(ctx context.Context, o runOptions, stdout, stderr io.Writer) error
 	}
 	fmt.Fprintf(stdout, "wrote %s and %s\n", filepath.Join(o.out, "release-gate-report.md"), filepath.Join(o.out, "release-gate-result.json"))
 	return gateExit(res, stdout)
+}
+
+// runDeployment is the deployment config a gate run's reset runs init
+// with: --config when given, else one written in the run's own directory
+// (removed when the run ends), never the shared work dir's, which setup, a
+// standalone reset or another process may rewrite (issue #421, work plan
+// D1).
+func runDeployment(runDir string, o runOptions) (string, error) {
+	if o.deployCfg != "" {
+		return o.deployCfg, nil
+	}
+	return gateDeployment(filepath.Join(runDir, "init"), o.backend, o.envFile)
 }
 
 // gateExit is the exit status of `release-gate run` for a result: an error
@@ -374,7 +400,7 @@ func preflightChecks(ctx context.Context, o runOptions, r *releasegate.Runner, g
 			releasegate.Check{Name: "apps and accounts on " + full, Do: func(ctx context.Context) error { return g.CheckRepo(ctx, full) }},
 			releasegate.Check{Name: "agent-loop init --check on " + full, Do: func(ctx context.Context) error {
 				if err := releasegate.UseSharedIdentities(base); err != nil {
-					return err
+					return fmt.Errorf("the sandbox profile: %w (run release-gate setup)", err)
 				}
 				dep, err := r.CheckConfig(ctx, "pre-"+name, base)
 				if err != nil {

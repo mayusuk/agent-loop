@@ -641,6 +641,20 @@ func (h *Host) Merge(ctx context.Context, ref ports.ChangeRef, pinned ports.Comm
 		if !errors.As(err, &se) || se.Code != http.StatusMethodNotAllowed || se.Message != mergeUnsettled || !time.Now().Before(deadline) {
 			if errors.As(err, &se) {
 				h.logger().Info("github: merge refused", "change", p.Number, "status", se.Code, "message", strings.TrimSpace(se.Message))
+				if se.Code == http.StatusMethodNotAllowed {
+					// GitHub can answer 405 "Base branch was modified"
+					// before it checks sha, and the pull request's head
+					// lags a push, so the check above can miss a moved
+					// head. A tip that is not the pin is HeadMoved (#434,
+					// C7, work plan #434 D1).
+					moved, terr := h.headMoved(ctx, p, pinned)
+					if terr != nil {
+						return "", terr
+					}
+					if moved {
+						return ports.MergeHeadMoved, nil
+					}
+				}
 			}
 			return mergeOutcome(err)
 		}
@@ -650,6 +664,33 @@ func (h *Host) Merge(ctx context.Context, ref ports.ChangeRef, pinned ports.Comm
 		case <-time.After(h.mergeEvery):
 		}
 	}
+}
+
+// headMoved reports whether the change's head is no longer pinned. It reads
+// the head branch, whose tip is current while the pull request's head.sha
+// still lags a push (#339 D2); a head in a fork re-reads the pull request.
+// A branch that is gone is not a move (work plan #434 D2).
+func (h *Host) headMoved(ctx context.Context, p pullRequest, pinned ports.Commit) (bool, error) {
+	if p.Head.Ref == "" || p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, h.c.Repo()) {
+		q, err := h.pull(ctx, ports.ChangeRef(strconv.Itoa(p.Number)))
+		if err != nil {
+			return false, err
+		}
+		return q.Head.SHA != string(pinned), nil
+	}
+	var b struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	err := h.c.Get(ctx, asLoop, h.c.RepoPath("/branches/%s", url.PathEscape(p.Head.Ref)), nil, &b)
+	if errors.Is(err, ports.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return b.Commit.SHA != string(pinned), nil
 }
 
 func (h *Host) logger() *slog.Logger {

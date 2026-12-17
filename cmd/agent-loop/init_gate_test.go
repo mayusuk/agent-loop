@@ -66,3 +66,31 @@ func TestI309_InitCheckWithTheGatesCheckConfig(t *testing.T) {
 		t.Errorf("unregistered: code %d\n%s", code, out)
 	}
 }
+
+// Issue #316 (review R6 of #315): with a relative --work-dir the gate passed
+// tier 0 a relative clone path. The check config must still register the
+// profile the way init resolves it, so init --check passes on a good clone
+// instead of reporting the project as already registered.
+func TestI316_InitCheckPassesWithARelativeWorkDir(t *testing.T) {
+	e := newInitEnv(t)
+	prof := filepath.Join(e.repo, ".agent-loop.toml")
+	if err := os.WriteFile(prof, []byte(releasegate.StarterProfile("acme/widgets", "owner", "1001")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := e.run(t, "", "--yes"); code != 0 {
+		t.Fatalf("init: %d\n%s\n%s", code, out, errOut)
+	}
+	t.Chdir(e.dir)
+	rel := filepath.Join(filepath.Base(e.repo), ".agent-loop.toml")
+	r := &releasegate.Runner{Dir: filepath.Join(e.dir, "w"), Base: rel,
+		Secrets: releasegate.SecretsSource{Backend: "envfile", Path: e.secrets}}
+	dep, err := r.CheckConfig(context.Background(), "pre-x", rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin = strings.NewReader("")
+	code, out, errOut := runCLI("init", "--check", "--config", dep, "--repo-dir", filepath.Base(e.repo))
+	if code != 0 || !strings.Contains(out, "nothing to change") {
+		t.Fatalf("good clone, relative work dir: code %d\n%s\n%s", code, out, errOut)
+	}
+}

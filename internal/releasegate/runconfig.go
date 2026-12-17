@@ -456,7 +456,8 @@ func rewriteIdentities(src string) string {
 // registered under the clone's own profile (base), not the generated one.
 // init refuses a name registered for another profile, and with no
 // registration it counts "register project" as drift and exits 1 (issue
-// #309, review R1). init checks the clone's own profile.
+// #309, review R1). init checks the clone's own profile, registered by its
+// absolute path (issue #316).
 func (r *Runner) CheckConfig(ctx context.Context, name, base string) (string, error) {
 	cfg, err := r.writeConfig(ctx, name, base, Variant{})
 	if err != nil {
@@ -474,7 +475,13 @@ func (r *Runner) CheckConfig(ctx context.Context, name, base string) (string, er
 	if i < 0 {
 		return "", fmt.Errorf("the deployment config registers no project")
 	}
-	text := cfg.profile[:i] + fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", names[0], base)
+	// init resolves the clone's profile to an absolute path and refuses a
+	// registration under any other string (issue #316).
+	abs, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	text := cfg.profile[:i] + fmt.Sprintf("\n[projects.%q]\nprofile = %q\n", names[0], abs)
 	path := filepath.Join(filepath.Dir(cfg.Deployment), "deployment-check.toml")
 	return path, os.WriteFile(path, []byte(text), 0o600)
 }

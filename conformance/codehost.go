@@ -214,15 +214,22 @@ func c6(s *suite) {
 	s.cleared("commented review body", bodies[2], false, "")
 }
 
-// c7: Merge with an old pinned commit returns HeadMoved and doesn't merge.
+// c7: Merge with an old pinned commit returns HeadMoved and doesn't merge,
+// whatever else would refuse the merge: while the new head's gates have not
+// passed, the moved head still wins over not mergeable (#434).
 func c7(s *suite) {
 	e := s.env()
 	it := s.item()
 	ch, old := s.loopChange(it)
 	s.passGates(old)
 	head := s.coderPush(it, ch)
+	out, err := e.Host.Merge(s.ctx(), ch, old, ports.MergeMethodSquash, s.key("merge-gates"))
+	s.must(err)
+	if out != ports.MergeHeadMoved {
+		s.t.Fatalf("Merge with an old pin before the new head's gates pass = %s, want head_moved", out)
+	}
 	s.passGates(head)
-	out, err := e.Host.Merge(s.ctx(), ch, old, ports.MergeMethodSquash, s.key("merge"))
+	out, err = e.Host.Merge(s.ctx(), ch, old, ports.MergeMethodSquash, s.key("merge"))
 	s.must(err)
 	if out != ports.MergeHeadMoved {
 		s.t.Fatalf("Merge with an old pin = %s, want head_moved", out)
