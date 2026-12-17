@@ -24,7 +24,7 @@
 
 ## Steps
 
-- [ ] Tests that fail: a relative `--work-dir` resolves to an absolute one; CheckConfig with a relative base registers an absolute profile and real `init --check` passes with it; tier 0's init --check on a clone with no profile names `release-gate setup`.
+- [x] Tests that fail: a relative `--work-dir` resolves to an absolute one; CheckConfig with a relative base registers an absolute profile and real `init --check` passes with it; tier 0's init --check on a clone with no profile names `release-gate setup`.
 - [ ] Fix `defaultWorkDir`, `CheckConfig` and the preflight check.
 
 ## Acceptance criteria
