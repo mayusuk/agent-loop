@@ -36,16 +36,13 @@ const ExitUsage = 2
 // (INTEGRATION-SPEC §3.5, agent-loop work plan #167 D7).
 const ExitNoSetup = 64
 
-// MintReason is mint's result in this release (plan D11).
-const MintReason = "mint is not supported in this release (agent-loop v0.2)"
-
 const usage = `usage: agent-loop-claude <command>
 
 Stage commands (run by the agent-loop worker, INTEGRATION-SPEC §3):
   implement   implement a work item
   review      review a change
   address     address review findings, or update a change with its base
-  mint        propose a plan (not supported in this release)
+  mint        propose the next plan
 
 Other commands:
   version [--json]   print the release and the supported contract versions
@@ -79,7 +76,10 @@ func realMain(args []string, getenv func(string) string, stdout, stderr io.Write
 			return stage.Address(context.Background(), r, f, env)
 		}))
 	case "mint":
-		return run.Main(contract.StageMint, rest, getenv, stderr, withFlags(mint))
+		env := stage.Env{Getenv: getenv, Environ: os.Environ()}
+		return run.Main(contract.StageMint, rest, getenv, stderr, withFlags(func(r *run.Run, f prompt.Flags) contract.Result {
+			return stage.Mint(context.Background(), r, f, env)
+		}))
 	case "version":
 		return printVersion(rest, stdout, stderr)
 	case "init":
@@ -107,10 +107,6 @@ func withFlags(body stageBody) run.Body {
 		}
 		return body(r, f)
 	}
-}
-
-func mint(*run.Run, prompt.Flags) contract.Result {
-	return run.Failed(MintReason)
 }
 
 func printVersion(args []string, stdout, stderr io.Writer) int {

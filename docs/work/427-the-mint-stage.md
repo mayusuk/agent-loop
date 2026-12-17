@@ -3,7 +3,7 @@
 **Issue:** [#427](https://github.com/mayusuk/agent-loop/issues/427) (feature)
 **Branch:** `issue/427-the-mint-stage` (PR into the integration branch `mint-0.2.1`, owner decision)
 **Base:** `origin/mint-0.2.1 @ 9afece4`
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -30,7 +30,7 @@
 
 ## Steps
 
-- [ ] Mint stage with tests for every acceptance criterion; wire it into `main.go`, remove `MintReason`, update the usage text and its tests.
+- [x] Mint stage with tests for every acceptance criterion; wire it into `main.go`, remove `MintReason`, update the usage text and its tests.
 
 ## Acceptance criteria
 
@@ -56,4 +56,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+`stage.Mint` and its tests (`handlers/internal/stage/mint_test.go`) cover every acceptance criterion, plus a crash rerun and a workspace that doesn't start from the base tip. `main.go` routes mint to it; `MintReason` is gone and the usage text lists mint as "propose the next plan". A bad plan key is caught by the draft schema (work plan #426 D3) before the stage's own checks, so the stage doesn't check the pattern again. The README still leaves mint out of its profile: that is T7 (#431), and the README test's comment now says so. The T4 hook is a comment between the checks and the push in `Mint`.
