@@ -764,15 +764,8 @@ func (lv *live) must(t *testing.T, err error) {
 // step's time runs out first.
 func (lv *live) await(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(lv.timeout)
-	for !cond() {
-		if err := lv.workerDied(); err != nil {
-			t.Fatalf("while waiting for %s: %v", what, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(10 * time.Second)
+	if err := awaitUntil(what, lv.timeout, 10*time.Second, cond, lv.workerDied); err != nil {
+		t.Fatal(err)
 	}
 }
 
