@@ -3,7 +3,7 @@
 **Issue:** [#428](https://github.com/mayusuk/agent-loop/issues/428) (feature)
 **Branch:** `issue/428-self-check-the-plan-with-the-task-list` (merged with `origin/mint-0.2.1`; the PR targets `mint-0.2.1`, owner decision)
 **Base:** `origin/main @ 4578ccf` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -56,4 +56,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `Mint` now settles each claude run (`settleMint`), self-checks the committed plan (`selfCheck`, `gitx.TreeFiles`) and runs one fix pass with the problem list (`prompt.Options.Problems`, `fix.md.tmpl`, golden `mint-fix`). `agent()` takes the problem list. The fake agent's `writePlan` in the existing mint tests now writes a valid `tasks.yaml`. The README still says mint isn't supported; T7 (#431) changes that. No follow-up issues.
