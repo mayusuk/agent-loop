@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1021,6 +1022,48 @@ func TestCredentialHelperServerRules(t *testing.T) {
 	CredentialHelperMain([]string{sock2, "get"}, strings.NewReader("protocol=https\nhost=github.com\n"), &out, &errb)
 	if out.Len() != 0 {
 		t.Errorf("served %q for a local repository", out.String())
+	}
+}
+
+// TestT8_CredentialHelperReadsTheAnswerWhenTheServerClosesFirst: git ends
+// its attributes with a blank line, so the server can answer and close
+// before the helper half-closes its side. On macOS that half-close then
+// fails with ENOTCONN; the helper must still print the answer (#328).
+func TestT8_CredentialHelperReadsTheAnswerWhenTheServerClosesFirst(t *testing.T) {
+	sock := filepath.Join(shortTemp(t), "s")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	push := ports.StaticToken(ports.NewToken("tok", ports.IdentityCoder, ports.Scope{}, time.Now().Add(time.Hour)))
+	srv := &credServer{credAnswers: newCredAnswers(context.Background(), "https://github.com/o/r", push, nil)}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		srv.handle(c) // reads up to the blank line, answers
+		c.Close()
+	}()
+	credHelperBeforeCloseWrite = func() {
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Error("the server didn't close")
+		}
+	}
+	t.Cleanup(func() { credHelperBeforeCloseWrite = func() {} })
+
+	var out, errb bytes.Buffer
+	code := CredentialHelperMain([]string{sock, "get"}, strings.NewReader("protocol=https\nhost=github.com\n\n"), &out, &errb)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if got := out.String(); got != "username=x-access-token\npassword=tok\n" {
+		t.Errorf("get = %q", got)
 	}
 }
 
