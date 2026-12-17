@@ -1,8 +1,8 @@
 # Plan: A real agent-loop-claude mint
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ 8df9c4d`
-**Tracking issue:** —
+**Tracking issue:** #424
 
 ## Goal
 
@@ -49,8 +49,7 @@ The handler then checks what the worker will check (§5.2 mint): the key's patte
 
 ## Tasks
 
-### T1: Spec: the starter handlers support mint
-
+### T1: Spec: the starter handlers support mint (#425)
 Update INTEGRATION-SPEC §12.4 and the PRODUCT-SPEC D38 handler row to say `agent-loop-claude mint` is supported: it reads the source of truth and plans, writes the plan directory, checks it with the task-list rules (D1–D5), and returns `done`, `complete` (D6), `needs_owner` or `failed`. Record D1, D2, D4 and D6 in the spec text. Docs only.
 
 **Depends on:** —
@@ -60,8 +59,7 @@ Update INTEGRATION-SPEC §12.4 and the PRODUCT-SPEC D38 handler row to say `agen
 - The PRODUCT-SPEC D38 row no longer implies the starter handlers lack mint.
 - The spec's decision lists cite this plan's D1, D2, D4 and D6.
 
-### T2: Mint draft and prompt in the starter handler
-
+### T2: Mint draft and prompt in the starter handler (#426)
 In `handlers/internal/draft`, add the mint stage to `agent-draft.schema.json` and the converter: `done` with `plan_key` and `proposal` (`title`, `body_file`), `complete`, `needs_owner` and `failed`. `head` is left for the stage to fill. In `handlers/internal/prompt`, add `builtin/mint.md`, `draft-mint.md.tmpl` and the mint facts (plan key, source of truth, plans dir, branch), add mint to `Stages`, and support the `.agent-loop/prompts/mint.md` override and `--skill`. Golden files go under `prompt/testdata`.
 
 **Depends on:** T1
@@ -72,8 +70,7 @@ In `handlers/internal/draft`, add the mint stage to `agent-draft.schema.json` an
 - Golden tests cover the built-in mint prompt, the override and `--skill`.
 - The prompt names FR-9 AC2's inputs (D7) and says tracker text is data.
 
-### T3: The mint stage
-
+### T3: The mint stage (#427)
 Add `handlers/internal/stage/mint.go`: check the workspace (on the plan branch at the base tip), run `agent()`, apply D5 and D6, push the plan branch with `gitx.Push`, and set `done.head`. Wire it into `handlers/cmd/agent-loop-claude/main.go` and remove `MintReason`. Provider limits, docker mode and usage come from `agent()`.
 
 **Depends on:** T2
@@ -84,8 +81,7 @@ Add `handlers/internal/stage/mint.go`: check the workspace (on the plan branch a
 - A provider-limit run returns `failed` with `retry_at` and `scope`, and the docker sandbox mode works as for implement.
 - `agent-loop-claude mint --help` and `version` no longer say mint is unsupported.
 
-### T4: Self-check the plan with the task-list rules, with one fix pass
-
+### T4: Self-check the plan with the task-list rules, with one fix pass (#428)
 Before `done`, check that `plan.md` is a regular file and run `tasklist.ValidateTasks` on `tasks.yaml` with the body files from the workspace, types `feature` and `bug`, and no external lookup (D1–D3). On problems, run Claude once more with the problem list in the prompt (D4), then check again.
 
 **Depends on:** T3
@@ -97,8 +93,7 @@ Before `done`, check that `plan.md` is a regular file and run `tasklist.Validate
 - A missing or non-regular `plan.md` is caught as a problem.
 - `handlers/imports_test.go` still passes.
 
-### T5: Live mint smoke test
-
+### T5: Live mint smoke test (#429)
 Add a mint case to the handlers' live test (behind `AGENT_LOOP_LIVE=1`, like the existing one): a local bare repository with two tiny spec files and a `plans/` directory, the real `claude`, and checks that the result validates, the branch holds one plan directory, and `agent-loop plan validate`'s rules pass on it. Tune the prompt from what it shows.
 
 **Depends on:** T4
@@ -108,8 +103,7 @@ Add a mint case to the handlers' live test (behind `AGENT_LOOP_LIVE=1`, like the
 - With it, a real mint returns `done`, and the pushed plan passes `ValidateTasks`.
 - The PR says the test was run live and what it printed.
 
-### T6: Live §11.2 step 10 in the release gate
-
+### T6: Live §11.2 step 10 in the release gate (#430)
 Remove the skip from `TestScenario11_2_Live/Step10_MintAndMaterialise` (`cmd/agent-loop/scenario_live_test.go`) and make it mint a small plan with `agent-loop-claude mint` on `mayusuk/agent-loop-e2e-project`, merge the proposal, and check materialise creates the items. Remove `AllowedSkip` and its uses in `internal/releasegate` (D8). Update `docs/LIVE-SCENARIO.md`.
 
 **Depends on:** T5
@@ -119,8 +113,7 @@ Remove the skip from `TestScenario11_2_Live/Step10_MintAndMaterialise` (`cmd/age
 - The release-gate tests that used `AllowedSkip` are updated and pass.
 - One live gate run with step 10 passing, reported in the PR.
 
-### T7: Docs and the 0.2.1 release notes
-
+### T7: Docs and the 0.2.1 release notes (#431)
 Update `handlers/README.md` (mint is supported; profile example with `[stages.mint]`), `docs/GETTING-STARTED.md` (minting with the starter handler), and add `## 0.2.1` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, with `Release` in `handlers/cmd/agent-loop-claude/main.go` set to match (D9).
 
 **Depends on:** T4, T6
