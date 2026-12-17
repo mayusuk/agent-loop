@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mayusuk/agent-loop/internal/releasegate"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
@@ -55,7 +57,7 @@ func loadGateWorkflow(t *testing.T) (wfFile, string) {
 // secretRef matches a secrets expression such as ${{ secrets.X }}.
 var secretRef = regexp.MustCompile(`\$\{\{[^}]*\bsecrets\.`)
 
-var tierJobs = []string{"tier0", "tier1", "tier2", "tier3", "tier4local", "tier4docker"}
+var tierJobs = []string{"tier0", "tier1", "tier2", "tier3", "tier4local", "tier4docker", "tier4mint"}
 
 var pinned = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
@@ -141,7 +143,7 @@ func TestT7_WorkflowRunsTheTiersInOrder(t *testing.T) {
 		}
 		prev = name
 	}
-	// Tiers 0 to 4 are all covered: 4 by both of its runners.
+	// Tiers 0 to 4 are all covered: 4 by its three runs.
 	if len(w.Jobs) != len(tierJobs)+2 {
 		t.Errorf("jobs = %d, want the tier jobs, resolve and post", len(w.Jobs))
 	}
@@ -358,6 +360,26 @@ func TestT7_WorkflowEveryJobHasATimeoutUnderSixHours(t *testing.T) {
 		if j.TimeoutMinutes <= 0 || j.TimeoutMinutes >= 360 {
 			t.Errorf("%s: timeout-minutes = %d, want 1..359", name, j.TimeoutMinutes)
 		}
+	}
+}
+
+// Work plan #430 D7: a failed step-10 run is reset and run once more, so
+// tier4mint's job must fit two attempts of the mint run.
+func TestIssue430_WorkflowMintJobFitsTheRetry(t *testing.T) {
+	w, _ := loadGateWorkflow(t)
+	var mint *releasegate.Run
+	for _, tier := range releasegate.Tiers() {
+		for i, r := range tier.Runs {
+			if r.Sub == releasegate.SubMint {
+				mint = &tier.Runs[i]
+			}
+		}
+	}
+	if mint == nil || !mint.Retry {
+		t.Fatalf("tier 4's mint run is missing or not retried: %+v", mint)
+	}
+	if got, need := w.Jobs["tier4mint"].TimeoutMinutes, int(2*mint.Timeout/time.Minute)+10; got < need {
+		t.Errorf("tier4mint timeout-minutes = %d, want at least %d for two attempts", got, need)
 	}
 }
 

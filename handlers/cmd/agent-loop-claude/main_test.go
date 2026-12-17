@@ -82,17 +82,42 @@ func TestReviewIsRouted(t *testing.T) {
 	}
 }
 
-func TestD11_MintWritesValidFailed(t *testing.T) {
+// TestT3_MintIsRouted: mint runs the stage, which checks its input before
+// anything else (real-mint plan T3).
+func TestT3_MintIsRouted(t *testing.T) {
 	e := env(t, "mint")
 	var stdout, stderr bytes.Buffer
 	if code := realMain([]string{"mint"}, func(k string) string { return e[k] }, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if reason := readFailed(t, e, "mint"); reason != "mint is not supported in this release (agent-loop v0.2)" {
+	if reason := readFailed(t, e, "mint"); reason != "the input has no mint object" {
 		t.Errorf("reason = %q", reason)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("a stage wrote to stdout: %q", stdout.String())
+	}
+}
+
+// TestT3_HelpAndVersionDoNotSayMintIsUnsupported: neither the usage text
+// (help, mint --help) nor version says mint is unsupported (real-mint plan
+// T3).
+func TestT3_HelpAndVersionDoNotSayMintIsUnsupported(t *testing.T) {
+	e := env(t, "mint")
+	for _, args := range [][]string{{"help"}, {"mint", "--help"}, {"version"}, {"version", "--json"}} {
+		var stdout, stderr bytes.Buffer
+		realMain(args, func(k string) string { return e[k] }, &stdout, &stderr)
+		text := stdout.String() + stderr.String()
+		if data, err := os.ReadFile(e[run.EnvResult]); err == nil {
+			text += string(data)
+		}
+		if strings.Contains(text, "not supported") {
+			t.Errorf("%v says mint is not supported:\n%s", args, text)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	realMain([]string{"help"}, os.Getenv, &stdout, &stderr)
+	if !strings.Contains(stdout.String(), "  mint        propose the next plan\n") {
+		t.Errorf("help does not list mint:\n%s", stdout.String())
 	}
 }
 
@@ -287,24 +312,24 @@ func TestBinaryExitCodes(t *testing.T) {
 }
 
 // TestI12_4_VersionIsTheRelease: a plain build (no -ldflags), as `go
-// install` from the clone makes, reports release 0.2.1 and contract 1.0
+// install` from the clone makes, reports release 0.3.0 and contract 1.0
 // (work plan #11 D1).
 func TestI12_4_VersionIsTheRelease(t *testing.T) {
-	if Release != "0.2.1" || version != Release {
-		t.Fatalf("Release = %q, version = %q, want 0.2.1", Release, version)
+	if Release != "0.3.0" || version != Release {
+		t.Fatalf("Release = %q, version = %q, want 0.3.0", Release, version)
 	}
 	var stdout, stderr bytes.Buffer
 	if code := realMain([]string{"version"}, os.Getenv, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if got, want := stdout.String(), "agent-loop-claude 0.2.1\ncontract versions: 1.0\n"; got != want {
+	if got, want := stdout.String(), "agent-loop-claude 0.3.0\ncontract versions: 1.0\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 	stdout.Reset()
 	if code := realMain([]string{"version", "--json"}, os.Getenv, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if got, want := strings.TrimSpace(stdout.String()), `{"version":"0.2.1","contracts":["1.0"]}`; got != want {
+	if got, want := strings.TrimSpace(stdout.String()), `{"version":"0.3.0","contracts":["1.0"]}`; got != want {
 		t.Errorf("version --json = %q, want %q", got, want)
 	}
 }

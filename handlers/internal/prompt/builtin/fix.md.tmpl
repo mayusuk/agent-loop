@@ -1,0 +1,7 @@
+# Fix the plan
+
+This is a second run. The plan you committed in this workspace fails the task-list checks (INTEGRATION-SPEC §7), so nothing was pushed. These are the problems, in the order the checks found them:
+
+{{range .Problems}}- {{.}}
+{{end}}
+Fix every problem with new commits on the checked-out branch, in the same plan directory and with the same plan key. Keep the commits already made, and change nothing outside the plan directory. `plan.md` and `tasks.yaml` must be regular files in that directory, and every task's `body` must name a committed regular file of at most 64 KiB in it. Task types are `feature` or `bug`. Then write the draft again, as described below. If the plan can't be fixed, write a `failed` or `needs_owner` draft instead.

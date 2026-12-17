@@ -17,7 +17,7 @@ import (
 // draft sections (#4 D2) and checks Parse accepts it for the stage, so the
 // prompts and the schema can't drift apart.
 func TestT4_PromptExamplesParse(t *testing.T) {
-	for _, s := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
+	for _, s := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageMint} {
 		p := filepath.Join("..", "prompt", "builtin", "draft-"+string(s)+".md.tmpl")
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -44,7 +44,7 @@ func TestT4_PromptExamplesParse(t *testing.T) {
 			}
 			seen[d.Result] = true
 		}
-		for _, o := range []contract.Outcome{contract.OutcomeDone, contract.OutcomeBlocked, contract.OutcomeNeedsOwner, contract.OutcomeFailed} {
+		for _, o := range []contract.Outcome{contract.OutcomeDone, contract.OutcomeComplete, contract.OutcomeBlocked, contract.OutcomeNeedsOwner, contract.OutcomeFailed} {
 			if contract.Allowed(s, o) != seen[o] {
 				t.Errorf("%s: example for %s present = %v, allowed = %v", p, o, seen[o], contract.Allowed(s, o))
 			}

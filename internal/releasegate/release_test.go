@@ -145,7 +145,7 @@ func TestIssue392_TiersInDescription(t *testing.T) {
 
 func TestIssue392_MergeChecksTheTiersOfTheReleaseKind(t *testing.T) {
 	minor := []Result{part("abc", nil, 0), part("abc", nil, 1), part("abc", nil, 2),
-		part("abc", []string{"local"}, 4), part("abc", []string{"docker"}, 4)}
+		part("abc", []string{"local"}, 4), part("abc", []string{"docker"}, 4), part("abc", []string{"mint"}, 4)}
 	res, err := Merge(minor, ReleaseMinor)
 	if err != nil || !res.Passed || res.Release != ReleaseMinor {
 		t.Fatalf("%v %+v", err, res)

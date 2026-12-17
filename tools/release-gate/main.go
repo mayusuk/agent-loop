@@ -55,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		workDir   = fs.String("work-dir", "", "where setup keeps its clones (default the user cache directory)")
 		binary    = fs.String("agent-loop", "agent-loop", "the agent-loop binary setup runs init with")
 		deployCf  = fs.String("config", "", "the deployment config init uses (default the gate's own: <work-dir>/deployment.toml for setup and reset, one in the run's directory for run; never the user's default deployment)")
-		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local or 4docker for one tier-4 runner (default the tiers --release needs; a subset is never a pass)")
+		tiers     = fs.String("tiers", "", "run only: the tiers to run, such as 0,1, or 4local, 4docker or 4mint for one tier-4 run (default the tiers --release needs; a subset is never a pass)")
 		release   = fs.String("release", releasegate.ReleaseMinor, "run only: the release kind, major (tiers 0-4) or minor (tiers 0,1,2,4), or the tag vX.Y.Z, whose kind is major when X >= 1 and Y and Z are 0")
 		filter    = fs.String("run", "", "run only: a regular expression that narrows tier 2 to the conformance cases it matches, such as '^TestC(7|14)_' (a filtered run is never a pass)")
 		outDir    = fs.String("out", ".", "run only: where release-gate-report.md and release-gate-result.json go")

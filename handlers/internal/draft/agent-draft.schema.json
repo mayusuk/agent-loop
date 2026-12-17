@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mayusuk/agent-loop/handlers/agent-draft.schema.json",
   "title": "agent-loop-claude agent draft",
-  "description": "The draft an agent writes for agent-loop-claude, which turns it into result.json (docs/agent-draft.md). Validate a draft against $defs/implement, $defs/review or $defs/address.",
+  "description": "The draft an agent writes for agent-loop-claude, which turns it into result.json (docs/agent-draft.md). Validate a draft against $defs/implement, $defs/review, $defs/address or $defs/mint.",
   "$defs": {
     "implement": {
       "oneOf": [
@@ -23,6 +23,14 @@
       "oneOf": [
         { "$ref": "#/$defs/address_done" },
         { "$ref": "#/$defs/blocked" },
+        { "$ref": "#/$defs/needs_owner" },
+        { "$ref": "#/$defs/failed" }
+      ]
+    },
+    "mint": {
+      "oneOf": [
+        { "$ref": "#/$defs/mint_done" },
+        { "$ref": "#/$defs/complete" },
         { "$ref": "#/$defs/needs_owner" },
         { "$ref": "#/$defs/failed" }
       ]
@@ -155,6 +163,42 @@
             }
           }
         }
+      }
+    },
+
+    "mint_done": {
+      "type": "object",
+      "required": ["result", "done"],
+      "additionalProperties": false,
+      "properties": {
+        "result": { "const": "done" },
+        "done": {
+          "type": "object",
+          "required": ["plan_key", "proposal"],
+          "additionalProperties": false,
+          "properties": {
+            "plan_key": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
+            "proposal": {
+              "type": "object",
+              "required": ["title", "body"],
+              "additionalProperties": false,
+              "properties": {
+                "title": { "$ref": "#/$defs/line" },
+                "body": { "$ref": "#/$defs/text" }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "complete": {
+      "type": "object",
+      "required": ["result"],
+      "additionalProperties": false,
+      "properties": {
+        "result": { "const": "complete" },
+        "complete": { "type": "object", "additionalProperties": false }
       }
     },
 

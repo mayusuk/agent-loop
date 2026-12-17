@@ -17,7 +17,7 @@ func part(commit string, subs []string, tiers ...int) Result {
 
 func allParts(commit string) []Result {
 	return []Result{part(commit, nil, 0), part(commit, nil, 1), part(commit, nil, 2), part(commit, nil, 3),
-		part(commit, []string{"local"}, 4), part(commit, []string{"docker"}, 4)}
+		part(commit, []string{"local"}, 4), part(commit, []string{"docker"}, 4), part(commit, []string{"mint"}, 4)}
 }
 
 func TestT7_MergeCombinesEveryTier(t *testing.T) {
@@ -28,8 +28,8 @@ func TestT7_MergeCombinesEveryTier(t *testing.T) {
 	if !res.Complete || !res.Passed || res.Commit != "abc" || len(res.Tiers) != 5 {
 		t.Fatalf("got %+v", res)
 	}
-	if got := len(res.Tiers[4].Tests); got != 2 {
-		t.Errorf("tier 4 has %d tests, want both runners' 2", got)
+	if got := len(res.Tiers[4].Tests); got != 3 {
+		t.Errorf("tier 4 has %d tests, want the three runs' 3", got)
 	}
 	if _, err := PostableDescription(res, "abc", []byte("r")); err != nil {
 		t.Errorf("a merged full pass must be postable: %v", err)
@@ -39,6 +39,27 @@ func TestT7_MergeCombinesEveryTier(t *testing.T) {
 func TestT7_MergeAcceptsABareTier4(t *testing.T) {
 	p := allParts("abc")
 	p = append(p[:4], part("abc", nil, 4))
+	if res, err := Merge(p, ReleaseMajor); err != nil || !res.Passed {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+// Without the real mint's job, tier 4 is incomplete (#430 D1).
+func TestIssue430_MergeNeedsTheMintRun(t *testing.T) {
+	p := allParts("abc")
+	p = p[:len(p)-1]
+	if _, err := Merge(p, ReleaseMinor); err == nil || !strings.Contains(err.Error(), "tier 4 mint run") {
+		t.Fatalf("merge without 4mint: %v", err)
+	}
+	p = append(allParts("abc"), part("abc", []string{"mint"}, 4))
+	if _, err := Merge(p, ReleaseMajor); err == nil {
+		t.Error("the mint run twice must fail")
+	}
+}
+
+func TestIssue430_MergeAcceptsTheMintRun(t *testing.T) {
+	p := allParts("abc")
+	p = append(p[:4], part("abc", []string{"local", "docker"}, 4), part("abc", []string{"mint"}, 4))
 	if res, err := Merge(p, ReleaseMajor); err != nil || !res.Passed {
 		t.Fatalf("%v %+v", err, res)
 	}

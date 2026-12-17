@@ -187,7 +187,18 @@ func TestT4_CLIParsesTier4SubTiers(t *testing.T) {
 		t.Fatalf("%v %v %v", got, subs, err)
 	}
 	if _, subs, err = parseTiers("4,4local"); err != nil || subs != nil {
-		t.Fatalf("a bare 4 runs both: %v %v", subs, err)
+		t.Fatalf("a bare 4 runs every run: %v %v", subs, err)
+	}
+}
+
+// #430 D1: the real mint (§11.2 step 10) is tier 4's third sub-tier.
+func TestIssue430_CLIParsesTheMintSubTier(t *testing.T) {
+	got, subs, err := parseTiers("4mint")
+	if err != nil || len(got) != 1 || got[0] != 4 || len(subs) != 1 || subs[0] != "mint" {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	if _, _, err := parseTiers("3mint"); err == nil {
+		t.Error("3mint accepted: only tier 4 has sub-tiers")
 	}
 }
 

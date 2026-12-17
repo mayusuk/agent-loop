@@ -131,6 +131,11 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			prof["base_branch"] = "main"
 		}
 	}
+	if v.Mint {
+		if err := r.mintStages(prof); err != nil {
+			return runConfig{}, err
+		}
+	}
 	if len(v.ReviewCapabilities) > 0 {
 		stages, _ := prof["stages"].(map[string]any)
 		review, _ := stages["review"].(map[string]any)
@@ -189,6 +194,11 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 			return runConfig{}, fmt.Errorf("the written profile does not fit the scenario: %w", err)
 		}
 	}
+	if v.Mint {
+		if err := CheckMintProfile(loaded); err != nil {
+			return runConfig{}, fmt.Errorf("the written profile does not fit step 10: %w", err)
+		}
+	}
 	return cfg, nil
 }
 
@@ -240,6 +250,87 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 		prof["limits"] = limits
 	}
 	limits["daily_agent_runs"] = int64(deliveryDailyRuns)
+	return nil
+}
+
+// The §11.2 step 10 profile (work plan #430 D4, D5).
+const (
+	// MintSpec is the e2e seed's tiny spec, the step's source of truth.
+	MintSpec = "MINT-SPEC.md"
+	// MintHoldCapability is what implement, review and address need in the
+	// step's profile. No worker of the run has it, so the items materialise
+	// makes wait and never start a Claude run.
+	MintHoldCapability = "mint-hold"
+)
+
+// MintHoldCapabilities are the capabilities of implement, review and
+// address in the step-10 profile.
+func MintHoldCapabilities() []string { return []string{MintHoldCapability, "agent"} }
+
+// mintStages puts the gate's agent-loop-claude on [stages.mint] with the
+// local runner and the agent secret, points source_of_truth at MintSpec, and
+// holds the other stages on MintHoldCapability (§11.2 step 10, #430).
+func (r *Runner) mintStages(prof map[string]any) error {
+	if r.AgentVar == "" {
+		return fmt.Errorf("no agent credential chosen: store %s", credentialNames())
+	}
+	stages, _ := prof["stages"].(map[string]any)
+	if stages == nil {
+		stages = map[string]any{}
+		prof["stages"] = stages
+	}
+	cmd := []string{"agent-loop-claude", "mint"}
+	if r.ClaudeHandler != "" {
+		cmd[0] = r.ClaudeHandler
+	}
+	stages["mint"] = map[string]any{"contract": "1.0", "command": cmd, "runner": "local",
+		"agent_secrets": []string{r.AgentVar}, "time_limit": deliveryTimeLimit}
+	for _, s := range []string{"implement", "review", "address"} {
+		st, _ := stages[s].(map[string]any)
+		if st == nil {
+			return fmt.Errorf("the profile has no [stages.%s] to hold", s)
+		}
+		st["capabilities"] = MintHoldCapabilities()
+	}
+	prof["source_of_truth"] = []string{MintSpec}
+	// The proposal merges on the e2e project's own required check (#386).
+	prof["gates"] = []string{CIStatus}
+	if b, _ := prof["base_branch"].(string); b == "" {
+		prof["base_branch"] = "main"
+	}
+	return nil
+}
+
+// CheckMintProfile fails unless prof is the step-10 profile: agent-loop-claude
+// mint with the local runner and an agent credential, MintSpec as the source
+// of truth, and implement, review and address held on MintHoldCapability. The
+// gate runs it on the profile it writes and the live test on the one it reads.
+func CheckMintProfile(prof *profile.Profile) error {
+	mint, ok := prof.Stages["mint"]
+	if !ok || len(mint.Command) != 2 || !strings.HasSuffix(mint.Command[0], "agent-loop-claude") || mint.Command[1] != "mint" {
+		return fmt.Errorf("[stages.mint] runs %v; step 10 needs agent-loop-claude mint", mint.Command)
+	}
+	if mint.Runner != profile.RunnerLocal {
+		return fmt.Errorf("[stages.mint] uses runner %q; step 10 needs %q", mint.Runner, profile.RunnerLocal)
+	}
+	has := false
+	for _, c := range AgentCredentials {
+		has = has || slices.Contains(mint.AgentSecrets, c.Var)
+	}
+	if !has {
+		return fmt.Errorf("[stages.mint] has no agent credential in agent_secrets (%v)", mint.AgentSecrets)
+	}
+	if !slices.Equal(prof.SourceOfTruth, []string{MintSpec}) {
+		return fmt.Errorf("source_of_truth is %v; step 10 needs [%q]", prof.SourceOfTruth, MintSpec)
+	}
+	for _, st := range []string{"implement", "review", "address"} {
+		if got := prof.Stages[st].Capabilities; !sameSet(got, MintHoldCapabilities()) {
+			return fmt.Errorf("[stages.%s] capabilities are %v; step 10 needs %v, so the items wait", st, got, MintHoldCapabilities())
+		}
+	}
+	if len(prof.Gates) != 1 || prof.Gates[0] != CIStatus {
+		return fmt.Errorf("the profile has gates %v; step 10 needs exactly [%q]", prof.Gates, CIStatus)
+	}
 	return nil
 }
 

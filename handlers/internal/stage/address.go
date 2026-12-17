@@ -47,7 +47,7 @@ func Address(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.
 			return nil
 		}
 	}
-	res := agent(ctx, r, f, env, fix)
+	res := agent(ctx, r, f, env, fix, nil)
 	if res.Result != contract.OutcomeDone {
 		return res
 	}

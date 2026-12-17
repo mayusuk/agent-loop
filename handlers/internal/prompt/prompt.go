@@ -24,6 +24,37 @@ import (
 // MaxOverride is the largest prompt file accepted, in bytes (plan D5).
 const MaxOverride = 64 << 10
 
+// MaxProblems is the most problems a fix pass lists, and MaxProblemLen
+// the most bytes of each; the rest is cut, so the prompt, which is one
+// command-line argument, stays well under Linux's 128 KiB limit on one
+// argument (work plan #428 D8).
+const (
+	MaxProblems   = 50
+	MaxProblemLen = 512
+)
+
+// FixProblems is the problem list a fix pass shows: the first
+// MaxProblems problems, each cut to MaxProblemLen bytes with "…", then
+// "and K more problem(s)" when there are more (work plan #428 D8).
+func FixProblems(problems []string) []string {
+	n := min(len(problems), MaxProblems)
+	out := make([]string, 0, n+1)
+	for _, p := range problems[:n] {
+		if len(p) > MaxProblemLen {
+			cut := MaxProblemLen - len("…")
+			for cut > 0 && !utf8.RuneStart(p[cut]) {
+				cut--
+			}
+			p = p[:cut] + "…"
+		}
+		out = append(out, p)
+	}
+	if k := len(problems) - n; k > 0 {
+		out = append(out, fmt.Sprintf("and %d more problem(s)", k))
+	}
+	return out
+}
+
 // OverrideDir is where a project keeps its prompt files (§12.4).
 const OverrideDir = ".agent-loop/prompts"
 
@@ -67,6 +98,10 @@ type Options struct {
 	Dir string
 	// Logf logs to the run log; nil discards.
 	Logf func(format string, a ...any)
+	// Problems, when not empty, makes this a fix pass: a section that
+	// lists them follows the stage prompt (real-mint plan D4, work plan
+	// #428 D3).
+	Problems []string
 }
 
 // Prompt is a built prompt.
@@ -78,7 +113,7 @@ type Prompt struct {
 }
 
 // Stages lists the stages that have a built-in prompt.
-var Stages = []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress}
+var Stages = []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageMint}
 
 // OverridePath is the stage's prompt file in a project repository.
 func OverridePath(stage contract.Stage) string {
@@ -99,6 +134,9 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	}
 	if in.Repo.BaseBranch == "" {
 		return Prompt{}, errors.New("the input names no base branch")
+	}
+	if stage == contract.StageMint && in.Mint == nil {
+		return Prompt{}, errors.New("the input has no mint object")
 	}
 	dir := opts.Dir
 	if dir == "" {
@@ -159,7 +197,16 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	if err != nil {
 		return Prompt{}, err
 	}
-	p.Text = strings.TrimSpace(head) + Separator + tail
+	head = strings.TrimSpace(head)
+	if len(opts.Problems) > 0 {
+		fix, err := render("fix.md.tmpl", struct{ Problems []string }{FixProblems(opts.Problems)})
+		if err != nil {
+			return Prompt{}, err
+		}
+		head += Separator + strings.TrimSpace(fix)
+		logf("prompt: fix pass for %d problem(s)", len(opts.Problems))
+	}
+	p.Text = head + Separator + tail
 	return p, nil
 }
 
@@ -204,6 +251,8 @@ type facts struct {
 	Change        *contract.ChangeRef
 	Review        *contract.ReviewInput
 	Address       *contract.AddressInput
+	Mint          *contract.MintInput
+	PlansDir      string
 	DraftPath     string
 }
 
@@ -231,6 +280,10 @@ func newFacts(opts Options) facts {
 	}
 	if in.Stage == contract.StageAddress {
 		f.Address = in.Address
+	}
+	if in.Stage == contract.StageMint && in.Mint != nil {
+		f.Mint = in.Mint
+		f.PlansDir = in.Mint.PlansDir
 	}
 	return f
 }

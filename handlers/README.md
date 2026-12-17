@@ -19,8 +19,8 @@ command  = ["agent-loop-claude", "review"]
 contract = "1.0"
 ```
 
-Release: **0.2.1** (see [CHANGELOG.md](CHANGELOG.md)), for contract version **1.0**. It ships
-with agent-loop v0.2 and covers `implement`, `review` and `address`. `mint` is not supported yet.
+Release: **0.3.0** (see [CHANGELOG.md](CHANGELOG.md)), for contract version **1.0**. It ships
+with agent-loop 0.3.0 and covers every stage: `implement`, `review`, `address` and `mint`.
 
 ## Install
 
@@ -37,11 +37,11 @@ Homebrew puts it on your `PATH`. It must be on the `PATH` of the agent-loop work
 agent-loop-claude` installs a newer release. `version` prints:
 
 ```text
-agent-loop-claude 0.2.1
+agent-loop-claude 0.3.0
 contract versions: 1.0
 ```
 
-`agent-loop-claude version --json` prints `{"version":"0.2.1","contracts":["1.0"]}`.
+`agent-loop-claude version --json` prints `{"version":"0.3.0","contracts":["1.0"]}`.
 
 To build from source instead, with Go 1.25:
 
@@ -57,7 +57,7 @@ the worker's `PATH`. A build from a commit between releases reports the last rel
 ## Profile
 
 Point each stage of your agent-loop profile (`agent-loop.toml`) at a subcommand. agent-loop
-requires `implement`, `review` and `address`:
+requires `implement`, `review` and `address`; `mint` is optional, for `agent-loop mint`:
 
 ```toml
 [stages.implement]
@@ -80,15 +80,35 @@ contract     = "1.0"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
+
+[stages.mint]
+command      = ["agent-loop-claude", "mint"]
+contract     = "1.0"
+capabilities = ["agent"]
+runner       = "local"
+time_limit   = "2h"
 ```
 
 Only `command` and `contract` are required (INTEGRATION-SPEC §12.4). `capabilities`, `runner` and
 `time_limit` show agent-loop's defaults (TECHNICAL-SPEC §7.1); leave them out to get the same.
 `contract = "1.0"` is the only version this release supports.
 
-Leave `mint` out for now. `agent-loop-claude mint` exists so a profile that names it is valid, but
-in this release it always returns `failed` with the reason `mint is not supported in this release
-(agent-loop v0.2)`.
+### Mint
+
+`agent-loop mint <project>` runs `agent-loop-claude mint` when the profile has a `[stages.mint]`
+entry and a top-level `source_of_truth` list (agent-loop PRODUCT-SPEC FR-9). On the plan branch, Claude
+reads the source-of-truth files in their order, every plan under `plans_dir` and the open issues,
+chooses a plan key, writes `<plans_dir><key>/plan.md`, `tasks.yaml` and `tasks/<task>.md`, and
+commits. It ends with `done`, `complete` when nothing is left to plan, or `needs_owner`.
+
+Before it pushes, the handler checks the plan as the worker will (INTEGRATION-SPEC §5.2, §12.4):
+the key, that the plan directory is new and is the only thing the branch changes, that `plan.md` is
+a regular file, and that `tasks.yaml` passes the task-list rules, with task types `feature` and
+`bug`. External `depends_on` refs (`#17`) are left to the worker. A bad key, a plan directory that
+already exists, a change outside it or no commit is `failed` at once. A problem in the plan files gets one fix pass: Claude runs once
+more in the same workspace with the list of problems. If the plan is still invalid, the run is
+`failed` with the first problem, and nothing is pushed. Otherwise the handler pushes the plan branch
+and returns `done`, and agent-loop opens the plan proposal.
 
 `agent-loop init` runs each handler program's optional setup hook, `<program> init --check` and,
 after asking, `<program> init` (INTEGRATION-SPEC §3.5). This release has no repository setup yet:
@@ -139,8 +159,8 @@ Every stage subcommand takes the same flags, after the subcommand name in `comma
 Each stage has a built-in prompt (`internal/prompt/builtin/`). A project can replace it in two
 ways (INTEGRATION-SPEC §12.4):
 
-- **A prompt file.** Add `.agent-loop/prompts/<stage>.md` (`implement.md`, `review.md` or
-  `address.md`) to your repository. It is read from the base branch (`origin/<base>`) at the start
+- **A prompt file.** Add `.agent-loop/prompts/<stage>.md` (`implement.md`, `review.md`,
+  `address.md` or `mint.md`) to your repository. It is read from the base branch (`origin/<base>`) at the start
   of the run, never from the working branch, so a change under review cannot rewrite its own
   prompt. It must be a regular file of at most 64 KiB.
 - **A skill.** Add `--skill <name>` to the command, for example
@@ -273,3 +293,13 @@ stage prints the end of its run log.
 
 `TestPlanT9_HarnessDryRun` runs the same flow with the fake `claude` in every `go test`, so the
 harness itself stays tested.
+
+`TestPlanT5_LiveMint` is the mint case, with the same switches: a bare remote holding two tiny specs
+and an empty `plans/`, one `agent-loop-claude mint` run (one headless session, two if the plan
+needs the fix pass), and checks that the result is `done`, its head is on the remote, and the plan
+branch holds exactly one plan directory whose `tasks.yaml` passes `tasklist.ValidateTasks`. The fake
+`gh` answers `gh issue list` with no issues. `TestPlanT5_MintDryRun` is its dry run.
+
+```sh
+AGENT_LOOP_LIVE=1 go test -count=1 -timeout 30m -run TestPlanT5_LiveMint -v ./e2e/
+```
