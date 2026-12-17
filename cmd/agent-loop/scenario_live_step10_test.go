@@ -273,14 +273,19 @@ func (m *liveMint) mintAndPropose(t *testing.T) (key string, proposal ports.Chan
 	return key, proposal
 }
 
-// mergeProposal merges the proposal as the owner, once its ci lets it.
+// mergeProposal merges the proposal as the owner, once its ci lets it. A
+// merge that never succeeds fails with GitHub's last refusal (red ci, a
+// ruleset, a 422), so the failure says why.
 func (m *liveMint) mergeProposal(t *testing.T, proposal ports.ChangeRef) {
 	t.Helper()
 	var last error
-	m.await(t, "the owner's merge of the proposal", mergeWait, func() bool {
+	err := awaitUntil("the owner's merge of the proposal", mergeWait, 15*time.Second, func() bool {
 		last = m.drv.MergeChange(m.owner, proposal)
 		return last == nil
-	})
+	}, m.worker.diedEarly)
+	if err != nil {
+		t.Fatalf("%v; the last merge attempt: %v", err, last)
+	}
 	t.Logf("the owner merged %s", proposal)
 }
 
