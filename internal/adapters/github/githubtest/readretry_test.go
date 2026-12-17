@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -171,5 +172,76 @@ func TestIssue444_WriteNotRetried(t *testing.T) {
 	}
 	if n := s.calls.Load(); n != 1 {
 		t.Errorf("%d requests, want 1", n)
+	}
+}
+
+// Issue #444 (review R1): the waits between read tries double from
+// ReadRetryStep; a Retry-After longer than the backoff is waited for
+// instead, and no wait is longer than a minute.
+func TestIssue444_ReadRetryWaits(t *testing.T) {
+	cases := []struct {
+		name       string
+		retryAfter string
+		want       []time.Duration
+	}{
+		{"backoff doubles", "", []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}},
+		{"Retry-After longer than the backoff", "3", []time.Duration{3 * time.Second, 3 * time.Second, 4 * time.Second}},
+		{"Retry-After capped at a minute", "3600", []time.Duration{time.Minute, time.Minute, time.Minute}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var h http.Header
+			if c.retryAfter != "" {
+				h = http.Header{"Retry-After": {c.retryAfter}}
+			}
+			s := newReadStub(t, h, `{"message":"Too Many Requests"}`, 429, 429, 429, 200)
+			d, owner := s.driver()
+			d.ReadRetryStep = 0 // the default, 1s
+			var got []time.Duration
+			githubtest.SetSleep(d, func(w time.Duration) { got = append(got, w) })
+			if err := d.Call(owner, http.MethodGet, "/issues/1/comments", nil, nil); err != nil {
+				t.Fatalf("Call: %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("waits %v, want %v", got, c.want)
+			}
+			if n := s.calls.Load(); n != 4 {
+				t.Errorf("%d requests, want 4", n)
+			}
+		})
+	}
+}
+
+// Issue #444 (review R2): a read that gets no answer (the connection is
+// closed) is retried; a write that gets none is not.
+func TestIssue444_ReadConnectionErrorRetried(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	owner := ports.Actor{ID: "1", Login: "owner"}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: owner,
+		Tokens: map[string]string{"1": "tok"}, ReadRetryStep: time.Millisecond}
+	if err := d.Call(owner, http.MethodGet, "/issues/1", nil, nil); err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("GET: %d requests, want 2", n)
+	}
+
+	calls.Store(0)
+	if err := d.Call(owner, http.MethodPost, "/issues/1/comments", map[string]string{"body": "x"}, nil); err == nil {
+		t.Error("POST succeeded, want the connection error")
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("POST: %d requests, want 1", n)
 	}
 }

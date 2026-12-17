@@ -36,7 +36,7 @@ In `internal/adapters/github/githubtest/driver.go`:
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC §14 (tier 4): the live harness's GitHub driver retries reads (REST `GET`) only, on a 5xx, a 429, or a 403 that is a secondary rate limit (`Retry-After` set or "secondary rate limit" in the body): 4 tries, backoff 1s, 2s, 4s, or the `Retry-After` wait if longer, capped at 60s. A 403 for an exhausted primary limit (`X-RateLimit-Remaining: 0` without `Retry-After`) is not retried, because its reset can be an hour away. Why: the issue asks for "a few times with backoff" without numbers; writes are not retried because the driver's writes have no idempotency key.
+- **D1** [gap] TECHNICAL-SPEC §14 (tier 4): the live harness's GitHub driver retries reads (REST `GET`) only, on a 5xx, a 429, a 403 that is a secondary rate limit (`Retry-After` set or "secondary rate limit" in the body), or no answer at all (a connection error; added in review R2): 4 tries, backoff 1s, 2s, 4s, or the `Retry-After` wait if longer, capped at 60s. A 403 for an exhausted primary limit (`X-RateLimit-Remaining: 0` without `Retry-After`) is not retried, because its reset can be an hour away. Why: the issue asks for "a few times with backoff" without numbers; writes, GraphQL queries included (they are POSTs to `/graphql`, sent through the same path as mutations), are not retried because the driver's writes have no idempotency key, and the leak check that failed reads only over REST.
 - **D2** [gap] TECHNICAL-SPEC §14: a read that fails every try reports the last error with "(after N tries)" added, e.g. `githubtest: GET /issues/104/comments?per_page=100 as mayusuk: 500 ... (after 4 tries)`. Why: the issue asks for the request and the status; the try count shows the retry ran.
 
 ## Verification
@@ -50,3 +50,5 @@ A persistent outage now takes up to about 7s longer per read to fail. Stub tests
 ## Outcome
 
 `githubtest.Driver` retries reads (REST `GET`) on a 5xx or a secondary rate limit, as planned; `callRepoOnce` now returns a `callError` with the same text. Tests in `internal/adapters/github/githubtest/readretry_test.go` cover the three acceptance criteria, the rate-limit cases and that writes are not retried. No deviations; no follow-up issues.
+
+Review round 1: R1 (tests) led to an injectable wait and `TestIssue444_ReadRetryWaits`, which checks the doubling backoff, a longer `Retry-After` and the 60s cap. R2 (design) led to retrying reads that get no answer (`TestIssue444_ReadConnectionErrorRetried`); GraphQL queries stay unretried, as D1 says.

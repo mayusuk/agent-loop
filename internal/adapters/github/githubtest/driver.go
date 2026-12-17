@@ -60,6 +60,8 @@ type Driver struct {
 	ReadTries     int
 	ReadRetryStep time.Duration
 
+	sleep func(time.Duration) // time.Sleep when nil; tests replace it
+
 	pushes  int
 	removed map[string]map[string]any // rulesets removed by SetRuleset, to restore
 
@@ -155,8 +157,8 @@ const (
 const readRetryMaxWait = time.Minute
 
 // callRepoRead makes the call once, or for a read (GET) up to ReadTries
-// times while GitHub answers with a transient error: a 5xx or a secondary
-// rate limit. Each wait doubles from ReadRetryStep, or is the Retry-After
+// times while the answer is transient: a 5xx, a secondary rate limit, or
+// no answer at all (a connection error). Each wait doubles from ReadRetryStep, or is the Retry-After
 // wait when that is longer, capped at readRetryMaxWait. Writes and every
 // other error are not retried: the driver's writes have no idempotency
 // key (issue #444, work plan D1).
@@ -185,7 +187,11 @@ func (d *Driver) callRepoRead(as ports.Actor, repo, method, path string, in, out
 		if ce.retryAfter > wait {
 			wait = ce.retryAfter
 		}
-		time.Sleep(min(wait, readRetryMaxWait))
+		sleep := d.sleep
+		if sleep == nil {
+			sleep = time.Sleep
+		}
+		sleep(min(wait, readRetryMaxWait))
 	}
 	if tries > 1 {
 		return fmt.Errorf("%w (after %d tries)", err, tries)
@@ -202,19 +208,21 @@ type callError struct {
 	header     http.Header
 	body       []byte
 	retryAfter time.Duration
-	class      error // ports.ErrPermission for a refusal, or nil
+	class      error // ports.ErrPermission for a refusal, the transport error, or nil
+	noAnswer   bool  // the request got no response
 }
 
 func (e *callError) Error() string { return e.msg }
 func (e *callError) Unwrap() error { return e.class }
 
-// transient reports whether the answer is a 5xx or a secondary rate limit:
+// transient reports whether there was no answer, or the answer is a 5xx or
+// a secondary rate limit:
 // a 429, or a 403 with Retry-After or GitHub's "secondary rate limit"
 // message. A 403 for an exhausted primary limit is not: its reset can be
 // an hour away (work plan #444 D1).
 func (e *callError) transient() bool {
 	switch {
-	case e.status >= 500, e.status == http.StatusTooManyRequests:
+	case e.noAnswer, e.status >= 500, e.status == http.StatusTooManyRequests:
 		return true
 	case e.status == http.StatusForbidden:
 		return e.header.Get("Retry-After") != "" || bytes.Contains(bytes.ToLower(e.body), []byte("secondary rate limit"))
@@ -252,7 +260,9 @@ func (d *Driver) callRepoOnce(as ports.Actor, repo, method, path string, in, out
 	}
 	res, err := hc.Do(req)
 	if err != nil {
-		return err
+		// No answer (a reset, EOF or timeout): transient, and a read
+		// can be asked again (work plan #444 D1).
+		return &callError{msg: err.Error(), class: err, noAnswer: true}
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(res.Body)
