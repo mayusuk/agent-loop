@@ -282,3 +282,74 @@ func TestI371_FailedCheckoutAndPullCarryTheirOutput(t *testing.T) {
 		})
 	}
 }
+
+// Issue #316 (review R6 of #315): a relative --work-dir is made absolute, so
+// tier 0 runs init --check on an absolute clone path and the check config
+// registers the clone's absolute profile.
+func TestI316_RelativeWorkDirIsMadeAbsolute(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	got, err := defaultWorkDir("w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(cwd, "w"); got != want {
+		t.Fatalf("defaultWorkDir(%q) = %q, want %q", "w", got, want)
+	}
+	if def, err := defaultWorkDir(""); err != nil || !filepath.IsAbs(def) {
+		t.Fatalf("defaultWorkDir(\"\") = %q, %v", def, err)
+	}
+
+	g := fakeGateBin(t, false)
+	cfg := releasegate.Config{Owner: "o", Sandbox: "agent-loop-sandbox", E2E: "agent-loop-e2e-project", API: "https://api.github.com"}
+	dir := cloneDir(got, "o/agent-loop-sandbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, ".agent-loop.toml")
+	if err := os.WriteFile(base, []byte(perProjectRefs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"agent-loop $*\" >> " + g.calls + "\nwhile [ $# -gt 0 ]; do [ \"$1\" = --config ] && cat \"$2\" > " + g.init + "; shift; done\n"
+	bin := filepath.Join(g.dir, "agent-loop")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &releasegate.Runner{Dir: filepath.Join(t.TempDir(), "w"), Base: base,
+		Secrets: releasegate.SecretsSource{Backend: "envfile", Path: filepath.Join(cwd, "s.env")}}
+	check := preflightCheck(t, preflightChecks(context.Background(), runOptions{cfg: cfg}, r, nil, nil, nil, bin, got, io.Discard, io.Discard), "agent-loop init --check on o/agent-loop-sandbox")
+	if err := check.Do(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	depText, _ := os.ReadFile(g.init)
+	if !strings.Contains(string(depText), "profile = "+`"`+base+`"`) {
+		t.Errorf("check config does not register the absolute profile %s:\n%s", base, depText)
+	}
+	if !strings.Contains(g.log(t), "init --check --repo-dir "+dir) {
+		t.Errorf("calls:\n%s", g.log(t))
+	}
+}
+
+// Issue #316 (review R7 of #315): tier 0's init --check on a clone with no
+// profile says to run release-gate setup.
+func TestI316_PreflightInitCheckWithoutAProfileHintsAtSetup(t *testing.T) {
+	work := t.TempDir()
+	cfg := releasegate.Config{Owner: "o", Sandbox: "agent-loop-sandbox", E2E: "agent-loop-e2e-project", API: "https://api.github.com"}
+	r := &releasegate.Runner{Dir: filepath.Join(t.TempDir(), "w")}
+	check := preflightCheck(t, preflightChecks(context.Background(), runOptions{cfg: cfg}, r, nil, nil, nil, "agent-loop", work, io.Discard, io.Discard), "agent-loop init --check on o/agent-loop-sandbox")
+	err := check.Do(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "run release-gate setup") || !strings.Contains(err.Error(), ".agent-loop.toml") {
+		t.Fatalf("err = %v, want the setup hint", err)
+	}
+}
+
+func preflightCheck(t *testing.T, cs []releasegate.Check, name string) releasegate.Check {
+	t.Helper()
+	for _, c := range cs {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no check %q", name)
+	return releasegate.Check{}
+}
