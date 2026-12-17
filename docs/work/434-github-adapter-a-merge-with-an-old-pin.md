@@ -3,7 +3,7 @@
 **Issue:** [#434](https://github.com/mayusuk/agent-loop/issues/434) (bug)
 **Branch:** `issue/434-github-adapter-a-merge-with-an-old-pin`
 **Base:** `origin/main @ df2cc43` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -24,7 +24,7 @@ A pinned merge that GitHub refuses with 405 now checks the change's branch tip b
 
 - [x] Failing tests in `internal/adapters/github`: old pin under pull lag + 405 "Base branch was modified" is `head_moved`; pin at the head under 405 stays `not_mergeable` (no extra behaviour).
 - [x] Fix `Host.Merge`: read the branch tip after a 405 refusal.
-- [ ] Conformance C7: old pin before the new head's gates pass is `head_moved` (fake and stub).
+- [x] Conformance C7: old pin before the new head's gates pass is `head_moved` (fake and stub).
 
 ## Acceptance criteria
 
@@ -48,4 +48,4 @@ One extra GET on a 405 refusal only; no change on the success path.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+`Host.Merge` reads the head branch's tip (a fork head: the pull request again) after a 405 refusal and answers `HeadMoved` when it is not the pin; a pin still at the head keeps `NotMergeable`, a deleted branch keeps `NotMergeable`, and a failed read is an error. Tests against the HTTP stub: `TestC7_Issue434_*` (lagging pull + 405, pin at the head + 405 with a single PUT, branch read 502, branch 404, fork head). Conformance C7 now also merges the old pin before the new head's gates pass and wants `head_moved`; the fake and the stub pass it. No live run was made (not allowed for this task), so the live C7 fix is proven against the stub only. No follow-up issues.
