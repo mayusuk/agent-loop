@@ -46,6 +46,7 @@ Before the mint stage pushes, `agent-loop-claude` checks the committed plan as `
 - **D5** [gap] INTEGRATION-SPEC §6 usage: the result's usage is the sum of both runs: cost and tokens added, the currency of the first run that has one; a field missing from one run counts as that run's 0. Why: the AC asks for "the usage of both runs".
 - **D6** [gap] §12.4: the failure reason when the plan is still invalid is the first problem, as `<plan dir>tasks.yaml: <problem>` or the `plan.md` / `tasks.yaml` file problem, followed by "; nothing was pushed". Why: the AC names the first problem; the suffix matches T3's other failures.
 - **D7** [gap] INTEGRATION-SPEC §5.2 mint, §12.4: every git command the handler runs (`gitx`) sets `GIT_NO_REPLACE_OBJECTS=1`, as the worker's do, so a `refs/replace/` ref the agent wrote can't make the self-check or the branch checks read other objects than the worker will. Why: §12.4 says the handler checks what the worker checks (review R3).
+- **D8** [gap] real-mint plan D4, §12.4: the fix pass's prompt and the run log list at most the first 50 problems (`prompt.MaxProblems`), each cut to 512 bytes (`prompt.MaxProblemLen`) with "…", then "and K more problem(s)". The failure reason is still the first problem (D6). Why: the prompt is one command-line argument, and Linux limits one argument to 128 KiB; a 1 MiB `tasks.yaml` can give thousands of problems (review R4).
 
 ## Verification
 

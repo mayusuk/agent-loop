@@ -24,6 +24,37 @@ import (
 // MaxOverride is the largest prompt file accepted, in bytes (plan D5).
 const MaxOverride = 64 << 10
 
+// MaxProblems is the most problems a fix pass lists, and MaxProblemLen
+// the most bytes of each; the rest is cut, so the prompt, which is one
+// command-line argument, stays well under Linux's 128 KiB limit on one
+// argument (work plan #428 D8).
+const (
+	MaxProblems   = 50
+	MaxProblemLen = 512
+)
+
+// FixProblems is the problem list a fix pass shows: the first
+// MaxProblems problems, each cut to MaxProblemLen bytes with "…", then
+// "and K more problem(s)" when there are more (work plan #428 D8).
+func FixProblems(problems []string) []string {
+	n := min(len(problems), MaxProblems)
+	out := make([]string, 0, n+1)
+	for _, p := range problems[:n] {
+		if len(p) > MaxProblemLen {
+			cut := MaxProblemLen - len("…")
+			for cut > 0 && !utf8.RuneStart(p[cut]) {
+				cut--
+			}
+			p = p[:cut] + "…"
+		}
+		out = append(out, p)
+	}
+	if k := len(problems) - n; k > 0 {
+		out = append(out, fmt.Sprintf("and %d more problem(s)", k))
+	}
+	return out
+}
+
 // OverrideDir is where a project keeps its prompt files (§12.4).
 const OverrideDir = ".agent-loop/prompts"
 
@@ -168,7 +199,7 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	}
 	head = strings.TrimSpace(head)
 	if len(opts.Problems) > 0 {
-		fix, err := render("fix.md.tmpl", struct{ Problems []string }{opts.Problems})
+		fix, err := render("fix.md.tmpl", struct{ Problems []string }{FixProblems(opts.Problems)})
 		if err != nil {
 			return Prompt{}, err
 		}

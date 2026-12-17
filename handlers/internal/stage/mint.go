@@ -52,7 +52,7 @@ func Mint(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.Res
 		// plan.md and tasks.yaml problems get it; the branch checks above
 		// fail at once (INTEGRATION-SPEC §12.4).
 		r.Logf("the plan fails the self-check with %d problem(s); running claude once more to fix them", len(problems))
-		for _, p := range problems {
+		for _, p := range prompt.FixProblems(problems) {
 			r.Logf("  %s", p)
 		}
 		first := res.Usage

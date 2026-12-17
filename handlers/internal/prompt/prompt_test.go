@@ -732,3 +732,56 @@ func TestD1_CommitRuleDependsOnTheStage(t *testing.T) {
 		})
 	}
 }
+
+// TestPlan428D8_FixPassProblemListIsBounded: the fix section lists at
+// most MaxProblems problems, each at most MaxProblemLen bytes, then "and
+// K more problem(s)", so the prompt stays well under Linux's 128 KiB
+// limit on one argument (work plan #428 D8).
+func TestPlan428D8_FixPassProblemListIsBounded(t *testing.T) {
+	r := newRepo(t)
+	var log []string
+	o := opts(r, input(contract.StageMint), &log)
+	for i := 0; i < 2000; i++ {
+		o.Problems = append(o.Problems, fmt.Sprintf(`plans/login-flow/tasks.yaml: tasks[%d].type: type "chore" is not configured (configured: feature, bug)`, i))
+	}
+	o.Problems[1] = "é" + strings.Repeat("x", 100000)
+	p, err := Build(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(p.Text); n > 64<<10 {
+		t.Errorf("prompt is %d bytes, want at most 64 KiB", n)
+	}
+	if !strings.Contains(p.Text, "- "+o.Problems[0]+"\n") || !strings.Contains(p.Text, "- "+o.Problems[MaxProblems-1]+"\n") {
+		t.Error("the first MaxProblems problems are not listed")
+	}
+	if strings.Contains(p.Text, "tasks["+fmt.Sprint(MaxProblems)+"]") {
+		t.Error("a problem past MaxProblems is listed")
+	}
+	if !strings.Contains(p.Text, fmt.Sprintf("- and %d more problem(s)\n", 2000-MaxProblems)) {
+		t.Errorf("no \"and K more\" line:\n%s", p.Text)
+	}
+	long := "- é" + strings.Repeat("x", MaxProblemLen-len("é")-len("…")) + "…\n"
+	if !strings.Contains(p.Text, long) {
+		t.Error("a long problem is not cut to MaxProblemLen bytes")
+	}
+	if log[len(log)-1] != "prompt: fix pass for 2000 problem(s)" {
+		t.Errorf("log = %q", log)
+	}
+
+	// At the bound, nothing is cut.
+	got := FixProblems(o.Problems[2 : MaxProblems+2])
+	if len(got) != MaxProblems || got[0] != o.Problems[2] || got[MaxProblems-1] != o.Problems[MaxProblems+1] {
+		t.Errorf("FixProblems at the bound = %d problems, want them as they are", len(got))
+	}
+	if s := strings.Repeat("y", MaxProblemLen); FixProblems([]string{s})[0] != s {
+		t.Error("a problem of exactly MaxProblemLen bytes is cut")
+	}
+	// A cut never splits a character: 254 "é" fit before the "…".
+	if got := FixProblems([]string{strings.Repeat("é", 300)})[0]; got != strings.Repeat("é", 254)+"…" {
+		t.Errorf("cut inside a character: %q", got)
+	}
+	if got := FixProblems(o.Problems[2 : MaxProblems+3]); len(got) != MaxProblems+1 || got[MaxProblems] != "and 1 more problem(s)" {
+		t.Errorf("FixProblems one past the bound = %q", got[len(got)-1])
+	}
+}
