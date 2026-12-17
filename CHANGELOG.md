@@ -38,8 +38,9 @@ Docker-runner projects should use `FROM ghcr.io/mayusuk/agent-loop-base:0.3.0`.
   run, `real mint, 11.2 step 10` (sub-tier `mint`, `--tiers 4mint`, its own Actions job
   `tier4mint`): it mints a plan from a small two-feature spec, checks the proposal and that no item
   exists before the merge, merges as the owner, and checks that materialise creates every task once
-  with its dependencies under one tracking item. The gate no longer accepts a skipped test: a skip
-  fails its run.
+  with its dependencies under one tracking item. Like the other §11.2 runs, it is retried once
+  after a failure (TECHNICAL-SPEC §14), so its Actions job allows 200 minutes. The gate no longer
+  accepts a skipped test: a skip fails its run.
 
 ### Known issues
 
