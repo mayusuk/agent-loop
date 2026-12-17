@@ -3,7 +3,7 @@
 **Issue:** [#425](https://github.com/mayusuk/agent-loop/issues/425) (feature)
 **Branch:** `issue/425-spec-the-starter-handlers-support-mint`
 **Base:** `origin/main @ df2cc43` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -23,7 +23,7 @@ The specs now say the starter handler `agent-loop-claude` supports the mint stag
 
 ## Steps
 
-- [ ] Update INTEGRATION-SPEC §12.4 and PRODUCT-SPEC §9 row and D38.
+- [x] Update INTEGRATION-SPEC §12.4 and PRODUCT-SPEC §9 row and D38.
 
 ## Acceptance criteria
 
@@ -46,4 +46,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned: INTEGRATION-SPEC §12.4 gains the mint profile example and a Mint bullet (self-check, fix pass, results, citing real-mint plan D1, D2, D4, D5, D6); the PRODUCT-SPEC §9 handler row says the starter handlers cover mint; D38 gains the 2026-12-16 decision citing D1, D2, D4, D6. Targets the `mint-0.2.1` integration branch, not main (owner instruction: main is releasing 0.2.0). No follow-ups.
