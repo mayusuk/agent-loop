@@ -128,7 +128,7 @@ This starts a Temporal dev server (the SDK downloads the `temporal` CLI on first
 AGENT_LOOP_LIVE=1 AGENT_LOOP_COMPOSE=1 go test -count=1 -run TestLiveTemporal_ComposeStack -v ./internal/workflows/
 ```
 
-This brings up the Compose file that `agent-loop server init` writes (Temporal on Postgres), under its own Compose project `agent-loop-livetest`, and runs the same check against it. It then takes the stack down and deletes its volume. It needs Docker running and port 7233 free, so stop your own stack first.
+This brings up the Compose file that `agent-loop server init` writes (Temporal on Postgres), under its own Compose project `agent-loop-livetest`, and runs the same check against it. It then takes the stack down and deletes its volume. It needs Docker running. It publishes Temporal on a free loopback port, not 7233, so your own stack can keep running (#321).
 
 ## 2. GitHub adapter conformance
 

@@ -60,3 +60,5 @@ Questions for the owner (not decided here):
 ## Outcome
 
 Done as in Approach. Thirteen spec issues are fully folded; #396 and #405 are folded except their open entries, which are questions for the owner, so they stay open.
+
+Review round 1 (PR #476): all three findings led to changes, none pushed back. R1: "Servers and Temporal" no longer gives port 7233 for tier 1's Compose test as the reason (#321 moved that test to a free port), and `docs/LIVE-SCENARIO.md` §1 no longer asks for port 7233 free. R2: "Real delivery" quotes the e2e build with `--no-cache` (#451 D3), as the code and the tier 4 row do. R3: T §14 and P D9 add #405 D5's same-tree case: when the files already match, only the `seed` tag moves to `main`.
