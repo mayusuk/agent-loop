@@ -111,14 +111,22 @@ func TestIssue392_ASkippedTier3TestIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestIssue392_TheAllowedSkipDoesNotStopARetry(t *testing.T) {
+// Real-mint plan D8: the gate accepts no skip, step 10's included. A run
+// with a skipped subtest fails its tier and is not retried.
+func TestIssue430_TheGateAcceptsNoSkip(t *testing.T) {
 	f := passing(t)
-	r := f.runner()
-	// 11.2 fails a step while step 10's allowed skip is present: it is retried.
-	failFirst(r, "^TestScenario11_2_Live$", [][2]string{{"TestScenario11_2_Live", "fail"}, {AllowedSkip, "skip"}})
-	res := r.Execute(context.Background(), []int{3}, "c", nil)
-	if res.Tiers[0].Status != Pass || len(res.Tiers[0].Retried) != 1 {
-		t.Fatalf("tier %+v", res.Tiers[0])
+	f.results["^TestScenario11_2_Live$"] = [][2]string{{"TestScenario11_2_Live", "pass"},
+		{"TestScenario11_2_Live/Step10_MintAndMaterialise", "skip"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}}
+	res := f.runner().Execute(context.Background(), []int{3}, "c", nil)
+	tier := res.Tiers[0]
+	if tier.Status != Fail || len(tier.Retried) != 0 || !strings.Contains(tier.Failure, "Step10_MintAndMaterialise: skip") {
+		t.Fatalf("tier %+v", tier)
+	}
+	f = passing(t)
+	f.results["^TestScenario11_2_Live_Step10$"] = [][2]string{{"TestScenario11_2_Live_Step10", "skip"}}
+	res = f.runner().Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.Tiers[0].Failure, "TestScenario11_2_Live_Step10") {
+		t.Fatalf("tier 4 with a skipped step 10: %+v", res.Tiers[0])
 	}
 }
 

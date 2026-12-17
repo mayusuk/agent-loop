@@ -67,8 +67,8 @@ func cloneDir(workDir, full string) string {
 }
 
 // parseTiers reads --tiers: tier numbers, and for tier 4 the sub-tiers
-// 4local and 4docker, so each runner can be its own Actions job (work plan
-// #274 D12). A bare 4 runs both runners.
+// 4local, 4docker and 4mint, so each run can be its own Actions job (work
+// plan #274 D12, #430 D1). A bare 4 runs all three.
 func parseTiers(s string) ([]int, []string, error) {
 	if s == "" {
 		return nil, nil, nil
@@ -79,8 +79,8 @@ func parseTiers(s string) ([]int, []string, error) {
 	for _, f := range strings.Split(s, ",") {
 		f = strings.TrimSpace(f)
 		if sub, ok := strings.CutPrefix(f, "4"); ok && sub != "" {
-			if sub != releasegate.DeliveryLocal && sub != releasegate.DeliveryDocker {
-				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (4local, 4docker)", f)
+			if !slices.Contains(releasegate.Tier4Subs, sub) {
+				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (4local, 4docker, 4mint)", f)
 			}
 			subs = append(subs, sub)
 			f = "4"

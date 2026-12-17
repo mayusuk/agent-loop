@@ -6,8 +6,12 @@ import (
 	"sort"
 )
 
+// Tier4Subs are tier 4's sub-tiers, one Actions job each: the two delivery
+// runners and the real mint (work plan #274 D12, #430 D1).
+var Tier4Subs = []string{DeliveryLocal, DeliveryDocker, SubMint}
+
 // Merge combines the results of the per-tier Actions jobs (`release-gate run
-// --tiers N`, and `4local` and `4docker` for tier 4) into one result for
+// --tiers N`, and `4local`, `4docker` and `4mint` for tier 4) into one result for
 // `status --post` (work plan #276 D8). It fails, with nothing to write, on
 // no input, a missing tier or tier-4 runner, a tier or runner given twice,
 // or results for different commits. A failed tier is merged and shows in
@@ -43,11 +47,11 @@ func Merge(parts []Result, release string) (Result, error) {
 			if t.N == 4 {
 				subs := p.Subs
 				if len(subs) == 0 {
-					subs = []string{DeliveryLocal, DeliveryDocker}
+					subs = Tier4Subs
 				}
 				for _, s := range subs {
 					if runners[s] {
-						return Result{}, fmt.Errorf("tier 4 runner %q is in two results", s)
+						return Result{}, fmt.Errorf("tier 4 run %q is in two results", s)
 					}
 					runners[s] = true
 				}
@@ -77,9 +81,9 @@ func Merge(parts []Result, release string) (Result, error) {
 		}
 	}
 	if _, ok := byTier[4]; ok {
-		for _, s := range []string{DeliveryLocal, DeliveryDocker} {
+		for _, s := range Tier4Subs {
 			if !runners[s] {
-				missing = append(missing, "tier 4 "+s+" runner")
+				missing = append(missing, "tier 4 "+s+" run")
 			}
 		}
 	}

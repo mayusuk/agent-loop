@@ -7,8 +7,9 @@
 # One job per tier, in order, each needing the one before, so the run stops at
 # the first failed tier. The `release` input picks the release kind: tier 3's
 # job runs its steps only for `major`, and `post` merges the tiers that kind
-# needs (TECHNICAL-SPEC §14, #392). Tier 4 is two jobs, one per runner, each under the
-# 6-hour job limit (work plan #274 D12). Every job checks out the commit that
+# needs (TECHNICAL-SPEC §14, #392). Tier 4 is three jobs, one per delivery runner and
+# one for §11.2 step 10's real mint, each under the 6-hour job limit (work plan
+# #274 D12, #430 D1). Every job checks out the commit that
 # `resolve` found for `ref`, so a branch that moves mid-run cannot mix commits
 # (work plan #276 D2). Each job uploads its release-gate-result.json; `post`
 # merges them and posts.
@@ -366,11 +367,64 @@ jobs:
             ${{ runner.temp }}/gate/release-gate-report.md
             ${{ runner.temp }}/gate/release-gate-logs/
           if-no-files-found: warn
+  tier4mint:
+    name: tier 4 (§11.2 step 10, real mint)
+    needs: [resolve, tier4docker]
+    runs-on: ubuntu-latest
+    environment: release-gate
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: temporal CLI
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/temporal.tar.gz" https://github.com/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz
+          echo "4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1  $RUNNER_TEMP/temporal.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/temporal.tar.gz" -C "$RUNNER_TEMP/bin" temporal
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: claude CLI and its sandbox
+        run: |
+          npm install --global @anthropic-ai/claude-code@2.1.326
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+      - name: secrets
+        run: scripts/release-gate-actions-secrets.sh "$RUNNER_TEMP/secrets.env"
+        env:
+          AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
+          AGENT_LOOP_GATE_HUMAN_TOKEN: ${{ secrets.AGENT_LOOP_GATE_HUMAN_TOKEN }}
+          AGENT_LOOP_GATE_BOT_TOKEN: ${{ secrets.AGENT_LOOP_GATE_BOT_TOKEN }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_CODER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_REVIEWER_PRIVATE_KEY }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_APP_ID }}
+          AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY: ${{ secrets.AGENT_LOOP_GATE_GITHUB_APP_LOOP_PRIVATE_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: clones of the gate repositories
+        run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
+      - name: gate, tier 4 (§11.2 step 10, real mint)
+        run: scripts/release-gate.sh --tiers 4mint --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-tier4mint
+          path: |
+            ${{ runner.temp }}/gate/release-gate-result.json
+            ${{ runner.temp }}/gate/release-gate-report.md
+            ${{ runner.temp }}/gate/release-gate-logs/
+          if-no-files-found: warn
   post:
     name: merge and post the release-gate status
-    needs: [resolve, tier0, tier1, tier2, tier3, tier4local, tier4docker]
+    needs: [resolve, tier0, tier1, tier2, tier3, tier4local, tier4docker, tier4mint]
     # Only when every tier job succeeded: a skipped or failed job fails this.
-    if: ${{ needs.tier0.result == 'success' && needs.tier1.result == 'success' && needs.tier2.result == 'success' && needs.tier3.result == 'success' && needs.tier4local.result == 'success' && needs.tier4docker.result == 'success' }}
+    if: ${{ needs.tier0.result == 'success' && needs.tier1.result == 'success' && needs.tier2.result == 'success' && needs.tier3.result == 'success' && needs.tier4local.result == 'success' && needs.tier4docker.result == 'success' && needs.tier4mint.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release-gate
     timeout-minutes: 20

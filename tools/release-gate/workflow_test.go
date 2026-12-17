@@ -55,7 +55,7 @@ func loadGateWorkflow(t *testing.T) (wfFile, string) {
 // secretRef matches a secrets expression such as ${{ secrets.X }}.
 var secretRef = regexp.MustCompile(`\$\{\{[^}]*\bsecrets\.`)
 
-var tierJobs = []string{"tier0", "tier1", "tier2", "tier3", "tier4local", "tier4docker"}
+var tierJobs = []string{"tier0", "tier1", "tier2", "tier3", "tier4local", "tier4docker", "tier4mint"}
 
 var pinned = regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40}$`)
 
@@ -141,7 +141,7 @@ func TestT7_WorkflowRunsTheTiersInOrder(t *testing.T) {
 		}
 		prev = name
 	}
-	// Tiers 0 to 4 are all covered: 4 by both of its runners.
+	// Tiers 0 to 4 are all covered: 4 by its three runs.
 	if len(w.Jobs) != len(tierJobs)+2 {
 		t.Errorf("jobs = %d, want the tier jobs, resolve and post", len(w.Jobs))
 	}

@@ -61,8 +61,8 @@ func TestIssue358_Tier4ServersAndTestsStateIsInsideTheRunDirectory(t *testing.T)
 	if res := r.Execute(context.Background(), []int{4}, "c", nil); res.Tiers[0].Status != Pass {
 		t.Fatalf("%+v", res)
 	}
-	if len(f.specs) != 2 {
-		t.Fatalf("servers started %d, want 2", len(f.specs))
+	if len(f.specs) != 3 {
+		t.Fatalf("servers started %d, want 3", len(f.specs))
 	}
 	for _, s := range f.specs {
 		want := filepath.Join(filepath.Dir(s.Config), "state")

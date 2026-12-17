@@ -140,7 +140,8 @@ func passing(t *testing.T) *fakeGate {
 		"^TestLiveConformance$":                  {{"TestLiveConformance", "pass"}, {"TestLiveConformance/C1", "pass"}},
 		"^TestScenario11_1_Live$":                {{"TestScenario11_1_Live", "pass"}},
 		"^TestScenario11_1_Live_Step9$":          {{"TestScenario11_1_Live_Step9", "pass"}},
-		"^TestScenario11_2_Live$":                {{"TestScenario11_2_Live", "pass"}, {AllowedSkip, "skip"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
+		"^TestScenario11_2_Live$":                {{"TestScenario11_2_Live", "pass"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
+		"^TestScenario11_2_Live_Step10$":         {{"TestScenario11_2_Live_Step10", "pass"}},
 		"^TestRealDelivery_Live$/^LocalRunner$":  {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/LocalRunner", "pass"}},
 		"^TestRealDelivery_Live$/^DockerRunner$": {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/DockerRunner", "pass"}},
 	}, delivery: map[string]string{
@@ -149,7 +150,7 @@ func passing(t *testing.T) *fakeGate {
 	}}
 }
 
-func TestT4_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
+func TestT4_AllTiersPass(t *testing.T) {
 	f := passing(t)
 	r := f.runner()
 	r.Checks = []Check{{Name: "docker", Do: func(context.Context) error { return nil }}}
@@ -161,9 +162,9 @@ func TestT4_AllTiersPassWithTheAllowedStep10Skip(t *testing.T) {
 	if !res.Complete || !res.Passed {
 		t.Fatalf("a full run must pass: %+v", res)
 	}
-	// One server for tier 0, three for tier 3, two for tier 4, all stopped, each on its own Temporal.
-	if len(f.started) != 6 || f.stopped != 6 || len(f.temporal) != 6 || f.tempStop != 6 {
-		t.Fatalf("servers started %d, stopped %d, want 4 each", len(f.started), f.stopped)
+	// One server for tier 0, three for tier 3, three for tier 4, all stopped, each on its own Temporal.
+	if len(f.started) != 7 || f.stopped != 7 || len(f.temporal) != 7 || f.tempStop != 7 {
+		t.Fatalf("servers started %d, stopped %d, want 7 each", len(f.started), f.stopped)
 	}
 }
 
@@ -817,8 +818,8 @@ func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T)
 	}
 	res := r.Execute(context.Background(), nil, "c", nil)
 	// The first reset, one before each of tiers 2, 3 and 4 (#380), and one
-	// before tier 4's docker run (#404).
-	if resets != 5 || ranAtReset != 0 || !res.Passed {
+	// before each of tier 4's docker run (#404) and real mint (#430).
+	if resets != 6 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
 	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {
@@ -1279,5 +1280,91 @@ func TestI357_TheGateUsesTheExportedScenarioValues(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no tier 3 run has review capabilities")
+	}
+}
+
+// Work plan #430: tier 4's mint run writes the step-10 profile, the real
+// handler on [stages.mint], and runs alone under --tiers 4mint.
+func TestIssue430_TheMintRunWritesTheStep10Profile(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{SubMint}
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if len(res.Tiers) != 1 || res.Tiers[0].Status != Pass || len(f.ran) != 1 || f.ran[0] != "real mint, 11.2 step 10" {
+		t.Fatalf("ran %v, result %+v", f.ran, res)
+	}
+	if res.Complete || res.Passed {
+		t.Fatalf("a sub-tier is never a pass: %+v", res)
+	}
+	if len(res.Tiers[0].Delivery) != 0 {
+		t.Fatalf("the mint run has no delivery report: %+v", res.Tiers[0].Delivery)
+	}
+	path := filepath.Join(filepath.Dir(f.specs[0].Config), "profile.toml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`source_of_truth = ["MINT-SPEC.md"]`, `"mint"]`, "/bin/agent-loop-claude", `agent_secrets = ["ANTHROPIC_API_KEY"]`, `capabilities = ["mint-hold", "agent"]`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("profile lacks %q:\n%s", want, b)
+		}
+	}
+	d, _ := profile.LoadDeployment(f.specs[0].Config)
+	prof, err := profile.LoadProfile(path, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckMintProfile(prof); err != nil {
+		t.Fatalf("the written profile fails the step-10 check: %v", err)
+	}
+}
+
+// CheckMintProfile, shared by the gate and the live test, refuses every
+// profile that would not run the real mint or would let the items run.
+func TestIssue430_CheckMintProfileRefusesAWrongProfile(t *testing.T) {
+	r := passing(t).runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := r.writeConfig(context.Background(), "m", r.Base, Variant{Mint: true, E2E: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := profile.LoadDeployment(cfg.Deployment)
+	load := func() *profile.Profile {
+		p, err := profile.LoadProfile(filepath.Join(filepath.Dir(cfg.Deployment), "profile.toml"), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if err := CheckMintProfile(load()); err != nil {
+		t.Fatalf("the written profile: %v", err)
+	}
+	stage := func(p *profile.Profile, name string, f func(*profile.Stage)) {
+		sc := p.Stages[name]
+		f(&sc)
+		p.Stages[name] = sc
+	}
+	cases := map[string]func(p *profile.Profile){
+		"no mint stage":         func(p *profile.Profile) { delete(p.Stages, "mint") },
+		"another handler":       func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.Command = []string{"h", "mint"} }) },
+		"the docker runner":     func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.Runner = profile.RunnerDocker }) },
+		"no agent credential":   func(p *profile.Profile) { stage(p, "mint", func(s *profile.Stage) { s.AgentSecrets = nil }) },
+		"another spec":          func(p *profile.Profile) { p.SourceOfTruth = []string{"specs/x.md"} },
+		"implement not held":    func(p *profile.Profile) { stage(p, "implement", func(s *profile.Stage) { s.Capabilities = []string{"agent"} }) },
+		"address not held":      func(p *profile.Profile) { stage(p, "address", func(s *profile.Stage) { s.Capabilities = []string{"agent"} }) },
+		"gates from the branch": func(p *profile.Profile) { p.Gates = nil },
+	}
+	for name, mut := range cases {
+		p := load()
+		mut(p)
+		if err := CheckMintProfile(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	r.AgentVar = ""
+	if _, err := r.writeConfig(context.Background(), "n", r.Base, Variant{Mint: true, E2E: true}); err == nil || !strings.Contains(err.Error(), "agent credential") {
+		t.Errorf("no agent credential: %v", err)
 	}
 }
