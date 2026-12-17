@@ -51,7 +51,7 @@ func Implement(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contrac
 		return run.Failed(err.Error())
 	}
 
-	res := agent(ctx, r, f, env, nil)
+	res := agent(ctx, r, f, env, nil, nil)
 	if res.Result != contract.OutcomeDone {
 		return res
 	}
@@ -103,10 +103,11 @@ func checkWorkspace(ctx context.Context, ws contract.Workspace) error {
 }
 
 // agent builds the prompt, runs claude and converts its draft, applying
-// fix to a done draft if fix is not nil. A claude
+// fix to a done draft if fix is not nil. Problems, when not empty, makes
+// it a fix pass whose prompt lists them (real-mint plan D4). A claude
 // that did not end cleanly is failed, whatever draft it left (work plan
 // D5). Usage is set on every result once claude started (work plan D6).
-func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.Fix) contract.Result {
+func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.Fix, problems []string) contract.Result {
 	in := r.Input
 	stopAt, err := claude.StopAt(in.Deadline, f.Margin(claude.DefaultMargin))
 	if err != nil {
@@ -146,6 +147,7 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		DraftPath: draftPath,
 		Skill:     f.Skill,
 		Logf:      r.Logf,
+		Problems:  problems,
 	})
 	if err != nil {
 		return run.Failed(err.Error())
