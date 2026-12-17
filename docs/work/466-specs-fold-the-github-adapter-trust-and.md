@@ -65,3 +65,5 @@ Not folded, questions for the owner (spec issues stay open):
 
 - #384 D1: INT §9.7 says only 409 "Head branch was modified" is `HeadMoved` and anything else `Failed`, but the adapter maps every 409 to `HeadMoved` (work plan #16 D15), so a 409 ruleset timeout is retried from the top instead of escalating as cause 5. The §9.7 line is left as it was.
 - #349 D1: whether the adapter should drop a label event GitHub's feed reports twice. The suite's workaround is folded (INT §11); the adapter's behaviour is not specified.
+
+Follow-up filed: #469 (bug), two `cmd/agent-loop` init hook tests fail when `agent-loop-claude` is installed on the host `PATH`; found while verifying, unrelated to this change.
