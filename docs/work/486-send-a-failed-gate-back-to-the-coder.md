@@ -3,7 +3,7 @@
 **Issue:** [#486](https://github.com/mayusuk/agent-loop/issues/486) (feature)
 **Branch:** `issue/486-send-a-failed-gate-back-to-the-coder`
 **Base:** `origin/main @ 20ba932` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -59,4 +59,9 @@ None.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- Profile `max_gate_fixes` (1–10, default 2) through to `core.Policy`; `NoGateFixes` when the address stage declares contract 1.0.
+- Core: TECHNICAL-SPEC §8.4 rules 2–4 in `gateFailed`; `gate_failed` address runs with `FailedGates`; `addressDone` requires a moved head and returns to `checking` with the kept review kind; `GateFixes` counted, reset on every resume record, undone when the daily limit refuses the fix, rebuilt by `CountGateFixes`.
+- Workflows: `CheckGates` carries gate details and reads the base tip's gates after a failure; `runStage` posts the `gate_fix` record after admission; `LoadItem` rebuilds the count; `writeInput` fills `failed_gates`; status records carry `attempt`; plain-language texts for `gate_fix`, `gate_failed` and `base_gate_failed`.
+- Tests: `internal/core/gatefix_test.go` (every acceptance criterion at the core), workflow tests for the Focus#18 shape and for a contract 1.0 escalation, plus activity, text, config and rebuild tests.
+- Deviation: the work plan was committed with the core step, not on its own.
+- Not covered: no workflow version guard beyond #485's `gates-before-review`. An item that met a failed gate under #485's code (escalated) and replays under this code would decide a gate fix instead; #485 and #486 are unreleased, so no deployed history has that shape. The live tier is T8 (#489); the gate fix's handler side is T6 (#487).
