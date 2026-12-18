@@ -10,7 +10,8 @@ import (
 func TestContractVersion_Check(t *testing.T) {
 	cases := map[string]bool{
 		"1.0":   true,
-		"1.1":   false, // a newer minor than the core's (§2)
+		"1.1":   true,
+		"1.2":   false, // a newer minor than the core's (§2)
 		"0.9":   false,
 		"2.0":   false,
 		"1":     false,
@@ -76,7 +77,7 @@ func TestContractVersion_InputOtherMajorRejected(t *testing.T) {
 }
 
 func TestInputExamplesParse(t *testing.T) {
-	for _, n := range []string{"input-implement.json", "input-review.json", "input-review-base-update.json", "input-address.json", "input-mint.json"} {
+	for _, n := range []string{"input-implement.json", "input-review.json", "input-review-base-update.json", "input-address.json", "input-address-gate-failed.json", "input-mint.json"} {
 		in, err := ParseInput(readExample(t, n))
 		if err != nil {
 			t.Errorf("%s: %v", n, err)
@@ -130,5 +131,80 @@ func TestDecodeStrictRejectsTrailingData(t *testing.T) {
 	}
 	if err := decodeStrict([]byte(`{"A":1}`), &v); err != nil || v.A != 1 {
 		t.Errorf("decodeStrict: %v", err)
+	}
+}
+
+// TestFR5AC8_GateFailedInput: a gate_failed address input carries its failed
+// gates and round-trips; the schema requires failed_gates in gate_failed mode
+// and forbids it, or an empty list, anywhere else (contract 1.1,
+// INTEGRATION-SPEC §4.2).
+func TestFR5AC8_GateFailedInput(t *testing.T) {
+	raw := readExample(t, "input-address-gate-failed.json")
+	in, err := ParseInput(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := FailedGate{Name: "test", Conclusion: "failure", URL: "https://github.com/o/r/actions/runs/1/job/2",
+		BuildSystem: "github-actions", RunRef: "2", Hint: "Read the job log with gh run view --job 2 --log-failed."}
+	if in.Address == nil || in.Address.Mode != ModeGateFailed || len(in.Address.FailedGates) != 1 || in.Address.FailedGates[0] != want {
+		t.Fatalf("address = %+v", in.Address)
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCheck(t, InputSchema, b); err != nil {
+		t.Fatalf("round-tripped input fails the schema: %v\n%s", err, b)
+	}
+	back, err := ParseInput(b)
+	if err != nil || back.Address.FailedGates[0] != want {
+		t.Fatalf("round trip = %+v, %v", back.Address, err)
+	}
+
+	// run_ref and hint may be left out.
+	in.Address.FailedGates[0].RunRef, in.Address.FailedGates[0].Hint = "", ""
+	b, _ = json.Marshal(in)
+	if strings.Contains(string(b), "run_ref") || strings.Contains(string(b), "hint") {
+		t.Errorf("empty run_ref and hint are written: %s", b)
+	}
+	if err := schemaCheck(t, InputSchema, b); err != nil {
+		t.Errorf("gate without run_ref and hint: %v", err)
+	}
+
+	// failed_gates is left out of an input in another mode.
+	other, _ := ParseInput(readExample(t, "input-address.json"))
+	if b, _ := json.Marshal(other); strings.Contains(string(b), "failed_gates") {
+		t.Errorf("findings-mode input writes failed_gates: %s", b)
+	}
+
+	var base map[string]any
+	if err := json.Unmarshal(raw, &base); err != nil {
+		t.Fatal(err)
+	}
+	addr := func(d map[string]any) map[string]any { return d["address"].(map[string]any) }
+	gate := func(d map[string]any) map[string]any { return addr(d)["failed_gates"].([]any)[0].(map[string]any) }
+	edits := map[string]func(d map[string]any){
+		"gate_failed without failed_gates": func(d map[string]any) { delete(addr(d), "failed_gates") },
+		"gate_failed with empty list":      func(d map[string]any) { addr(d)["failed_gates"] = []any{} },
+		"failed_gates in findings mode":    func(d map[string]any) { addr(d)["mode"] = "findings" },
+		"failed_gates in manual mode":      func(d map[string]any) { addr(d)["mode"] = "manual" },
+		"failed_gates in base_update mode": func(d map[string]any) { addr(d)["mode"] = "base_update" },
+		"gate without name":                func(d map[string]any) { delete(gate(d), "name") },
+		"gate with empty name":             func(d map[string]any) { gate(d)["name"] = "" },
+		"gate without conclusion":          func(d map[string]any) { delete(gate(d), "conclusion") },
+		"gate without url":                 func(d map[string]any) { delete(gate(d), "url") },
+		"gate without build_system":        func(d map[string]any) { delete(gate(d), "build_system") },
+		"failed_gates not a list":          func(d map[string]any) { addr(d)["failed_gates"] = "test" },
+		"unknown address mode":             func(d map[string]any) { addr(d)["mode"] = "gate_fix" },
+	}
+	for name, edit := range edits {
+		var d map[string]any
+		b, _ := json.Marshal(base)
+		_ = json.Unmarshal(b, &d)
+		edit(d)
+		b, _ = json.Marshal(d)
+		if err := schemaCheck(t, InputSchema, b); err == nil {
+			t.Errorf("%s: input schema accepted it", name)
+		}
 	}
 }

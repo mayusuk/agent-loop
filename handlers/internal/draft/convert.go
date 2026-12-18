@@ -50,7 +50,7 @@ func ConvertWith(in contract.Input, draftPath, outDir string, fix Fix) contract.
 	case err != nil:
 		res = run.Failed(FailedPrefix + err.Error())
 	}
-	res.ContractVersion = contract.Version
+	res.ContractVersion = run.Version
 	res.RunID = in.RunID
 	return res
 }

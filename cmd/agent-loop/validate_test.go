@@ -34,6 +34,28 @@ func TestFR1AC2_ValidateCleanProjectExitsZero(t *testing.T) {
 	}
 }
 
+// TestContractVersion_ValidateAcceptsContract11: an address stage written
+// for contract 1.1 (the gate_failed mode) passes project validate, 1.0 still
+// passes, and 1.2 is unsupported (INTEGRATION-SPEC §2).
+func TestContractVersion_ValidateAcceptsContract11(t *testing.T) {
+	const addr = `command  = ["agent-loop-claude", "address"]` + "\ncontract = \"1.0\""
+	if !strings.Contains(cleanProfile, addr) {
+		t.Fatal("cleanProfile has no address stage on contract 1.0")
+	}
+	for _, c := range []struct{ version, want string }{
+		{"1.0", "widgets: 0 error(s), 0 warning(s)"},
+		{"1.1", "widgets: 0 error(s), 0 warning(s)"},
+		{"1.2", "error   handler_contract_unsupported: stages.address.contract:"},
+	} {
+		prof := strings.Replace(cleanProfile, addr, `command  = ["agent-loop-claude", "address"]`+"\ncontract = \""+c.version+"\"", 1)
+		tp := newTestProject(t, prof)
+		code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+		if (code == 0) != (c.version != "1.2") || !strings.Contains(out, c.want) {
+			t.Errorf("contract %s: code %d\n%s", c.version, code, out)
+		}
+	}
+}
+
 // TestFR1AC2_ValidateNamesEachSeededProblem: validate exits non-zero and
 // names every seeded problem: handler, contract, sandbox, gates, identity
 // and adapter problems (FR-1 AC2, FR-13 AC1, INTEGRATION-SPEC §2,

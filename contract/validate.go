@@ -429,6 +429,14 @@ func checkAddress(in Input, d *AddressDone, outDir string) error {
 			return errors.New("a base_update address run must push a merge commit (FR-5 AC6)")
 		}
 	}
+	if ai.Mode == ModeGateFailed {
+		if len(d.Replies) > 0 || len(d.ManualReplies) > 0 {
+			return errors.New("a gate_failed address run must not reply (FR-5 AC8)")
+		}
+		if d.Head == in.Workspace.Head {
+			return errors.New("a gate_failed address run pushed nothing (FR-5 AC8)")
+		}
+	}
 	findings := newIDSet(ai.AnswerFindings)
 	for i, r := range d.Replies {
 		field := fmt.Sprintf("done.replies[%d]", i)

@@ -260,6 +260,11 @@ func TestRecordsSchemaRejects(t *testing.T) {
 		"status bad event":      `{"type":"status","key":"k","event":"poke"}`,
 		"status bad reason":     `{"type":"status","key":"k","event":"escalate","reason":"Round Limit"}`,
 		"status bad cause":      `{"type":"status","key":"k","event":"escalate","reason":"untrusted_commit","trust_causes":["unknown"]}`,
+		"gate_fix no attempt":   `{"type":"status","key":"k","event":"gate_fix","gates":["test"]}`,
+		"gate_fix attempt 0":    `{"type":"status","key":"k","event":"gate_fix","attempt":0,"gates":["test"]}`,
+		"gate_fix no gates":     `{"type":"status","key":"k","event":"gate_fix","attempt":1}`,
+		"gate_fix empty gates":  `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[]}`,
+		"gate_fix blank gate":   `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[""]}`,
 		"reply bad kind":        `{"type":"reply","key":"k","finding":"F1","kind":"done"}`,
 		"change without n":      `{"type":"change","key":"k","item":"42"}`,
 		"v 2":                   `{"type":"followup","key":"k","change":"57","v":2}`,
@@ -308,5 +313,40 @@ func TestIssue401_StatusRecordTrustCauses(t *testing.T) {
 	none, _ := EncodeMarker(Record{Type: RecordStatus, Key: "k", Event: EventClaim})
 	if strings.Contains(none, "trust_causes") {
 		t.Errorf("a record with no causes writes the field: %s", none)
+	}
+}
+
+// TestFR6AC11_GateFixRecords: a gate_fix status record carries its attempt
+// and the failed gates, and a gate escalation carries the gates (and, for
+// gate_failed, the attempt it reached); each round-trips and validates
+// against records.schema.json (contract 1.1, INTEGRATION-SPEC §6.5).
+func TestFR6AC11_GateFixRecords(t *testing.T) {
+	for _, rec := range []Record{
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventGateFix, Claim: 1, Attempt: 2, Gates: []string{"test", "lint"}},
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventEscalate, Reason: ReasonGateFailed, Claim: 1, Attempt: 2, Gates: []string{"test"}},
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventEscalate, Reason: ReasonBaseGateFailed, Claim: 1, Gates: []string{"test"}},
+	} {
+		m, err := EncodeMarker(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schemaCheck(t, RecordsSchema, []byte(m[len("<!-- agent-loop:v1 "):len(m)-len(" -->")])); err != nil {
+			t.Errorf("%s fails records.schema.json: %v", m, err)
+		}
+		back, err := DecodeMarker(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.Event != rec.Event || back.Reason != rec.Reason || back.Attempt != rec.Attempt || strings.Join(back.Gates, ",") != strings.Join(rec.Gates, ",") {
+			t.Errorf("round trip %+v, want %+v", back, rec)
+		}
+	}
+	// A record written before 1.1 has neither field.
+	old, err := DecodeMarker(`<!-- agent-loop:v1 {"type":"status","key":"k","item":"42","event":"resume","claim":1,"rounds_added":2} -->`)
+	if err != nil || old.Attempt != 0 || old.Gates != nil {
+		t.Errorf("old record = %+v, %v", old, err)
+	}
+	if m, _ := EncodeMarker(old); strings.Contains(m, "attempt") || strings.Contains(m, "gates") {
+		t.Errorf("empty attempt and gates are written: %s", m)
 	}
 }

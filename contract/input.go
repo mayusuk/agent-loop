@@ -35,6 +35,9 @@ const (
 	ModeFindings   AddressMode = "findings"
 	ModeManual     AddressMode = "manual"
 	ModeBaseUpdate AddressMode = "base_update"
+	// ModeGateFailed is a gate fix: a required gate failed on the head
+	// (contract 1.1, INTEGRATION-SPEC §4.2, product spec FR-5 AC8).
+	ModeGateFailed AddressMode = "gate_failed"
 )
 
 // Input is input.json (INTEGRATION-SPEC §4). It holds references only.
@@ -106,6 +109,21 @@ type AddressInput struct {
 	Mode           AddressMode `json:"mode"`
 	AnswerFindings []string    `json:"answer_findings"`
 	AnswerManual   []string    `json:"answer_manual"`
+	// FailedGates lists the failed gates in gate_failed mode, and is empty
+	// in every other mode (contract 1.1, INTEGRATION-SPEC §4.2, I17).
+	FailedGates []FailedGate `json:"failed_gates,omitempty"`
+}
+
+// FailedGate is one failed required gate in a gate_failed address input
+// (INTEGRATION-SPEC §4.2). It carries pointers to the failure, never its
+// log text: the handler reads the build system itself (I17).
+type FailedGate struct {
+	Name        string `json:"name"`
+	Conclusion  string `json:"conclusion"`
+	URL         string `json:"url"`
+	BuildSystem string `json:"build_system"`
+	RunRef      string `json:"run_ref,omitempty"`
+	Hint        string `json:"hint,omitempty"`
 }
 
 // MintInput is the mint stage's input.

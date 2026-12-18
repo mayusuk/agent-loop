@@ -501,7 +501,7 @@ func TestHandlerEnvironment(t *testing.T) {
 	for k, want := range map[string]string{
 		"WD": realWT, "STDIN": `"" <nil>`,
 		"AGENT_LOOP_INPUT": f.spec.InputPath, "AGENT_LOOP_RESULT": f.spec.ResultPath, "AGENT_LOOP_OUT": f.spec.OutDir,
-		"AGENT_LOOP_CONTRACT": "1.0", "GH_TOKEN": "ghs_readtoken", "GIT_TERMINAL_PROMPT": "0",
+		"AGENT_LOOP_CONTRACT": contract.Version, "GH_TOKEN": "ghs_readtoken", "GIT_TERMINAL_PROMPT": "0",
 		"EXTRA": "yes", "ANTHROPIC_API_KEY": "sk-x", "HOME": "/home/owner",
 	} {
 		if got[k] != want {
