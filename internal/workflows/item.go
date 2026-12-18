@@ -550,6 +550,11 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	if adm.Admission == core.AdmitWaitingLimit {
 		return adm.event(workflow.Now(ctx)), ""
 	}
+	if a.Status != nil {
+		// A gate fix's gate_fix record, now that the run is admitted
+		// (TECHNICAL-SPEC §8.4 rule 4).
+		w.log(workflow.ExecuteActivity(cctx, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}).Get(ctx, nil))
+	}
 
 	run := projection.StageRun{RunID: a.RunID, Item: w.in.Item, Stage: a.Stage, Attempt: a.Attempt, Started: workflow.Now(ctx)}
 	switch {

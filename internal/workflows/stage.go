@@ -539,7 +539,8 @@ func (r *run) writeInput(ctx context.Context) error {
 		in.Review = ri
 	case contract.StageAddress:
 		ad := rs.Address
-		in.Address = &contract.AddressInput{Mode: ad.Mode, AnswerFindings: nonNil(ad.AnswerFindings), AnswerManual: nonNil(ad.AnswerManual)}
+		in.Address = &contract.AddressInput{Mode: ad.Mode, AnswerFindings: nonNil(ad.AnswerFindings), AnswerManual: nonNil(ad.AnswerManual),
+			FailedGates: ad.FailedGates}
 	}
 	r.in = in
 	data, err := json.MarshalIndent(in, "", "  ")

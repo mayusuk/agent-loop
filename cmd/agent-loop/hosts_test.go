@@ -394,3 +394,23 @@ type failingHosts struct{}
 func (failingHosts) ClaimHost(context.Context, projection.Host, time.Time) (bool, projection.Host, error) {
 	return false, projection.Host{}, errors.New("disk I/O error")
 }
+
+// TestFR6AC11_GateFixesFollowTheAddressContract: the item policy takes
+// max_gate_fixes, and allows gate fixes only when the address stage
+// declares contract 1.1 or later (INTEGRATION-SPEC §2, plan #481 D3).
+func TestFR6AC11_GateFixesFollowTheAddressContract(t *testing.T) {
+	for _, c := range []struct {
+		contract string
+		stage    bool
+		no       bool
+	}{{"1.0", true, true}, {"1.1", true, false}, {"1.2", true, false}, {"", false, true}} {
+		p := &profile.Profile{MaxGateFixes: 4, Stages: map[string]profile.Stage{}}
+		if c.stage {
+			p.Stages["address"] = profile.Stage{Contract: c.contract}
+		}
+		pol := projectConfig("w", p).Item.Policy
+		if pol.NoGateFixes != c.no || pol.MaxGateFixes != 4 {
+			t.Errorf("address contract %q (stage %t): NoGateFixes %t, MaxGateFixes %d", c.contract, c.stage, pol.NoGateFixes, pol.MaxGateFixes)
+		}
+	}
+}

@@ -146,6 +146,63 @@ func TestFR7_CheckMergeAndMerge(t *testing.T) {
 	}
 }
 
+// TestFR6AC11_CheckGatesReadsTheBaseTipOnAFailure: CheckGates passes each
+// gate's details, and reads the base tip's gates only when a gate failed
+// (TECHNICAL-SPEC §8.4 rule 2).
+func TestFR6AC11_CheckGatesReadsTheBaseTipOnAFailure(t *testing.T) {
+	h := newHarness(t)
+	ch := h.implemented(h.item())
+	act := GateCheckRequest{Action: core.CheckGates{Change: string(ch.Ref), Head: string(ch.Head)}}
+	h.f.SetGateStatus(ch.Head, "ci", ports.GatePass, "https://ci.example/1")
+	gc, err := h.a.CheckGates(context.Background(), act)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := core.Gate{Name: "ci", State: core.GatePass, Conclusion: "success", URL: "https://ci.example/1", BuildSystem: "status:ci"}
+	if gc.Head != string(ch.Head) || len(gc.Gates) != 1 || gc.Gates[0] != want || gc.Base != nil {
+		t.Fatalf("passing read = %+v", gc)
+	}
+
+	h.f.SetGate(ch.Head, "ci", ports.GateFail)
+	tip, err := h.a.Git.RemoteHead(context.Background(), h.a.Repo, h.a.Repo.BaseBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.f.SetGate(tip, "ci", ports.GateFail)
+	gc, err = h.a.CheckGates(context.Background(), act)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gc.Gates) != 1 || gc.Gates[0].State != core.GateFail || len(gc.Base) != 1 || gc.Base[0].State != core.GateFail || gc.Base[0].Name != "ci" {
+		t.Fatalf("failed read = %+v", gc)
+	}
+}
+
+// TestFR6AC11_GateStatusTexts: the gate_fix record's comment says the coder
+// is fixing the gates, and a gate escalation says why and how many fixes
+// were tried (INTEGRATION-SPEC §6.5).
+func TestFR6AC11_GateStatusTexts(t *testing.T) {
+	a := &Activities{}
+	for _, c := range []struct {
+		act  core.PostStatus
+		want []string
+	}{
+		{core.PostStatus{Event: contract.EventGateFix, Attempt: 2, Gates: []string{"test"}},
+			[]string{"the coder is fixing it before the review (gate fix 2)", "Gates: test"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateFailed, Attempt: 2, Gates: []string{"test"}},
+			[]string{"no gate fix left", "Gates: test", "Gate fixes tried: 2.", "remove `needs-owner`"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseGateFailed, Gates: []string{"lint"}},
+			[]string{"fails on the base branch too", "Gates: lint"}},
+	} {
+		got := a.statusText(c.act)
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s/%s text lacks %q:\n%s", c.act.Event, c.act.Reason, w, got)
+			}
+		}
+	}
+}
+
 // TestFR8_FollowUpIsFiledOnceWithReferencesOnly: one follow-up with the
 // profile's markers and a row per finding, no reviewer text, a comment on
 // the original item, and a retry files nothing more.

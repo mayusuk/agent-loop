@@ -169,7 +169,8 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 		Item: workflows.ItemSettings{
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
-				MaxBaseUpdates: p.MaxBaseUpdates, Stages: stages, ProviderWait: p.Limits.ProviderWait},
+				MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, NoGateFixes: !gateFixes(p),
+				Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
 		Pick:      core.PickPolicy{Types: p.Types, Priority: p.Priority, WIP: p.WIP},
@@ -317,4 +318,15 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 // runs they record go to the projection.
 func projectActivities(cfg workflows.Config, gh *githubAdapters, db *projection.DB) *workflows.Activities {
 	return &workflows.Activities{Config: cfg, Tracker: gh.Tracker, Host: gh.Host, CoderRuns: gh.Runs, Projection: db}
+}
+
+// gateFixes reports whether the address stage takes gate_failed runs: it
+// declares contract 1.1 or later (INTEGRATION-SPEC §2, plan #481 D3).
+func gateFixes(p *profile.Profile) bool {
+	st, ok := p.Stages[string(contract.StageAddress)]
+	if !ok {
+		return false
+	}
+	_, minor, err := contract.ParseVersion(st.Contract)
+	return err == nil && minor >= 1
 }

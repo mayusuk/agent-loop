@@ -23,8 +23,8 @@ A required gate that fails before a review now goes back to the coder as a `gate
 ## Steps
 
 - [x] Profile `max_gate_fixes` and core rules 2–4, counting and resets.
-- [ ] Workflows: gate details and base tip, record after admission, rebuild, input, wiring, status text.
-- [ ] Fake-host scenario of the Focus#18 shape.
+- [x] Workflows: gate details and base tip, record after admission, rebuild, input, wiring, status text.
+- [x] Fake-host scenario of the Focus#18 shape.
 
 ## Acceptance criteria
 
@@ -45,6 +45,9 @@ A required gate that fails before a review now goes back to the coder as a `gate
 - **D3** [gap] TECHNICAL-SPEC §10, plan D2: The count also starts again when the item leaves a pause, since that posts a `resume` record too and the restart rebuild counts from the last one. Why: in-memory and rebuilt counts must agree.
 - **D4** [gap] TECHNICAL-SPEC §8.4 rule 2: The escalation names only the failed gates that fail on the base tip. A `base_gate_failed` or `gate_failed` escalation from `checking` has stage `review` (#485 D1); a `gate_fix` record has stage `address`.
 - **D5** [gap] TECHNICAL-SPEC §8.4 rule 3: A `gate_failed` escalation for a contract 1.0 address stage carries `attempt` 0, since no fix ran.
+- **D6** [gap] TECHNICAL-SPEC §8.4 rule 2: The base tip is the base branch's head on the remote when the gates are read (`GitOps.RemoteHead`), and its gates are read only when a gate failed on the change head.
+- **D7** [gap] INTEGRATION-SPEC §2, §13: "The address stage declares 1.1" is `stages.address.contract` with minor ≥ 1; a profile without an address stage gets no gate fixes.
+- **D8** [gap] INTEGRATION-SPEC §6.5: The status comments' plain text: a `gate_fix` says the coder is fixing the gates before the review and gives the fix number; a `gate_failed` escalation with fixes tried adds "Gate fixes tried: n"; `base_gate_failed` says the gate fails on the base branch too.
 
 ## Verification
 
