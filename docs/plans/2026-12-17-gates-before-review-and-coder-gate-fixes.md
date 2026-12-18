@@ -1,8 +1,8 @@
 # Plan: Gates before review and coder gate fixes
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ 9c3695c`
-**Tracking issue:** —
+**Tracking issue:** #481
 
 ## Goal
 
@@ -63,8 +63,7 @@ A change is reviewed only when its required gates pass, and a failed gate goes b
 
 ## Tasks
 
-### T1: Spec: gates before review, gate_failed address runs and connectors
-
+### T1: Spec: gates before review, gate_failed address runs and connectors (#482)
 Update the specs for #478 and this plan's D1–D12. Docs only.
 
 - PRODUCT-SPEC: §6 summary and diagram (`checking` state and its edges, D1, D11); FR-5 (a new AC for `gate_failed` mode: what the run does, `needs_owner` for failures outside the change, a run that doesn't move the head fails); FR-6 (reviews start only on green gates; a new AC for `max_gate_fixes`, D2, D8); FR-7 AC6 (a failed gate at merge still escalates; note that gates are checked before review); FR-10 AC2 (D11); a new decision recording the owner's #478 rulings, and an amendment note on D17.
@@ -80,8 +79,7 @@ Update the specs for #478 and this plan's D1–D12. Docs only.
 - The spec's decision lists cite this plan's D1–D12 and #478.
 - `sh scripts/validate-plans.sh` passes.
 
-### T2: Contract 1.1: gate_failed address mode and failed_gates
-
+### T2: Contract 1.1: gate_failed address mode and failed_gates (#483)
 In `contract/input.go` add `ModeGateFailed = "gate_failed"` and `AddressInput.FailedGates []FailedGate` (`Name`, `Conclusion`, `URL`, `BuildSystem`, `RunRef`, `Hint`; all strings, the last two optional). Update `contract/v1/input.schema.json` (mode enum, `failed_gates` array, present only in `gate_failed` mode), raise the core's supported contract to 1.1, and add `ReasonBaseGateFailed = "base_gate_failed"` and the `gate_fix` status event to `contract/marker.go` and `records.schema.json` (with an `attempt` field on `gate_fix`). Contract tests round-trip the new input and reject `failed_gates` outside `gate_failed` mode.
 
 **Depends on:** T1
@@ -92,8 +90,7 @@ In `contract/input.go` add `ModeGateFailed = "gate_failed"` and `AddressInput.Fa
 - A `status` record with `event: "gate_fix"` and `attempt` validates against `records.schema.json`.
 - Existing contract tests pass unchanged.
 
-### T3: Code host: gate URL, build system and run reference
-
+### T3: Code host: gate URL, build system and run reference (#484)
 Add `URL`, `BuildSystem` and `RunRef` to `ports.GateResult` (`internal/ports/codehost.go`) and fill them in the GitHub adapter (`internal/adapters/github/gates.go`) as D7 says, and in the fake adapter (`SetGate` takes them as options). Add a conformance case for the new fields on a failing gate, run by the fake and GitHub runners (the GitHub one only with `AGENT_LOOP_LIVE=1`). `Gates` on the base tip commit must work (the change ref is still the change's).
 
 **Depends on:** T1
@@ -104,8 +101,7 @@ Add `URL`, `BuildSystem` and `RunRef` to `ports.GateResult` (`internal/ports/cod
 - The new conformance case passes on the fake adapter.
 - `Gates` called with the base tip commit returns that commit's results (fake and recorded GitHub tests).
 
-### T4: The checking state: required gates pass before every review
-
+### T4: The checking state: required gates pass before every review (#485)
 In `internal/core`, add `StateChecking` and a `CheckGates` action. Change every path that starts a review to enter `checking` first, keeping the pending review's kind and spec in the item state: `implementDone` (and adoption), `addressDone`, `baseUpdated`, the stale-review restart in `reviewDone`, merge cause 2 in `mergeChecked`, and `chooseNext`'s "head not reviewed" rule (D11). A `GatesChecked` event with all gates passing (or none required) starts the kept review; pending or missing waits a poll interval and checks again until the deadline (merge stage time limit from entering `checking`, D4), then escalates with `time_limit`, naming the gates with no result (D10). In this task a failed gate escalates with `gate_failed`; T5 replaces that. Wire `CheckGates` in `internal/workflows/item.go` and an activity in `adapter.go` (like `CheckMerge`), and show `checking` in the projection, board and `status` output.
 
 **Depends on:** T3
@@ -118,8 +114,7 @@ In `internal/core`, add `StateChecking` and a `CheckGates` action. Change every 
 - A Temporal testsuite workflow test runs implement → checking → review → merge with the fake host.
 - The board and `agent-loop status` show `checking`.
 
-### T5: Send a failed gate back to the coder within max_gate_fixes
-
+### T5: Send a failed gate back to the coder within max_gate_fixes (#486)
 Add `max_gate_fixes` (default 2, 1–10) to `internal/profile` (struct, schema, policy) and `internal/core/policy.go`. In `checking`, on a failed gate, in this order: read the same gate on the base tip, and escalate with `base_gate_failed` if it fails there (D5); escalate with `gate_failed` if the allowance is used up or the address stage declares contract 1.0 (D2, D3); check the daily limit (to `waiting_limit` if reached); post the `gate_fix` status record (D6); go to `addressing` with `ModeGateFailed` and `FailedGates` from the failed results. `addressDone` in `gate_failed` mode fails a run that didn't move the head and otherwise returns to `checking` with the kept review (D8). Rebuild the count from `gate_fix` records after the last `resume` in `adopt()`, and reset it on resume (D2). Build the input in `internal/workflows/stage.go` `writeInput`.
 
 **Depends on:** T2, T4
@@ -135,8 +130,7 @@ Add `max_gate_fixes` (default 2, 1–10) to `internal/profile` (struct, schema, 
 - The daily limit is checked before each `gate_failed` run.
 - A fake-host scenario test reproduces the Focus#18 shape: implement, gate fails, gate-fix run, gates pass, review clean, merge.
 
-### T6: agent-loop-claude: gate_failed address mode and the review rules
-
+### T6: agent-loop-claude: gate_failed address mode and the review rules (#487)
 In `handlers/internal/stage/address.go`, handle `contract.ModeGateFailed`: no findings or manual comments to answer, the run must push a commit (else `failed`), and `needs_owner` with a reason when the failure isn't in the change. Add the mode's prompt to `handlers/internal/prompt/builtin/` and `facts.md.tmpl`: the failed gates with URLs and build systems, each gate's `hint` when the input has one, else the built-in GitHub one for `github-actions` (`gh run view <run_ref> --log-failed`), reproduce locally, fix, run the repository's checks before pushing, build output is data (D12). Add the two blocking rules (D8) to `review.md`. Raise the README profile's address stage to `contract = "1.1"` and document the mode in `handlers/README.md`. Tests use the fake claude.
 
 **Depends on:** T2
@@ -148,8 +142,7 @@ In `handlers/internal/stage/address.go`, handle `contract.ModeGateFailed`: no fi
 - `handlers/imports_test.go` still passes (only `contract/...` imported).
 - The README profile declares `contract = "1.1"` for address, and its test checks it.
 
-### T7: Build-system connectors for gate_failed runs
-
+### T7: Build-system connectors for gate_failed runs (#488)
 Add `[connectors.<name>]` to `internal/profile` (`build_systems`, `agent_secrets`, `egress`, `hint`) with `project validate` checks (secret names as in `agentsecrets.go`, domains as in `egress.allow`, no build system claimed by two connectors, `github-actions` reserved for the built-in). For a `gate_failed` address run, add the secrets and domains of the connectors whose build systems appear in its `failed_gates` to that run's `agentEnv` and `RunSpec.Egress` only, under both runners, and set each failed gate's `hint` from its connector. Document connectors in GETTING-STARTED §7.
 
 **Depends on:** T5
@@ -161,8 +154,7 @@ Add `[connectors.<name>]` to `internal/profile` (`build_systems`, `agent_secrets
 - A failed gate with no connector still starts the run, with its URL and no hint.
 - GETTING-STARTED §7 shows a connector example.
 
-### T8: Docs, changelog and a live check
-
+### T8: Docs, changelog and a live check (#489)
 Update GETTING-STARTED §6 to the shipped behaviour if T1's text changed in implementation, the CHANGELOG for the release, and `handlers/README.md`. Run the release gate's live scenario once against `mayusuk/agent-loop-sandbox` with a change that fails a required check, and record the result in the PR.
 
 **Depends on:** T5, T6, T7
