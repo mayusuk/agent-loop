@@ -79,7 +79,10 @@ func (d *decision) route(e Event) {
 }
 
 func (d *decision) plain(e Event) {
-	if d.s.State != StateMerging || !d.decideMerging(e) {
+	switch {
+	case d.s.State == StateMerging && d.decideMerging(e):
+	case d.s.State == StateChecking && d.decideChecking(e):
+	default:
 		d.dispatch(e)
 	}
 }
@@ -204,6 +207,7 @@ func (d *decision) escalate(e Escalation, rule string) {
 	d.s.Run = nil
 	d.s.UpdatingBase = false
 	d.s.Merge = nil
+	d.s.GateWait = nil
 	d.s.Escalation = &e
 	d.s.PendingEscalation = false
 	d.announce(e)

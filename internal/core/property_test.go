@@ -41,7 +41,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 	if r.Intn(4) == 0 {
 		return ownerEvent(r, at, head)
 	}
-	switch r.Intn(18) {
+	switch r.Intn(19) {
 	case 0:
 		return Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
 	case 1, 2, 3:
@@ -98,6 +98,16 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		return MergeResult{At: at, Outcome: []MergeOutcome{MergeMerged, MergeHeadMoved, MergeNotMergeable, MergeFailed}[r.Intn(4)]}
 	case 16:
 		return ProjectResumed{At: at}
+	case 17:
+		checkHead := head
+		if s.Change != nil && r.Intn(3) > 0 {
+			checkHead = s.Change.Head
+		}
+		gates := []Gate{{Name: "test", State: []GateState{GatePass, GatePass, GateFail, GatePending, GateMissing}[r.Intn(5)]}}
+		if r.Intn(4) == 0 {
+			gates = nil
+		}
+		return GatesChecked{At: at, Head: checkHead, Gates: gates}
 	}
 	return DayBoundary{At: at}
 }

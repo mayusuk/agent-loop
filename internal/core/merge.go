@@ -75,6 +75,7 @@ type MergeResult struct {
 func (d *decision) enterMerging() {
 	d.s.State = StateMerging
 	d.s.Run = nil
+	d.s.GateWait = nil
 	d.s.Merge = &MergeStage{Deadline: d.at.Add(d.p.limits(StageMerge).TimeLimit)}
 	d.emit(CheckMerge{Change: d.s.Change.Ref, Head: d.s.Change.Head})
 }

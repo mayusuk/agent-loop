@@ -23,13 +23,14 @@ Adds the `checking` state: every fresh review start first waits for the change h
 - `core/gates.go`: `CheckGates` action, `GatesChecked` event, `decideChecking`: a read for an old head is read again on the current one; all pass → `run` the kept review; any failed → escalate `gate_failed`; pending/missing → recheck after a poll interval until the deadline, then `time_limit` naming the gates with no result.
 - Owner holds drop a `GateWait` like a pending merge check; leaving the hold goes through `nextStage`, which re-enters `checking` with the kind kept in `NextKind`.
 - `workflows/adapter.go`: `CheckGates` activity (`Host.Change` + `Host.Gates`); `workflows/item.go`: run it like `checkMerge`.
-- Update the core and workflow tests whose state sequences now include `checking`.
+- Core tests: the harness answers each new `CheckGates` as a project with no required gates would (§8.4 rule 1) unless a test turns that off, and reports the triggering decision's record, so existing tests keep every assertion. `gates_test.go` turns it off to test `checking` itself.
+- Update the workflow tests whose state sequences now include `checking`.
 
 ## Steps
 
-- [ ] Core: `checking` state, `CheckGates`/`GatesChecked`, every review start through it, holds.
+- [x] Core: `checking` state, `CheckGates`/`GatesChecked`, every review start through it, holds.
 - [ ] Workflows: `CheckGates` activity and wiring; workflow tests for implement → checking → review → merge, and the board/status view in `checking`.
-- [ ] Update existing tests' expected state sequences.
+- [x] Update existing tests' expected state sequences.
 
 ## Acceptance criteria
 
@@ -42,7 +43,12 @@ Adds the `checking` state: every fresh review start first waits for the change h
 
 ## Decisions
 
-None yet.
+- **D1** [gap] TECHNICAL-SPEC §8.4: An escalation from `checking` (`gate_failed` now, `time_limit`) has stage `review`: the stage it was waiting to start. Why: §8.4 doesn't name a stage, and the merge stage's escalations use `merge`.
+- **D2** [gap] TECHNICAL-SPEC §8.4: Only a fresh review start goes through `checking`. A retry after a `failed` review and a crash rerun run again on the same head without another gate read. Why: §8.4 lists the paths that start a review; a rerun keeps a head that already passed.
+- **D3** [gap] TECHNICAL-SPEC §8.4: A gate read of a head that is no longer the change head is dropped, and the current head is read at once (no poll wait). The deadline set on entering `checking` stays. Why: the head can move while the item checks (an owner push); §8.4 reads "the head".
+- **D4** [gap] TECHNICAL-SPEC §8.4, PRODUCT-SPEC §6: A pause or owner escalation drops the gate wait, because no work is in flight, as with a pending merge check. Leaving the hold chooses the next stage again (§8.2), which re-enters `checking` with the kept kind and a new deadline. A project resume gives a `checking` item a new deadline, as it does a merging one (#12 D12). Why: §8.4 doesn't say what holds do to the wait.
+- **D5** [ambiguity] TECHNICAL-SPEC §8.4 rule 6, plan D10: "gates with no result" are the `pending` and `missing` ones, in the order the code host lists them.
+- **D6** [gap] TECHNICAL-SPEC §8.4, work plan D12: A review the daily limit refused keeps its attempt and crash counts in the gate wait, and the day boundary's next-stage choice reads the gates again before it runs.
 
 ## Verification
 

@@ -254,6 +254,7 @@ func (d *decision) hold(target State) {
 	if d.s.Running == "" {
 		d.s.Run, d.s.Merge, d.s.UpdatingBase = nil, nil, false
 	}
+	d.s.GateWait = nil // a gate read isn't work in flight
 	d.s.State = target
 }
 
@@ -333,7 +334,7 @@ func (d *decision) held(e Event) {
 		d.filter(mark, isStart)
 	}
 	d.s.State = hold
-	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running = nil, nil, false, ""
+	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 	d.rule += fmt.Sprintf(" (held %s: nothing new starts)", hold)
 	switch {
 	case hold == StateEscalated && !escalated && d.s.PendingEscalation:
@@ -357,7 +358,7 @@ func (d *decision) filter(mark int, drop ...func(Action) bool) {
 
 func isStart(a Action) bool {
 	switch a.(type) {
-	case RunStage, CheckMerge, UpdateBase, Merge, Wait:
+	case RunStage, CheckMerge, CheckGates, UpdateBase, Merge, Wait:
 		return true
 	}
 	return false
@@ -528,7 +529,7 @@ func (d *decision) clearHoldLabels() {
 // leave clears everything the item held in the loop.
 func (d *decision) leave(st State) {
 	d.s.State = st
-	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running = nil, nil, false, ""
+	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 	d.s.Escalation, d.s.PendingEscalation, d.s.BlockedOn, d.s.ResumeAddress = nil, false, "", false
 }
 
@@ -549,7 +550,7 @@ func (d *decision) stop() {
 	if d.s.Run != nil && !d.s.UpdatingBase && (agent(d.s.State) || agent(d.s.Running)) {
 		d.emit(StopRun{RunID: d.s.Run.RunID})
 	}
-	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running = nil, nil, false, ""
+	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 }
 
 // itemClosed: the claim ends and the loop's labels go (FR-12 AC4).
