@@ -934,6 +934,16 @@ func (d *Driver) SetGate(c ports.Commit, name string, s ports.GateState) error {
 	return d.call(d.Owner, "POST", "/statuses/"+string(c), map[string]any{"state": state, "context": name}, nil)
 }
 
+// SetGateStatus reports a gate result on a commit as a commit status
+// with a target URL (conformance C25).
+func (d *Driver) SetGateStatus(c ports.Commit, name string, s ports.GateState, targetURL string) error {
+	state := map[ports.GateState]string{ports.GatePass: "success", ports.GateFail: "failure", ports.GatePending: "pending"}[s]
+	if state == "" {
+		return fmt.Errorf("githubtest: gate state %q can't be set: %w", s, ports.ErrConflict)
+	}
+	return d.call(d.Owner, "POST", "/statuses/"+string(c), map[string]any{"state": state, "context": name, "target_url": targetURL}, nil)
+}
+
 // RequireApprovals sets the base branch's required approving reviews in
 // classic protection.
 func (d *Driver) RequireApprovals(n int) error {

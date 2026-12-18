@@ -94,6 +94,9 @@ type Driver interface {
 
 	// Repository settings, as the owner.
 	SetGate(c ports.Commit, name string, s ports.GateState) error
+	// SetGateStatus reports a gate result as a commit status with a link
+	// (C25). Missing can't be set.
+	SetGateStatus(c ports.Commit, name string, s ports.GateState, targetURL string) error
 	RequireApprovals(n int) error
 	SetRuleset(r Ruleset, a RulesetAction) error
 	AddAdmin(a ports.Actor) error
@@ -238,6 +241,7 @@ var cases = []struct {
 	{"TestC22_ProposalsListsEveryProposal", c22},
 	{"TestC23_CommentOnChangeIsAnIdempotentLoopComment", c23},
 	{"TestC24_FindItemLooksUpWithoutCreating", c24},
+	{"TestC25_GateDetailsAndBaseTip", c25},
 }
 
 // suite is one case's state.

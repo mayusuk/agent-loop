@@ -283,7 +283,7 @@ func TestC9_GatesReadsEveryPage(t *testing.T) {
 	got, err := p.host.Gates(ctx, ref, head)
 	must(t, err)
 	want := []ports.GateResult{{Name: "ci", State: ports.GateFail, Commit: head}, {Name: "lint", State: ports.GatePass, Commit: head}}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+	if len(got) != 2 || gateState(got[0]) != want[0] || gateState(got[1]) != want[1] {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -303,7 +303,7 @@ func TestGates(t *testing.T) {
 	got, err := p.host.Gates(ctx, ref, head)
 	must(t, err)
 	want := []ports.GateResult{{Name: "ci", State: ports.GateFail, Commit: head}, {Name: "lint", State: ports.GatePass, Commit: head}}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+	if len(got) != 2 || gateState(got[0]) != want[0] || gateState(got[1]) != want[1] {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	p.srv.AddCheckRun(sha, "ci", "in_progress", "") // a check run wins over a status
@@ -514,4 +514,78 @@ func TestC7_Issue383_OldPinIsHeadMovedBeforeGitHubChecksTheBase(t *testing.T) {
 	if out, err := p.host.Merge(ctx, ref, head, ports.MergeMethodSquash, "k"); err != nil || out != ports.MergeNotMergeable {
 		t.Errorf("pinned head under 405 = %q, %v; want not_mergeable", out, err)
 	}
+}
+
+// TestI8_3_GateDetails: a failing check run reports its conclusion, its
+// details URL, its app's slug and its ID; a failing commit status reports
+// its state, its target URL and status:<context> with no run ref; a
+// missing gate has no details (INTEGRATION-SPEC §8.3, §9.7, #484).
+func TestI8_3_GateDetails(t *testing.T) {
+	p := newStub(t, 100)
+	p.srv.RequireClassicChecks("test", "lint", "deploy")
+	it := p.item(t, actorOf(p.owner))
+	ref, head := p.open(t, it, "agent/"+string(it))
+	id := p.srv.AddCheckRunFrom(string(head), "test", "completed", "failure", "github-actions", "https://github.com/o/r/actions/runs/7/job/9")
+	must(t, p.driver.SetGateStatus(head, "lint", ports.GateFail, "https://ci.example/build/3"))
+	got, err := p.host.Gates(ctx, ref, head)
+	must(t, err)
+	byName := map[string]ports.GateResult{}
+	for _, g := range got {
+		byName[g.Name] = g
+	}
+	want := map[string]ports.GateResult{
+		"test": {Name: "test", State: ports.GateFail, Commit: head, Conclusion: "failure",
+			URL: "https://github.com/o/r/actions/runs/7/job/9", BuildSystem: "github-actions", RunRef: fmt.Sprint(id)},
+		"lint": {Name: "lint", State: ports.GateFail, Commit: head, Conclusion: "failure",
+			URL: "https://ci.example/build/3", BuildSystem: "status:lint"},
+		"deploy": {Name: "deploy", State: ports.GateMissing, Commit: head},
+	}
+	for name, w := range want {
+		if byName[name] != w {
+			t.Errorf("%s: got %+v, want %+v", name, byName[name], w)
+		}
+	}
+
+	// No details URL: the HTML URL; not completed: the status as the conclusion.
+	id2 := p.srv.AddCheckRunFrom(string(head), "test", "in_progress", "", "buildkite", "")
+	got, err = p.host.Gates(ctx, ref, head)
+	must(t, err)
+	for _, g := range got {
+		if g.Name == "test" && (g.State != ports.GatePending || g.Conclusion != "in_progress" ||
+			g.URL != fmt.Sprintf("https://github.test/runs/%d", id2) || g.BuildSystem != "buildkite") {
+			t.Errorf("in-progress run from another app: %+v", g)
+		}
+	}
+}
+
+// TestI8_3_GatesOnBaseTip: Gates with the base tip commit reports the base
+// tip's own results, not the change head's (TECHNICAL-SPEC §8.4, #484).
+func TestI8_3_GatesOnBaseTip(t *testing.T) {
+	p := newStub(t, 100)
+	p.srv.RequireClassicChecks("test")
+	it := p.item(t, actorOf(p.owner))
+	ref, head := p.open(t, it, "agent/"+string(it))
+	base := ports.Commit(p.srv.Branch("main"))
+	if base == head {
+		t.Fatal("the change head is the base tip")
+	}
+	p.srv.AddCheckRun(string(head), "test", "completed", "failure")
+	p.srv.AddCheckRun(string(base), "test", "completed", "success")
+	got, err := p.host.Gates(ctx, ref, base)
+	must(t, err)
+	var test ports.GateResult
+	for _, g := range got {
+		if g.Name == "test" {
+			test = g
+		}
+	}
+	if test.Commit != base || test.State != ports.GatePass {
+		t.Errorf("Gates on the base tip: %+v, want the base tip's pass", got)
+	}
+}
+
+// gateState keeps only a gate result's name, state and commit, for tests
+// that don't check the detail fields.
+func gateState(g ports.GateResult) ports.GateResult {
+	return ports.GateResult{Name: g.Name, State: g.State, Commit: g.Commit}
 }

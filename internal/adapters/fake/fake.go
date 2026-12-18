@@ -79,7 +79,7 @@ type Fake struct {
 	changes     map[ports.ChangeRef]*change
 	changeOrder []ports.ChangeRef
 	threads     map[ports.ThreadRef]*thread
-	gates       map[ports.Commit]map[string]ports.GateState
+	gates       map[ports.Commit]map[string]ports.GateResult
 
 	rulesets      map[string]*ruleset
 	rulesetEvents []time.Time // every change, disable or removal (I9)
@@ -128,7 +128,7 @@ func New(cfg Config) *Fake {
 		tags:     map[string]ports.Commit{},
 		changes:  map[ports.ChangeRef]*change{},
 		threads:  map[ports.ThreadRef]*thread{},
-		gates:    map[ports.Commit]map[string]ports.GateState{},
+		gates:    map[ports.Commit]map[string]ports.GateResult{},
 		rulesets: map[string]*ruleset{},
 		admins:   map[string]*admin{},
 		keys:     map[string]string{},

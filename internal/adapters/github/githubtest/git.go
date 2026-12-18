@@ -26,13 +26,14 @@ type commit struct {
 }
 
 type status struct {
-	context, state string
-	at             time.Time
+	context, state, targetURL string
+	at                        time.Time
 }
 
 type checkRun struct {
 	id                       int64
 	name, status, conclusion string
+	app, detailsURL, htmlURL string
 	startedAt                time.Time
 }
 
@@ -238,10 +239,22 @@ func (s *Server) RequireUpToDate(on bool) {
 // AddCheckRun adds a check run on a commit: status "queued", "in_progress"
 // or "completed", with a conclusion when completed.
 func (s *Server) AddCheckRun(sha, name, status, conclusion string) {
+	s.AddCheckRunFrom(sha, name, status, conclusion, "github-actions", "")
+}
+
+// AddCheckRunFrom adds a check run created by the app with slug app. Its
+// html_url is the stub's run page; detailsURL, when set, is its
+// details_url. It returns the run's ID.
+func (s *Server) AddCheckRunFrom(sha, name, status, conclusion, app, detailsURL string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tick()
-	s.checkRuns[sha] = append(s.checkRuns[sha], checkRun{id: s.id(), name: name, status: status, conclusion: conclusion, startedAt: s.now})
+	id := s.id()
+	s.checkRuns[sha] = append(s.checkRuns[sha], checkRun{
+		id: id, name: name, status: status, conclusion: conclusion, app: app,
+		detailsURL: detailsURL, htmlURL: fmt.Sprintf("https://github.test/runs/%d", id), startedAt: s.now,
+	})
+	return id
 }
 
 // Branch returns a branch's tip, for tests.
@@ -436,8 +449,9 @@ func (s *Server) createStatus(_ *User, m []string, _ url.Values, in map[string]a
 		return errorResponse(http.StatusUnprocessableEntity, "Validation Failed")
 	}
 	s.tick()
-	s.statuses[sha] = append(s.statuses[sha], status{context: ctx, state: state, at: s.now})
-	return response{status: http.StatusCreated, body: map[string]any{"context": ctx, "state": state}}
+	target, _ := in["target_url"].(string)
+	s.statuses[sha] = append(s.statuses[sha], status{context: ctx, state: state, targetURL: target, at: s.now})
+	return response{status: http.StatusCreated, body: map[string]any{"context": ctx, "state": state, "target_url": nilIfEmpty(target)}}
 }
 
 // latestStatuses returns the newest status of each context on sha.
@@ -464,7 +478,7 @@ func (s *Server) combinedStatus(_ *User, m []string, _ url.Values, _ map[string]
 	}
 	list := []any{}
 	for _, st := range s.latestStatuses(c.sha) {
-		list = append(list, map[string]any{"context": st.context, "state": st.state})
+		list = append(list, map[string]any{"context": st.context, "state": st.state, "target_url": nilIfEmpty(st.targetURL)})
 	}
 	return response{body: map[string]any{"sha": c.sha, "total_count": len(list)}, list: list, listKey: "statuses"}
 }
@@ -481,7 +495,10 @@ func (s *Server) listCheckRuns(_ *User, m []string, _ url.Values, _ map[string]a
 		if r.conclusion != "" {
 			concl = r.conclusion
 		}
-		runs = append(runs, map[string]any{"id": r.id, "name": r.name, "status": r.status, "conclusion": concl, "head_sha": c.sha})
+		runs = append(runs, map[string]any{
+			"id": r.id, "name": r.name, "status": r.status, "conclusion": concl, "head_sha": c.sha,
+			"details_url": nilIfEmpty(r.detailsURL), "html_url": r.htmlURL, "app": map[string]any{"slug": r.app},
+		})
 	}
 	return response{body: map[string]any{"total_count": len(runs)}, list: runs, listKey: "check_runs"}
 }
@@ -557,3 +574,11 @@ func (s *Server) checkPasses(sha, name string) bool {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// nilIfEmpty returns nil for "", as GitHub returns null for an unset URL.
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}

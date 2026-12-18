@@ -316,11 +316,12 @@ func (h *Host) Gates(ctx context.Context, ref ports.ChangeRef, cm ports.Commit) 
 func (f *Fake) gateResults(cm ports.Commit) []ports.GateResult {
 	var out []ports.GateResult
 	for _, name := range f.cfg.Gates {
-		s, ok := f.gates[cm][name]
+		g, ok := f.gates[cm][name]
 		if !ok {
-			s = ports.GateMissing
+			g = ports.GateResult{Name: name, State: ports.GateMissing}
 		}
-		out = append(out, ports.GateResult{Name: name, State: s, Commit: cm})
+		g.Name, g.Commit = name, cm
+		out = append(out, g)
 	}
 	return out
 }
