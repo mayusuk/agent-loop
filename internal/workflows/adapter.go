@@ -58,7 +58,7 @@ func (a *Activities) PostStatus(ctx context.Context, req StatusRequest) (string,
 	rec, err := record(contract.Record{
 		Type: contract.RecordStatus, Key: act.Key, Item: req.Item, Event: act.Event, Reason: act.Reason,
 		Claim: req.Claim, FindingIDs: act.FindingIDs, CommentIDs: act.CommentIDs, Commits: act.Commits,
-		RoundsAdded: act.RoundsAdded, TrustCauses: act.TrustCauses,
+		RoundsAdded: act.RoundsAdded, TrustCauses: act.TrustCauses, Gates: act.Gates,
 	})
 	if err != nil {
 		return "", err
@@ -314,6 +314,27 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 	for _, e := range mcs {
 		out.Manual = append(out.Manual, e.(core.ManualCommentChanged))
 	}
+	for _, g := range gs {
+		out.Gates = append(out.Gates, core.Gate{Name: g.Name, State: core.GateState(g.State)})
+	}
+	return out, nil
+}
+
+// GateCheckRequest is a CheckGates action.
+type GateCheckRequest struct {
+	Action core.CheckGates
+}
+
+// CheckGates reads the required gates on the head the core is checking,
+// before a review (TECHNICAL-SPEC §8.4, INTEGRATION-SPEC §8.3). It reads
+// that commit, not the change's current head: a newer head reaches the core
+// as HeadMoved, and the core then reads the new head's gates.
+func (a *Activities) CheckGates(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
+	gs, err := a.Host.Gates(ctx, ports.ChangeRef(req.Action.Change), ports.Commit(req.Action.Head))
+	if err != nil {
+		return core.GatesChecked{}, err
+	}
+	out := core.GatesChecked{At: core.At{Time: a.now()}, Head: req.Action.Head}
 	for _, g := range gs {
 		out.Gates = append(out.Gates, core.Gate{Name: g.Name, State: core.GateState(g.State)})
 	}

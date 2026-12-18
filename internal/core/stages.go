@@ -45,11 +45,23 @@ func (d *decision) runID(st contract.Stage, attempt int) string {
 	return fmt.Sprintf("%s#%d:%s:%d:%d", d.s.WorkflowID, d.s.Claim, st, attempt, d.s.Starts)
 }
 
-// start runs an agent stage after the first pre-stage check (TECHNICAL-SPEC
+// start starts a stage. A review goes through checking first: the
+// required gates on the head must pass before it runs (TECHNICAL-SPEC
+// §8.4). Retries and crash reruns of a run call run directly, since the
+// head they run on already passed.
+func (d *decision) start(pl plan, attempt, crashes int) {
+	if pl.stage == contract.StageReview && !d.p.NoGateCheck {
+		d.check(pl.kind, attempt, crashes)
+		return
+	}
+	d.run(pl, attempt, crashes)
+}
+
+// run runs an agent stage after the first pre-stage check (TECHNICAL-SPEC
 // §8.2): a counted round with the allowance used up is refused and
 // escalated (FR-6 AC8). The second check, the daily limit, is the
 // workflow's when it acts on RunStage (work plan D12).
-func (d *decision) start(pl plan, attempt, crashes int) {
+func (d *decision) run(pl plan, attempt, crashes int) {
 	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes}
 	switch pl.stage {
 	case contract.StageReview:
@@ -82,6 +94,7 @@ func (d *decision) start(pl plan, attempt, crashes int) {
 	d.s.State = stateFor(pl.stage)
 	d.s.Run = &r
 	d.s.Merge = nil
+	d.s.GateWait = nil
 	d.emit(d.runStageAction(&r))
 }
 
@@ -128,6 +141,7 @@ func (d *decision) beginBaseUpdate() {
 	d.s.State = StateAddressing
 	d.s.Run = nil
 	d.s.Merge = nil
+	d.s.GateWait = nil
 	d.s.UpdatingBase = true
 	d.emit(UpdateBase{Key: d.key("base_update"), Change: d.s.Change.Ref, Head: d.s.Change.Head})
 	d.rule = "FR-5 AC6 base update without an agent (D41)"
@@ -213,7 +227,7 @@ func (d *decision) stageResult(e StageResult) {
 func (d *decision) failed(rule string) {
 	r := d.s.Run
 	if r.Attempt < d.p.limits(r.Stage).Attempts {
-		d.start(planOf(r), r.Attempt+1, 0)
+		d.run(planOf(r), r.Attempt+1, 0)
 		if d.s.State != StateEscalated {
 			d.rule = rule + ": retry (FR-16 AC1)"
 		}
@@ -233,7 +247,7 @@ func (d *decision) crashed(e StageCrashed) {
 		d.escalate(Escalation{Reason: ReasonWorkerLost, Stage: r.Stage}, "FR-16 AC1 fourth crash of one attempt (D42)")
 		return
 	}
-	d.start(planOf(r), r.Attempt, r.Crashes+1)
+	d.run(planOf(r), r.Attempt, r.Crashes+1)
 	d.rule = "FR-16 AC1 crash rerun with the same attempt (D42)"
 }
 

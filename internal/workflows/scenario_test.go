@@ -76,7 +76,7 @@ func TestScenario11_1_Step1_ManualCommentsHoldTheMerge(t *testing.T) {
 	s.runProject()
 	s.noCredentials()
 
-	if got := s.itemStates(a); !slices.Equal(got, []core.State{core.StateImplementing, core.StateInReview, core.StateMerging, core.StateAddressing, core.StateInReview, core.StateMerging, core.StateMerged}) {
+	if got := s.itemStates(a); !slices.Equal(got, []core.State{core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateAddressing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}) {
 		t.Fatalf("A states %v", got)
 	}
 	if len(manualIDs) != 3 || !slices.Equal(ruled, manualIDs) {
@@ -716,10 +716,11 @@ func TestScenario11_1_Step9_DailyLimitHoldsUntilTheDayBoundary(t *testing.T) {
 			return
 		}
 		waiting = held[0]
-		// Held at the base-update review: the review that base_updated
-		// started was refused, moving the item from in_review to
-		// waiting_limit. Decisions while it waits (a head_moved for the
-		// base merge) change nothing.
+		// Held at the base-update review: base_updated sent the item to
+		// checking, the gates passed and the review it started was
+		// refused, moving the item from in_review to waiting_limit.
+		// Decisions while it waits (a head_moved for the base merge)
+		// change nothing.
 		var ds []projection.Decision
 		s.rec.mu.Lock()
 		for _, d := range s.rec.decisions {
@@ -729,8 +730,9 @@ func TestScenario11_1_Step9_DailyLimitHoldsUntilTheDayBoundary(t *testing.T) {
 		}
 		s.rec.mu.Unlock()
 		i := slices.IndexFunc(ds, func(d projection.Decision) bool { return d.Record.To == core.StateWaitingLimit })
-		if i < 1 || ds[i].Record.Event != (core.DailyLimitReached{}).Name() ||
-			ds[i].Record.From != core.StateInReview || ds[i-1].Record.Event != (core.BaseUpdated{}).Name() {
+		if i < 2 || ds[i].Record.Event != (core.DailyLimitReached{}).Name() ||
+			ds[i].Record.From != core.StateInReview || ds[i-1].Record.Event != (core.GatesChecked{}).Name() ||
+			ds[i-2].Record.Event != (core.BaseUpdated{}).Name() || ds[i-2].Record.To != core.StateChecking {
 			var trail []string
 			for _, d := range ds {
 				trail = append(trail, fmt.Sprintf("%s %s->%s", d.Record.Event, d.Record.From, d.Record.To))

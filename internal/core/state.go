@@ -14,6 +14,9 @@ type State string
 const (
 	StateNone         State = ""
 	StateImplementing State = "implementing"
+	// StateChecking: the item waits for the head's required gates before a
+	// review (TECHNICAL-SPEC §8.4, product spec FR-6 AC10).
+	StateChecking     State = "checking"
 	StateInReview     State = "in_review"
 	StateAddressing   State = "addressing"
 	StateMerging      State = "merging"
@@ -137,6 +140,9 @@ type ItemState struct {
 	ApprovedCommits []string
 	// Merge is the merge stage while the item is merging, nil otherwise.
 	Merge *MergeStage
+	// GateWait is the review kept while the item is checking, nil
+	// otherwise (TECHNICAL-SPEC §8.4).
+	GateWait *GateWait `json:",omitempty"`
 
 	// Running is the stage state whose work (a handler run, the agent-free
 	// base merge or a merge call) is still in flight while an owner action
@@ -359,6 +365,10 @@ func (s ItemState) Clone() ItemState {
 	if s.Merge != nil {
 		m := *s.Merge
 		c.Merge = &m
+	}
+	if s.GateWait != nil {
+		g := *s.GateWait
+		c.GateWait = &g
 	}
 	return c
 }

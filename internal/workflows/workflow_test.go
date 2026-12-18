@@ -34,7 +34,7 @@ func TestFR2AC5_ClaimThroughMerge(t *testing.T) {
 		t.Fatalf("results %v", results)
 	}
 	states := w.rec.states()
-	want := []core.State{core.StateImplementing, core.StateInReview, core.StateMerging, core.StateMerged}
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
 	if !slices.Equal(states, want) {
 		t.Fatalf("states %v, want %v", states, want)
 	}
@@ -83,7 +83,7 @@ func TestFR10AC2_EscalationAndResume(t *testing.T) {
 	w.runProject()
 
 	states := w.rec.states()
-	want := []core.State{core.StateImplementing, core.StateEscalated, core.StateImplementing, core.StateInReview, core.StateMerging, core.StateMerged}
+	want := []core.State{core.StateImplementing, core.StateEscalated, core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
 	if !slices.Equal(states, want) {
 		t.Fatalf("states %v, want %v", states, want)
 	}
@@ -138,7 +138,7 @@ func limitDay(t *testing.T, w *wfHarness, impl func(branch string) handler) {
 		t.Fatalf("implement at %v, review at %v; want the review after %v", ts[0], ts[1], midnight)
 	}
 	states := w.rec.states()
-	want := []core.State{core.StateImplementing, core.StateInReview, core.StateWaitingLimit, core.StateInReview, core.StateMerging, core.StateMerged}
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateInReview, core.StateWaitingLimit, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
 	if !slices.Equal(states, want) {
 		t.Fatalf("states %v, want %v", states, want)
 	}
@@ -326,5 +326,95 @@ func TestIssue392_TheClockOffsetMovesTheDailyReset(t *testing.T) {
 	}
 	if rs := w.notes.reasons(); !slices.Contains(rs, "daily_limit") || !slices.Contains(rs, "daily_reset") {
 		t.Fatalf("notifications %v", rs)
+	}
+}
+
+// TECHNICAL-SPEC §8.4, FR-6 AC10: with the fake host, an implemented change
+// whose required gate has no result waits in checking, read again each poll
+// interval, and its review starts only once the gate passes; it then goes
+// on to merge.
+func TestFR6AC10_ReviewWaitsForTheGates(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, implementer(branch)) // pushes, sets no gate
+	w.handle(contract.StageReview, approving())
+	var reviewedBefore bool
+	w.env.RegisterDelayedCallback(func() {
+		w.mu.Lock()
+		reviewedBefore = w.ran[contract.StageReview] > 0
+		w.mu.Unlock()
+		if err := w.f.SetGate(w.head(branch), "ci", ports.GatePass); err != nil {
+			t.Errorf("gate: %v", err)
+		}
+	}, 30*time.Minute)
+
+	w.runProject()
+
+	if reviewedBefore {
+		t.Fatal("the review ran before the gate passed")
+	}
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
+	if got := w.rec.states(); !slices.Equal(got, want) {
+		t.Fatalf("states %v, want %v", got, want)
+	}
+	reads := 0
+	w.rec.mu.Lock()
+	for _, d := range w.rec.decisions {
+		if d.Record.Event == (core.GatesChecked{}).Name() {
+			reads++
+		}
+	}
+	w.rec.mu.Unlock()
+	if reads < 20 {
+		t.Fatalf("%d gate reads in 30 minutes at a 1-minute poll interval, want one per interval", reads)
+	}
+}
+
+// TECHNICAL-SPEC §8.4: a required gate that fails before the review
+// escalates the item with gate_failed, naming the gate, and no review runs.
+// Once the owner makes the gate pass and resumes, the gates are read again
+// and the review runs.
+func TestFR6AC10_FailedGateBeforeReviewEscalates(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	branch := "agent/" + string(item)
+	impl := implementer(branch)
+	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		res := impl(h, in, out)
+		if err := h.f.SetGate(h.head(branch), "ci", ports.GateFail); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return res
+	})
+	w.handle(contract.StageReview, approving())
+	w.env.RegisterDelayedCallback(func() {
+		w.mu.Lock()
+		reviews := w.ran[contract.StageReview]
+		w.mu.Unlock()
+		if reviews != 0 {
+			t.Error("a review ran on a failed gate")
+		}
+		var esc *contract.Record
+		for _, r := range statusRecords(t, w.harness, item) {
+			if r.Event == contract.EventEscalate {
+				esc = &r
+			}
+		}
+		if esc == nil || esc.Reason != core.ReasonGateFailed || !slices.Equal(esc.Gates, []string{"ci"}) {
+			t.Errorf("escalation record %+v, want gate_failed naming ci", esc)
+		}
+		if err := w.f.SetGate(w.head(branch), "ci", ports.GatePass); err != nil {
+			t.Errorf("gate: %v", err)
+		}
+		if err := w.f.SetMarker(fake.Owner, item, ports.MarkerNeedsOwner, false); err != nil {
+			t.Errorf("resume: %v", err)
+		}
+	}, 20*time.Minute)
+	w.runProject()
+
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateEscalated, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
+	if got := w.rec.states(); !slices.Equal(got, want) {
+		t.Fatalf("states %v, want %v", got, want)
 	}
 }

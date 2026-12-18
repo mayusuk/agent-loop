@@ -205,6 +205,7 @@ type ResultRef struct {
 func (RunStage) Kind() string       { return "run_stage" }
 func (UpdateBase) Kind() string     { return "update_base" }
 func (CheckMerge) Kind() string     { return "check_merge" }
+func (CheckGates) Kind() string     { return "check_gates" }
 func (Merge) Kind() string          { return "merge" }
 func (FileFollowUp) Kind() string   { return "file_follow_up" }
 func (ApproveCommits) Kind() string { return "approve_commits" }
@@ -220,6 +221,7 @@ func (RecordDecision) Kind() string { return "record_decision" }
 func (RunStage) isAction()       {}
 func (UpdateBase) isAction()     {}
 func (CheckMerge) isAction()     {}
+func (CheckGates) isAction()     {}
 func (Merge) isAction()          {}
 func (FileFollowUp) isAction()   {}
 func (ApproveCommits) isAction() {}

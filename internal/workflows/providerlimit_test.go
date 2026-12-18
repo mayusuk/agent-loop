@@ -162,7 +162,7 @@ func TestFR16AC1_ProviderLimitWaitThenSameAttempt(t *testing.T) {
 		}, time.Hour)
 		w.runProject()
 
-		want := []core.State{core.StateImplementing, core.StateWaitingLimit, core.StateImplementing, core.StateInReview, core.StateMerging, core.StateMerged}
+		want := []core.State{core.StateImplementing, core.StateWaitingLimit, core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
 		if got := w.rec.states(); !slices.Equal(got, want) {
 			t.Fatalf("event limit %d: states %v, want %v", limit, got, want)
 		}

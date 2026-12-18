@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -74,5 +75,33 @@ func TestFR11AC1_IgnoredEventKeepsNextAction(t *testing.T) {
 	s.noCredentials()
 	if decisionsAt == 0 {
 		t.Fatal("the board was never read after the ignored events")
+	}
+}
+
+// TestFR6AC10_CheckingShowsOnTheBoard: an item whose gate stays pending
+// before its review waits in checking, and the board shows it with the gate
+// read as its next action and the pending gate as its wait (TECHNICAL-SPEC
+// §8.4, FR-11 AC1). Once the gate passes, it goes on to review and merge.
+func TestFR6AC10_CheckingShowsOnTheBoard(t *testing.T) {
+	s := newScenario(t)
+	b := s.newItem("B")
+	s.holdChecks(b)
+	s.on(b, contract.StageImplement, s.impl())
+	s.on(b, contract.StageReview, s.clean())
+	read := false
+	s.at(30*time.Minute, func() {
+		r, ok := s.boardRow(b)
+		if !ok || r.State != core.StateChecking || r.NextAction != "check_gates" || r.WaitReason != "required gate pending" {
+			t.Errorf("B on the board: %+v (on board %v), want checking \"check_gates\" \"required gate pending\"", r, ok)
+		}
+		read = true
+		s.release(b)
+	})
+	s.runProject()
+	if !read {
+		t.Fatal("the board was never read while B was checking")
+	}
+	if got, want := s.itemStates(b), []core.State{core.StateImplementing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}; !slices.Equal(got, want) {
+		t.Errorf("B states %v, want %v", got, want)
 	}
 }

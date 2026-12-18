@@ -16,6 +16,12 @@ type harness struct {
 	s    ItemState
 	acts []Action
 	n    int
+	// manualGates leaves CheckGates unanswered. Otherwise do answers each
+	// new gate check at once as a project with no required gates would, so
+	// tests that aren't about gates pass through checking to the review
+	// (TECHNICAL-SPEC §8.4 rule 1). checked counts those answers.
+	manualGates bool
+	checked     int
 }
 
 func newHarness(t *testing.T, p Policy) *harness {
@@ -51,7 +57,25 @@ func (h *harness) do(e Event) *harness {
 	if rec := h.record(); rec.From != before.State || rec.To != h.s.State || rec.Event != e.Name() {
 		h.t.Fatalf("%s: record %+v doesn't match %s -> %s", e.Name(), rec, before.State, h.s.State)
 	}
+	if cg, ok := h.checkGates(); ok && !h.manualGates && !cg.Recheck && h.s.State == StateChecking {
+		// The answer's actions follow the decision's, and record() stays
+		// the decision's own record, so a test reads both as one step.
+		h.checked++
+		trigger := h.acts
+		h.do(GatesChecked{At: At{e.When()}, Head: cg.Head})
+		h.acts = append(trigger, h.acts...)
+	}
 	return h
+}
+
+// checkGates returns the decision's CheckGates action, if it has one.
+func (h *harness) checkGates() (CheckGates, bool) {
+	for _, a := range h.acts {
+		if cg, ok := a.(CheckGates); ok {
+			return cg, true
+		}
+	}
+	return CheckGates{}, false
 }
 
 func writeKey(a Action) string {
@@ -74,7 +98,17 @@ func writeKey(a Action) string {
 	return ""
 }
 
-func (h *harness) record() DecisionRecord { return h.acts[len(h.acts)-1].(RecordDecision).Record }
+// record is the decision record of the last event the test gave; after an
+// answered gate check it is the record of the event that caused it.
+func (h *harness) record() DecisionRecord {
+	for _, a := range h.acts {
+		if r, ok := a.(RecordDecision); ok {
+			return r.Record
+		}
+	}
+	h.t.Fatal("no decision record")
+	return DecisionRecord{}
+}
 
 // start claims the item, with an optional existing change.
 func (h *harness) start(ch *Change, reviews ...ReviewRecord) *harness {
