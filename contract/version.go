@@ -8,12 +8,12 @@ import (
 )
 
 // Version is the contract version this core speaks (INTEGRATION-SPEC §2).
-const Version = "1.0"
+const Version = "1.1"
 
 // Major and Minor are the parts of Version.
 const (
 	Major = 1
-	Minor = 0
+	Minor = 1
 )
 
 // ErrUnsupportedVersion is returned for a contract version this core can't

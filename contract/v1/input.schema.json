@@ -79,10 +79,29 @@
       "type": "object",
       "required": ["mode", "answer_findings", "answer_manual"],
       "properties": {
-        "mode": { "enum": ["findings", "manual", "base_update"] },
+        "mode": { "enum": ["findings", "manual", "base_update", "gate_failed"] },
         "answer_findings": { "$ref": "#/$defs/ids" },
-        "answer_manual": { "$ref": "#/$defs/ids" }
-      }
+        "answer_manual": { "$ref": "#/$defs/ids" },
+        "failed_gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "conclusion", "url", "build_system"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "conclusion": { "type": "string", "minLength": 1 },
+              "url": { "type": "string" },
+              "build_system": { "type": "string" },
+              "run_ref": { "type": "string" },
+              "hint": { "type": "string" }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "mode": { "const": "gate_failed" } } },
+      "then": { "required": ["failed_gates"] },
+      "else": { "not": { "required": ["failed_gates"] } }
     },
     "mint": {
       "type": "object",

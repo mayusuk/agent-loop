@@ -126,7 +126,7 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 		{name: "array", stage: StageImplement, raw: "[]", want: "not a JSON object"},
 		{name: "trailing data", stage: StageImplement, raw: `{"contract_version":"1.0","run_id":"item/eagain/42#1:implement:1:a","result":"failed","failed":{"reason":"x"}} {}`, want: "not valid JSON"},
 		{name: "contract_version missing", stage: StageImplement, edit: func(in, r doc, _ string) { del(r, "contract_version") }, want: "contract_version is missing", shape: true},
-		{name: "contract 1.1 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.1") }, want: "unsupported contract version", shape: true},
+		{name: "contract 1.2 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.2") }, want: "unsupported contract version", shape: true},
 		{name: "contract 2.0 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "2.0") }, want: "unsupported contract version", shape: true},
 		{name: "contract 1 is malformed", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1") }, want: "unsupported contract version", shape: true},
 		{name: "contract 1.00 is malformed", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.00") }, want: "unsupported contract version", shape: true},
@@ -408,6 +408,27 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 			set(r, "done.head", sha0)
 		}, want: "must push a merge commit"},
 
+		// §5.2 address: gate_failed mode (contract 1.1, FR-5 AC8).
+		{name: "address gate_failed fix", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", gateFailedAddress())
+			del(r, "done.replies")
+			del(r, "done.manual_replies")
+		}},
+		{name: "address gate_failed with replies", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", gateFailedAddress())
+			del(r, "done.manual_replies")
+		}, want: "a gate_failed address run must not reply"},
+		{name: "address gate_failed with manual replies", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", gateFailedAddress())
+			del(r, "done.replies")
+		}, want: "a gate_failed address run must not reply"},
+		{name: "address gate_failed without a new head", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", gateFailedAddress())
+			del(r, "done.replies")
+			del(r, "done.manual_replies")
+			set(r, "done.head", sha0)
+		}, want: "a gate_failed address run pushed nothing"},
+
 		// §5.2 mint.
 		{name: "mint plan_key of 64 characters", stage: StageMint, edit: func(in, r doc, _ string) { set(r, "done.plan_key", strings.Repeat("a", 64)) }},
 		{name: "mint plan_key of 65 characters", stage: StageMint, edit: func(in, r doc, _ string) { set(r, "done.plan_key", strings.Repeat("a", 65)) }, want: "done.plan_key", shape: true},
@@ -497,23 +518,23 @@ func TestFR18AC3_FailedReasonIsShortenedToOneLine(t *testing.T) {
 }
 
 // TestContractVersion_NewerMinorResultIsUnsupported proves §2: a result for
-// contract 1.1 given to a 1.0 core is reported as unsupported, even when it
-// carries fields 1.0 doesn't know.
+// contract 1.2 given to a 1.1 core is reported as unsupported, even when it
+// carries fields 1.1 doesn't know.
 func TestContractVersion_NewerMinorResultIsUnsupported(t *testing.T) {
 	in, err := ParseInput(readExample(t, "input-implement.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := resultFor(t, StageImplement)
-	r["contract_version"] = "1.1"
-	r["field_from_1_1"] = true
+	r["contract_version"] = "1.2"
+	r["field_from_1_2"] = true
 	data, _ := json.Marshal(r)
 	got, err := ValidateResult(in, data, outDir(t))
 	if !errors.Is(err, ErrUnsupportedVersion) {
 		t.Fatalf("error %v, want ErrUnsupportedVersion", err)
 	}
 	checkFailedResult(t, in, got)
-	if !strings.Contains(got.Failed.Reason, "unsupported contract version: 1.1") {
+	if !strings.Contains(got.Failed.Reason, "unsupported contract version: 1.2") {
 		t.Errorf("reason %q does not name the version", got.Failed.Reason)
 	}
 }
@@ -675,4 +696,10 @@ func TestCheckKeysSkipsIgnoredAndUnexportedFields(t *testing.T) {
 			t.Errorf("checkKeys(%s) = %v, want ok=%v", raw, err, ok)
 		}
 	}
+}
+
+// gateFailedAddress is a gate_failed address input (INTEGRATION-SPEC §4.2).
+func gateFailedAddress() doc {
+	return doc{"mode": "gate_failed", "answer_findings": []any{}, "answer_manual": []any{},
+		"failed_gates": []any{doc{"name": "test", "conclusion": "failure", "url": "https://github.com/o/r/actions/runs/1/job/2", "build_system": "github-actions", "run_ref": "2"}}}
 }

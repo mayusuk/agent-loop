@@ -27,7 +27,7 @@ Raises the contract to 1.1 (INTEGRATION-SPEC §2): the new address mode `gate_fa
 
 ## Steps
 
-- [ ] Contract 1.1: version, `gate_failed` input and schema, result rule.
+- [x] Contract 1.1: version, `gate_failed` input and schema, result rule.
 - [ ] Records: `gate_fix` event, `attempt`, `gates`, `base_gate_failed`.
 - [ ] `project validate` accepts `contract = "1.1"`.
 
@@ -40,7 +40,9 @@ Raises the contract to 1.1 (INTEGRATION-SPEC §2): the new address mode `gate_fa
 
 ## Decisions
 
-None yet.
+- **D1** [gap] INTEGRATION-SPEC §4.2: In a `failed_gates` entry, `name`, `conclusion`, `url` and `build_system` are always present; `name` and `conclusion` are non-empty, while `url` and `build_system` may be empty strings. `run_ref` and `hint` are left out when empty. Why: §4.2 says only that `run_ref` and `hint` may be empty, and a commit status can have no `target_url` (#484), so a required non-empty `url` would make the core send an input its own schema rejects.
+- **D2** [ambiguity] T2 acceptance "Existing contract tests pass unchanged": three version tests named contract 1.1 as the first unsupported minor; they now use 1.2, and 1.1 is accepted. Read the criterion as "no behaviour a 1.0 handler relies on changes", since raising the core to 1.1 makes 1.1 supported by definition (§2).
+- **D3** [gap] Plan T2: The §5.2 `gate_failed` result rule (no replies, `head` must differ from the input head) is enforced here, in `contract.ValidateResult`, with the rest of the result rules, although T2's text lists only the input and records. Why: it is a contract rule like the `base_update` one beside it, and T5 needs it in place.
 
 ## Verification
 
