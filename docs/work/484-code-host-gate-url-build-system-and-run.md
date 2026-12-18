@@ -27,7 +27,7 @@
 
 ## Steps
 
-- [ ] Port fields and the GitHub mapping, with stub support and unit tests.
+- [x] Port fields and the GitHub mapping, with stub support and unit tests.
 - [ ] Fake: store full results, `SetGateResult`, `SetGateStatus`.
 - [ ] Conformance: `Driver.SetGateStatus` and case C25, run by fake and GitHub stub.
 

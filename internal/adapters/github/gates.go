@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -85,28 +87,28 @@ func (h *Host) Gates(ctx context.Context, ref ports.ChangeRef, c ports.Commit) (
 	if err != nil {
 		return nil, err
 	}
-	byRun := map[string]ports.GateState{}
+	byRun := map[string]ports.GateResult{}
 	latest := map[string]int64{}
 	for _, r := range runs {
 		if id, ok := latest[r.Name]; ok && id > r.ID {
 			continue
 		}
 		latest[r.Name] = r.ID
-		byRun[r.Name] = checkRunState(r.Status, r.Conclusion)
+		byRun[r.Name] = r.result(c)
 	}
-	byStatus := map[string]ports.GateState{}
+	byStatus := map[string]ports.GateResult{}
 	for _, s := range statuses {
-		byStatus[s.Context] = statusState(s.State)
+		byStatus[s.Context] = s.result(c)
 	}
 	out := make([]ports.GateResult, 0, len(names))
 	for _, name := range names {
-		st, ok := byRun[name]
+		g, ok := byRun[name]
 		if !ok {
-			if st, ok = byStatus[name]; !ok {
-				st = ports.GateMissing
+			if g, ok = byStatus[name]; !ok {
+				g = ports.GateResult{Name: name, State: ports.GateMissing, Commit: c}
 			}
 		}
-		out = append(out, ports.GateResult{Name: name, State: st, Commit: c})
+		out = append(out, g)
 	}
 	return out, nil
 }
@@ -139,11 +141,45 @@ type checkRun struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"details_url"`
+	HTMLURL    string `json:"html_url"`
+	App        struct {
+		Slug string `json:"slug"`
+	} `json:"app"`
+}
+
+// result maps a check run to a gate result (§9.7, #484 D1): the
+// conclusion once completed, else the status; the details URL, else the
+// HTML URL; the app's slug as the build system; the run's ID, which for
+// GitHub Actions is the job ID.
+func (r checkRun) result(c ports.Commit) ports.GateResult {
+	concl := r.Conclusion
+	if !equalFold(r.Status, "completed") {
+		concl = r.Status
+	}
+	u := r.DetailsURL
+	if u == "" {
+		u = r.HTMLURL
+	}
+	return ports.GateResult{
+		Name: r.Name, State: checkRunState(r.Status, r.Conclusion), Commit: c,
+		Conclusion: strings.ToLower(concl), URL: u, BuildSystem: r.App.Slug, RunRef: strconv.FormatInt(r.ID, 10),
+	}
 }
 
 type commitStatus struct {
-	Context string `json:"context"`
-	State   string `json:"state"`
+	Context   string `json:"context"`
+	State     string `json:"state"`
+	TargetURL string `json:"target_url"`
+}
+
+// result maps a commit status to a gate result (§9.7): its state, its
+// target URL, `status:<context>` as the build system and no run ref.
+func (s commitStatus) result(c ports.Commit) ports.GateResult {
+	return ports.GateResult{
+		Name: s.Context, State: statusState(s.State), Commit: c,
+		Conclusion: strings.ToLower(s.State), URL: s.TargetURL, BuildSystem: "status:" + s.Context,
+	}
 }
 
 // commitChecks returns every check run and the latest status of each

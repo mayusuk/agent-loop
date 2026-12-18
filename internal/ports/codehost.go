@@ -189,11 +189,18 @@ const (
 	GateMissing GateState = "missing" // no run at all
 )
 
-// GateResult is one required gate on a commit.
+// GateResult is one required gate on a commit. The detail fields are
+// empty when the code host doesn't know them, and for GateMissing
+// (INTEGRATION-SPEC §8.3, I17). A gate fix's input is built from them.
 type GateResult struct {
 	Name   string
 	State  GateState
 	Commit Commit
+
+	Conclusion  string // the code host's own word for the result, such as "failure" or "in_progress"
+	URL         string // a link to the result
+	BuildSystem string // the system that ran it, such as "github-actions" or "status:<context>"
+	RunRef      string // that system's reference for the run, such as a GitHub Actions job ID
 }
 
 // ReviewRecord is a review the reviewer identity posted, with its record
