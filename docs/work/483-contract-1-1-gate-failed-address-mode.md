@@ -29,7 +29,7 @@ Raises the contract to 1.1 (INTEGRATION-SPEC §2): the new address mode `gate_fa
 
 - [x] Contract 1.1: version, `gate_failed` input and schema, result rule.
 - [x] Records: `gate_fix` event, `attempt`, `gates`, `base_gate_failed`.
-- [ ] `project validate` accepts `contract = "1.1"`.
+- [x] `project validate` accepts `contract = "1.1"`.
 
 ## Acceptance criteria
 
