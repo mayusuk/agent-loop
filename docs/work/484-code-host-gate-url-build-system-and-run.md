@@ -3,7 +3,7 @@
 **Issue:** [#484](https://github.com/mayusuk/agent-loop/issues/484) (feature)
 **Branch:** `issue/484-code-host-gate-url-build-system-and-run`
 **Base:** `origin/main @ 684990c` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -54,4 +54,4 @@
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `ports.GateResult` carries `Conclusion`, `URL`, `BuildSystem` and `RunRef`; the GitHub adapter fills them from check runs and statuses, the stub serves them, the fake stores full results (`SetGateResult`, `SetGateStatus`), and conformance C25 passes on the fake and the GitHub stub. Also updated the case range (C1–C25) in `CLAUDE.md` and `docs/LIVE-SCENARIO.md`. The live tier wasn't run. The CHANGELOG entry is left for T8 (#489).
