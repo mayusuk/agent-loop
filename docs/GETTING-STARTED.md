@@ -157,7 +157,9 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 | Reason | What to do |
 |---|---|
 | The round limit was reached with a blocking finding | Read the findings. Push a fix or explain, then remove `needs-owner` to allow one more round |
-| A check failed on the reviewed commit | Fix the check or the code, then remove `needs-owner` |
+| A required check failed and the coder couldn't fix it (`gate_failed`), after `max_gate_fixes` tries (default 2), or the coder said the failure isn't in the change | Read the failing check and the coder's reason. Fix the check, CI or the code, then remove `needs-owner`: the item checks again, and the coder gets `max_gate_fixes` more tries |
+| The same check also fails on `main` (`base_gate_failed`) | Fix `main` first, then remove `needs-owner` |
+| A required check never reported (`time_limit` in `checking`) | Make sure every required check runs when a pull request is pushed, not only after an approval or in a merge queue, then remove `needs-owner` |
 | The agent asked a question | Answer it in the issue, then remove `needs-owner` |
 | A commit came from outside the loop | Check the commit. Removing `needs-owner` approves it |
 
@@ -165,6 +167,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 ### Waits that aren't problems
 
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`), fixes it and pushes; the review follows once the checks are green. This costs no review round.
 - **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
