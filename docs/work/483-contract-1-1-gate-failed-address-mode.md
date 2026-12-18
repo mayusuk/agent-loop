@@ -3,7 +3,7 @@
 **Issue:** [#483](https://github.com/mayusuk/agent-loop/issues/483) (feature)
 **Branch:** `issue/483-contract-1-1-gate-failed-address-mode`
 **Base:** `origin/main @ 11bcfc6` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -57,4 +57,6 @@ Raising `contract.Version` changes the `contract_version` every handler sees in 
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- The core speaks contract 1.1: `ModeGateFailed`, `FailedGate` and `AddressInput.FailedGates`; the input schema requires `failed_gates` (non-empty) in `gate_failed` mode and forbids it elsewhere; `ValidateResult` enforces the §5.2 gate fix rule; `EventGateFix`, `ReasonBaseGateFailed`, `Record.Attempt` and `Record.Gates` with schema rules. `project validate` accepts `contract = "1.1"` and rejects 1.2.
+- Deviation: the starter handlers now carry their own contract version (D5), so they stay on 1.0 until T6. Two runner tests that hard-coded `AGENT_LOOP_CONTRACT=1.0` now expect `contract.Version`, which is what §3 says the variable holds.
+- Nothing in the core sends `gate_failed` or posts `gate_fix` yet; that is T5 (#486). The changelog entry is left to T8 (#489).
