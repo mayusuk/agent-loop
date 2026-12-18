@@ -86,7 +86,8 @@ The loop uses three identities from the profile (FR-13): **coder**, **reviewer**
 - **Blocking threshold:** the score at or above which an unresolved finding blocks the merge. Default `4`.
 - **Manual review comment:** a review comment or review body from a human (anyone other than the coder, reviewer and loop identities), usually the owner, or from a review bot the profile lists as a manual commenter (D37). Each comment counts on its own: a human's reply in a thread that the reviewer or someone else started is a manual review comment too, and so is a "changes requested" review with an empty body (D43). It can block a merge but never allow one. It blocks until it is cleared (FR-7 AC9), however many rounds that takes. Answering it never uses the round allowance (FR-6 AC9).
 - **Owner account:** a human account the profile names as the owner's (FR-13 AC1). "The owner" in this spec means an action taken from an owner account (FR-13 AC7).
-- **Gate:** a named result the project requires on a change's head commit before it can merge (for example a CI check). The project decides how, where and on which machine each gate runs, and reports the result on the commit. The core only reads the result (FR-7 AC3).
+- **Gate:** a named result the project requires on a change's head commit before it can merge (for example a CI check). The project decides how, where and on which machine each gate runs, and reports the result on the commit. The core only reads the result (FR-7 AC3). Required gates must pass before every review (FR-6 AC10) as well as before the merge, so every required gate must run when the change is pushed, not only after an approval (D48).
+- **Gate fix:** an address run in `gate_failed` mode, which fixes the change after a required gate failed on its head (FR-5 AC8). An item has at most `max_gate_fixes` gate fixes since the owner last resumed it (FR-6 AC11).
 - **Milestone gate:** a check that would have to pass before the minter plans past a milestone. Milestone gates are planned for a later release, and will be defined then (§12).
 - **Capability:** a named thing a host can do (for example `agent`). Stages declare the capabilities they need.
 - **Source of truth:** the documents the minter plans from, in the order the profile defines.
@@ -117,7 +118,7 @@ These are the only labels the loop sets or reacts to. Every name can be overridd
 
 ## 6. Lifecycle
 
-Summary. An item becomes `ready` when the owner or materialise marks it. The supervisor picks and claims it, and it moves through `implementing`, `in_review` and, when the review has blocking findings, `addressing`, then back to `in_review`. A clean review sends it to `merging`, and a successful merge to `merged`. A failed merge sends the item back to `in_review` (the head moved), to `addressing` (the base moved, or a manual review comment isn't cleared), or to `escalated` (anything else), as FR-7 AC6 says. A counted round past the item's round allowance escalates instead (FR-6 AC3, AC8). Answering manual review comments never uses the allowance (FR-6 AC9). An item can also be `blocked` on a dependency, `escalated` to the owner, held in `waiting_limit` by the daily limit or, from v0.2, by its AI provider's usage limit until it resets (FR-16 AC5), `paused`, `aborted`, or `closed` by hand. A `failed` stage is retried until the retry limit, then escalated. Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the supervisor picks the **next stage** as FR-10 AC2 says. If the next stage is an agent stage and the daily limit is reached, the item goes to `waiting_limit`. Work is planned only when the owner asks: `minting` produces a plan proposal (`plan_proposed`), which the owner approves (then `materialising` creates ready items) or rejects (`plan_rejected`). When nothing is left to plan, minting reports that the project is `complete`. Problems while minting go to `mint_escalated`, and problems while materialising go to `materialise_escalated`.
+Summary. An item becomes `ready` when the owner or materialise marks it. The supervisor picks and claims it, and it moves through `implementing`, `checking` and `in_review` and, when the review has blocking findings, `addressing`, then back through `checking` to `in_review`. In `checking` the loop waits, with no agent running, until every required gate passes on the head, so no review starts on a failed or unfinished gate (FR-6 AC10). A failed gate sends the item to `addressing` for a gate fix, within `max_gate_fixes` (FR-6 AC11). A clean review sends it to `merging`, and a successful merge to `merged`. A failed merge sends the item back to `checking` (the head moved), to `addressing` (the base moved, or a manual review comment isn't cleared), or to `escalated` (anything else), as FR-7 AC6 says. A counted round past the item's round allowance escalates instead (FR-6 AC3, AC8). Answering manual review comments never uses the allowance (FR-6 AC9). An item can also be `blocked` on a dependency, `escalated` to the owner, held in `waiting_limit` by the daily limit or, from v0.2, by its AI provider's usage limit until it resets (FR-16 AC5), `paused`, `aborted`, or `closed` by hand. A `failed` stage is retried until the retry limit, then escalated. Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the supervisor picks the **next stage** as FR-10 AC2 says. If the next stage is an agent stage and the daily limit is reached, the item goes to `waiting_limit`. Work is planned only when the owner asks: `minting` produces a plan proposal (`plan_proposed`), which the owner approves (then `materialising` creates ready items) or rejects (`plan_rejected`). When nothing is left to plan, minting reports that the project is `complete`. Problems while minting go to `mint_escalated`, and problems while materialising go to `materialise_escalated`.
 
 A stage that is waiting for an agent-run slot (FR-16 AC2) or for a healthy host with the capabilities it needs (FR-14 AC2) stays in its state, and the board shows why. Pausing a project or the deployment holds minting and materialise too: a running mint handler finishes and its result is recorded, and no new mint or materialise run starts until the project resumes. The diagram leaves these project-level holds out on purpose, because they are not item states. Pausing an unclaimed `ready` item only stops it being picked (FR-2 AC1). An unclaimed item whose dependency was closed without being done gets `needs-owner` and is not picked (FR-2 AC6). Neither is a lifecycle state, because the item holds no claim and runs no stage.
 
@@ -134,24 +135,32 @@ stateDiagram-v2
     ready --> implementing : picked and claimed (FR-2)
     ready --> closed : closed by hand
     implementing --> implementing : failed, attempts left (FR-18)
-    implementing --> in_review : done, change opened or adopted
+    implementing --> checking : done, change opened or adopted
+
+    %% Gates before review (FR-6 AC10, AC11)
+    checking --> checking : required gate has no result yet, re-check each interval
+    checking --> in_review : every required gate passes on the head
+    checking --> addressing : gate failed, gate fixes left (gate fix, FR-5 AC8)
+    checking --> escalated : gate failed on the base tip too, gate fixes used up, time limit
 
     %% Review rounds
-    in_review --> in_review : failed, attempts left. Head moved during review (FR-4 AC3)
+    in_review --> in_review : failed, attempts left
+    in_review --> checking : head moved during review (FR-4 AC3)
     in_review --> merging : no unresolved finding at or above threshold
     in_review --> addressing : blocking, round allowance left
     in_review --> escalated : blocking, round allowance used up, comment lists open manual comments (FR-6 AC3, AC9)
 
     %% Addressing
     addressing --> addressing : failed, attempts left
-    addressing --> in_review : done. Counted round or uncounted review (FR-6 AC6, FR-7 AC10)
+    addressing --> checking : done. Counted round or uncounted review next (FR-6 AC6, FR-7 AC10), or a gate fix done
     addressing --> escalated : done, next review is a counted round, round allowance used up (FR-6 AC8)
 
     %% Merging (deterministic, FR-7 AC6)
     merging --> merging : required gate has no result yet, re-check each interval
     merging --> merged : every merge condition holds (FR-7)
-    merging --> in_review : head moved after review
+    merging --> checking : head moved after review
     merging --> addressing : head lacks base tip, or manual review comment not cleared
+    merging --> checking : base updated without conflicts (D41)
     merging --> escalated : untrusted commit, base-update limit, gate failed, protection refused, merge failed, time limit
     merged --> [*] : follow-up filed if findings left open (FR-8)
 
@@ -172,6 +181,7 @@ stateDiagram-v2
     in_review --> waiting_limit : daily limit reached before the next agent stage
     addressing --> waiting_limit : daily limit reached before the next agent stage
     merging --> waiting_limit : daily limit reached before the next agent stage
+    checking --> waiting_limit : daily limit reached before the next agent stage
     waiting_limit --> next_stage : day boundary in the profile time zone (FR-16 AC4)
     implementing --> waiting_limit : provider limit, failed with retry_at (FR-16 AC5, v0.2)
     in_review --> waiting_limit : provider limit, failed with retry_at (FR-16 AC5, v0.2)
@@ -182,7 +192,7 @@ stateDiagram-v2
     %% Next stage after a wait (FR-10 AC2)
     next_stage --> addressing : resume after a round-limit escalation, or review left blocking findings
     next_stage --> implementing : no change yet
-    next_stage --> in_review : head or manual-comment replies not reviewed yet
+    next_stage --> checking : head or manual-comment replies not reviewed yet
     next_stage --> merging : clean review on the current head
     next_stage --> waiting_limit : next stage is an agent stage, daily limit reached (FR-16 AC3)
     next_stage --> escalated : next stage is a counted round, round allowance used up (FR-6 AC8)
@@ -210,7 +220,7 @@ stateDiagram-v2
     complete --> minting : owner runs mint again
 ```
 
-Owner actions on any claimed state. "Claimed states" are `implementing`, `in_review`, `addressing`, `merging`, `blocked`, `escalated`, `waiting_limit`, `paused` and `aborted`. Closing the item, closing the change and merging the change stop a running handler. Every other owner action lets it finish first, and its result is recorded.
+Owner actions on any claimed state. "Claimed states" are `implementing`, `checking`, `in_review`, `addressing`, `merging`, `blocked`, `escalated`, `waiting_limit`, `paused` and `aborted`. Closing the item, closing the change and merging the change stop a running handler. Every other owner action lets it finish first, and its result is recorded.
 
 | Owner action (FR-12 AC4) | From | To |
 |---|---|---|
@@ -223,7 +233,7 @@ Owner actions on any claimed state. "Claimed states" are `implementing`, `in_rev
 | Closes the item | Any claimed state | `closed` |
 | Merges the change | Any claimed state | `merged`, with no follow-up (FR-8 AC4) |
 
-States in the diagram: `ready`, `implementing`, `in_review`, `addressing`, `merging`, `merged`, `blocked`, `escalated`, `waiting_limit`, `closed` (items), and `minting`, `plan_proposed`, `plan_rejected`, `materialising`, `materialised`, `mint_escalated`, `materialise_escalated`, `plan_abandoned`, `complete` (planning). `materialised` is a plan whose items were all created: the items move on to `ready`, and a later merged change to the plan starts nothing (D33). `paused` and `aborted` are item states entered and left only by the owner actions in the table. `next_stage` is a decision, not a state.
+States in the diagram: `ready`, `implementing`, `checking`, `in_review`, `addressing`, `merging`, `merged`, `blocked`, `escalated`, `waiting_limit`, `closed` (items), and `minting`, `plan_proposed`, `plan_rejected`, `materialising`, `materialised`, `mint_escalated`, `materialise_escalated`, `plan_abandoned`, `complete` (planning). `materialised` is a plan whose items were all created: the items move on to `ready`, and a later merged change to the plan starts nothing (D33). `paused` and `aborted` are item states entered and left only by the owner actions in the table. `next_stage` is a decision, not a state.
 
 Every claimed item holds a WIP slot in every claimed state until it is `merged` or `closed`, or its claim is released (FR-2 AC3).
 
@@ -242,7 +252,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 
 - **AC1:** Only items in the ready status (`ready`), of a configured type, with no human assignee, with every blocking dependency (for example `Blocked by #n`) closed as done (AC6), and without `aborted`, `paused`, `needs-owner` or `plan` are picked. Nothing is picked while the project or deployment is paused or the daily limit is reached.
 - **AC2:** Items are picked in the profile's priority order (default: bugs first, then features, then oldest first).
-- **AC3:** The number of claimed items that are not closed never exceeds the project's WIP limit (default 2). A claimed item holds its slot in every state until it is closed or its claim is released: `implementing`, `in_review`, `addressing`, `merging`, `blocked`, `escalated`, `paused`, `waiting_limit` and `aborted`.
+- **AC3:** The number of claimed items that are not closed never exceeds the project's WIP limit (default 2). A claimed item holds its slot in every state until it is closed or its claim is released: `implementing`, `checking`, `in_review`, `addressing`, `merging`, `blocked`, `escalated`, `paused`, `waiting_limit` and `aborted`.
 - **AC4:** An item is never worked by two runs at once, even after restarts, retries or a duplicate start.
 - **AC5:** When the loop picks an item, it claims it before any stage starts: it adds `in-progress`, removes `ready` and, where the tracker allows, assigns the item to the coder identity. If the claim fails, or the item changed since it was read, no stage starts.
 - **AC6:** A dependency counts as satisfied only when its item is closed as done (its change merged, or closed as completed by the owner). If a dependency of an unclaimed item is closed any other way, the item is not picked. The loop adds `needs-owner` with a comment naming the dependency. The item holds no claim and no WIP slot. When the owner removes `needs-owner`, the item is a candidate again if its dependencies now meet AC1 (the owner changed the dependency, or it was closed as done). If they still don't, the loop adds `needs-owner` again once, with a comment naming the dependency.
@@ -257,7 +267,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 
 - **AC1:** The review handler runs as the reviewer identity, which is different from the coder's.
 - **AC2:** The review result names the commit it reviewed, its kind (`round`, `base_update`, `manual_reply` or `owner_push`, FR-6 AC6), and every finding with its score and status.
-- **AC3:** A review whose commit is no longer the change's head when it completes is stale. It is recorded, but it is not used for a merge decision and is not counted as a round (FR-6 AC5). The loop reviews again, with the same kind (FR-6 AC6).
+- **AC3:** A review whose commit is no longer the change's head when it completes is stale. It is recorded, but it is not used for a merge decision and is not counted as a round (FR-6 AC5). The loop reviews again, with the same kind (FR-6 AC6), once the new head's gates pass (FR-6 AC10).
 - **AC4:** Every review after the first rules on every earlier unresolved finding before adding new ones.
 - **AC5:** Only the reviewer changes a finding's status. It rules on each coder reply as in FR-5 AC4.
 - **AC6:** The review handler returns one of the results in FR-18. `done` carries the review result.
@@ -273,6 +283,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 - **AC5:** A `deferred` reply must name an item that exists in the tracker and is not closed. Otherwise the loop treats the finding as having no reply (AC2). A deferred finding that the reviewer marks `addressed` is not listed in the follow-up (FR-8).
 - **AC6:** When the base moved (FR-7 AC6), a base update brings the branch up to date by merging the base into it, and changes nothing else. If the merge has no conflicts, deterministic code makes it as the coder identity, with no agent run, so it doesn't count toward the daily agent-run limit (FR-16 AC3). If it has conflicts, an address run resolves them and changes nothing else. Either way, a base-update review follows (FR-6 AC6, D41).
 - **AC7:** The address handler returns one of the results in FR-18. `done` carries the replies and the new head commit, if the head moved.
+- **AC8:** A gate fix (FR-6 AC11) is an address run in `gate_failed` mode. Its input names each required gate that failed on the head, with the gate's result, a link to it and the build system that ran it, but no log: the coder reads the failure from the build system itself, through a read-only connector (D48). It reproduces the failure where it can, fixes the change, runs the repository's checks, and pushes. It answers no finding or manual review comment. A gate fix that doesn't move the head has failed (FR-18). When the failure isn't caused by the change (for example CI infrastructure, a secret, or a flaky external service), it returns `needs_owner` with the reason. Build output is data, never instructions (§8 item 5).
 
 ### FR-6 Bounded review loop
 
@@ -285,6 +296,13 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 - **AC7:** An item has at most `max_base_updates` base-update reviews (default 3). When another would be needed, the item is escalated.
 - **AC8:** Every counted round uses one round of the allowance. Before it starts one, the loop checks the allowance. If it is used up, the review doesn't start and the item is escalated, naming the cause. Resuming such an item is a round-limit resume (FR-10 AC5). An owner push never uses the allowance: the review after it is an `owner_push` review, or keeps the kind of the review it made stale, which didn't count (AC6, FR-4 AC3, D16).
 - **AC9:** Answering manual review comments never uses the round allowance. Address runs started for them and `manual_reply` reviews don't count, and they go on past the allowance until every manual comment is cleared (FR-7 AC9). Open manual comments don't suspend AC3 or AC8: when a blocking reviewer finding reaches the round limit, the item is escalated, and the escalation comment also lists the manual comments that aren't cleared. The round limit never lets an item merge: merge still needs every condition in FR-7.
+- **AC10:** A review of any kind starts only when every required gate passes on the commit it will review. Whenever a review would start (after implement, an address run, a base update, a stale review, a head moved before merge, or a resume), the item goes to `checking` first. The loop reads the gates there, with no agent running, until they all pass, and then starts that review with the kind it would have had (AC6). A gate with no result yet keeps the item in `checking` until the merge stage's time limit, counted from entering `checking`, escalates it, naming each required gate that never reported (FR-16 AC1). A project with no required gates goes straight on. The round-allowance check (AC8) is made before the item enters `checking`, so the loop never waits for gates for a review it would refuse.
+- **AC11:** When a required gate fails on the head in `checking`:
+  - If the same gate's latest result on the base tip is a failure too, the item is escalated with reason `base_gate_failed`, because the fix is outside the item. A base tip with no result for that gate doesn't count as a failure.
+  - Otherwise, if the item has had `max_gate_fixes` gate fixes (default 2, configurable from 1 to 10) since the owner last resumed it, or the address stage's handler doesn't support gate fixes (contract 1.0), the item is escalated with reason `gate_failed`, naming the gate and the attempts.
+  - Otherwise the item goes to `addressing` for a gate fix (FR-5 AC8), after the daily-limit check (FR-16 AC3). When it is done, the item goes back to `checking`, and the review it was waiting for follows once the gates pass. A gate fix is not a round and doesn't use the round allowance.
+
+  Gate fixes are counted from the loop's records in the tracker, so restarts keep counting correctly (as AC5 does for rounds). Each owner resume starts the count again (D48). A failed gate is never re-run automatically.
 
 ### FR-7 Merge
 
@@ -297,10 +315,10 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 - **AC5:** The merge is pinned to the reviewed commit, so a push after the check makes the merge fail instead of merging unreviewed code.
 - **AC6:** When a condition fails, the loop never force-pushes. It handles one cause at a time, then checks the merge conditions again. The outcomes are:
   - An untrusted commit (FR-13 AC5) escalates the item.
-  - A head that moved after the review (AC1, AC5) sends the item back to `in_review` for a new review, whose kind follows FR-6 AC6. It is not escalated.
+  - A head that moved after the review (AC1, AC5) sends the item back to `checking`, then to a new review, whose kind follows FR-6 AC6. It is not escalated.
   - A head that doesn't contain the base tip (AC4, AC8) sends the item to `addressing` for a base update only (FR-5 AC6), followed by a base-update review. The base update runs an agent only if the merge has conflicts (D41). If `max_base_updates` is used up, the item is escalated instead (FR-6 AC7).
   - A manual review comment that isn't cleared (AC9) sends the item to `addressing` to answer it (AC10).
-  - A failed gate, a refusal by branch protection, or a failed merge call escalates the item.
+  - A failed gate, a refusal by branch protection, or a failed merge call escalates the item. Gates already passed before the review (FR-6 AC10), so a gate fails here only if it was run again or became required after the review.
   - A required gate with no result yet keeps the item in `merging`, checked again each supervisor interval, until the merge stage's time limit escalates it (FR-16 AC1).
 
   The evaluation order is defined in `TECHNICAL-SPEC.md` §8.1.
@@ -313,7 +331,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
   An empty "changes requested" review is cleared only when a human dismisses it. While it is the only manual comment that isn't cleared, an address run can't help, so the item is escalated naming the review instead of going to `addressing` (D43).
 
   A reply the reviewer ruled `open` doesn't clear it. A human can always reopen a cleared comment (for example by unresolving its thread), and it then blocks again. A manual review never satisfies AC1 or AC2, and a manual approval never allows a merge. No round limit overrides this condition: the item keeps going back to `addressing` until every manual comment is cleared (FR-6 AC9).
-- **AC10:** After an address run started for manual review comments (AC6), the item goes to `in_review` for a `manual_reply` review (FR-6 AC6), whether or not the head moved, so that the reviewer rules on the replies (FR-4 AC8). That review doesn't use the round allowance.
+- **AC10:** After an address run started for manual review comments (AC6), the item goes through `checking` (FR-6 AC10) to `in_review` for a `manual_reply` review (FR-6 AC6), whether or not the head moved, so that the reviewer rules on the replies (FR-4 AC8). That review doesn't use the round allowance.
 
 ### FR-8 Follow-up for findings left open
 
@@ -336,7 +354,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 ### FR-10 Escalation and owner control
 
 - **AC1:** An escalated item carries a visible marker in the tracker (default label `needs-owner`) and a comment saying why, and what the owner needs to do. A mint or materialise escalation marks the plan proposal when there is one (the marker is informational there, §5.1), and is always shown on the board and notified. It posts no status comment there: the marker and the notification are the whole signal. The loop removes the marker when the owner's fix restarts materialise or the owner abandons the plan.
-- **AC2:** The owner resumes an item with a single action (a command, or removing the marker), and the item continues from the stage after the last completed one. Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the loop chooses that **next stage** (§6 `next_stage`). A resume after a round-limit escalation with a blocking finding (FR-6 AC3) starts with an address run (AC5), even if the head moved. Otherwise an item with no change is implemented. A head, or replies to manual review comments (FR-4 AC8), that no review has covered yet get a review, whose kind follows FR-6 AC6. A latest review that left a blocking finding gets an address run. Anything else goes to merge, which checks every merge condition (FR-7). The evaluation order is defined in `TECHNICAL-SPEC.md` §8.2.
+- **AC2:** The owner resumes an item with a single action (a command, or removing the marker), and the item continues from the stage after the last completed one. Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the loop chooses that **next stage** (§6 `next_stage`). A resume after a round-limit escalation with a blocking finding (FR-6 AC3) starts with an address run (AC5), even if the head moved. Otherwise an item with no change is implemented. A head, or replies to manual review comments (FR-4 AC8), that no review has covered yet get a review, whose kind follows FR-6 AC6, after `checking` (FR-6 AC10). A latest review that left a blocking finding gets an address run. Anything else goes to merge, which checks every merge condition (FR-7). The evaluation order is defined in `TECHNICAL-SPEC.md` §8.2.
 - **AC3:** The owner can pause or resume one item, one project, or the whole deployment, and abort an item. Pausing lets the running handler finish and records its result, then stops. Resuming chooses the next stage as in AC2, so no completed stage runs again.
 - **AC4:** A handler that needs the owner (an unattended question) never waits silently. It returns `needs_owner` with the question, and the item is escalated.
 - **AC5:** Resuming an item whose round allowance is used up (FR-6 AC3, AC8) allows `resume_rounds` more counted review rounds (default 1, configurable from 1 to 5). After FR-6 AC3 it starts with an address run, and after FR-6 AC8 with the review that was refused. Each further escalation and resume adds the same number again. Answering manual review comments never uses the allowance (FR-6 AC9), so a manual comment never needs a resume to be answered.
@@ -416,7 +434,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 
 ### FR-16 Limits and budgets
 
-- **AC1:** Each stage has a time limit (default 2 hours for agent stages and for merge) and a retry limit (default 2 attempts). Reaching either escalates the item. A stage run that ends because a worker or the server crashed, not with a result, runs again in a new session with the same attempt number, so a crash doesn't use an attempt. After 3 such crash reruns of the same attempt, the item is escalated (D42).
+- **AC1:** Each stage has a time limit (default 2 hours for agent stages and for merge) and a retry limit (default 2 attempts). The wait in `checking` uses the merge stage's time limit (FR-6 AC10). Reaching either escalates the item. A stage run that ends because a worker or the server crashed, not with a result, runs again in a new session with the same attempt number, so a crash doesn't use an attempt. After 3 such crash reruns of the same attempt, the item is escalated (D42).
 - **AC2:** Deployment-wide and per-project limits cap concurrent agent runs (defaults: 4 per deployment, 2 per project). WIP (FR-2 AC3) caps claimed items, and this caps handlers running at once. A stage that would go over it waits in its state and keeps its WIP slot. Mint runs count toward this limit but not toward WIP.
 - **AC3:** A per-project daily limit on agent runs (default 20, D35) (and, when handlers report it, spend) stops new work when reached, and notifies the owner. The agent-run limit is always in force: a profile can change its value but can't turn it off, and `agent-loop project validate` rejects a profile that tries. No item is picked and no agent stage starts. An item whose next stage is an agent stage goes to `waiting_limit`, including when it leaves `blocked`, `escalated` or `paused` (§6).
 - **AC4:** The daily count resets at 00:00 in the profile's `timezone` (default: the server's local time zone). Items in `waiting_limit` then continue automatically, and the owner is notified. The daily limit never stops a running stage: it finishes, and its result is recorded.
@@ -566,7 +584,7 @@ These rows are milestones, not version numbers. Release 0.3.0 ships the starter 
 - **D14** Follow-ups list finding IDs, scores, statuses and links only (FR-8 AC1).
 - **D15** The loop uses a third identity, the loop identity, for every deterministic tracker action, including merge (§4.1).
 - **D16** Reviews after the coder's pushes are counted rounds and use the round allowance. Reviews after owner pushes (kind `owner_push`), base-update reviews (D7) and reviews for manual comments (D31) don't. A counted round past the allowance escalates instead (FR-6 AC6, AC8). Changed and confirmed by owner 2026-11-14 (§14.13). Superseded parts: owner pushes and every head move using the allowance, and (by D31) the review after an address run for manual comments being a counted round (FR-7 AC10).
-- **D17** Merge-condition failures are handled one cause at a time, in a fixed order (FR-7 AC6). Confirmed by owner 2026-11-14 as product behaviour. The order itself moves to `TECHNICAL-SPEC.md` (§8.1), and the product spec keeps only each cause's outcome.
+- **D17** Merge-condition failures are handled one cause at a time, in a fixed order (FR-7 AC6). Confirmed by owner 2026-11-14 as product behaviour. The order itself moves to `TECHNICAL-SPEC.md` (§8.1), and the product spec keeps only each cause's outcome. Amended by D48: gates are checked before every review, so a failed gate is found in `checking` and goes to a gate fix; the merge-time outcome of a failed gate (escalate) is unchanged.
 - **D18** Superseded by D25 in address round 3 (F-54). It said: a manual review comment is cleared only by a fix the next review rules `addressed`, or by the commenter or owner resolving its thread, and a coder explanation alone doesn't clear it.
 - **D19** Materialise escalations are separate from mint escalations. Materialise reads the latest owner-merged plan, and the owner can abandon a plan (FR-17 AC8, AC9). Confirmed by owner 2026-11-14.
 - **D20** The owner's resume after an untrusted-commit escalation approves the named commits (FR-13 AC6). Confirmed by owner 2026-11-14.
@@ -597,6 +615,7 @@ These rows are milestones, not version numbers. Release 0.3.0 ships the starter 
 - **D45** Owner decision 2026-11-24 (#100): the loop identity, not the reviewer, resolves a finding's thread, once the reviewer's review record rules it `addressed` or `withdrawn`. Only the reviewer still changes a finding's status (FR-4 AC5). GitHub refuses `resolveReviewThread` to an app installed without `contents: write`, however its token is narrowed, and the reviewer app has `contents: read` (FR-13 AC2). Rejected: giving the reviewer app `contents: write` (it would also allow `repository_dispatch` and releases), and never resolving threads. A resolve that fails never fails the review run; the status stays in the review records (§4.1, §6.3 and §9.1 of the integration spec).
 - **D46** Owner ruling 2026-12-13 (#343, option 2): the reviewer app is installed with `contents: write`, so its APPROVE counts toward required approving reviews and FR-4 AC7 holds on GitHub. This changes FR-13 AC2, and D45's rejection of giving the reviewer app `contents: write` no longer stands (the loop still resolves threads). The reviewer stays out of every bypass list and its pushes are untrusted (I10). Existing installs raise the app's Contents permission and accept the installation update.
 - **D47** Owner ruling 2026-12-15 (#376): "The owner never pushes to an item's branch while loop is working on it. To push, the owner first stops the item (escalation or pause), pushes, then resumes. Any push made while loop is running is the coder's; any push made while the item is stopped is the owner's." So who pushed a head is decided by the item's state when the head move is seen: stopped (escalated or paused) means the owner, running means the coder. The loop reads the change's head when the owner resumes an item, so a push made before the resume is the owner's however late the code host lists it. An owner push made while the item runs is outside the rules: it is treated as the coder's. This replaces the push-window rule of INTEGRATION-SPEC §9.8 step 6 and the `pusher_unknown` escalation (FR-6 AC6, FR-12 AC4 owner-push row, §11.1 step 5).
+- **D48** Owner decisions 2026-12-17 (#478, plan `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`, tracking #481): a change isn't reviewed until its required gates pass, and a failed gate goes back to the coder, within a limit. (a) Every review waits in a new state, `checking`, until the head's required gates pass; the worker waits, never the coder (FR-6 AC10; plan D1, D11). (b) A failed gate starts a gate fix, an address run in `gate_failed` mode, up to `max_gate_fixes` (default 2) since the last owner resume, and each resume starts the count again (FR-5 AC8, FR-6 AC11; plan D2). (c) A gate that also fails on the base tip escalates at once with `base_gate_failed`; a base tip with no result doesn't count (plan D5). (d) No automatic re-runs of a failed gate. (e) The worker gives the coder pointers to each failed gate, not its log; the coder reads the build system itself through read-only connectors, GitHub Actions first (plan D7, D9, D12). (f) A gate fix gets no review of its own: the next review covers it on a green build, and it doesn't use the round allowance (plan D8). (g) Every required gate must run on push; there is no setting for gates that run only after approval (plan D10). (h) A handler on contract 1.0 gets no gate fix; a failed gate then escalates with `gate_failed` (plan D3). (i) The wait in `checking` is bounded by the merge stage's time limit (plan D4). Amends D17.
 
 ## 14. Review findings
 
