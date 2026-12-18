@@ -178,21 +178,6 @@ func TestFR16AC1_PendingGatesWaitUntilTheTimeLimit(t *testing.T) {
 	h.gates("h1", pass("test")).reviewKind(contract.KindRound)
 }
 
-// TestFR6AC10_FailedGateEscalates: until T5 (#486) sends it to the coder, a
-// failed gate before a review escalates with gate_failed, naming the
-// failed gates only.
-func TestFR6AC10_FailedGateEscalates(t *testing.T) {
-	h := newHarness(t, Policy{}).manual().start(nil).implemented("h1").checking(contract.KindRound)
-	h.gates("h1", fail("test"), pass("lint"), pending("e2e"), fail("vet"))
-	ps := h.escalation(ReasonGateFailed)
-	h.noRunStage()
-	if !slices.Equal(ps.Gates, []string{"test", "vet"}) || ps.Stage != contract.StageReview {
-		t.Fatalf("gate_failed escalation = %+v", ps)
-	}
-	// The resume reads the gates again before the review.
-	h.owner(MarkerNeedsOwner, false).checking(contract.KindRound)
-}
-
 // TestFR6AC10_RoundAllowanceIsCheckedBeforeTheGates: a counted round that
 // the allowance refuses escalates at once; the loop never waits on gates
 // for it (FR-6 AC8).

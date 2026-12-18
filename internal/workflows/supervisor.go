@@ -60,11 +60,14 @@ func (a *Activities) LoadItem(ctx context.Context, req LoadRequest) (core.Starte
 	if err != nil {
 		return st, err
 	}
+	var events []contract.StatusEvent
 	for _, r := range decodeRecords(recs) {
 		if r.Event == contract.EventResume && r.RoundsAdded != nil {
 			st.RoundsAdded += *r.RoundsAdded
 		}
+		events = append(events, r.Event)
 	}
+	st.GateFixes = core.CountGateFixes(events)
 	appr, err := a.Tracker.FindRecords(ctx, ref, ports.RecordApprovedCommits)
 	if err != nil {
 		return st, err

@@ -57,16 +57,18 @@ const (
 	DefaultBlockingThreshold = 4
 	DefaultResumeRounds      = 1
 	DefaultMaxBaseUpdates    = 3
-	DefaultMergeMethod       = "squash"
-	DefaultFollowUpType      = "feature"
-	DefaultDailyAgentRuns    = 20
-	DefaultAgentRuns         = 2
-	DefaultSupervisor        = 10 * time.Minute
-	DefaultPoll              = 60 * time.Second
-	DefaultTimeLimit         = 2 * time.Hour
-	DefaultAttempts          = 2
-	DefaultRunner            = RunnerLocal
-	DefaultAdapter           = "github"
+	// DefaultMaxGateFixes is max_gate_fixes (product spec FR-6 AC11).
+	DefaultMaxGateFixes   = 2
+	DefaultMergeMethod    = "squash"
+	DefaultFollowUpType   = "feature"
+	DefaultDailyAgentRuns = 20
+	DefaultAgentRuns      = 2
+	DefaultSupervisor     = 10 * time.Minute
+	DefaultPoll           = 60 * time.Second
+	DefaultTimeLimit      = 2 * time.Hour
+	DefaultAttempts       = 2
+	DefaultRunner         = RunnerLocal
+	DefaultAdapter        = "github"
 )
 
 var (
@@ -132,6 +134,7 @@ type Profile struct {
 	BlockingThreshold int
 	ResumeRounds      int
 	MaxBaseUpdates    int
+	MaxGateFixes      int
 	MergeMethod       string
 
 	FollowUp FollowUp
@@ -254,6 +257,7 @@ type rawProfile struct {
 	BlockingThreshold *int                 `toml:"blocking_threshold"`
 	ResumeRounds      *int                 `toml:"resume_rounds"`
 	MaxBaseUpdates    *int                 `toml:"max_base_updates"`
+	MaxGateFixes      *int                 `toml:"max_gate_fixes"`
 	MergeMethod       *string              `toml:"merge_method"`
 	FollowUp          rawFollowUp          `toml:"follow_up"`
 	Limits            rawLimits            `toml:"limits"`
@@ -385,6 +389,7 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 		BlockingThreshold: num(r.BlockingThreshold, DefaultBlockingThreshold),
 		ResumeRounds:      num(r.ResumeRounds, DefaultResumeRounds),
 		MaxBaseUpdates:    num(r.MaxBaseUpdates, DefaultMaxBaseUpdates),
+		MaxGateFixes:      num(r.MaxGateFixes, DefaultMaxGateFixes),
 		MergeMethod:       str(r.MergeMethod, DefaultMergeMethod),
 		FollowUp: FollowUp{
 			Type:  str(r.FollowUp.Type, DefaultFollowUpType),

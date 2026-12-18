@@ -34,6 +34,10 @@ type RunStage struct {
 	// <prefix><key>-<n> after n-1 changes were closed without merging (D44,
 	// INTEGRATION-SPEC §3.3). Zero for other stages.
 	Branch int
+	// Status, when set, is posted once the run is admitted and before it
+	// starts: a gate fix's gate_fix record, so a run the daily limit
+	// refuses posts none (TECHNICAL-SPEC §8.4 rule 4).
+	Status *PostStatus `json:",omitempty"`
 }
 
 // TrustCheck is what the workflow needs for the pre-stage trust check: the
@@ -138,15 +142,18 @@ type EndItem struct{ Reason string }
 // (INTEGRATION-SPEC §6.5). The workflow writes the plain-language text and
 // mentions the owner accounts on an escalation.
 type PostStatus struct {
-	Key         string
-	Event       contract.StatusEvent
-	Reason      string
-	Stage       contract.Stage
-	FindingIDs  []string
-	CommentIDs  []string
-	Dependency  string
-	Commits     []string
-	Gates       []string
+	Key        string
+	Event      contract.StatusEvent
+	Reason     string
+	Stage      contract.Stage
+	FindingIDs []string
+	CommentIDs []string
+	Dependency string
+	Commits    []string
+	Gates      []string
+	// Attempt is a gate_fix record's attempt, or the gate fixes a
+	// gate_failed escalation reached (INTEGRATION-SPEC §6.5).
+	Attempt     int
 	RoundsAdded *int
 	// TrustCauses are an untrusted escalation's trust causes (§8.3).
 	TrustCauses []string

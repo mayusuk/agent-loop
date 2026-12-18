@@ -12,6 +12,8 @@ type plan struct {
 	stage contract.Stage
 	kind  contract.ReviewKind  // review only
 	mode  contract.AddressMode // address only
+	// gates are a gate_failed run's failed gates.
+	gates []contract.FailedGate
 }
 
 func planOf(r *Run) plan {
@@ -21,6 +23,7 @@ func planOf(r *Run) plan {
 	}
 	if r.Address != nil {
 		p.mode = r.Address.Mode
+		p.gates = r.Address.FailedGates
 	}
 	return p
 }
@@ -82,7 +85,12 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 		r.Review = spec
 	case contract.StageAddress:
 		spec := &AddressSpec{Mode: pl.mode}
-		if pl.mode != contract.ModeBaseUpdate {
+		switch pl.mode {
+		case contract.ModeBaseUpdate:
+		case contract.ModeGateFailed:
+			// Nothing to answer: only the failed gates (FR-5 AC8).
+			spec.FailedGates = slices.Clone(pl.gates)
+		default:
 			spec.AnswerFindings = d.s.UnresolvedFindings()
 			spec.AnswerManual = d.s.answerableManual()
 		}
@@ -112,6 +120,7 @@ func (d *decision) runStageAction(r *Run) RunStage {
 	if r.Stage == contract.StageImplement {
 		a.Branch = d.s.ClosedChanges + 1
 	}
+	a.Status = gateFixStatus(r)
 	if a.Review != nil {
 		rv := *a.Review
 		rv.RuleFindings, rv.RuleManual = slices.Clone(rv.RuleFindings), slices.Clone(rv.RuleManual)
@@ -120,6 +129,7 @@ func (d *decision) runStageAction(r *Run) RunStage {
 	if a.Address != nil {
 		ad := *a.Address
 		ad.AnswerFindings, ad.AnswerManual = slices.Clone(ad.AnswerFindings), slices.Clone(ad.AnswerManual)
+		ad.FailedGates = slices.Clone(ad.FailedGates)
 		a.Address = &ad
 	}
 	return a
@@ -262,8 +272,15 @@ func (d *decision) timedOut(e StageTimedOut) {
 // dailyLimit moves the item to waiting_limit, keeping the refused run
 // (FR-16 AC3, work plan D12).
 func (d *decision) dailyLimit(e DailyLimitReached) {
-	if d.current(e.RunID) == nil {
+	r := d.current(e.RunID)
+	if r == nil {
 		return
+	}
+	if r.GateFix > 0 {
+		// Refused before its gate_fix record was posted: it isn't a gate
+		// fix yet. The next read of the gates starts it again.
+		d.s.GateFixes--
+		r.GateFix, r.GateFixKey = 0, ""
 	}
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitDailyLimit}
@@ -387,12 +404,18 @@ func (d *decision) addressDone(o *AddressOutcome) {
 	}
 	spec := r.Address
 	moved := o.Head != "" && o.Head != r.StartHead
-	if spec.Mode == contract.ModeBaseUpdate {
+	switch spec.Mode {
+	case contract.ModeBaseUpdate:
 		if !moved {
 			d.failed("FR-5 AC6 base_update run did not move the head: failed")
 			return
 		}
-	} else {
+	case contract.ModeGateFailed:
+		if !moved {
+			d.failed("FR-5 AC8 gate_failed run did not move the head: failed")
+			return
+		}
+	default:
 		replied := func(rs []ReplyOutcome, want []string) bool {
 			for _, id := range want {
 				if !slices.ContainsFunc(rs, func(x ReplyOutcome) bool { return x.To == id && x.Counts }) {
@@ -415,9 +438,18 @@ func (d *decision) addressDone(o *AddressOutcome) {
 		d.s.Change.Head = o.Head
 	}
 	d.s.Run = nil
-	d.start(plan{stage: contract.StageReview, kind: reviewKindAfter(spec.Mode)}, 1, 0)
+	kind := reviewKindAfter(spec.Mode)
+	if spec.Mode == contract.ModeGateFailed {
+		// Back to checking with the review the item was waiting for
+		// (TECHNICAL-SPEC §8.4, plan #481 D8).
+		kind = d.reviewKind()
+	}
+	d.start(plan{stage: contract.StageReview, kind: kind}, 1, 0)
 	if d.s.State != StateEscalated {
 		d.rule = "FR-6 AC6 review after an address run takes its kind"
+		if spec.Mode == contract.ModeGateFailed {
+			d.rule = "FR-5 AC8 gate fix pushed: check the gates again for the kept review"
+		}
 	}
 }
 

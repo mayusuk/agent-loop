@@ -41,6 +41,9 @@ type Started struct {
 	// ClosedChanges is the number of the item's changes closed without
 	// merging (D44, INTEGRATION-SPEC §6.2).
 	ClosedChanges int
+	// GateFixes counts the item's gate_fix records after its last resume
+	// record (TECHNICAL-SPEC §10, plan #481 D6).
+	GateFixes int `json:",omitempty"`
 }
 
 // ReviewRecord is one structured review record (INTEGRATION-SPEC §6.3).

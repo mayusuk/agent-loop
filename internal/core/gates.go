@@ -36,6 +36,9 @@ type GatesChecked struct {
 	At
 	Head  string
 	Gates []Gate
+	// Base are the required gates on the base tip, read only when a gate
+	// failed on Head (TECHNICAL-SPEC §8.4 rule 2).
+	Base []Gate `json:",omitempty"`
 }
 
 // check enters checking with the review to start once the gates pass. The
@@ -79,7 +82,7 @@ func (d *decision) decideChecking(e Event) bool {
 }
 
 // gatesChecked applies the TECHNICAL-SPEC §8.4 rules to one read of the
-// gates. A failed gate escalates here; T5 (#486) sends it to the coder.
+// gates.
 func (d *decision) gatesChecked(e GatesChecked) {
 	w := d.s.GateWait
 	if w == nil {
@@ -104,8 +107,7 @@ func (d *decision) gatesChecked(e GatesChecked) {
 	}
 	switch {
 	case len(failed) > 0:
-		d.escalate(Escalation{Reason: ReasonGateFailed, Stage: contract.StageReview, Gates: failed},
-			"TECHNICAL-SPEC §8.4 a required gate failed before the review")
+		d.gateFailed(e, failed)
 	case len(noResult) == 0:
 		d.s.GateWait = nil
 		d.run(plan{stage: contract.StageReview, kind: w.Kind}, w.Attempt, w.Crashes)
@@ -119,4 +121,75 @@ func (d *decision) gatesChecked(e GatesChecked) {
 		d.emit(CheckGates{Change: d.s.Change.Ref, Head: head, Recheck: true}, Wait{Reason: "required gate pending"})
 		d.rule = "TECHNICAL-SPEC §8.4 rule 5: required gate pending, check again"
 	}
+}
+
+// gateFailed applies TECHNICAL-SPEC §8.4 rules 2 to 4 to a read with failed
+// gates: a gate failing on the base tip too is the owner's; otherwise a
+// gate fix while the item has one left and the address stage speaks 1.1.
+func (d *decision) gateFailed(e GatesChecked, failed []string) {
+	var onBase []string
+	for _, n := range failed {
+		for _, g := range e.Base {
+			if g.Name == n && g.State == GateFail {
+				onBase = append(onBase, n)
+				break
+			}
+		}
+	}
+	if len(onBase) > 0 {
+		d.escalate(Escalation{Reason: ReasonBaseGateFailed, Stage: contract.StageReview, Gates: onBase},
+			"TECHNICAL-SPEC §8.4 rule 2: the failed gate fails on the base tip too")
+		return
+	}
+	if d.p.NoGateFixes || d.s.GateFixes >= d.p.maxGateFixes() {
+		rule := "TECHNICAL-SPEC §8.4 rule 3: a required gate failed and the gate fixes are used up"
+		if d.p.NoGateFixes {
+			rule = "TECHNICAL-SPEC §8.4 rule 3: a required gate failed and the address stage declares contract 1.0"
+		}
+		d.escalate(Escalation{Reason: ReasonGateFailed, Stage: contract.StageReview, Gates: failed, Attempt: d.s.GateFixes}, rule)
+		return
+	}
+	var gates []contract.FailedGate
+	for _, g := range e.Gates {
+		if g.State == GateFail {
+			gates = append(gates, contract.FailedGate{Name: g.Name, Conclusion: g.Conclusion, URL: g.URL,
+				BuildSystem: g.BuildSystem, RunRef: g.RunRef})
+		}
+	}
+	d.s.GateFixes++
+	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates}, 1, 0)
+	if r := d.s.Run; r != nil && d.s.State == StateAddressing {
+		// The record is posted when the run is admitted (RunStage.Status).
+		r.GateFix, r.GateFixKey = d.s.GateFixes, d.key("gate_fix")
+		d.actions[len(d.actions)-1] = d.runStageAction(r)
+	}
+	d.rule = "TECHNICAL-SPEC §8.4 rule 4: a required gate failed: gate fix by the coder"
+}
+
+// gateFixStatus is the gate_fix record a gate fix posts when it is admitted
+// (INTEGRATION-SPEC §6.5).
+func gateFixStatus(r *Run) *PostStatus {
+	if r.GateFix == 0 || r.Address == nil {
+		return nil
+	}
+	ps := &PostStatus{Key: r.GateFixKey, Event: contract.EventGateFix, Stage: contract.StageAddress, Attempt: r.GateFix}
+	for _, g := range r.Address.FailedGates {
+		ps.Gates = append(ps.Gates, g.Name)
+	}
+	return ps
+}
+
+// CountGateFixes is the gate fixes since the last resume, from an item's
+// status records in order (TECHNICAL-SPEC §10, plan #481 D6).
+func CountGateFixes(events []contract.StatusEvent) int {
+	n := 0
+	for _, e := range events {
+		switch e {
+		case contract.EventResume:
+			n = 0
+		case contract.EventGateFix:
+			n++
+		}
+	}
+	return n
 }

@@ -32,10 +32,16 @@ const (
 	GateMissing GateState = "missing"
 )
 
-// Gate is one required gate's result on the change head.
+// Gate is one required gate's result on the change head. Conclusion, URL,
+// BuildSystem and RunRef are the code host's details, which a gate fix's
+// input carries (INTEGRATION-SPEC §4.2, §8.3).
 type Gate struct {
-	Name  string
-	State GateState
+	Name        string
+	State       GateState
+	Conclusion  string `json:",omitempty"`
+	URL         string `json:",omitempty"`
+	BuildSystem string `json:",omitempty"`
+	RunRef      string `json:",omitempty"`
 }
 
 // MergeChecked is the workflow's answer to CheckMerge: the facts read right

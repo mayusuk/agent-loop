@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -58,7 +59,7 @@ func (a *Activities) PostStatus(ctx context.Context, req StatusRequest) (string,
 	rec, err := record(contract.Record{
 		Type: contract.RecordStatus, Key: act.Key, Item: req.Item, Event: act.Event, Reason: act.Reason,
 		Claim: req.Claim, FindingIDs: act.FindingIDs, CommentIDs: act.CommentIDs, Commits: act.Commits,
-		RoundsAdded: act.RoundsAdded, TrustCauses: act.TrustCauses, Gates: act.Gates,
+		RoundsAdded: act.RoundsAdded, TrustCauses: act.TrustCauses, Gates: act.Gates, Attempt: act.Attempt,
 	})
 	if err != nil {
 		return "", err
@@ -115,7 +116,8 @@ var reasonText = map[string]string{
 	core.ReasonBranchOutsidePrefix:       "the change's branch isn't under the loop's branch prefix; push it to the item's loop branch instead, or approve its commits by resuming",
 	core.ReasonForkChange:                "the change is from a fork, which the loop never trusts",
 	core.ReasonEmptyReviewNeedsDismissal: "an empty \"changes requested\" review blocks the merge; only dismissing it clears it",
-	core.ReasonGateFailed:                "a required gate failed",
+	core.ReasonGateFailed:                "a required gate failed, and the coder has no gate fix left (or the address handler can't fix gates)",
+	core.ReasonBaseGateFailed:            "a required gate failed, and it fails on the base branch too, so the change didn't cause it",
 	core.ReasonMergeRefused:              "the code host refused the merge",
 	core.ReasonMergeFailed:               "the merge call failed",
 	core.ReasonInvalidTaskList:           "the plan's task list is invalid, so no item was created",
@@ -155,6 +157,8 @@ func (a *Activities) statusText(act core.PostStatus) string {
 			b.WriteString(" by " + act.Dependency + ". It continues when that item is done")
 		}
 		b.WriteString(".")
+	case contract.EventGateFix:
+		fmt.Fprintf(&b, "agent-loop: a required gate failed, so the coder is fixing it before the review (gate fix %d).", act.Attempt)
 	case contract.EventResume:
 		b.WriteString("agent-loop resumed this item.")
 		if act.RoundsAdded != nil && *act.RoundsAdded > 0 {
@@ -185,6 +189,9 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	}
 	list("Commits", act.Commits)
 	list("Gates", act.Gates)
+	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateFailed && act.Attempt > 0 {
+		fmt.Fprintf(&b, "\n\nGate fixes tried: %d.", act.Attempt)
+	}
 	if act.Event == contract.EventEscalate {
 		b.WriteString("\n\nWhen it is settled, remove `needs-owner` to resume the item.")
 	}
@@ -328,17 +335,37 @@ type GateCheckRequest struct {
 // CheckGates reads the required gates on the head the core is checking,
 // before a review (TECHNICAL-SPEC §8.4, INTEGRATION-SPEC §8.3). It reads
 // that commit, not the change's current head: a newer head reaches the core
-// as HeadMoved, and the core then reads the new head's gates.
+// as HeadMoved, and the core then reads the new head's gates. When a gate
+// failed it also reads the gates on the base tip (§8.4 rule 2).
 func (a *Activities) CheckGates(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
-	gs, err := a.Host.Gates(ctx, ports.ChangeRef(req.Action.Change), ports.Commit(req.Action.Head))
+	ref := ports.ChangeRef(req.Action.Change)
+	gs, err := a.Host.Gates(ctx, ref, ports.Commit(req.Action.Head))
 	if err != nil {
 		return core.GatesChecked{}, err
 	}
-	out := core.GatesChecked{At: core.At{Time: a.now()}, Head: req.Action.Head}
-	for _, g := range gs {
-		out.Gates = append(out.Gates, core.Gate{Name: g.Name, State: core.GateState(g.State)})
+	out := core.GatesChecked{At: core.At{Time: a.now()}, Head: req.Action.Head, Gates: coreGates(gs)}
+	if slices.ContainsFunc(gs, func(g ports.GateResult) bool { return g.State == ports.GateFail }) {
+		tip, err := a.Git.RemoteHead(ctx, a.Repo, a.Repo.BaseBranch)
+		if err != nil {
+			return core.GatesChecked{}, fmt.Errorf("workflows: base tip: %w", err)
+		}
+		base, err := a.Host.Gates(ctx, ref, tip)
+		if err != nil {
+			return core.GatesChecked{}, err
+		}
+		out.Base = coreGates(base)
 	}
 	return out, nil
+}
+
+// coreGates are the code host's gate results as the core takes them.
+func coreGates(gs []ports.GateResult) []core.Gate {
+	var out []core.Gate
+	for _, g := range gs {
+		out = append(out, core.Gate{Name: g.Name, State: core.GateState(g.State), Conclusion: g.Conclusion,
+			URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef})
+	}
+	return out
 }
 
 // Merge merges the change as the loop identity, pinned to the reviewed

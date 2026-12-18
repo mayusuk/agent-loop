@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -183,5 +184,35 @@ func TestFR12AC4_HeadBeforeResumeBranches(t *testing.T) {
 				t.Fatalf("a head move at %d precedes the resume at %d", moved, resumed)
 			}
 		})
+	}
+}
+
+// TECHNICAL-SPEC §10, plan #481 D6: a new claim rebuilds the gate-fix count
+// from the gate_fix records after the item's last resume record.
+func TestFR6AC11_LoadItemCountsGateFixesSinceTheLastResume(t *testing.T) {
+	w := newWF(t)
+	ctx := context.Background()
+	item := w.item()
+	post := func(key string, ev contract.StatusEvent) {
+		t.Helper()
+		zero := 0
+		act := core.PostStatus{Key: key, Event: ev, Attempt: 1, Gates: []string{"ci"}}
+		if ev == contract.EventResume {
+			act = core.PostStatus{Key: key, Event: ev, RoundsAdded: &zero}
+		}
+		if _, err := w.a.PostStatus(ctx, StatusRequest{Item: string(item), Claim: 1, Action: act}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("k1", contract.EventGateFix)
+	post("k2", contract.EventGateFix)
+	st, err := w.a.LoadItem(ctx, LoadRequest{WorkflowID: "w", Item: string(item), Claim: 2})
+	if err != nil || st.GateFixes != 2 {
+		t.Fatalf("gate fixes %d, %v; want 2", st.GateFixes, err)
+	}
+	post("k3", contract.EventResume)
+	post("k4", contract.EventGateFix)
+	if st, _ = w.a.LoadItem(ctx, LoadRequest{WorkflowID: "w", Item: string(item), Claim: 2}); st.GateFixes != 1 {
+		t.Fatalf("gate fixes %d after a resume and one more fix, want 1", st.GateFixes)
 	}
 }

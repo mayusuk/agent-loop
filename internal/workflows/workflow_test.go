@@ -371,22 +371,73 @@ func TestFR6AC10_ReviewWaitsForTheGates(t *testing.T) {
 	}
 }
 
-// TECHNICAL-SPEC §8.4: a required gate that fails before the review
-// escalates the item with gate_failed, naming the gate, and no review runs.
-// Once the owner makes the gate pass and resumes, the gates are read again
-// and the review runs.
-func TestFR6AC10_FailedGateBeforeReviewEscalates(t *testing.T) {
-	w := newWF(t)
-	item := w.item()
-	branch := "agent/" + string(item)
+// failingCI is an implementer whose push fails the ci gate.
+func failingCI(branch string) handler {
 	impl := implementer(branch)
-	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+	return func(h *harness, in contract.Input, out string) string {
 		res := impl(h, in, out)
-		if err := h.f.SetGate(h.head(branch), "ci", ports.GateFail); err != nil {
+		if err := h.f.SetGateStatus(h.head(branch), "ci", ports.GateFail, "https://ci.example/run/1"); err != nil {
 			h.t.Errorf("gate: %v", err)
 		}
 		return res
+	}
+}
+
+// TECHNICAL-SPEC §8.4 rule 4, FR-5 AC8: the Focus#18 shape with the fake
+// host. Implement pushes a change whose required gate fails; the coder gets
+// a gate_failed address run naming the gate, pushes a fix that passes; the
+// review then starts, is clean, and the loop merges.
+func TestFR5AC8_GateFixThenReviewAndMerge(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, failingCI(branch))
+	var got *contract.AddressInput
+	w.handle(contract.StageAddress, func(h *harness, in contract.Input, out string) string {
+		got = in.Address
+		head := h.push(branch)
+		if err := h.f.SetGate(head, "ci", ports.GatePass); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return resultJSON(in, "done", map[string]any{"head": head, "replies": []any{}, "manual_replies": []any{}})
 	})
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateAddressing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
+	if states := w.rec.states(); !slices.Equal(states, want) {
+		t.Fatalf("states %v, want %v", states, want)
+	}
+	wantGate := contract.FailedGate{Name: "ci", Conclusion: "failure", URL: "https://ci.example/run/1", BuildSystem: "status:ci"}
+	if got == nil || got.Mode != contract.ModeGateFailed || len(got.FailedGates) != 1 || got.FailedGates[0] != wantGate ||
+		len(got.AnswerFindings) != 0 || len(got.AnswerManual) != 0 {
+		t.Fatalf("gate fix input %+v", got)
+	}
+	var fix *contract.Record
+	for _, r := range statusRecords(t, w.harness, item) {
+		if r.Event == contract.EventGateFix {
+			fix = &r
+		}
+	}
+	if fix == nil || fix.Attempt != 1 || !slices.Equal(fix.Gates, []string{"ci"}) {
+		t.Fatalf("gate_fix record %+v", fix)
+	}
+	if w.ran[contract.StageReview] != 1 {
+		t.Fatalf("%d reviews, want 1", w.ran[contract.StageReview])
+	}
+}
+
+// TECHNICAL-SPEC §8.4 rule 3: with an address stage on contract 1.0, a
+// required gate that fails before the review escalates the item with
+// gate_failed, naming the gate, and no review or address run starts. Once
+// the owner makes the gate pass and resumes, the gates are read again and
+// the review runs.
+func TestFR6AC10_FailedGateBeforeReviewEscalates(t *testing.T) {
+	w := newWF(t)
+	w.cfg.Item.Policy.NoGateFixes = true
+	item := w.item()
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, failingCI(branch))
 	w.handle(contract.StageReview, approving())
 	w.env.RegisterDelayedCallback(func() {
 		w.mu.Lock()

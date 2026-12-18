@@ -412,6 +412,9 @@ func (d *decision) unpause() {
 		d.marker(MarkerPaused, false),
 		PostStatus{Key: d.key("resume"), Event: contract.EventResume, Reason: ReasonPaused, RoundsAdded: &zero},
 	)
+	// Gate fixes count from the last resume record, and this is one
+	// (TECHNICAL-SPEC §10).
+	d.s.GateFixes = 0
 	switch {
 	case d.s.Escalation != nil:
 		d.s.State = StateEscalated
