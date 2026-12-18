@@ -259,7 +259,9 @@ type scen struct {
 
 	smu     sync.Mutex
 	scripts map[ports.ItemRef]map[contract.Stage][]handler
-	held    map[ports.ItemRef]bool // items whose gate stays pending
+	held    map[ports.ItemRef]bool // items whose gate stays pending at the merge check
+	// heldChecks are items whose gate stays pending before a review.
+	heldChecks map[ports.ItemRef]bool
 	// runHook, when set, wraps every RunStage activity (the worker kill of
 	// step 4).
 	runHook func(ctx context.Context, req StageRequest) (StageReport, error)
@@ -272,7 +274,7 @@ func newScenario(t *testing.T) *scen {
 	t.Helper()
 	logs := &syncBuf{}
 	w := newWFLogging(t, logs)
-	s := &scen{wfHarness: w, logs: logs, posted: &posted{}, scripts: map[ports.ItemRef]map[contract.Stage][]handler{}, held: map[ports.ItemRef]bool{}}
+	s := &scen{wfHarness: w, logs: logs, posted: &posted{}, scripts: map[ports.ItemRef]map[contract.Stage][]handler{}, held: map[ports.ItemRef]bool{}, heldChecks: map[ports.ItemRef]bool{}}
 	s.dbDir = t.TempDir()
 	db, err := projection.Open(context.Background(), filepath.Join(s.dbDir, "agent-loop.db"))
 	if err != nil {
@@ -299,11 +301,23 @@ func newScenario(t *testing.T) *scen {
 	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
 		w.handle(st, s.dispatch)
 	}
-	// Gates pass on every head at the merge check, unless the item is
-	// held.
+	// Gates pass on every head when the loop reads them before a review
+	// (TECHNICAL-SPEC §8.4), unless holdChecks holds the item. At the merge
+	// check a held item's gate reads pending until release, as if it ran
+	// again, so a scenario can order its merges (hold).
+	w.env.OnActivity("CheckGates", mock.Anything, mock.Anything).Return(func(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
+		if ch, err := w.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil && !s.isHeldChecks(ch.Item) {
+			w.f.SetGate(ports.Commit(req.Action.Head), "ci", ports.GatePass)
+		}
+		return a.CheckGates(ctx, req)
+	})
 	w.env.OnActivity("CheckMerge", mock.Anything, mock.Anything).Return(func(ctx context.Context, req MergeCheckRequest) (core.MergeChecked, error) {
-		if ch, err := w.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil && !s.isHeld(ch.Item) {
-			w.f.SetGate(ch.Head, "ci", ports.GatePass)
+		if ch, err := w.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil {
+			state := ports.GatePass
+			if s.isHeld(ch.Item) {
+				state = ports.GatePending
+			}
+			w.f.SetGate(ch.Head, "ci", state)
 		}
 		return a.CheckMerge(ctx, req)
 	})
@@ -322,17 +336,32 @@ func (s *scen) isHeld(item ports.ItemRef) bool {
 	return s.held[item]
 }
 
-// hold keeps the item's gate pending until release.
+func (s *scen) isHeldChecks(item ports.ItemRef) bool {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	return s.heldChecks[item]
+}
+
+// hold keeps the item's gate pending at the merge check until release.
 func (s *scen) hold(item ports.ItemRef) {
 	s.smu.Lock()
 	defer s.smu.Unlock()
 	s.held[item] = true
 }
 
+// holdChecks keeps the item's gate pending before its reviews until
+// release, so it waits in checking (TECHNICAL-SPEC §8.4).
+func (s *scen) holdChecks(item ports.ItemRef) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	s.heldChecks[item] = true
+}
+
 func (s *scen) release(item ports.ItemRef) {
 	s.smu.Lock()
 	defer s.smu.Unlock()
 	delete(s.held, item)
+	delete(s.heldChecks, item)
 }
 
 // newItem creates a ready feature as the owner.

@@ -21,6 +21,11 @@ type Policy struct {
 	// mint) waits on provider limits; zero is DefaultProviderWait (FR-16,
 	// v0.2 plan D13).
 	ProviderWait time.Duration `json:",omitempty"`
+	// NoGateCheck starts reviews without checking the gates first. Only
+	// an item workflow that started before the checking state sets it, so
+	// its recorded history replays (work plan #485 D8); every other item
+	// checks (TECHNICAL-SPEC §8.4).
+	NoGateCheck bool `json:",omitempty"`
 }
 
 // StageLimits are a stage's time and attempt limits (FR-16 AC1).

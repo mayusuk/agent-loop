@@ -25,6 +25,11 @@ const runStartWithDecisionVersion = "run-start-with-decision"
 // (work plan #376 D47): a run that started before it resumes without it.
 const resumeReadsHeadVersion = "resume-reads-head"
 
+// gatesBeforeReviewVersion guards the checking state (TECHNICAL-SPEC §8.4,
+// work plan #485 D8): an item workflow that started before it goes on
+// starting reviews without a gate read, so its history replays.
+const gatesBeforeReviewVersion = "gates-before-review"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -154,6 +159,7 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 	}); err != nil {
 		return err
 	}
+	w.in.Settings.Policy.NoGateCheck = workflow.GetVersion(ctx, gatesBeforeReviewVersion, workflow.DefaultVersion, 1) < 1
 	signals := workflow.GetSignalChannel(ctx, SignalEvent)
 	admissions := workflow.GetSignalChannel(ctx, SignalAdmission)
 	workflow.Go(ctx, func(ctx workflow.Context) {
@@ -355,6 +361,9 @@ func (w *itemWF) do(a core.Action) error {
 	case core.CheckMerge:
 		id := fmt.Sprintf("%s#%d:check_merge:%d", in.WorkflowID, in.Claim, w.s.Seq)
 		w.start(id, func(ctx workflow.Context) (core.Event, string) { return w.checkMerge(ctx, id, a), "" })
+	case core.CheckGates:
+		id := fmt.Sprintf("%s#%d:check_gates:%d", in.WorkflowID, in.Claim, w.s.Seq)
+		w.start(id, func(ctx workflow.Context) (core.Event, string) { return w.checkGates(ctx, id, a), "" })
 	case core.Merge:
 		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.merge(ctx, a), "" })
 	case core.StopRun:
@@ -686,6 +695,22 @@ func (w *itemWF) checkMerge(ctx workflow.Context, id string, a core.CheckMerge) 
 		return nil
 	}
 	return mc
+}
+
+// checkGates reads the required gates before a review, after one poll
+// interval when a gate had no result yet (TECHNICAL-SPEC §8.4 rule 5).
+func (w *itemWF) checkGates(ctx workflow.Context, id string, a core.CheckGates) core.Event {
+	if a.Recheck && workflow.Sleep(ctx, w.pollInterval()) != nil {
+		return nil
+	}
+	if _, ok := w.admit(ctx, id, false); !ok {
+		return nil
+	}
+	var gc core.GatesChecked
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.CheckGates, GateCheckRequest{Action: a}).Get(ctx, &gc); err != nil {
+		return nil
+	}
+	return gc
 }
 
 // merge merges the change, pinned to the reviewed commit (FR-7 AC5).

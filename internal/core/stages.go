@@ -50,7 +50,7 @@ func (d *decision) runID(st contract.Stage, attempt int) string {
 // §8.4). Retries and crash reruns of a run call run directly, since the
 // head they run on already passed.
 func (d *decision) start(pl plan, attempt, crashes int) {
-	if pl.stage == contract.StageReview {
+	if pl.stage == contract.StageReview && !d.p.NoGateCheck {
 		d.check(pl.kind, attempt, crashes)
 		return
 	}

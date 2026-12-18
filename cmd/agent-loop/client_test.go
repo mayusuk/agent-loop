@@ -215,6 +215,23 @@ func TestFR10AC3_CLICommandsSendSignals(t *testing.T) {
 	}
 }
 
+// TestFR6AC10_BoardShowsChecking: an item waiting for its gates before a
+// review shows as checking, with its gate read and wait (TECHNICAL-SPEC
+// §8.4, FR-11 AC1).
+func TestFR6AC10_BoardShowsChecking(t *testing.T) {
+	cfg, _, db := testServer(t, "p")
+	onBoard(t, db, "p", "42", testNow.Add(-5*time.Minute), projection.ItemRow{State: core.StateChecking, Round: 1, RoundsAllowed: 3, NextAction: "check_gates", WaitReason: "required gate pending"})
+	code, out, errs := cli(t, "board", "--config", cfg, "p")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	for _, want := range []string{"42", "checking", "5m0s", "check_gates"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("board lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // FR-11 AC1: the board shows each claimed item's state, round, blocking
 // count, host, time in state and next action, and the waits with no label:
 // a paused deployment or project and the daily limit.
