@@ -38,8 +38,14 @@ const (
 // gives none, because the result schema requires a non-empty run_id.
 const UnknownRunID = "unknown"
 
+// Version is the contract version these handlers are written for. It can be
+// lower than contract.Version: the core may add a minor (a new input mode)
+// before the handlers handle it, and a handler must not claim a version it
+// can't serve (INTEGRATION-SPEC §2, work plan #483 D5).
+const Version = "1.0"
+
 // Contracts lists the contract versions this release supports (plan D7).
-var Contracts = []string{contract.Version}
+var Contracts = []string{Version}
 
 // Run is one stage run.
 type Run struct {
@@ -213,7 +219,7 @@ func (r *Run) writeFallback(p any) (code int) {
 		}
 	}()
 	res := Failed(fmt.Sprintf("internal error: cannot finish the result: %v", p))
-	res.ContractVersion, res.RunID = contract.Version, r.Input.RunID
+	res.ContractVersion, res.RunID = Version, r.Input.RunID
 	data, err := json.Marshal(res)
 	if err == nil {
 		err = writeAtomic(r.ResultPath, append(data, '\n'))
@@ -228,7 +234,7 @@ func (r *Run) writeFallback(p any) (code int) {
 }
 
 func (r *Run) finish(res contract.Result) int {
-	res.ContractVersion = contract.Version
+	res.ContractVersion = Version
 	res.RunID = r.Input.RunID
 	data, err := json.Marshal(res)
 	if err == nil {
@@ -236,6 +242,7 @@ func (r *Run) finish(res contract.Result) int {
 		valid, err = contract.ValidateResult(r.Input, data, r.Out)
 		if err != nil {
 			r.logf("result rejected: %v", err)
+			valid.ContractVersion = Version // the handler's, not the core's
 			data, err = json.Marshal(valid)
 			res = valid
 		}
@@ -243,7 +250,7 @@ func (r *Run) finish(res contract.Result) int {
 	if err != nil {
 		r.logf("cannot encode the result: %v", err)
 		res = Failed("internal error: cannot encode the result")
-		res.ContractVersion, res.RunID = contract.Version, r.Input.RunID
+		res.ContractVersion, res.RunID = Version, r.Input.RunID
 		if data, err = json.Marshal(res); err != nil {
 			r.logf("cannot encode the failed result: %v", err)
 			return ExitNoResult

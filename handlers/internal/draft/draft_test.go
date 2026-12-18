@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/handlers/internal/run"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -161,7 +162,7 @@ func TestT4_ImplementDoneWritesTheBody(t *testing.T) {
 	if got := readOut(t, out, "change-body.md"); got != "Adds login.\n\nTested." {
 		t.Fatalf("body = %q", got)
 	}
-	if res.RunID != "run-1" || res.ContractVersion != contract.Version {
+	if res.RunID != "run-1" || res.ContractVersion != run.Version {
 		t.Fatalf("run_id %q, contract_version %q", res.RunID, res.ContractVersion)
 	}
 }

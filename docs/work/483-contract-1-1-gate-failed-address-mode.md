@@ -30,6 +30,7 @@ Raises the contract to 1.1 (INTEGRATION-SPEC §2): the new address mode `gate_fa
 - [x] Contract 1.1: version, `gate_failed` input and schema, result rule.
 - [x] Records: `gate_fix` event, `attempt`, `gates`, `base_gate_failed`.
 - [x] `project validate` accepts `contract = "1.1"`.
+- [x] The starter handlers keep declaring contract 1.0 until T6 (D5).
 
 ## Acceptance criteria
 
@@ -44,6 +45,7 @@ Raises the contract to 1.1 (INTEGRATION-SPEC §2): the new address mode `gate_fa
 - **D2** [ambiguity] T2 acceptance "Existing contract tests pass unchanged": three version tests named contract 1.1 as the first unsupported minor; they now use 1.2, and 1.1 is accepted. Read the criterion as "no behaviour a 1.0 handler relies on changes", since raising the core to 1.1 makes 1.1 supported by definition (§2).
 - **D3** [gap] Plan T2: The §5.2 `gate_failed` result rule (no replies, `head` must differ from the input head) is enforced here, in `contract.ValidateResult`, with the rest of the result rules, although T2's text lists only the input and records. Why: it is a contract rule like the `base_update` one beside it, and T5 needs it in place.
 - **D4** [gap] INTEGRATION-SPEC §6.5: `records.schema.json` requires `attempt` (≥ 1) and a non-empty `gates` on a `gate_fix` record, and allows both (optional) on any other status record, so `gate_failed` and `base_gate_failed` escalations can carry them. Every entry in `gates` is a non-empty string. Why: §6.5 says what the records carry but not which fields are required.
+- **D5** [gap] INTEGRATION-SPEC §2, I12.4: The starter handlers get their own contract version, `run.Version` (still `1.0`), used for `agent-loop-claude version`, the results they write, and a result `ValidateResult` replaced. Before, they used `contract.Version`, so raising the core to 1.1 would have made `agent-loop-claude` claim 1.1, and so be sent `gate_failed` inputs, before it can handle them. T6 (#487) raises `run.Version` to 1.1. Why: the spec says a handler declares the version it was written for, which can be older than the core's.
 
 ## Verification
 

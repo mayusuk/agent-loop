@@ -75,8 +75,8 @@ func (f *fixture) result(stage contract.Stage) contract.Result {
 	if err != nil {
 		f.t.Fatalf("result does not parse: %v\n%s", err, data)
 	}
-	if r.ContractVersion != contract.Version {
-		f.t.Errorf("contract_version = %q, want %q", r.ContractVersion, contract.Version)
+	if r.ContractVersion != Version {
+		f.t.Errorf("contract_version = %q, want %q", r.ContractVersion, Version)
 	}
 	if r.RunID == "" {
 		f.t.Errorf("run_id is empty")
