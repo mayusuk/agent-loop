@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mayusuk/agent-loop/contract"
 	"io"
 	"os"
 	"os/exec"
@@ -406,7 +407,7 @@ func TestDockerRunContainerSettings(t *testing.T) {
 	env := flagValues(args, "--env")
 	for _, kv := range []string{
 		"FOO=bar", "GOCACHE=/cache/go", "GOMODCACHE=/tmp/agent-loop/tmp/go-mod", "MY_CACHE=/tmp/agent-loop/tmp/caches/MY_CACHE",
-		"HOME=/tmp/agent-loop/home", "TMPDIR=/tmp/agent-loop/tmp", "GIT_TERMINAL_PROMPT=0", "AGENT_LOOP_CONTRACT=1.0",
+		"HOME=/tmp/agent-loop/home", "TMPDIR=/tmp/agent-loop/tmp", "GIT_TERMINAL_PROMPT=0", "AGENT_LOOP_CONTRACT=" + contract.Version,
 		"AGENT_LOOP_SANDBOX=docker",
 		"HTTPS_PROXY=http://127.0.0.1:3128", "HTTP_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128",
 		"http_proxy=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1",
