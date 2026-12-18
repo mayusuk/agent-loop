@@ -3,7 +3,7 @@
 **Issue:** [#485](https://github.com/mayusuk/agent-loop/issues/485) (feature)
 **Branch:** `issue/485-the-checking-state-required-gates-pass`
 **Base:** `origin/main @ a8167f0` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -65,4 +65,8 @@ Every existing state-sequence assertion gains `checking`. That is the intended b
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- Core: `StateChecking`, `GateWait`, `CheckGates`/`GatesChecked` (`internal/core/gates.go`). Every fresh review start (implement done or adopted, address done in every mode, a conflict-free base update, a stale review, merge cause 2, next-stage rules 3 and 4) checks the round allowance, then waits in `checking` until every required gate passes. Pending/missing gates are read again each poll interval up to the merge stage's time limit, then escalate with `time_limit` naming them; a failed gate escalates with `gate_failed` until T5 (#486).
+- Workflows: the `CheckGates` activity reads `Host.Gates` on the core's head; the item workflow runs it like the merge check. A `gate-before-review` version guard keeps older item histories replaying (D8). Status records of gate escalations now carry `gates` (D9).
+- Tests: `internal/core/gates_test.go` (every path, pass with no wait, pending to the time limit, failure, round allowance first, head moved, holds, project resume, reruns); workflow tests with the fake host for a slow gate and a failed gate; scenario and CLI board tests show `checking`. Existing state-sequence expectations gained `checking`.
+- Deviation: the scenario harness's `hold` now holds the merge check only, and `holdChecks` holds before the review (D10).
+- Not run: the live tier. `cmd/agent-loop/scenario_live_test.go` still waits for held items in `merging`; T8 (#489) should update it (D10). No new recorded history covers the guarded path; the testsuite workflow tests run it.
