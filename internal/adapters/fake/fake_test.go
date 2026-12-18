@@ -748,3 +748,46 @@ func drain(t *testing.T, f *fake.Fake, cur ports.Cursor) ([]ports.ChangeEvent, p
 		all = append(all, evs...)
 	}
 }
+
+// TestI8_3_FakeGateDetails: SetGateResult and SetGateStatus report their
+// details from Gates, on the commit asked for, the base tip included;
+// SetGate reports none (#484 D3).
+func TestI8_3_FakeGateDetails(t *testing.T) {
+	p := newProject(t)
+	f, ch, head := p.f, p.ch, p.head
+	base, err := f.BranchHead("main")
+	must(t, err)
+	if base == head {
+		t.Fatal("the change head is the base tip")
+	}
+	must(t, f.SetGateResult(head, ports.GateResult{Name: "ci", State: ports.GateFail, Conclusion: "failure",
+		URL: "https://ci/1", BuildSystem: "github-actions", RunRef: "9"}))
+	got, err := f.Host().Gates(ctx, ch, head)
+	must(t, err)
+	want := ports.GateResult{Name: "ci", State: ports.GateFail, Commit: head, Conclusion: "failure", URL: "https://ci/1", BuildSystem: "github-actions", RunRef: "9"}
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("SetGateResult: got %+v, want %+v", got, want)
+	}
+	must(t, f.SetGateStatus(head, "ci", ports.GateFail, "https://ci/2"))
+	got, err = f.Host().Gates(ctx, ch, head)
+	must(t, err)
+	want = ports.GateResult{Name: "ci", State: ports.GateFail, Commit: head, Conclusion: "failure", URL: "https://ci/2", BuildSystem: "status:ci"}
+	if got[0] != want {
+		t.Errorf("SetGateStatus: got %+v, want %+v", got[0], want)
+	}
+	must(t, f.SetGate(head, "ci", ports.GatePass))
+	got, err = f.Host().Gates(ctx, ch, head)
+	must(t, err)
+	if want := (ports.GateResult{Name: "ci", State: ports.GatePass, Commit: head}); got[0] != want {
+		t.Errorf("SetGate: got %+v, want %+v (no details)", got[0], want)
+	}
+	if err := f.SetGateStatus(head, "ci", ports.GateMissing, ""); !errors.Is(err, ports.ErrConflict) {
+		t.Errorf("SetGateStatus missing: %v, want ErrConflict", err)
+	}
+	must(t, f.SetGate(base, "ci", ports.GateFail))
+	got, err = f.Host().Gates(ctx, ch, base)
+	must(t, err)
+	if got[0].Commit != base || got[0].State != ports.GateFail {
+		t.Errorf("Gates on the base tip: %+v, want the base tip's fail", got)
+	}
+}

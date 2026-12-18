@@ -390,8 +390,27 @@ func (f *Fake) CreateTag(as ports.Actor, name string) error {
 	return nil
 }
 
-// SetGate reports a gate result on a commit, as a check run would.
+// SetGate reports a gate result on a commit, as a check run would, with
+// no details (#484 D3).
 func (f *Fake) SetGate(cm ports.Commit, name string, s ports.GateState) error {
+	return f.SetGateResult(cm, ports.GateResult{Name: name, State: s})
+}
+
+// SetGateStatus reports a gate result on a commit as a commit status with
+// a target URL, shaped as GitHub reports one (INTEGRATION-SPEC §9.7,
+// conformance C25).
+func (f *Fake) SetGateStatus(cm ports.Commit, name string, s ports.GateState, targetURL string) error {
+	concl := map[ports.GateState]string{ports.GatePass: "success", ports.GateFail: "failure", ports.GatePending: "pending"}[s]
+	if concl == "" {
+		return fmt.Errorf("fake: gate state %q can't be set as a status: %w", s, ports.ErrConflict)
+	}
+	return f.SetGateResult(cm, ports.GateResult{Name: name, State: s, Conclusion: concl, URL: targetURL, BuildSystem: "status:" + name})
+}
+
+// SetGateResult reports a gate result with its details on commit cm. Its
+// Commit is set to cm. Workflow tests use it for gates from a named build
+// system (INTEGRATION-SPEC §8.3).
+func (f *Fake) SetGateResult(cm ports.Commit, r ports.GateResult) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.commits[cm]; !ok {
@@ -399,9 +418,10 @@ func (f *Fake) SetGate(cm ports.Commit, name string, s ports.GateState) error {
 	}
 	f.tick()
 	if f.gates[cm] == nil {
-		f.gates[cm] = map[string]ports.GateState{}
+		f.gates[cm] = map[string]ports.GateResult{}
 	}
-	f.gates[cm][name] = s
+	r.Commit = cm
+	f.gates[cm][r.Name] = r
 	for _, ref := range f.changeOrder {
 		if c := f.changes[ref]; c.state == ports.ChangeStateOpen && f.head(c) == cm {
 			f.hostEvent(ref, ports.GateChanged{Commit: cm})
