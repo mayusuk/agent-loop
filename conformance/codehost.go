@@ -408,3 +408,46 @@ func c18(s *suite) {
 		s.t.Fatalf("ResolveFinding: thread resolved by %v, want once by the loop identity %s", by, e.Loop.ID)
 	}
 }
+
+// c25: a failing gate reported as a commit status with a link comes back
+// with its conclusion, that link, status:<name> as its build system and
+// no run ref; Gates with the base tip commit reports the base tip's own
+// result (INTEGRATION-SPEC §8.3, §9.7, TECHNICAL-SPEC §8.4).
+func c25(s *suite) {
+	e := s.env()
+	it := s.item()
+	ch, head := s.loopChange(it)
+	gate := e.Gates[0]
+	const link = "https://ci.example.test/builds/25"
+	s.must(e.Driver.SetGateStatus(head, gate, ports.GateFail, link))
+	find := func(c ports.Commit) ports.GateResult {
+		s.t.Helper()
+		res, err := e.Host.Gates(s.ctx(), ch, c)
+		s.must(err)
+		for _, r := range res {
+			if r.Name == gate {
+				return r
+			}
+		}
+		s.t.Fatalf("required gate %s not reported", gate)
+		return ports.GateResult{}
+	}
+	want := ports.GateResult{Name: gate, State: ports.GateFail, Commit: head,
+		Conclusion: "failure", URL: link, BuildSystem: "status:" + gate}
+	if got := find(head); got != want {
+		s.t.Errorf("failing status: got %+v, want %+v", got, want)
+	}
+
+	tip, err := e.Driver.Push(e.Owner, e.BaseBranch) // a new base tip
+	s.must(err)
+	if got := find(tip); got.Commit != tip || got.State != ports.GateMissing {
+		s.t.Errorf("base tip with no result: %+v, want missing on %s", got, tip)
+	}
+	s.must(e.Driver.SetGateStatus(tip, gate, ports.GatePass, link+"/base"))
+	if got := find(tip); got.State != ports.GatePass || got.URL != link+"/base" {
+		s.t.Errorf("base tip pass: %+v", got)
+	}
+	if got := find(head); got.State != ports.GateFail {
+		s.t.Errorf("head after a base-tip pass: %+v, want still failing", got)
+	}
+}

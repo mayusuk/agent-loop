@@ -29,7 +29,7 @@
 
 - [x] Port fields and the GitHub mapping, with stub support and unit tests.
 - [x] Fake: store full results, `SetGateResult`, `SetGateStatus`.
-- [ ] Conformance: `Driver.SetGateStatus` and case C25, run by fake and GitHub stub.
+- [x] Conformance: `Driver.SetGateStatus` and case C25, run by fake and GitHub stub.
 
 ## Acceptance criteria
 
