@@ -73,6 +73,11 @@
       "minimum": 1,
       "maximum": 10
     },
+    "max_gate_fixes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10
+    },
     "merge_method": {
       "enum": [
         "squash",

@@ -14,6 +14,13 @@ type Policy struct {
 	ResumeRounds      int
 	BlockingThreshold int
 	MaxBaseUpdates    int
+	// MaxGateFixes is max_gate_fixes: the gate fixes an item gets between
+	// owner resumes (product spec FR-6 AC11).
+	MaxGateFixes int `json:",omitempty"`
+	// NoGateFixes: the address stage declares contract 1.0, so a failed
+	// gate escalates instead of starting a gate fix (INTEGRATION-SPEC §2,
+	// plan #481 D3).
+	NoGateFixes bool `json:",omitempty"`
 	// Stages holds each stage's limits, keyed by stage (implement, review,
 	// address, merge, mint, materialise; work plan #155 D9).
 	Stages map[contract.Stage]StageLimits
@@ -40,6 +47,7 @@ const (
 	DefaultResumeRounds      = 1
 	DefaultBlockingThreshold = 4
 	DefaultMaxBaseUpdates    = 3
+	DefaultMaxGateFixes      = 2
 	DefaultTimeLimit         = 2 * time.Hour
 	DefaultAttempts          = 2
 )
@@ -57,6 +65,7 @@ func (p Policy) blockingThreshold() int {
 	return orDefault(p.BlockingThreshold, DefaultBlockingThreshold)
 }
 func (p Policy) maxBaseUpdates() int { return orDefault(p.MaxBaseUpdates, DefaultMaxBaseUpdates) }
+func (p Policy) maxGateFixes() int   { return orDefault(p.MaxGateFixes, DefaultMaxGateFixes) }
 
 func (p Policy) limits(st contract.Stage) StageLimits {
 	l := p.Stages[st]

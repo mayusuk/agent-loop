@@ -19,6 +19,7 @@ type Policy struct {
 	BlockingThreshold int
 	ResumeRounds      int
 	MaxBaseUpdates    int
+	MaxGateFixes      int
 	MergeMethod       string
 
 	FollowUpType  string
@@ -84,6 +85,7 @@ func (p *Profile) Policy() Policy {
 		BlockingThreshold:  p.BlockingThreshold,
 		ResumeRounds:       p.ResumeRounds,
 		MaxBaseUpdates:     p.MaxBaseUpdates,
+		MaxGateFixes:       p.MaxGateFixes,
 		MergeMethod:        p.MergeMethod,
 		FollowUpType:       p.FollowUp.Type,
 		FollowUpReady:      p.FollowUp.Ready,

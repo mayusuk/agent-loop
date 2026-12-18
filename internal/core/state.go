@@ -54,6 +54,7 @@ const (
 	ReasonForkChange                = "fork_change"
 	ReasonEmptyReviewNeedsDismissal = contract.ReasonEmptyReviewNeedsDismissal
 	ReasonGateFailed                = contract.ReasonGateFailed
+	ReasonBaseGateFailed            = contract.ReasonBaseGateFailed
 	ReasonMergeRefused              = "merge_refused"
 	ReasonMergeFailed               = "merge_failed"
 
@@ -104,6 +105,9 @@ type ItemState struct {
 	RoundsAdded int
 	// BaseUpdates counts non-stale base_update reviews (FR-6 AC7, D8).
 	BaseUpdates int
+	// GateFixes counts the gate fixes since the item's last resume
+	// (FR-6 AC11, TECHNICAL-SPEC §10).
+	GateFixes int `json:",omitempty"`
 	// UncountedReviews counts every non-stale review that isn't a round
 	// (base_update, manual_reply, owner_push) under this claim. It tells
 	// apart two such reviews of one commit, such as two manual-reply
@@ -188,6 +192,11 @@ type Run struct {
 	Address *AddressSpec
 	// StartHead is the head when an address run started (FR-5 AC2).
 	StartHead string
+	// GateFix is a gate fix's attempt number, set on its first start only:
+	// that start posts the gate_fix record, keyed GateFixKey, once the
+	// run is admitted (TECHNICAL-SPEC §8.4 rule 4).
+	GateFix    int    `json:",omitempty"`
+	GateFixKey string `json:",omitempty"`
 }
 
 // ReviewSpec is what the core tells a review run (INTEGRATION-SPEC §4.2).
@@ -209,6 +218,9 @@ type AddressSpec struct {
 	Mode           contract.AddressMode
 	AnswerFindings []string
 	AnswerManual   []string
+	// FailedGates are a gate_failed run's failed gates (INTEGRATION-SPEC
+	// §4.2).
+	FailedGates []contract.FailedGate `json:",omitempty"`
 }
 
 // Finding is one finding's current state. Comment is the code-host ID of
@@ -262,6 +274,9 @@ type Escalation struct {
 	// the failed gates a gate escalation names.
 	Commits []string
 	Gates   []string
+	// Attempt is the gate fixes a gate_failed escalation reached
+	// (INTEGRATION-SPEC §6.5).
+	Attempt int `json:",omitempty"`
 	// Trust marks an untrusted-change escalation, which a resume approves
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool
@@ -337,6 +352,7 @@ func (s ItemState) Clone() ItemState {
 			a := *s.Run.Address
 			a.AnswerFindings = slices.Clone(a.AnswerFindings)
 			a.AnswerManual = slices.Clone(a.AnswerManual)
+			a.FailedGates = slices.Clone(a.FailedGates)
 			r.Address = &a
 		}
 		c.Run = &r

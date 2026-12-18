@@ -32,6 +32,7 @@ func TestTechSpec13_Defaults(t *testing.T) {
 		{"blocking_threshold", p.BlockingThreshold, 4},
 		{"resume_rounds", p.ResumeRounds, 1},
 		{"max_base_updates", p.MaxBaseUpdates, 3},
+		{"max_gate_fixes", p.MaxGateFixes, 2},
 		{"merge_method", p.MergeMethod, "squash"},
 		{"follow_up.type", p.FollowUp.Type, "feature"},
 		{"follow_up.ready", p.FollowUp.Ready, false},
@@ -175,6 +176,7 @@ func TestTechSpec13_RangeBoundaries(t *testing.T) {
 		{"blocking_threshold", 1, 5},
 		{"resume_rounds", 1, 5},
 		{"max_base_updates", 1, 10},
+		{"max_gate_fixes", 1, 10},
 	}
 	for _, r := range ints {
 		cases = append(cases,
@@ -298,6 +300,7 @@ max_rounds = 4
 blocking_threshold = 3
 resume_rounds = 2
 max_base_updates = 6
+max_gate_fixes = 4
 merge_method = "rebase"
 timezone = "Asia/Tokyo"
 source_of_truth = ["specs/PRODUCT-SPEC.md"]
@@ -347,6 +350,7 @@ attempts = 1
 		{"blocking_threshold", p.BlockingThreshold, 3},
 		{"resume_rounds", p.ResumeRounds, 2},
 		{"max_base_updates", p.MaxBaseUpdates, 6},
+		{"max_gate_fixes", p.MaxGateFixes, 4},
 		{"merge_method", p.MergeMethod, "rebase"},
 		{"follow_up", p.FollowUp, FollowUp{Type: "chore", Ready: true}},
 		{"limits", p.Limits, Limits{DailyAgentRuns: 50, DailySpend: 12.5, AgentRuns: 3, ProviderWait: 72 * time.Hour}},
@@ -614,7 +618,7 @@ func TestPolicyCopiesProfile(t *testing.T) {
 	p := mustLoad(t, `timezone = "Europe/Berlin"`, "[limits]\ndaily_spend = 3\n")
 	pol := p.Policy()
 	if pol.WIP != 2 || pol.MaxRounds != 3 || pol.BlockingThreshold != 4 || pol.ResumeRounds != 1 ||
-		pol.MaxBaseUpdates != 3 || pol.MergeMethod != "squash" || pol.FollowUpType != "feature" ||
+		pol.MaxBaseUpdates != 3 || pol.MaxGateFixes != 2 || pol.MergeMethod != "squash" || pol.FollowUpType != "feature" ||
 		pol.DailyAgentRuns != 20 || pol.DailySpend != 3 || pol.AgentRuns != 2 ||
 		pol.SupervisorInterval != 10*time.Minute || pol.PollInterval != time.Minute ||
 		pol.BranchPrefix != "agent/" || pol.PlansDir != "plans/" || pol.Location.String() != "Europe/Berlin" {

@@ -154,6 +154,7 @@ func (d *decision) started(e Started) {
 	d.s.RoundsAdded = e.RoundsAdded
 	d.s.ApprovedCommits = slices.Clone(e.ApprovedCommits)
 	d.s.ClosedChanges = e.ClosedChanges
+	d.s.GateFixes = e.GateFixes
 	d.nextStage(false)
 }
 
@@ -221,7 +222,7 @@ func (d *decision) announce(e Escalation) {
 		d.marker(MarkerNeedsOwner, true),
 		PostStatus{Key: d.key("escalate"), Event: contract.EventEscalate, Reason: e.Reason, Stage: e.Stage,
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
-			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), TrustCauses: slices.Clone(e.TrustCauses)},
+			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses)},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)
@@ -245,8 +246,10 @@ func (d *decision) resumed() {
 	}
 	d.s.Escalation, d.s.PendingEscalation = nil, false
 	// A resume gives the provider-limit waits a new budget, as it gives a
-	// new attempt count (FR-10 AC8, work plan #178 D6).
+	// new attempt count (FR-10 AC8, work plan #178 D6), and new gate fixes
+	// (FR-6 AC11, plan #481 D2).
 	d.s.ProviderWaited = 0
+	d.s.GateFixes = 0
 	d.emit(
 		d.marker(MarkerNeedsOwner, false),
 		PostStatus{Key: d.key("resume"), Event: contract.EventResume, Reason: esc.Reason, RoundsAdded: &added},
