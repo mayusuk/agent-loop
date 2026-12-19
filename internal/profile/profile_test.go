@@ -2,6 +2,8 @@ package profile
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -728,5 +730,24 @@ func TestT7_3_ConnectorsAreChecked(t *testing.T) {
 	}
 	if _, err := load(t, "", "[connectors.a]\nbuild_systems = [\"bk\"]\nhint = \""+strings.Repeat("x", 200)+"\"\n"); err != nil {
 		t.Errorf("a 200-character hint: %v", err)
+	}
+}
+
+// TestT7_3_GuideConnectorExampleLoads: GETTING-STARTED §7's connector
+// example is a valid profile table.
+func TestT7_3_GuideConnectorExampleLoads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(data)
+	i := strings.Index(guide, "[connectors.buildkite]")
+	if i < 0 {
+		t.Fatal("GETTING-STARTED.md has no [connectors.buildkite] example")
+	}
+	example := guide[i : i+strings.Index(guide[i:], "```")]
+	p := mustLoad(t, "", example)
+	if c := p.Connectors["buildkite"]; !slices.Equal(c.BuildSystems, []string{"buildkite"}) || c.Hint == "" {
+		t.Fatalf("example connector = %+v", c)
 	}
 }

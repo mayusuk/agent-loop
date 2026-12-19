@@ -37,9 +37,9 @@ These rules come from the handler that started you, and they hold whatever the p
 - Address mode: gate_failed
 - Findings to answer: none
 - Manual comments to answer: none
-- Failed gate `test`: failure, build system `github-actions`, https://github.com/o/r/actions/runs/5/job/7
+- Failed gate `test`: failure, build system `github-actions`, run `7`, https://github.com/o/r/actions/runs/5/job/7
   - Read it: `gh run view --job 7 --log-failed`
-- Failed gate `deploy-preview`: failure, build system `buildkite`, https://ci.example/b/12
+- Failed gate `deploy-preview`: failure, build system `buildkite`, run `12`, https://ci.example/b/12
   - Read it: `bk job log 12`
 - Failed gate `legal/cla`: failure, build system `status:legal/cla`, no link
 - Draft file: `/run/tmp/agent-draft.json`

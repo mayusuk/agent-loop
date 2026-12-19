@@ -35,7 +35,7 @@
 - Findings to answer: {{list .Address.AnswerFindings}}
 - Manual comments to answer: {{list .Address.AnswerManual}}
 {{- range .Address.FailedGates}}
-- Failed gate `{{.Name}}`: {{.Conclusion}}, build system {{if .BuildSystem}}`{{.BuildSystem}}`{{else}}unknown{{end}}, {{if .URL}}{{.URL}}{{else}}no link{{end}}
+- Failed gate `{{.Name}}`: {{.Conclusion}}, build system {{if .BuildSystem}}`{{.BuildSystem}}`{{else}}unknown{{end}}{{if .RunRef}}, run `{{.RunRef}}`{{end}}, {{if .URL}}{{.URL}}{{else}}no link{{end}}
 {{- if .Hint}}
   - Read it: {{.Hint}}
 {{- else if and (eq .BuildSystem "github-actions") .RunRef}}
