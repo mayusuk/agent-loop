@@ -348,4 +348,12 @@ func TestD283_AgentSecretNames(t *testing.T) {
 	if got := agentSecretNames(p); !slices.Equal(got, []string{"anthropic_api_key", "other_key"}) {
 		t.Errorf("names = %q", got)
 	}
+	// A connector's secrets are trusted too, once each (work plan #488 D4).
+	p.Connectors = map[string]profile.Connector{
+		"circle":    {AgentSecrets: []string{"CIRCLE_TOKEN"}},
+		"buildkite": {AgentSecrets: []string{"BUILDKITE_API_TOKEN", "OTHER_KEY"}},
+	}
+	if got := agentSecretNames(p); !slices.Equal(got, []string{"anthropic_api_key", "other_key", "buildkite_api_token", "circle_token"}) {
+		t.Errorf("names with connectors = %q", got)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,11 +110,17 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 // (TECHNICAL-SPEC §7.3, work plan #283 D4).
 func checkAgentSecrets(ctx context.Context, lp *localProject) []ports.Problem {
 	p := lp.prof
-	type need struct{ stage, variable string }
+	type need struct{ key, variable string }
 	var needs []need
 	for _, name := range agentStages {
 		for _, v := range p.Stages[name].AgentSecrets {
-			needs = append(needs, need{name, v})
+			needs = append(needs, need{fmt.Sprintf("stages.%s.agent_secrets", name), v})
+		}
+	}
+	// A connector's secrets are checked like a stage's (work plan #488 D4).
+	for _, name := range slices.Sorted(maps.Keys(p.Connectors)) {
+		for _, v := range p.Connectors[name].AgentSecrets {
+			needs = append(needs, need{fmt.Sprintf("connectors.%s.agent_secrets", name), v})
 		}
 	}
 	if len(needs) == 0 {
@@ -129,7 +136,7 @@ func checkAgentSecrets(ctx context.Context, lp *localProject) []ports.Problem {
 	for _, n := range needs {
 		secret := profile.AgentSecretName(n.variable)
 		v, err := b.Get(ctx, secret)
-		key := fmt.Sprintf("stages.%s.agent_secrets", n.stage)
+		key := n.key
 		hint := fmt.Sprintf("store it with: agent-loop secrets set %s", n.variable)
 		switch {
 		case errors.Is(err, ports.ErrNotFound):

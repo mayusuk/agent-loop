@@ -47,6 +47,17 @@ type CoderRuns interface {
 	Ended(ctx context.Context, item ports.ItemRef, runID string, at time.Time, head ports.Commit) error
 }
 
+// Connector is a build-system connector from the profile: a gate_failed
+// address run whose failed gates are from one of BuildSystems gets its
+// AgentSecrets and Egress, and each such gate gets its Hint (TECHNICAL-SPEC
+// §7.3).
+type Connector struct {
+	BuildSystems []string
+	AgentSecrets []string
+	Egress       []string
+	Hint         string
+}
+
 // StageConfig is one handler stage's settings from the profile.
 type StageConfig struct {
 	Command   []string
@@ -75,6 +86,9 @@ type Config struct {
 	MergeMethod     ports.MergeMethod
 	Stages          map[contract.Stage]StageConfig
 	Egress          []string
+	// Connectors are the profile's build-system connectors, in name order
+	// (TECHNICAL-SPEC §7.3).
+	Connectors []Connector
 	// Caches are the profile's extra cache variables (TECHNICAL-SPEC §7.2).
 	Caches []string
 	Owners []ports.OwnerAccount

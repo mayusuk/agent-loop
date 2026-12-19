@@ -147,6 +147,46 @@ func TestD283_ValidateNamesAMissingAgentSecretNotItsValue(t *testing.T) {
 	}
 }
 
+// TestT7_3_ValidateNamesAMissingConnectorSecret: project validate checks
+// a connector's agent_secrets like a stage's, under the connector's key
+// (work plan #488 D4).
+func TestT7_3_ValidateNamesAMissingConnectorSecret(t *testing.T) {
+	prof := cleanProfile + "\n[connectors.buildkite]\nbuild_systems = [\"buildkite\"]\nagent_secrets = [\"BUILDKITE_API_TOKEN\"]\negress = [\"api.buildkite.com\"]\n"
+	tp := newTestProject(t, prof)
+	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+	want := "error   agent_secret_missing: connectors.buildkite.agent_secrets: the secret buildkite_api_token (variable BUILDKITE_API_TOKEN)"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Fatalf("code %d, want %q in\n%s", code, want, out)
+	}
+	withStdin(t, "bkua_x0123456789\n")
+	if code, out, errOut := runCLI("secrets", "set", "--config", tp.cfg, "BUILDKITE_API_TOKEN"); code != 0 {
+		t.Fatalf("set: %d %s %s", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets"); code != 0 {
+		t.Fatalf("after set: code %d\n%s\n%s", code, out, errOut)
+	}
+}
+
+// TestT7_3_ValidateRefusesBadConnectors: project validate fails on a
+// reserved or duplicate build system, a bad secret name and a loopback
+// domain, naming the key (TECHNICAL-SPEC §13).
+func TestT7_3_ValidateRefusesBadConnectors(t *testing.T) {
+	for name, tc := range map[string]struct{ toml, want string }{
+		"reserved":  {"[connectors.gha]\nbuild_systems = [\"github-actions\"]\n", "connectors.gha.build_systems[0]"},
+		"duplicate": {"[connectors.a]\nbuild_systems = [\"bk\"]\n[connectors.b]\nbuild_systems = [\"bk\"]\n", "connectors.b.build_systems[0]"},
+		"secret":    {"[connectors.a]\nbuild_systems = [\"bk\"]\nagent_secrets = [\"AGENT_LOOP_TOKEN\"]\n", "connectors.a.agent_secrets[0]"},
+		"loopback":  {"[connectors.a]\nbuild_systems = [\"bk\"]\negress = [\"localhost\"]\n", "connectors.a.egress[0]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tp := newTestProject(t, cleanProfile+"\n"+tc.toml)
+			code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+			if code == 0 || !strings.Contains(out+errOut, tc.want) {
+				t.Fatalf("code %d, want a problem at %s\n%s\n%s", code, tc.want, out, errOut)
+			}
+		})
+	}
+}
+
 // failingBackend is a secrets backend whose Get fails with err.
 type failingBackend struct{ err error }
 
