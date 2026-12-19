@@ -27,8 +27,12 @@ func (f *fixture) addressInput(mode contract.AddressMode) contract.Input {
 	in := f.input(contract.StageAddress)
 	in.Change = &contract.ChangeRef{Ref: "2", URL: "https://github.com/o/r/pull/2", Head: f.head, BaseTip: f.baseTip}
 	in.Address = &contract.AddressInput{Mode: mode, AnswerFindings: []string{"F1", "F2"}, AnswerManual: []string{"MC-1"}}
-	if mode == contract.ModeBaseUpdate {
+	if mode == contract.ModeBaseUpdate || mode == contract.ModeGateFailed {
 		in.Address.AnswerFindings, in.Address.AnswerManual = []string{}, []string{}
+	}
+	if mode == contract.ModeGateFailed {
+		in.Address.FailedGates = []contract.FailedGate{{Name: "test", Conclusion: "failure",
+			URL: "https://github.com/o/r/actions/runs/1/job/7", BuildSystem: "github-actions", RunRef: "7"}}
 	}
 	return in
 }
@@ -300,6 +304,62 @@ func TestD2_BaseUpdateWithoutBaseTipIsFailed(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(f.ws, "ran")); err == nil {
 				t.Errorf("claude ran")
 			}
+		})
+	}
+}
+
+// TestFR5AC8_GateFixIsPushedAsHead: a gate_failed run that commits a fix
+// is done with the new head, pushed, and no replies.
+func TestFR5AC8_GateFixIsPushedAsHead(t *testing.T) {
+	f := newFixture(t, true)
+	d := addressDone(t, f.address(f.addressInput(contract.ModeGateFailed), commitAndDraft, noReplies))
+	if d.Head == f.head || d.Head != f.remoteHead() || len(d.Replies) != 0 || len(d.ManualReplies) != 0 {
+		t.Fatalf("done %+v, remote head %s, input head %s", d, f.remoteHead(), f.head)
+	}
+}
+
+// TestFR5AC8_GateFixThatPushedNothingIsFailed: a gate_failed run with no
+// new commit is failed (work plan #487 D4).
+func TestFR5AC8_GateFixThatPushedNothingIsFailed(t *testing.T) {
+	f := newFixture(t, true)
+	o := f.address(f.addressInput(contract.ModeGateFailed), draftOnly, noReplies)
+	if r := failedReason(t, o); r != "a gate_failed address run pushed nothing (FR-5 AC8)" {
+		t.Errorf("reason = %q", r)
+	}
+	f.unpushed(f.head)
+}
+
+// TestFR5AC8_GateFixRepliesAreFailed: a gate_failed run answers nothing,
+// so a draft with replies is failed and its commit isn't pushed.
+func TestFR5AC8_GateFixRepliesAreFailed(t *testing.T) {
+	f := newFixture(t, true)
+	o := f.address(f.addressInput(contract.ModeGateFailed), commitAndDraft, repliesAll)
+	if r := failedReason(t, o); r != "a gate_failed address run must not reply (FR-5 AC8); nothing was pushed" {
+		t.Errorf("reason = %q", r)
+	}
+	f.unpushed(f.head)
+}
+
+// TestFR5AC8_GateFixNeedsOwnerPassesThrough: when the failure isn't the
+// change's, the coder returns needs_owner with its reason, and nothing is
+// pushed even after a commit.
+func TestFR5AC8_GateFixNeedsOwnerPassesThrough(t *testing.T) {
+	for name, draft := range map[string]string{"blocked": blockedDraft, "needs_owner": needsOwnerDraft} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, true)
+			o := f.address(f.addressInput(contract.ModeGateFailed), commitAndDraft, draft)
+			if string(o.res.Result) != name {
+				t.Fatalf("result = %s, want %s\n%s", o.res.Result, name, o.stderr)
+			}
+			if name == "needs_owner" {
+				if o.res.NeedsOwner == nil {
+					t.Fatal("no needs_owner object")
+				}
+				if b, _ := os.ReadFile(filepath.Join(o.out, o.res.NeedsOwner.QuestionFile)); string(b) != "Which API?" {
+					t.Errorf("question = %q, want the agent's", b)
+				}
+			}
+			f.unpushed(f.head)
 		})
 	}
 }

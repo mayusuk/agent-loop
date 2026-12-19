@@ -195,8 +195,8 @@ func TestD7_VersionJSON(t *testing.T) {
 		t.Errorf("version = %v", v["version"])
 	}
 	cs, ok := v["contracts"].([]any)
-	if !ok || len(cs) != 1 || cs[0] != "1.0" {
-		t.Errorf("contracts = %v, want [1.0]", v["contracts"])
+	if !ok || len(cs) != 1 || cs[0] != "1.1" {
+		t.Errorf("contracts = %v, want [1.1]", v["contracts"])
 	}
 }
 
@@ -208,7 +208,7 @@ func TestD7_VersionText(t *testing.T) {
 	if code := realMain([]string{"version"}, os.Getenv, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
-	if got, want := stdout.String(), "agent-loop-claude v9.8.7\ncontract versions: 1.0\n"; got != want {
+	if got, want := stdout.String(), "agent-loop-claude v9.8.7\ncontract versions: 1.1\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
@@ -306,30 +306,30 @@ func TestBinaryExitCodes(t *testing.T) {
 		t.Errorf("unknown command: exit = %d, want %d", code, ExitUsage)
 	}
 	code, out := runBin(nil, "version", "--json")
-	if code != 0 || strings.TrimSpace(out) != `{"version":"v0.0.0-test","contracts":["1.0"]}` {
+	if code != 0 || strings.TrimSpace(out) != `{"version":"v0.0.0-test","contracts":["1.1"]}` {
 		t.Errorf("version --json: exit = %d, out = %q", code, out)
 	}
 }
 
 // TestI12_4_VersionIsTheRelease: a plain build (no -ldflags), as `go
-// install` from the clone makes, reports release 0.3.0 and contract 1.0
+// install` from the clone makes, reports release 0.4.0 and contract 1.1
 // (work plan #11 D1).
 func TestI12_4_VersionIsTheRelease(t *testing.T) {
-	if Release != "0.3.0" || version != Release {
-		t.Fatalf("Release = %q, version = %q, want 0.3.0", Release, version)
+	if Release != "0.4.0" || version != Release {
+		t.Fatalf("Release = %q, version = %q, want 0.4.0", Release, version)
 	}
 	var stdout, stderr bytes.Buffer
 	if code := realMain([]string{"version"}, os.Getenv, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if got, want := stdout.String(), "agent-loop-claude 0.3.0\ncontract versions: 1.0\n"; got != want {
+	if got, want := stdout.String(), "agent-loop-claude 0.4.0\ncontract versions: 1.1\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 	stdout.Reset()
 	if code := realMain([]string{"version", "--json"}, os.Getenv, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d; stderr:\n%s", code, stderr.String())
 	}
-	if got, want := strings.TrimSpace(stdout.String()), `{"version":"0.3.0","contracts":["1.0"]}`; got != want {
+	if got, want := strings.TrimSpace(stdout.String()), `{"version":"0.4.0","contracts":["1.1"]}`; got != want {
 		t.Errorf("version --json = %q, want %q", got, want)
 	}
 }

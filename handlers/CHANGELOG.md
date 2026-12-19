@@ -3,6 +3,28 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## 0.4.0
+
+Released with agent-loop 0.4.0 (gates-before-review plan, `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`).
+
+Contract versions: 1.1
+
+### Added
+
+- `agent-loop-claude address` handles contract 1.1's `gate_failed` mode (#487). The run facts list
+  each failed gate with its link and build system and how to read it (the gate's hint, or
+  `gh run view --job <run_ref> --log-failed` for GitHub Actions). Claude reproduces the failure,
+  fixes the change, runs the repository's checks and commits; the stage pushes the fix and returns
+  `done` with no replies. A run that commits nothing, or replies, is `failed`. `needs_owner` hands a
+  failure that isn't the change's back to the owner.
+- The built-in review prompt makes two findings always block: skipping, deleting or loosening a
+  test, or editing CI configuration, to get past a gate; and a secret or token copied into the change.
+
+### Changed
+
+- `version` reports contract 1.1, and the README profile declares `contract = "1.1"` for every
+  stage. Stages declared `"1.0"` keep working; only `address` needs 1.1 for gate fixes.
+
 ## 0.3.0
 
 Released with agent-loop 0.3.0 (real-mint plan, `docs/plans/2026-12-16-a-real-agent-loop-claude-mint.md`).

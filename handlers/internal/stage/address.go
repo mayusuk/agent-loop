@@ -17,7 +17,9 @@ import (
 // Address runs the address stage (plan T7). In findings and manual modes
 // it pushes the agent's new commits, if any, and sets head; in base_update
 // mode it pushes only one merge commit of the base into the branch (plan
-// D10, INTEGRATION-SPEC §5.2 address).
+// D10, INTEGRATION-SPEC §5.2 address); in gate_failed mode it pushes the
+// agent's fix, which must be at least one new commit and no replies
+// (FR-5 AC8, work plan #487 D4).
 func Address(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.Result {
 	in := r.Input
 	if in.Address == nil {
@@ -25,6 +27,7 @@ func Address(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.
 	}
 	ws := in.Workspace
 	baseUpdate := in.Address.Mode == contract.ModeBaseUpdate
+	gateFix := in.Address.Mode == contract.ModeGateFailed
 	if baseUpdate && (in.Change == nil || in.Change.BaseTip == "") {
 		return run.Failed("a base_update address run needs change.base_tip")
 	}
@@ -39,10 +42,14 @@ func Address(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.
 	}
 
 	var fix draft.Fix
-	if baseUpdate {
+	if baseUpdate || gateFix {
+		why := "a base_update address run must not reply (FR-5 AC6); nothing was pushed"
+		if gateFix {
+			why = "a gate_failed address run must not reply (FR-5 AC8); nothing was pushed"
+		}
 		fix = func(d *draft.Done) error {
 			if len(d.Replies) > 0 || len(d.ManualReplies) > 0 {
-				return errors.New("a base_update address run must not reply (FR-5 AC6); nothing was pushed")
+				return errors.New(why)
 			}
 			return nil
 		}
@@ -71,6 +78,9 @@ func Address(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.
 			} else if !ok {
 				return fail(fmt.Sprintf("HEAD %s does not build on %s; nothing was pushed", head, ws.Head))
 			}
+		}
+		if gateFix && head == ws.Head {
+			return fail("a gate_failed address run pushed nothing (FR-5 AC8)")
 		}
 		// FR-5 AC2 is checked before the push, so a failed result pushes
 		// nothing (work plan D1). The worker checks deferred_to itself.
