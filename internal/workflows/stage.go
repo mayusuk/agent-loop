@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -311,7 +312,15 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		return StageReport{}, err
 	}
 	inputPath := filepath.Join(r.runDir, "input.json")
-	agentEnv, err := a.agentEnv(ctx, sc.AgentSecrets)
+	// A gate fix also gets what its gates' connectors need (TECHNICAL-SPEC
+	// §7.3); every other run gets the stage's secrets and the profile's
+	// egress only.
+	secretNames, egress := sc.AgentSecrets, a.Egress
+	for _, c := range a.gateConnectors(req.Run) {
+		secretNames = union(secretNames, c.AgentSecrets)
+		egress = union(egress, c.Egress)
+	}
+	agentEnv, err := a.agentEnv(ctx, secretNames)
 	if err != nil {
 		return StageReport{}, err
 	}
@@ -327,7 +336,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		TimeLimit:  r.limit,
 		Runner:     sc.Runner,
 		Image:      sc.Image,
-		Egress:     a.Egress,
+		Egress:     egress,
 		Caches:     a.Caches,
 		AgentEnv:   agentEnv,
 		Push:       push,
@@ -540,7 +549,7 @@ func (r *run) writeInput(ctx context.Context) error {
 	case contract.StageAddress:
 		ad := rs.Address
 		in.Address = &contract.AddressInput{Mode: ad.Mode, AnswerFindings: nonNil(ad.AnswerFindings), AnswerManual: nonNil(ad.AnswerManual),
-			FailedGates: ad.FailedGates}
+			FailedGates: r.a.withHints(ad.FailedGates)}
 	}
 	r.in = in
 	data, err := json.MarshalIndent(in, "", "  ")
@@ -746,4 +755,49 @@ func (a *Activities) agentEnv(ctx context.Context, names []string) (map[string]s
 		out[n] = v
 	}
 	return out, nil
+}
+
+// gateConnectors are the connectors that serve a build system of a
+// gate_failed address run's failed gates, in the profile's order. Every
+// other run, other address modes included, has none (TECHNICAL-SPEC §7.3).
+func (a *Activities) gateConnectors(rs core.RunStage) []Connector {
+	if rs.Stage != contract.StageAddress || rs.Address == nil || rs.Address.Mode != contract.ModeGateFailed {
+		return nil
+	}
+	var out []Connector
+	for _, c := range a.Connectors {
+		if slices.ContainsFunc(rs.Address.FailedGates, func(g contract.FailedGate) bool { return slices.Contains(c.BuildSystems, g.BuildSystem) }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// withHints returns the failed gates with each one's hint set from the
+// connector for its build system, if the profile has one (INTEGRATION-SPEC
+// §4.2). A gate with no connector keeps an empty hint.
+func (a *Activities) withHints(gates []contract.FailedGate) []contract.FailedGate {
+	if gates == nil {
+		return nil
+	}
+	out := slices.Clone(gates)
+	for i, g := range out {
+		for _, c := range a.Connectors {
+			if slices.Contains(c.BuildSystems, g.BuildSystem) {
+				out[i].Hint = c.Hint
+			}
+		}
+	}
+	return out
+}
+
+// union is xs with the ys it doesn't already hold appended, in a new slice.
+func union(xs, ys []string) []string {
+	out := slices.Clone(xs)
+	for _, y := range ys {
+		if !slices.Contains(out, y) {
+			out = append(out, y)
+		}
+	}
+	return out
 }

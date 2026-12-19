@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -145,7 +147,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 		Repo:     ports.RepoRef{URL: "https://github.com/" + p.CodeHost.Repo + ".git", BaseBranch: p.BaseBranch},
 		RepoName: p.CodeHost.Repo, BranchPrefix: p.BranchPrefix, BlockingThreshold: p.BlockingThreshold,
 		RequireApproval: requireApproval, MergeMethod: ports.MergeMethod(p.MergeMethod), Stages: stages,
-		Egress: p.Egress.Effective, Caches: p.Caches, Owners: owners,
+		Egress: p.Egress.Effective, Connectors: connectors(p), Caches: p.Caches, Owners: owners,
 		Identities: core.Identities{Owners: ownerIDs, Coder: ids.Coder.ID, Reviewer: ids.Reviewer.ID, Loop: ids.Loop.ID},
 		// GitHub's noreply address of the coder app's bot (INTEGRATION-SPEC
 		// §5.3, work plan D12).
@@ -329,4 +331,16 @@ func gateFixes(p *profile.Profile) bool {
 	}
 	_, minor, err := contract.ParseVersion(st.Contract)
 	return err == nil && minor >= 1
+}
+
+// connectors are the profile's build-system connectors, in name order
+// (TECHNICAL-SPEC §7.3).
+func connectors(p *profile.Profile) []workflows.Connector {
+	var out []workflows.Connector
+	for _, name := range slices.Sorted(maps.Keys(p.Connectors)) {
+		c := p.Connectors[name]
+		out = append(out, workflows.Connector{BuildSystems: slices.Clone(c.BuildSystems), AgentSecrets: slices.Clone(c.AgentSecrets),
+			Egress: slices.Clone(c.Egress), Hint: c.Hint})
+	}
+	return out
 }

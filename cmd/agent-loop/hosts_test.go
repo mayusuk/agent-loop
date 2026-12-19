@@ -414,3 +414,23 @@ func TestFR6AC11_GateFixesFollowTheAddressContract(t *testing.T) {
 		}
 	}
 }
+
+// TestT7_3_ConnectorsReachTheWorker: the worker config carries the
+// profile's connectors in name order (TECHNICAL-SPEC §7.3).
+func TestT7_3_ConnectorsReachTheWorker(t *testing.T) {
+	p := &profile.Profile{Connectors: map[string]profile.Connector{
+		"circle":    {BuildSystems: []string{"circleci"}, AgentSecrets: []string{}, Egress: []string{"circleci.com"}, Hint: "c"},
+		"buildkite": {BuildSystems: []string{"buildkite"}, AgentSecrets: []string{"BUILDKITE_API_TOKEN"}, Egress: []string{"api.buildkite.com"}, Hint: "b"},
+	}}
+	got := connectors(p)
+	want := []workflows.Connector{
+		{BuildSystems: []string{"buildkite"}, AgentSecrets: []string{"BUILDKITE_API_TOKEN"}, Egress: []string{"api.buildkite.com"}, Hint: "b"},
+		{BuildSystems: []string{"circleci"}, AgentSecrets: []string{}, Egress: []string{"circleci.com"}, Hint: "c"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("connectors = %+v, want %+v", got, want)
+	}
+	if got := connectors(&profile.Profile{}); got != nil {
+		t.Errorf("no connectors = %+v", got)
+	}
+}

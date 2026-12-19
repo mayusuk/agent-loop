@@ -2,6 +2,8 @@ package profile
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -667,5 +669,85 @@ func TestSchemasAreExposed(t *testing.T) {
 	}
 	if got := DefaultProfilePath("/repo"); got != "/repo/.agent-loop.toml" {
 		t.Errorf("DefaultProfilePath = %q", got)
+	}
+}
+
+// TestT7_3_ConnectorsAreRead: a [connectors.<name>] entry gives its build
+// systems, secrets, domains and hint; missing lists are empty, and a
+// profile with none has an empty map (TECHNICAL-SPEC §7.3, §13).
+func TestT7_3_ConnectorsAreRead(t *testing.T) {
+	p := mustLoad(t, "", `
+[connectors.buildkite]
+build_systems = ["buildkite", "status:buildkite/ci"]
+agent_secrets = ["BUILDKITE_API_TOKEN"]
+egress        = ["api.buildkite.com", "*.buildkiteartifacts.com"]
+hint          = "bk job log <run_ref> --pipeline ci"
+
+[connectors.circle]
+build_systems = ["circleci-checks"]
+`)
+	want := map[string]Connector{
+		"buildkite": {BuildSystems: []string{"buildkite", "status:buildkite/ci"}, AgentSecrets: []string{"BUILDKITE_API_TOKEN"},
+			Egress: []string{"api.buildkite.com", "*.buildkiteartifacts.com"}, Hint: "bk job log <run_ref> --pipeline ci"},
+		"circle": {BuildSystems: []string{"circleci-checks"}, AgentSecrets: []string{}, Egress: []string{}},
+	}
+	if !reflect.DeepEqual(p.Connectors, want) {
+		t.Fatalf("connectors = %+v, want %+v", p.Connectors, want)
+	}
+	if p := mustLoad(t, "", ""); p.Connectors == nil || len(p.Connectors) != 0 {
+		t.Fatalf("no connectors = %#v, want an empty map", p.Connectors)
+	}
+}
+
+// TestT7_3_ConnectorsAreChecked: a reserved or duplicate build system, a
+// bad secret name, a local host, a missing or empty build_systems list, a
+// long or multi-line hint and an unknown key are refused (TECHNICAL-SPEC
+// §13, work plan #488 D1–D3).
+func TestT7_3_ConnectorsAreChecked(t *testing.T) {
+	cases := []struct {
+		name, toml, key string
+		want            []string
+	}{
+		{"reserved", "[connectors.gha]\nbuild_systems = [\"github-actions\"]\n", "connectors.gha.build_systems[0]", []string{"built-in"}},
+		{"duplicate", "[connectors.a]\nbuild_systems = [\"bk\"]\n[connectors.b]\nbuild_systems = [\"x\", \"bk\"]\n", "connectors.b.build_systems[1]", []string{"connectors.a", "one connector only"}},
+		{"secret pattern", "[connectors.a]\nbuild_systems = [\"bk\"]\nagent_secrets = [\"bk_token\"]\n", "connectors.a.agent_secrets[0]", nil},
+		{"reserved secret", "[connectors.a]\nbuild_systems = [\"bk\"]\nagent_secrets = [\"GH_TOKEN\"]\n", "connectors.a.agent_secrets[0]", nil},
+		{"localhost", "[connectors.a]\nbuild_systems = [\"bk\"]\negress = [\"localhost\"]\n", "connectors.a.egress[0]", []string{"loopback or local"}},
+		{"local suffix", "[connectors.a]\nbuild_systems = [\"bk\"]\negress = [\"ci.local\"]\n", "connectors.a.egress[0]", []string{"loopback or local"}},
+		{"loopback ip", "[connectors.a]\nbuild_systems = [\"bk\"]\negress = [\"127.0.0.1\"]\n", "connectors.a.egress[0]", []string{"loopback or local"}},
+		{"domain pattern", "[connectors.a]\nbuild_systems = [\"bk\"]\negress = [\"https://ci.example\"]\n", "connectors.a.egress[0]", nil},
+		{"no build systems", "[connectors.a]\nhint = \"x\"\n", "connectors.a.build_systems", []string{"required"}},
+		{"empty build systems", "[connectors.a]\nbuild_systems = []\n", "connectors.a.build_systems", nil},
+		{"long hint", "[connectors.a]\nbuild_systems = [\"bk\"]\nhint = \"" + strings.Repeat("x", 201) + "\"\n", "connectors.a.hint", nil},
+		{"multi-line hint", "[connectors.a]\nbuild_systems = [\"bk\"]\nhint = \"a\\nb\"\n", "connectors.a.hint", nil},
+		{"unknown key", "[connectors.a]\nbuild_systems = [\"bk\"]\ntoken = \"x\"\n", "connectors.a.token", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := load(t, "", c.toml)
+			wantProblem(t, err, testFile, c.key, c.want...)
+		})
+	}
+	if _, err := load(t, "", "[connectors.a]\nbuild_systems = [\"bk\"]\nhint = \""+strings.Repeat("x", 200)+"\"\n"); err != nil {
+		t.Errorf("a 200-character hint: %v", err)
+	}
+}
+
+// TestT7_3_GuideConnectorExampleLoads: GETTING-STARTED §7's connector
+// example is a valid profile table.
+func TestT7_3_GuideConnectorExampleLoads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(data)
+	i := strings.Index(guide, "[connectors.buildkite]")
+	if i < 0 {
+		t.Fatal("GETTING-STARTED.md has no [connectors.buildkite] example")
+	}
+	example := guide[i : i+strings.Index(guide[i:], "```")]
+	p := mustLoad(t, "", example)
+	if c := p.Connectors["buildkite"]; !slices.Equal(c.BuildSystems, []string{"buildkite"}) || c.Hint == "" {
+		t.Fatalf("example connector = %+v", c)
 	}
 }

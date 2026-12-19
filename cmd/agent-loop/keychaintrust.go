@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -50,12 +51,19 @@ func agentSecretNames(p *profile.Profile) []string {
 		return nil
 	}
 	var names []string
-	for _, st := range agentStages {
-		for _, v := range p.Stages[st].AgentSecrets {
+	add := func(vs []string) {
+		for _, v := range vs {
 			if n := profile.AgentSecretName(v); !slices.Contains(names, n) {
 				names = append(names, n)
 			}
 		}
+	}
+	for _, st := range agentStages {
+		add(p.Stages[st].AgentSecrets)
+	}
+	// Connector secrets too (work plan #488 D4).
+	for _, name := range slices.Sorted(maps.Keys(p.Connectors)) {
+		add(p.Connectors[name].AgentSecrets)
 	}
 	return names
 }

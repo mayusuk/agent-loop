@@ -327,6 +327,36 @@ What a docker run needs and refuses:
   is gone, and those of its own process whose run isn't running. Two workers may share a name:
   each sweeps only what a dead process left, never the other's live containers.
 
+### Let the coder read another build system
+
+When a required gate fails before a review, agent-loop sends the change back to the coder to fix
+(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"`). The coder
+gets each failed gate's name, result, link, build system and run reference (for a check run,
+GitHub's ID for it), but never its log: it reads the log itself. GitHub Actions needs nothing more, since the run's read-only `GH_TOKEN`
+and the GitHub domains already let it run `gh run view --job <run_ref> --log-failed`.
+
+For another build system, add a connector to `.agent-loop.toml`: the build system names it
+serves, as GitHub reports them for the gate (an app's name, such as `buildkite`, or
+`status:<context>` for a commit status), a read-only credential, the domains to reach and a
+one-line hint for the coder:
+
+```toml
+[connectors.buildkite]
+build_systems = ["buildkite"]
+agent_secrets = ["BUILDKITE_API_TOKEN"]   # store it with: agent-loop secrets set BUILDKITE_API_TOKEN
+egress        = ["api.buildkite.com"]
+hint          = "Read the failed job's log from the gate's link through api.buildkite.com, with $BUILDKITE_API_TOKEN"
+```
+
+Only a `gate_failed` run whose failed gates come from that build system gets the secret, the
+domains and the hint; every other run gets none of them. Give it a token that can only read:
+a connector never needs to re-run or cancel a build. `build_systems` can't name
+`github-actions` (the built-in connector), and a build system belongs to one connector only.
+Secret names follow the rules for `agent_secrets` above, and `egress` takes domains like
+`egress.allow`, but no loopback or local host. A failed gate from a build system with no
+connector still goes to the coder with its link; if it can't read the failure there, it hands
+the item back to you (`needs_owner`).
+
 For maintainers: GHCR creates a package private on its first publish. After the first release
 that publishes the base image, the repository owner makes `agent-loop-base` public once (the
 package's settings on GitHub, "Change visibility"); until then the `FROM` line above fails to pull

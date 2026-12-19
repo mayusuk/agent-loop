@@ -2,6 +2,7 @@ package profile
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -166,6 +167,9 @@ type Profile struct {
 
 	ManualCommentBots []string
 	Egress            Egress
+	// Connectors are the build-system connectors for gate fixes, by name
+	// (TECHNICAL-SPEC §7.3, §13). Empty when the profile has none.
+	Connectors map[string]Connector
 	// Caches are more cache variables the runner points into each run's
 	// temp directory, after its default list (TECHNICAL-SPEC §7.2).
 	Caches      []string
@@ -236,6 +240,24 @@ type Owner struct {
 	ID    string
 }
 
+// Connector is one [connectors.<name>] entry: what a gate_failed address
+// run needs to read the build systems it serves (TECHNICAL-SPEC §7.3).
+type Connector struct {
+	BuildSystems []string
+	AgentSecrets []string
+	Egress       []string
+	Hint         string
+}
+
+// BuiltinBuildSystem is the build system of the built-in connector, which
+// needs no entry: the run's read token and the code host's domains already
+// read it (TECHNICAL-SPEC §7.3).
+const BuiltinBuildSystem = "github-actions"
+
+// localDomains are hosts a connector may not name: the runners deny them
+// whatever the allowlist says (TECHNICAL-SPEC §7.2, work plan #488 D3).
+var localDomains = []string{"localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal"}
+
 type Egress struct {
 	Allow   []string
 	Replace bool
@@ -245,33 +267,34 @@ type Egress struct {
 
 // raw types mirror the file. Pointers tell "absent" from a zero value.
 type rawProfile struct {
-	Tracker           rawAdapter           `toml:"tracker"`
-	CodeHost          rawAdapter           `toml:"code_host"`
-	BaseBranch        *string              `toml:"base_branch"`
-	BranchPrefix      *string              `toml:"branch_prefix"`
-	PlansDir          *string              `toml:"plans_dir"`
-	Types             []string             `toml:"types"`
-	Priority          []string             `toml:"priority"`
-	WIP               *int                 `toml:"wip"`
-	MaxRounds         *int                 `toml:"max_rounds"`
-	BlockingThreshold *int                 `toml:"blocking_threshold"`
-	ResumeRounds      *int                 `toml:"resume_rounds"`
-	MaxBaseUpdates    *int                 `toml:"max_base_updates"`
-	MaxGateFixes      *int                 `toml:"max_gate_fixes"`
-	MergeMethod       *string              `toml:"merge_method"`
-	FollowUp          rawFollowUp          `toml:"follow_up"`
-	Limits            rawLimits            `toml:"limits"`
-	Timezone          *string              `toml:"timezone"`
-	Intervals         rawIntervals         `toml:"intervals"`
-	Stages            map[string]rawStage  `toml:"stages"`
-	SourceOfTruth     []string             `toml:"source_of_truth"`
-	Markers           map[string]rawMarker `toml:"markers"`
-	Identities        rawIdentities        `toml:"identities"`
-	Gates             *[]string            `toml:"gates"`
-	ManualCommentBots []string             `toml:"manual_comment_bots"`
-	Egress            rawEgress            `toml:"egress"`
-	Caches            []string             `toml:"caches"`
-	ReleaseApps       []int64              `toml:"release_apps"`
+	Tracker           rawAdapter              `toml:"tracker"`
+	CodeHost          rawAdapter              `toml:"code_host"`
+	BaseBranch        *string                 `toml:"base_branch"`
+	BranchPrefix      *string                 `toml:"branch_prefix"`
+	PlansDir          *string                 `toml:"plans_dir"`
+	Types             []string                `toml:"types"`
+	Priority          []string                `toml:"priority"`
+	WIP               *int                    `toml:"wip"`
+	MaxRounds         *int                    `toml:"max_rounds"`
+	BlockingThreshold *int                    `toml:"blocking_threshold"`
+	ResumeRounds      *int                    `toml:"resume_rounds"`
+	MaxBaseUpdates    *int                    `toml:"max_base_updates"`
+	MaxGateFixes      *int                    `toml:"max_gate_fixes"`
+	MergeMethod       *string                 `toml:"merge_method"`
+	FollowUp          rawFollowUp             `toml:"follow_up"`
+	Limits            rawLimits               `toml:"limits"`
+	Timezone          *string                 `toml:"timezone"`
+	Intervals         rawIntervals            `toml:"intervals"`
+	Stages            map[string]rawStage     `toml:"stages"`
+	SourceOfTruth     []string                `toml:"source_of_truth"`
+	Markers           map[string]rawMarker    `toml:"markers"`
+	Identities        rawIdentities           `toml:"identities"`
+	Gates             *[]string               `toml:"gates"`
+	ManualCommentBots []string                `toml:"manual_comment_bots"`
+	Egress            rawEgress               `toml:"egress"`
+	Connectors        map[string]rawConnector `toml:"connectors"`
+	Caches            []string                `toml:"caches"`
+	ReleaseApps       []int64                 `toml:"release_apps"`
 }
 
 type rawAdapter struct {
@@ -322,6 +345,13 @@ type rawIdentities struct {
 type rawOwner struct {
 	Login string `toml:"login"`
 	ID    any    `toml:"id"`
+}
+
+type rawConnector struct {
+	BuildSystems []string `toml:"build_systems"`
+	AgentSecrets []string `toml:"agent_secrets"`
+	Egress       []string `toml:"egress"`
+	Hint         *string  `toml:"hint"`
 }
 
 type rawEgress struct {
@@ -426,7 +456,54 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 	p.Egress.Allow = orDefault(r.Egress.Allow, []string{})
 	p.Egress.Replace = r.Egress.Replace != nil && *r.Egress.Replace
 	p.Egress.Effective = effectiveEgress(p.Egress, p.CodeHost.Adapter)
+	p.Connectors = connectors(r.Connectors, ps)
 	return p
+}
+
+// connectors builds the [connectors.<name>] entries and checks what the
+// schema can't: the built-in build system, a build system served by two
+// connectors, secret names and local hosts (TECHNICAL-SPEC §13, work plan
+// #488 D3).
+func connectors(r map[string]rawConnector, ps *problems) map[string]Connector {
+	out := map[string]Connector{}
+	owner := map[string]string{}
+	names := slices.Sorted(maps.Keys(r))
+	for _, name := range names {
+		rc := r[name]
+		key := "connectors." + name
+		c := Connector{BuildSystems: slices.Clone(rc.BuildSystems), AgentSecrets: orDefault(slices.Clone(rc.AgentSecrets), []string{}),
+			Egress: orDefault(slices.Clone(rc.Egress), []string{}), Hint: str(rc.Hint, "")}
+		for i, b := range c.BuildSystems {
+			k := fmt.Sprintf("%s.build_systems[%d]", key, i)
+			switch {
+			case b == BuiltinBuildSystem:
+				ps.add(k, fmt.Sprintf("%q is the built-in connector's: GitHub Actions needs no entry, since the run's read token already reads it", b))
+			case owner[b] != "":
+				ps.add(k, fmt.Sprintf("%q is already served by connectors.%s: a build system may belong to one connector only", b, owner[b]))
+			default:
+				owner[b] = name
+			}
+		}
+		for i, n := range c.AgentSecrets {
+			if err := CheckAgentSecretName(n); err != nil {
+				ps.add(fmt.Sprintf("%s.agent_secrets[%d]", key, i), err.Error())
+			}
+		}
+		for i, d := range c.Egress {
+			if localDomain(d) {
+				ps.add(fmt.Sprintf("%s.egress[%d]", key, i), fmt.Sprintf("%q is a loopback or local host, which no run may reach (TECHNICAL-SPEC §7.2)", d))
+			}
+		}
+		out[name] = c
+	}
+	return out
+}
+
+// localDomain reports whether d names a loopback or local-network host.
+func localDomain(d string) bool {
+	d = strings.ToLower(d)
+	return slices.Contains(localDomains, d) || strings.HasPrefix(d, "127.") ||
+		d == "local" || strings.HasSuffix(d, ".localhost") || strings.HasSuffix(d, ".local")
 }
 
 func adapter(r rawAdapter) Adapter {

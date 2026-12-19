@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -992,3 +993,105 @@ func TestFR16AC1_RefusedPostAfterCancelIsACrash(t *testing.T) {
 		t.Fatalf("RunStage = %+v, %v; want the error and no failed run", rep.Result, err)
 	}
 }
+
+// gateFixer records the gate_failed input it gets and pushes a fix.
+func gateFixer(got *[]contract.FailedGate, branch string) handler {
+	return func(h *harness, in contract.Input, out string) string {
+		*got = in.Address.FailedGates
+		head := h.push(branch)
+		return resultJSON(in, "done", map[string]any{"head": head, "replies": []any{}, "manual_replies": []any{}})
+	}
+}
+
+// TestT7_3_GateFixGetsItsConnectors: a gate_failed run whose failed gate
+// is from a connector gets that connector's secrets and domains and its
+// hint, under the local and the docker runner; a connector whose build
+// system isn't among the failed gates gives nothing, and a gate with no
+// connector keeps its URL and no hint (TECHNICAL-SPEC §7.3, INTEGRATION-SPEC
+// §4.2).
+func TestT7_3_GateFixGetsItsConnectors(t *testing.T) {
+	const bkToken, circleToken = "bkua_SECRETVALUE0123456789", "circle_SECRETVALUE0123456789"
+	for _, runner := range []string{"local", "docker"} {
+		t.Run(runner, func(t *testing.T) {
+			h := newHarness(t)
+			sc := h.a.Stages[contract.StageAddress]
+			sc.Runner = runner
+			if runner == "docker" {
+				sc.Image = "ghcr.io/o/r-agent:1"
+			}
+			h.a.Stages[contract.StageAddress] = sc
+			h.a.AgentSecrets = mapBackend{"buildkite_api_token": bkToken, "circle_token": circleToken}
+			h.a.Egress = []string{"api.anthropic.com", "github.com"}
+			h.a.Connectors = []Connector{
+				{BuildSystems: []string{"buildkite"}, AgentSecrets: []string{"BUILDKITE_API_TOKEN"}, Egress: []string{"api.buildkite.com"}, Hint: "`bk job log <run_ref>`"},
+				{BuildSystems: []string{"circleci"}, AgentSecrets: []string{"CIRCLE_TOKEN"}, Egress: []string{"circleci.com"}, Hint: "circle"},
+			}
+			item := h.item()
+			ch := h.implemented(item)
+			gates := []contract.FailedGate{
+				{Name: "e2e", Conclusion: "failure", URL: "https://buildkite.com/o/ci/builds/12", BuildSystem: "buildkite", RunRef: "12"},
+				{Name: "test", Conclusion: "failure", URL: "https://github.com/o/r/actions/runs/1/job/7", BuildSystem: "github-actions", RunRef: "7"},
+			}
+			var got []contract.FailedGate
+			rep := h.run(h.req(item, core.RunStage{Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head),
+				Address: &core.AddressSpec{Mode: contract.ModeGateFailed, FailedGates: gates}}), gateFixer(&got, "agent/"+string(item)))
+			if rep.Result == nil || rep.Result.Outcome != contract.OutcomeDone {
+				t.Fatalf("gate fix: %+v", rep)
+			}
+			spec := h.runs[len(h.runs)-1]
+			if spec.Runner != runner || spec.AgentEnv["BUILDKITE_API_TOKEN"] != bkToken {
+				t.Fatalf("runner %q env %v: want the buildkite connector's secret", spec.Runner, keys(spec.AgentEnv))
+			}
+			if _, ok := spec.AgentEnv["CIRCLE_TOKEN"]; ok || slices.Contains(spec.Egress, "circleci.com") {
+				t.Errorf("a connector with no failed gate was handed over: env %v, egress %v", keys(spec.AgentEnv), spec.Egress)
+			}
+			if !slices.Contains(spec.Egress, "api.buildkite.com") || !slices.Contains(spec.Egress, "github.com") {
+				t.Errorf("egress %v: want the profile's and api.buildkite.com", spec.Egress)
+			}
+			if !slices.Equal(h.a.Egress, []string{"api.anthropic.com", "github.com"}) {
+				t.Errorf("the profile's egress was changed: %v", h.a.Egress)
+			}
+			want := slices.Clone(gates)
+			want[0].Hint = "`bk job log <run_ref>`"
+			if !slices.Equal(got, want) {
+				t.Errorf("failed_gates = %+v, want %+v", got, want)
+			}
+			if r := h.a.redactor().Redact("x " + bkToken); strings.Contains(r, bkToken) {
+				t.Errorf("the redactor doesn't know the connector secret")
+			}
+		})
+	}
+}
+
+// TestT7_3_OtherRunsGetNoConnector: implement, review and every other
+// address mode get neither a connector's secrets nor its domains, and a
+// gate fix whose gates have no connector runs without them (TECHNICAL-SPEC
+// §7.3).
+func TestT7_3_OtherRunsGetNoConnector(t *testing.T) {
+	h := newHarness(t)
+	h.a.AgentSecrets = mapBackend{}
+	h.a.Connectors = []Connector{{BuildSystems: []string{"buildkite"}, AgentSecrets: []string{"BUILDKITE_API_TOKEN"}, Egress: []string{"api.buildkite.com"}, Hint: "bk"}}
+	item := h.item()
+	ch := h.implemented(item)
+	h.files["a.go"] = 10
+	h.review(item, ch, nil, reviewer(nil, []newF{{4, "a.go", 3}}))
+	h.run(h.req(item, core.RunStage{Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head),
+		Address: &core.AddressSpec{Mode: contract.ModeFindings, AnswerFindings: []string{"F1"}}}), addresser(contract.ReplyExplained, "", ""))
+	var got []contract.FailedGate
+	gha := []contract.FailedGate{{Name: "test", Conclusion: "failure", URL: "https://github.com/o/r/actions/runs/1/job/7", BuildSystem: "github-actions", RunRef: "7"}}
+	rep := h.run(h.req(item, core.RunStage{Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head),
+		Address: &core.AddressSpec{Mode: contract.ModeGateFailed, FailedGates: gha}}), gateFixer(&got, "agent/"+string(item)))
+	if rep.Result == nil || rep.Result.Outcome != contract.OutcomeDone || !slices.Equal(got, gha) {
+		t.Fatalf("gate fix with no connector: %+v, gates %+v", rep, got)
+	}
+	if len(h.runs) != 4 {
+		t.Fatalf("%d runs, want implement, review, findings and gate_failed", len(h.runs))
+	}
+	for i, s := range h.runs {
+		if _, ok := s.AgentEnv["BUILDKITE_API_TOKEN"]; ok || slices.Contains(s.Egress, "api.buildkite.com") {
+			t.Errorf("run %d (%s) got the connector: env %v, egress %v", i, s.RunID, keys(s.AgentEnv), s.Egress)
+		}
+	}
+}
+
+func keys(m map[string]string) []string { return slices.Sorted(maps.Keys(m)) }
