@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,7 +170,7 @@ func TestT4_CLIParsesTheTierSubset(t *testing.T) {
 	if got, _, err := parseTiers(""); err != nil || got != nil {
 		t.Fatalf("empty: %v %v", got, err)
 	}
-	for _, bad := range []string{"5", "x", "-1", "4gpu", "3local"} {
+	for _, bad := range []string{"5", "x", "-1", "4gpu", "3local", "4gatefix", "2gatefix"} {
 		if _, _, err := parseTiers(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -235,5 +236,20 @@ func TestT7D7_GateExitCodes(t *testing.T) {
 		if got := strings.Contains(out.String(), "partial run"); got != c.partial {
 			t.Errorf("%s: partial message = %v, want %v", c.name, got, c.partial)
 		}
+	}
+}
+
+// Work plan #489 D5: tier 3's gate fix run is selectable on its own, and a
+// bare 3 runs all of tier 3 without dropping another tier's sub-tiers.
+func TestI489_CLIParsesTheGateFixSubTier(t *testing.T) {
+	got, subs, err := parseTiers("3gatefix")
+	if err != nil || !slices.Equal(got, []int{3}) || !slices.Equal(subs, []string{"gatefix"}) {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	if got, subs, err = parseTiers("3gatefix,4local"); err != nil || !slices.Equal(got, []int{3, 4}) || !slices.Equal(subs, []string{"gatefix", "local"}) {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	if _, subs, err = parseTiers("3,3gatefix,4mint"); err != nil || !slices.Equal(subs, []string{"mint"}) {
+		t.Fatalf("a bare 3 runs all of tier 3: %v %v", subs, err)
 	}
 }

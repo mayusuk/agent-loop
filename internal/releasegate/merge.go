@@ -3,12 +3,17 @@ package releasegate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 )
 
 // Tier4Subs are tier 4's sub-tiers, one Actions job each: the two delivery
 // runners and the real mint (work plan #274 D12, #430 D1).
 var Tier4Subs = []string{DeliveryLocal, DeliveryDocker, SubMint}
+
+// Tier3Subs are tier 3's runs that `--tiers 3<sub>` can run alone (work plan
+// #489 D5). Tier 3 is one Actions job, so Merge never sees them.
+var Tier3Subs = []string{SubGateFix}
 
 // Merge combines the results of the per-tier Actions jobs (`release-gate run
 // --tiers N`, and `4local`, `4docker` and `4mint` for tier 4) into one result for
@@ -45,7 +50,12 @@ func Merge(parts []Result, release string) (Result, error) {
 		}
 		for _, t := range p.Tiers {
 			if t.N == 4 {
-				subs := p.Subs
+				var subs []string
+				for _, s := range p.Subs {
+					if slices.Contains(Tier4Subs, s) {
+						subs = append(subs, s)
+					}
+				}
 				if len(subs) == 0 {
 					subs = Tier4Subs
 				}

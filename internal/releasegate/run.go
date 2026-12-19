@@ -89,6 +89,9 @@ const (
 	// SubMint is tier 4's third run, §11.2 step 10 with the real mint
 	// (`--tiers 4mint`, work plan #430 D1).
 	SubMint = "mint"
+	// SubGateFix is tier 3's gate fix run (`--tiers 3gatefix`, work plan
+	// #489 D5).
+	SubGateFix = "gatefix"
 	// mintTimeout bounds the step-10 run: one mint (with its fix pass), the
 	// proposal's ci, and materialise.
 	mintTimeout = 90 * time.Minute
@@ -134,6 +137,9 @@ const (
 	tierConformanceTimeout = time.Hour
 	scenarioTimeout        = 12 * time.Hour
 	scenarioShortTimeout   = 4 * time.Hour
+	// gateFixTimeout bounds the gate fix run: one item through checking, a
+	// gate fix, a review and the merge.
+	gateFixTimeout = time.Hour
 )
 
 // Tiers returns the tiers this version runs, in order: 0 (preflight, whose
@@ -157,6 +163,10 @@ func Tiers() []Tier {
 				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, Step9: true}},
 			{Name: "11.2", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live$", Expect: []string{"TestScenario11_2_Live"},
 				Timeout: scenarioShortTimeout, Variant: &Variant{Scripted: true, ReviewCapabilities: ScenarioReviewCapabilities()}},
+			// Gates before review and a gate fix (plan #481 T8, work plan
+			// #489 D4), runnable alone as `--tiers 3gatefix`.
+			{Name: "gate fix", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario_GateFix_Live$", Expect: []string{"TestScenario_GateFix_Live"},
+				Timeout: gateFixTimeout, Variant: &Variant{Scripted: true}, Sub: SubGateFix},
 		}},
 		{N: 4, Name: "real delivery", Runs: []Run{
 			{Name: "real delivery, local runner", Pkg: "./cmd/agent-loop", Pattern: "^TestRealDelivery_Live$/^LocalRunner$",
@@ -271,9 +281,9 @@ type Result struct {
 	// subset never is. Passed is Complete with every tier passing: the only
 	// value the commit status may use (T6).
 	Complete bool `json:"complete"`
-	// Subs limits a tier's runs to those whose Sub is listed (tier 4 only:
-	// "local", "docker", "mint"); empty runs them all. A limited run is never
-	// Complete.
+	// Subs limits a tier's runs to those whose Sub is listed (tier 3
+	// "gatefix", tier 4 "local", "docker", "mint"), in the tiers they belong
+	// to; empty runs them all. A limited run is never Complete.
 	Subs []string `json:"subs,omitempty"`
 	// Dirty is true when the work tree had uncommitted changes: what ran is
 	// not the recorded commit, so the run is never Passed (D12).
@@ -316,9 +326,9 @@ type Runner struct {
 	// ProjectWorkflow outlives its server, so a shared Temporal would keep
 	// the first run's profile for every later run.
 	StartTemporal func(ctx context.Context, dir string) (addr string, stop func() error, err error)
-	// Subs limits tier 4 to the runs whose Sub is listed ("local", "docker",
-	// "mint");
-	// empty runs them all. A limited run is never Complete.
+	// Subs limits a tier to the runs whose Sub is listed (tier 3 "gatefix";
+	// tier 4 "local", "docker", "mint"): a tier none of them belongs to runs
+	// in full. Empty runs them all. A limited run is never Complete.
 	Subs []string
 	// Release is the release kind (ReleaseMajor, ReleaseMinor): a run with
 	// no subset runs TiersFor(Release). Empty is major (#392).
@@ -498,7 +508,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 	}
 	ranOne := false
 	for i, run := range t.Runs {
-		if t.N == 4 && len(r.Subs) > 0 && !slices.Contains(r.Subs, run.Sub) {
+		if narrowed(t, r.Subs) && !slices.Contains(r.Subs, run.Sub) {
 			continue
 		}
 		if tr.Status == Fail {
@@ -1211,4 +1221,10 @@ func ChildEnv(base, extra []string) []string {
 		}
 	}
 	return append(out, extra...)
+}
+
+// narrowed reports whether subs name a run of tier t, so only the named runs
+// of t run (work plan #489 D5).
+func narrowed(t Tier, subs []string) bool {
+	return slices.ContainsFunc(t.Runs, func(r Run) bool { return r.Sub != "" && slices.Contains(subs, r.Sub) })
 }

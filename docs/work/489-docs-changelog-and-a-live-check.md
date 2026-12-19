@@ -27,8 +27,8 @@ Finish the gates-before-review plan for 0.4.0: profiles written by `agent-loop i
 ## Steps
 
 - [x] `init` and the gate's profiles declare contract 1.1.
-- [ ] Live scenario: hold at the merge check, not before the review.
-- [ ] Gate fix live test and the tier-3 `gatefix` sub-run.
+- [x] Live scenario: hold at the merge check, not before the review.
+- [x] Gate fix live test and the tier-3 `gatefix` sub-run.
 - [ ] CHANGELOG, guide and LIVE-SCENARIO docs.
 - [ ] Run the gate fix live test once and record it.
 

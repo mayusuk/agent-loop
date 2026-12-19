@@ -42,7 +42,7 @@ func TestIssue392_AFailedTier3RunThatPassesOnRetryPassesTheTier(t *testing.T) {
 	if tier.Status != Pass || res.FirstFailure != "" {
 		t.Fatalf("tier %+v, first failure %q", tier, res.FirstFailure)
 	}
-	if want := []string{"11.1 steps 1-8", "11.1 step 9", "11.1 step 9", "11.2"}; !slices.Equal(f.ran, want) {
+	if want := []string{"11.1 steps 1-8", "11.1 step 9", "11.1 step 9", "11.2", "gate fix"}; !slices.Equal(f.ran, want) {
 		t.Fatalf("ran %v, want %v", f.ran, want)
 	}
 	// One reset before the run (Execute), one before the retry.
@@ -67,7 +67,7 @@ func TestIssue392_AFailedTier3RunThatPassesOnRetryPassesTheTier(t *testing.T) {
 	if len(step9) != 1 || step9[0].Status != Pass {
 		t.Fatalf("tier tests %+v", tier.Tests)
 	}
-	if len(f.started) != 4 || f.started[1] == f.started[2] || !strings.Contains(f.started[2], "tier3-1-retry") {
+	if len(f.started) != 5 || f.started[1] == f.started[2] || !strings.Contains(f.started[2], "tier3-1-retry") {
 		t.Fatalf("server configs %v: the retry needs its own run directory", f.started)
 	}
 	rep := Report(res)
@@ -186,10 +186,10 @@ func TestIssue392_ARunErrorIsRetried(t *testing.T) {
 		t.Fatalf("first attempt %+v", a)
 	}
 	// The failed start never ran the test; the retry did, in its own directory.
-	if want := []string{"11.1 steps 1-8", "11.1 step 9", "11.2"}; !slices.Equal(f.ran, want) {
+	if want := []string{"11.1 steps 1-8", "11.1 step 9", "11.2", "gate fix"}; !slices.Equal(f.ran, want) {
 		t.Fatalf("ran %v, want %v", f.ran, want)
 	}
-	if len(f.started) != 3 || !strings.Contains(f.started[1], "tier3-1-retry") {
+	if len(f.started) != 4 || !strings.Contains(f.started[1], "tier3-1-retry") {
 		t.Fatalf("server configs %v", f.started)
 	}
 }
