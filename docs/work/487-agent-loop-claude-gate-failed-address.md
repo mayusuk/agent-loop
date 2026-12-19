@@ -3,7 +3,7 @@
 **Issue:** [#487](https://github.com/mayusuk/agent-loop/issues/487) (feature)
 **Branch:** `issue/487-agent-loop-claude-gate-failed-address`
 **Base:** `origin/main @ 3d8bbcf` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -42,7 +42,7 @@
 - **D2** [gap] INTEGRATION-SPEC §12.4: The `gate_failed` instructions are in the run facts, which follow every prompt (built-in, prompt file or skill), as `base_update`'s are, so a project's own `address.md` still gets them.
 - **D3** [gap] INTEGRATION-SPEC §12.4: A gate with no `hint` whose build system isn't `github-actions` gets only its URL, and the prompt says to return `needs_owner` naming the gate when the agent can't read it.
 - **D4** [gap] INTEGRATION-SPEC §5.2: A `gate_failed` draft with replies is `failed` with "a gate_failed address run must not reply (FR-5 AC8); nothing was pushed", and a `done` that didn't move the head is `failed` with "a gate_failed address run pushed nothing (FR-5 AC8)", the worker's own wording (#483).
-- **D5** [gap] INTEGRATION-SPEC §12.4, owner decision on #487: agent-loop-claude reports contract 1.1 only (`contracts: ["1.1"]`); it still runs any 1.x input, and stages declared 1.0 keep working because the worker checks only the major. The README profile declares 1.1 for every stage, so a new project gets gate fixes. The release becomes 0.4.0 now; both CHANGELOGs open a 0.4.0 section that T8 (#489) completes.
+- **D5** [gap] INTEGRATION-SPEC §12.4, owner decision on #487: agent-loop-claude reports contract 1.1 only (`contracts: ["1.1"]`); it still runs any 1.x input, and stages declared 1.0 keep working because the worker checks only the major. The README profile declares 1.1 for every stage, so a new project gets gate fixes. The release becomes 0.4.0 now; both CHANGELOGs open a 0.4.0 section that T8 (#489) completes, and GETTING-STARTED's base image example names 0.4.0, which `TestIssue451_GuideNamesTheCurrentReleaseBaseImage` requires.
 
 ## Verification
 
@@ -54,4 +54,9 @@ Repository checks. The live smoke tier (`e2e/live_test.go`) isn't run here; T8 (
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- `agent-loop-claude address` handles `gate_failed`: no replies, a new commit is required, `blocked`/`needs_owner` pass through, nothing pushed on failure.
+- Run facts list each failed gate with its link, build system and how to read it (hint, else `gh run view --job <run_ref> --log-failed` for GitHub Actions), with the gate fix instructions; they follow prompt files and skills too. The review prompt scores the two gate rules 5.
+- `run.Version` 1.1, `Release` 0.4.0, README profile on 1.1 with a "Gate fixes" section, 0.4.0 sections in both CHANGELOGs, GETTING-STARTED's base image example on 0.4.0.
+- Tests: four address stage tests, a prompt test (built-in and prompt file), a review rules test, a new golden file; version and docs tests moved to 1.1 and 0.4.0.
+- Deviation: all README stages declare 1.1, not only `address` (D5). GETTING-STARTED's profile examples still show 1.0; T8 (#489) brings the guide up to date.
+- The live smoke tier wasn't run.
