@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"os"
@@ -945,6 +946,12 @@ func TestI351_EveryTier3ProfilePassesTheScenarioCheck(t *testing.T) {
 		if len(prof.Gates) != 1 || prof.Gates[0] != "ci" {
 			t.Errorf("variant %d: gates %v", i, prof.Gates)
 		}
+		// The init-written 1.0 is raised, so gate fixes run (work plan #489 D2).
+		for _, st := range []string{"implement", "review", "address"} {
+			if c := prof.Stages[st].Contract; c != contract.Version {
+				t.Errorf("variant %d: %s contract %q, want %s", i, st, c, contract.Version)
+			}
+		}
 	}
 	// The check itself refuses the init defaults.
 	d, _ := profile.LoadDeployment(mustPlain(t, r))
@@ -1173,6 +1180,11 @@ func TestI386_ClaudeVariantsGateOnCI(t *testing.T) {
 		}
 		if !slices.Equal(prof.Gates, []string{CIStatus}) {
 			t.Errorf("%s: gates %v, want [%s]", runner, prof.Gates, CIStatus)
+		}
+		for _, st := range []string{"implement", "review", "address"} {
+			if c := prof.Stages[st].Contract; c != contract.Version {
+				t.Errorf("%s: %s contract %q, want %s (work plan #489 D2)", runner, st, c, contract.Version)
+			}
 		}
 		if prof.BaseBranch != "main" {
 			t.Errorf("%s: base_branch %q, want main", runner, prof.BaseBranch)

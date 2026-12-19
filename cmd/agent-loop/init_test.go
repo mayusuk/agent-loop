@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
+	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -663,5 +665,22 @@ func TestFR1AC5_ReadyMarkerOfferNotMadeUnderCheckOrExistingProfile(t *testing.T)
 	}
 	if got := p.Markers["ready"].Label; got != "ready" {
 		t.Errorf("existing profile: ready marker maps to %q", got)
+	}
+}
+
+// TestI2_InitDeclaresTheCurrentContract: the profile init writes declares
+// the core's contract version on every stage, so the starter handler's
+// address stage takes gate_failed runs (work plan #489 D1).
+func TestI2_InitDeclaresTheCurrentContract(t *testing.T) {
+	text := profileText("o/r", "main", map[ports.Identity]string{ports.IdentityCoder: "c", ports.IdentityReviewer: "r", ports.IdentityLoop: "l"},
+		[]profile.Owner{{Login: "o", ID: "1"}}, map[string][]string{
+			profile.StageImplement: {"agent-loop-claude", "implement"}, profile.StageReview: {"agent-loop-claude", "review"},
+			profile.StageAddress: {"agent-loop-claude", "address"},
+		}, nil, map[string]string{})
+	if n := strings.Count(text, "contract = \""+contract.Version+"\"\n"); n != 3 {
+		t.Fatalf("%d stages declare contract %s, want 3:\n%s", n, contract.Version, text)
+	}
+	if strings.Contains(text, `contract = "1.0"`) {
+		t.Errorf("init still writes contract 1.0:\n%s", text)
 	}
 }
