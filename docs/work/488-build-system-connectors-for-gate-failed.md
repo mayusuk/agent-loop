@@ -24,7 +24,7 @@ Profile `[connectors.<name>]` entries let a `gate_failed` address run read a bui
 
 ## Steps
 
-- [ ] Profile: connectors, schema and checks, with tests.
+- [x] Profile: connectors, schema and checks, with tests.
 - [ ] Wiring and `project validate` secrets, Keychain trust list.
 - [ ] Workflows: secrets, egress and hints for gate fix runs only, with fake runner tests under local and docker.
 - [ ] GETTING-STARTED §7 connector example.
