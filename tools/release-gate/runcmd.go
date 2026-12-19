@@ -66,26 +66,29 @@ func cloneDir(workDir, full string) string {
 	return filepath.Join(workDir, strings.ReplaceAll(full, "/", "_"))
 }
 
-// parseTiers reads --tiers: tier numbers, and for tier 4 the sub-tiers
-// 4local, 4docker and 4mint, so each run can be its own Actions job (work
-// plan #274 D12, #430 D1). A bare 4 runs all three.
+// parseTiers reads --tiers: tier numbers, the sub-tier 3gatefix, and for
+// tier 4 the sub-tiers 4local, 4docker and 4mint, so each run can be its own
+// Actions job (work plan #274 D12, #430 D1, #489 D5). A bare 3 or 4 runs all
+// of that tier.
 func parseTiers(s string) ([]int, []string, error) {
 	if s == "" {
 		return nil, nil, nil
 	}
 	var out []int
 	var subs []string
-	all4 := false
+	whole := map[string]bool{}
+	tierSubs := map[string][]string{"3": releasegate.Tier3Subs, "4": releasegate.Tier4Subs}
 	for _, f := range strings.Split(s, ",") {
 		f = strings.TrimSpace(f)
-		if sub, ok := strings.CutPrefix(f, "4"); ok && sub != "" {
-			if !slices.Contains(releasegate.Tier4Subs, sub) {
-				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (4local, 4docker, 4mint)", f)
+		if len(f) > 1 && tierSubs[f[:1]] != nil {
+			tier, sub := f[:1], f[1:]
+			if !slices.Contains(tierSubs[tier], sub) {
+				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (3gatefix, 4local, 4docker, 4mint)", f)
 			}
 			subs = append(subs, sub)
-			f = "4"
-		} else if f == "4" {
-			all4 = true
+			f = tier
+		} else if tierSubs[f] != nil {
+			whole[f] = true
 		}
 		n, err := strconv.Atoi(f)
 		if err != nil || n < 0 || n > 4 {
@@ -95,7 +98,11 @@ func parseTiers(s string) ([]int, []string, error) {
 			out = append(out, n)
 		}
 	}
-	if all4 {
+	// A bare tier runs all of it: drop its sub-tiers.
+	subs = slices.DeleteFunc(subs, func(sub string) bool {
+		return (whole["3"] && slices.Contains(releasegate.Tier3Subs, sub)) || (whole["4"] && slices.Contains(releasegate.Tier4Subs, sub))
+	})
+	if len(subs) == 0 {
 		subs = nil
 	}
 	return out, subs, nil

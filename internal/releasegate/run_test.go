@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"os"
@@ -141,6 +142,7 @@ func passing(t *testing.T) *fakeGate {
 		"^TestScenario11_1_Live$":                {{"TestScenario11_1_Live", "pass"}},
 		"^TestScenario11_1_Live_Step9$":          {{"TestScenario11_1_Live_Step9", "pass"}},
 		"^TestScenario11_2_Live$":                {{"TestScenario11_2_Live", "pass"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
+		"^TestScenario_GateFix_Live$":            {{"TestScenario_GateFix_Live", "pass"}, {"TestScenario_GateFix_Live/GateFixBeforeReview", "pass"}},
 		"^TestScenario11_2_Live_Step10$":         {{"TestScenario11_2_Live_Step10", "pass"}},
 		"^TestRealDelivery_Live$/^LocalRunner$":  {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/LocalRunner", "pass"}},
 		"^TestRealDelivery_Live$/^DockerRunner$": {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/DockerRunner", "pass"}},
@@ -162,9 +164,9 @@ func TestT4_AllTiersPass(t *testing.T) {
 	if !res.Complete || !res.Passed {
 		t.Fatalf("a full run must pass: %+v", res)
 	}
-	// One server for tier 0, three for tier 3, three for tier 4, all stopped, each on its own Temporal.
-	if len(f.started) != 7 || f.stopped != 7 || len(f.temporal) != 7 || f.tempStop != 7 {
-		t.Fatalf("servers started %d, stopped %d, want 7 each", len(f.started), f.stopped)
+	// One server for tier 0, four for tier 3, three for tier 4, all stopped, each on its own Temporal.
+	if len(f.started) != 8 || f.stopped != 8 || len(f.temporal) != 8 || f.tempStop != 8 {
+		t.Fatalf("servers started %d, stopped %d, want 8 each", len(f.started), f.stopped)
 	}
 }
 
@@ -507,7 +509,7 @@ func TestT4_EveryServerRunGetsItsOwnTemporalAndConfig(t *testing.T) {
 			}
 		}
 	}
-	if len(dbs) != 3 || f.tempStop != 3 {
+	if len(dbs) != 4 || f.tempStop != 4 {
 		t.Fatalf("projection DBs %v, Temporal stopped %d", dbs, f.tempStop)
 	}
 }
@@ -522,7 +524,7 @@ func TestIssue392_Step9GetsTheTestClockAndDoesNotWait(t *testing.T) {
 	if res := r.Execute(context.Background(), []int{3}, "c", nil); res.Tiers[0].Status != Pass {
 		t.Fatalf("%+v", res)
 	}
-	want := []string{"temporal", "server", "temporal", "server", "temporal", "server"}
+	want := []string{"temporal", "server", "temporal", "server", "temporal", "server", "temporal", "server"}
 	if strings.Join(f.events, ",") != strings.Join(want, ",") {
 		t.Fatalf("events %v, want %v", f.events, want)
 	}
@@ -945,6 +947,12 @@ func TestI351_EveryTier3ProfilePassesTheScenarioCheck(t *testing.T) {
 		if len(prof.Gates) != 1 || prof.Gates[0] != "ci" {
 			t.Errorf("variant %d: gates %v", i, prof.Gates)
 		}
+		// The init-written 1.0 is raised, so gate fixes run (work plan #489 D2).
+		for _, st := range []string{"implement", "review", "address"} {
+			if c := prof.Stages[st].Contract; c != contract.Version {
+				t.Errorf("variant %d: %s contract %q, want %s", i, st, c, contract.Version)
+			}
+		}
 	}
 	// The check itself refuses the init defaults.
 	d, _ := profile.LoadDeployment(mustPlain(t, r))
@@ -1173,6 +1181,11 @@ func TestI386_ClaudeVariantsGateOnCI(t *testing.T) {
 		}
 		if !slices.Equal(prof.Gates, []string{CIStatus}) {
 			t.Errorf("%s: gates %v, want [%s]", runner, prof.Gates, CIStatus)
+		}
+		for _, st := range []string{"implement", "review", "address"} {
+			if c := prof.Stages[st].Contract; c != contract.Version {
+				t.Errorf("%s: %s contract %q, want %s (work plan #489 D2)", runner, st, c, contract.Version)
+			}
 		}
 		if prof.BaseBranch != "main" {
 			t.Errorf("%s: base_branch %q, want main", runner, prof.BaseBranch)
@@ -1406,5 +1419,35 @@ func TestIssue430_CheckMintProfileRefusesAWrongProfile(t *testing.T) {
 	r.AgentVar = ""
 	if _, err := r.writeConfig(context.Background(), "n", r.Base, Variant{Mint: true, E2E: true}); err == nil || !strings.Contains(err.Error(), "agent credential") {
 		t.Errorf("no agent credential: %v", err)
+	}
+}
+
+// Work plan #489 D4, D5: tier 3's gate fix run uses the scripted profile and
+// runs alone under --tiers 3gatefix, while tier 4 still runs in full.
+func TestI489_TheGateFixRunRunsAlone(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	if err := os.WriteFile(r.Base, []byte(initDefaultProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.Subs = []string{SubGateFix}
+	res := r.Execute(context.Background(), []int{3}, "c", nil)
+	if len(res.Tiers) != 1 || res.Tiers[0].Status != Pass || !slices.Equal(f.ran, []string{"gate fix"}) {
+		t.Fatalf("ran %v, result %+v", f.ran, res)
+	}
+	if res.Complete || res.Passed {
+		t.Fatalf("a sub-tier is never a pass: %+v", res)
+	}
+	d, _ := profile.LoadDeployment(f.specs[0].Config)
+	prof, err := profile.LoadProfile(filepath.Join(filepath.Dir(f.specs[0].Config), "profile.toml"), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(prof.Gates, []string{CIStatus}) || prof.Stages["address"].Contract != contract.Version ||
+		strings.Contains(strings.Join(prof.Stages["address"].Command, " "), "agent-loop-claude") {
+		t.Fatalf("the gate fix profile: gates %v, address %+v; want the scripted handler on contract %s", prof.Gates, prof.Stages["address"], contract.Version)
+	}
+	if !narrowed(Tiers()[3], []string{SubGateFix}) || narrowed(Tiers()[4], []string{SubGateFix}) || !narrowed(Tiers()[4], []string{SubMint}) {
+		t.Fatal("narrowed must apply a sub-tier to its own tier only")
 	}
 }

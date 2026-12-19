@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -765,8 +766,10 @@ func profileText(repo, base string, refs map[ports.Identity]string, owners []pro
 		fmt.Fprintf(&b, "{ login = %q, id = %s }", ow.Login, ow.ID)
 	}
 	b.WriteString("]\n")
+	// The contract the core and the starter handler speak, so address takes
+	// gate_failed runs (work plan #489 D1).
 	for _, st := range []string{profile.StageImplement, profile.StageReview, profile.StageAddress} {
-		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = \"1.0\"\n", st, tomlList(stages[st]))
+		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = %q\n", st, tomlList(stages[st]), contract.Version)
 	}
 	return b.String()
 }

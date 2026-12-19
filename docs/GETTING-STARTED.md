@@ -167,7 +167,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 ### Waits that aren't problems
 
-- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`), fixes it and pushes; the review follows once the checks are green. This costs no review round.
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once.
 - **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
@@ -182,7 +182,7 @@ source_of_truth = ["specs/PRODUCT-SPEC.md", "specs/TECHNICAL-SPEC.md"]
 
 [stages.mint]
 command  = ["agent-loop-claude", "mint"]
-contract = "1.0"
+contract = "1.1"
 ```
 
 Without both settings the minter is off. A handler of your own works too (`specs/INTEGRATION-SPEC.md` §5.2). `agent-loop-claude mint` runs Claude Code on the plan branch: it reads the spec files in their order, your existing plans and the open issues, writes the next plan and commits it. Before it pushes, it checks the plan with the same task-list rules as `agent-loop plan validate`; if they fail, Claude gets one more pass to fix the listed problems, and a plan that is still invalid fails the run with nothing pushed. You can replace its prompt with `.agent-loop/prompts/mint.md` or a skill, as for the other stages (`handlers/README.md`).
@@ -251,7 +251,7 @@ worker can pull from, then name it on each docker stage:
 ```toml
 [stages.implement]
 command  = ["agent-loop-claude", "implement"]
-contract = "1.0"
+contract = "1.1"
 runner   = "docker"
 image    = "widgets-agent:1"
 ```
@@ -279,7 +279,7 @@ pbpaste | agent-loop secrets set ANTHROPIC_API_KEY   # the value is read from st
 ```toml
 [stages.implement]
 command       = ["agent-loop-claude", "implement"]
-contract      = "1.0"
+contract      = "1.1"
 agent_secrets = ["ANTHROPIC_API_KEY"]
 ```
 

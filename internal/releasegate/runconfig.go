@@ -14,6 +14,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/profile"
 )
 
@@ -94,8 +95,9 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		for _, s := range []string{"implement", "review", "address"} {
 			st, _ := stages[s].(map[string]any)
 			if st == nil {
-				st = map[string]any{"contract": "1.0"}
+				st = map[string]any{}
 			}
+			st["contract"] = contract.Version // gate fixes on (work plan #489 D2)
 			st["command"] = []string{cfg.Handler, cfg.HandlerSocket}
 			st["runner"] = "local-unsandboxed"
 			stages[s] = st
@@ -218,8 +220,9 @@ func (r *Runner) claudeStages(prof map[string]any, runner string) error {
 	for _, s := range []string{"implement", "review", "address"} {
 		st, _ := stages[s].(map[string]any)
 		if st == nil {
-			st = map[string]any{"contract": "1.0"}
+			st = map[string]any{}
 		}
+		st["contract"] = contract.Version // gate fixes on (work plan #489 D2)
 		handler := "agent-loop-claude"
 		cmd := []string{handler, s}
 		switch runner {
@@ -283,7 +286,7 @@ func (r *Runner) mintStages(prof map[string]any) error {
 	if r.ClaudeHandler != "" {
 		cmd[0] = r.ClaudeHandler
 	}
-	stages["mint"] = map[string]any{"contract": "1.0", "command": cmd, "runner": "local",
+	stages["mint"] = map[string]any{"contract": contract.Version, "command": cmd, "runner": "local",
 		"agent_secrets": []string{r.AgentVar}, "time_limit": deliveryTimeLimit}
 	for _, s := range []string{"implement", "review", "address"} {
 		st, _ := stages[s].(map[string]any)
@@ -589,7 +592,7 @@ func StarterProfile(repo, login, id string) string {
 	fmt.Fprintf(&b, "[identities]\ncoder    = %q\nreviewer = %q\nloop     = %q\nowners   = [{ login = %q, id = %s }]\n",
 		SharedIdentityRefs["coder"], SharedIdentityRefs["reviewer"], SharedIdentityRefs["loop"], login, id)
 	for _, st := range []string{"implement", "review", "address"} {
-		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = [\"agent-loop-claude\", %q]\ncontract = \"1.0\"\n", st, st)
+		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = [\"agent-loop-claude\", %q]\ncontract = %q\n", st, st, contract.Version)
 	}
 	return b.String()
 }

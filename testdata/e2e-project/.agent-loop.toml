@@ -19,12 +19,12 @@ owners   = [{ login = "mayusuk", id = 18241114 }]
 
 [stages.implement]
 command  = ["agent-loop-claude", "implement"]
-contract = "1.0"
+contract = "1.1"
 
 [stages.review]
 command  = ["agent-loop-claude", "review"]
-contract = "1.0"
+contract = "1.1"
 
 [stages.address]
 command  = ["agent-loop-claude", "address"]
-contract = "1.0"
+contract = "1.1"

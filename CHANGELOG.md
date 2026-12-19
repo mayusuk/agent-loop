@@ -5,19 +5,45 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ## 0.4.0
 
-Required gates pass before every review, and a failed gate goes back to the coder to fix (the
-gates-before-review plan in `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`).
-It ships with `agent-loop-claude` 0.4.0. This section is completed before the release (#489).
+A change isn't reviewed until its required checks pass, and a failed check goes back to the coder
+to fix instead of to you (the gates-before-review plan in
+`docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`, #478). It ships with
+`agent-loop-claude` 0.4.0.
 
 ### Added
 
-- The `checking` state: after every push, the worker waits for the required gates on the new head
-  before it starts a review (#485).
-- Gate fixes: a gate that fails before a review starts a `gate_failed` address run, up to
-  `max_gate_fixes` (default 2) between resumes; a gate that also fails on the base branch escalates
-  with `base_gate_failed` (#486).
-- Handler contract 1.1: the address stage's `gate_failed` mode and `failed_gates` input (#483), and
-  each gate's result, link, build system and run reference from the code host (#484).
+- **The `checking` state** (#485): after every push, the worker waits for the required gates on
+  the new head before it starts a review. No agent runs while it waits, and the board shows it. A
+  gate that never reports escalates with `time_limit` at the merge stage's time limit, naming it.
+- **Gate fixes** (#486): a gate that fails before a review starts an address run in `gate_failed`
+  mode, with no review in between and no review round used. The coder gets each failed gate's
+  name, result, link, build system and run reference, never its log; it reads the failure itself,
+  fixes the change, runs the repository's checks and pushes, and the gates are checked again. A
+  `gate_failed` run that pushes nothing is failed and retried. Each gate fix posts a `gate_fix`
+  status record and counts toward the daily limit.
+- **`max_gate_fixes`** (#486): gate fixes per item between owner resumes, 1 to 10, default 2.
+  When they're used up the item escalates with `gate_failed`, naming the gates and the attempts.
+  Resuming starts the count again.
+- **`base_gate_failed`** (#486): a gate that also fails on the base branch's tip escalates at
+  once, since the change didn't cause it.
+- **Handler contract 1.1** (#483, #484): the address stage's `gate_failed` mode and its
+  `failed_gates` input, from the code host's details for each gate. Only an address stage that
+  declares `contract = "1.1"` gets gate fixes; one on `"1.0"` escalates a failed gate as before.
+- **Build-system connectors** (#488): `[connectors.<name>]` gives a `gate_failed` run what it
+  needs to read a build system other than GitHub Actions: a read-only secret, egress domains and a
+  hint, for that run only. `project validate` checks them (GETTING-STARTED §7).
+- The release gate's tier 3 has a `gate fix` run, `--tiers 3gatefix`, which runs alone (#489).
+
+### Changed
+
+- Reviews now wait for the required checks. A required check that runs only after an approval,
+  in a merge queue or by hand never passes before the review, so the item escalates: make every
+  required check run on push.
+- `agent-loop init` writes `contract = "1.1"` for the stages it writes, and the release gate's
+  profiles declare 1.1 (#489). An existing profile keeps its version: raise `stages.address` to
+  `"1.1"` to turn gate fixes on.
+- The live scenario's held gates read pending only once the item's review has run, so held items
+  wait at the merge check, not in `checking` (#489).
 
 ## 0.3.0
 

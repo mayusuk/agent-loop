@@ -183,13 +183,23 @@ type live struct {
 	bad     []string // board rows with no state, or no next action and no wait
 	rows    map[ports.ItemRef]*apiv1.BoardItem
 
-	mu       sync.Mutex
-	worker   *watchedProc
-	procs    []*watchedProc // every worker started, for the early-exit check
-	scripts  map[ports.ItemRef]map[contract.Stage][]liveHandler
-	ins      map[ports.ItemRef][]contract.Input // every run handed to a handler
-	at       map[string]time.Time               // when each run reached its handler
-	held     map[ports.ItemRef]bool
+	mu      sync.Mutex
+	worker  *watchedProc
+	procs   []*watchedProc // every worker started, for the early-exit check
+	scripts map[ports.ItemRef]map[contract.Stage][]liveHandler
+	ins     map[ports.ItemRef][]contract.Input // every run handed to a handler
+	at      map[string]time.Time               // when each run reached its handler
+	held    map[ports.ItemRef]bool
+	// heldHeads are the held items' reviewed heads, whose gate reads
+	// pending (work plan #489 D3); gates are heads whose gate a test sets.
+	heldHeads map[string]bool
+	gates     map[string]ports.GateState
+	// gateMu serialises gate writes, so a hold set by a review is never
+	// overwritten by a pass read just before it; it guards lastGate, the
+	// state last set on each head (a head can go pass, pending when held at
+	// the merge check, and pass again when released).
+	gateMu   sync.Mutex
+	lastGate map[ports.Commit]ports.GateState
 	items    []ports.ItemRef
 	tokens   []string // the test accounts' and every run's GH_TOKEN
 	problems []string // errors met off the test goroutine
@@ -227,7 +237,8 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 	ctx := context.Background()
 	lv := &live{t: t, cfg: liveEnv(t, "AGENT_LOOP_LIVE_CONFIG"), timeout: time.Hour,
 		rows: map[ports.ItemRef]*apiv1.BoardItem{}, scripts: map[ports.ItemRef]map[contract.Stage][]liveHandler{},
-		ins: map[ports.ItemRef][]contract.Input{}, at: map[string]time.Time{}, held: map[ports.ItemRef]bool{}}
+		ins: map[ports.ItemRef][]contract.Input{}, at: map[string]time.Time{}, held: map[ports.ItemRef]bool{},
+		heldHeads: map[string]bool{}, gates: map[string]ports.GateState{}, lastGate: map[ports.Commit]ports.GateState{}}
 	if s := os.Getenv("AGENT_LOOP_LIVE_STEP_TIMEOUT"); s != "" {
 		d, err := time.ParseDuration(s)
 		if err != nil {
@@ -487,6 +498,9 @@ func (lv *live) handle(c net.Conn) {
 		lv.mu.Unlock()
 	}
 	files, outcome, body := hd.finish(in, p.Head)
+	if in.Stage == contract.StageReview && outcome == "done" && lv.isHeld(item) {
+		lv.holdHead(in.Review.Commit)
+	}
 	res, _ := json.Marshal(map[string]any{"contract_version": "1.0", "run_id": in.RunID, "result": outcome, outcome: body})
 	enc.Encode(shFinish{Files: files, Result: res})
 }
@@ -613,15 +627,52 @@ func (lv *live) addr(a address) liveHandler {
 // itemFile is the file scripthandler's commits change for the item.
 func itemFile(item string) string { return "scenario/item-" + item + ".txt" }
 
-// runGates reports the profile's gate on every scenario change's head,
-// passing unless the item is held, as the fake run's gates do.
+// holdHead makes a held item's gate pending on its reviewed head before the
+// review's result reaches the worker, so the item passes checking, gets its
+// review and waits at the merge check, as the fake run's hold does (#485
+// D10, work plan #489 D3).
+func (lv *live) holdHead(head string) {
+	lv.gateMu.Lock()
+	defer lv.gateMu.Unlock()
+	lv.mu.Lock()
+	lv.heldHeads[head] = true
+	lv.mu.Unlock()
+	if err := lv.drv.SetGate(ports.Commit(head), lv.gate, ports.GatePending); err != nil {
+		lv.problem("holding the gate on %s: %v", head, err)
+		return
+	}
+	lv.lastGate[ports.Commit(head)] = ports.GatePending
+}
+
+// setGate makes the gate read st on head from now on, whatever the item.
+func (lv *live) setGate(head ports.Commit, st ports.GateState) {
+	lv.mu.Lock()
+	defer lv.mu.Unlock()
+	lv.gates[string(head)] = st
+}
+
+// gateState is what the gate should read on an item's head: a state a test
+// set, pending on a held item's reviewed head, or pass.
+func (lv *live) gateState(item ports.ItemRef, head ports.Commit) ports.GateState {
+	lv.mu.Lock()
+	defer lv.mu.Unlock()
+	if st, ok := lv.gates[string(head)]; ok {
+		return st
+	}
+	if lv.held[item] && lv.heldHeads[string(head)] {
+		return ports.GatePending
+	}
+	return ports.GatePass
+}
+
+// runGates reports the profile's gate on every scenario change's head:
+// pass, unless the item is held and the head reviewed, or a test set it.
 func (lv *live) runGates() {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	lv.t.Cleanup(func() { close(stop); <-done })
 	go func() {
 		defer close(done)
-		set := map[string]bool{}
 		for {
 			lv.mu.Lock()
 			items := slices.Clone(lv.items)
@@ -631,15 +682,13 @@ func (lv *live) runGates() {
 				if err != nil || ch == nil || ch.State != ports.ChangeStateOpen {
 					continue
 				}
-				st := ports.GatePass
-				if lv.isHeld(it) {
-					st = ports.GatePending
-				}
-				if k := string(ch.Head) + ":" + string(st); !set[k] {
+				lv.gateMu.Lock()
+				if st := lv.gateState(it, ch.Head); lv.lastGate[ch.Head] != st {
 					if err := lv.drv.SetGate(ch.Head, lv.gate, st); err == nil {
-						set[k] = true
+						lv.lastGate[ch.Head] = st
 					}
 				}
+				lv.gateMu.Unlock()
 			}
 			select {
 			case <-stop:
