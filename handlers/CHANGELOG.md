@@ -19,6 +19,7 @@ Contract versions: 1.1
   failure that isn't the change's back to the owner.
 - The built-in review prompt makes two findings always block: skipping, deleting or loosening a
   test, or editing CI configuration, to get past a gate; and a secret or token copied into the change.
+- The run facts show each failed gate's run reference, so a connector's hint can use it (#488).
 
 ### Changed
 

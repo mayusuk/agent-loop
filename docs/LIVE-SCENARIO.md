@@ -10,7 +10,7 @@ There are three live tiers. Run them in this order, since each needs what the on
 | --- | --- | --- |
 | Temporal | `TestLiveTemporal_DevServer`, `TestLiveTemporal_ComposeStack`, `TestLiveTemporal_CapableHostWait` (`internal/workflows`) | Network for the dev server download, or Docker for Compose |
 | GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C25 | A sandbox repository, three apps, three accounts |
-| Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
+| Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9`, `TestScenario11_2_Live`, `TestScenario_GateFix_Live` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
 
 ## 0. One-time setup for the release gate
 
@@ -104,7 +104,7 @@ The one variable `release.yml` also reads is `AGENT_LOOP_GATE_OWNER`. The workfl
 
 ### Run it
 
-`scripts/release-gate.sh [--release major|minor|<tag>] [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>]` runs the tiers for you: `--release` (default `minor`) picks them, tiers 0 to 4 for `major` (or a tag `vX.0.0`, X ≥ 1) and 0, 1, 2 and 4 for `minor`, and `--tiers` runs any subset by hand. It writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. A tier 3 run (one of its three `go test` runs) that fails is reset and run once more in a fresh run directory; it passes if the retry passes, and the report's "Retried" subsection keeps the first attempt and its failure. Tier 4's step-10 run (`--tiers 4mint`) is retried the same way (#430 D7). A run with a skipped test is not retried. `--run <regexp>` narrows tier 2 to the conformance cases whose subtest name matches (for example `--tiers 0,1,2 --run '^TestC(7|14)_'`, also through `scripts/release-gate-bootstrap.sh run`); a filtered run is never a pass either, and the reset before it still runs. It needs the `temporal` CLI on PATH (`brew install temporal`): every server run (tier 0's server check and each of tier 3's three runs) gets its own fresh in-memory dev server, started with `temporal server start-dev --headless --port <free port>` and the worker-versioning `--dynamic-config-value` flags (see `versioningArgs` in `internal/workflows/live_temporal_test.go`), and a fresh state directory, then stops both. Restarting only `agent-loop server` does not reload a profile, because the ProjectWorkflow that Temporal still holds keeps the config it started with; so by hand, start a new Temporal as well (or terminate the workflow). The steps below are the same checks by hand.
+`scripts/release-gate.sh [--release major|minor|<tag>] [--tiers 0,1,2,3] [--secrets keychain|env-file --secrets-file <path>]` runs the tiers for you: `--release` (default `minor`) picks them, tiers 0 to 4 for `major` (or a tag `vX.0.0`, X ≥ 1) and 0, 1, 2 and 4 for `minor`, and `--tiers` runs any subset by hand. It writes each run's configs, starts and stops the server, runs the tests below with `go test -json` and writes `release-gate-report.md` and `release-gate-result.json`. A subset is never a pass. A tier 3 run (one of its four `go test` runs) that fails is reset and run once more in a fresh run directory; it passes if the retry passes, and the report's "Retried" subsection keeps the first attempt and its failure. Tier 4's step-10 run (`--tiers 4mint`) is retried the same way (#430 D7). A run with a skipped test is not retried. `--tiers 3gatefix` runs only tier 3's gate fix run (#489 D5), as `4local`, `4docker` and `4mint` run one of tier 4's. `--run <regexp>` narrows tier 2 to the conformance cases whose subtest name matches (for example `--tiers 0,1,2 --run '^TestC(7|14)_'`, also through `scripts/release-gate-bootstrap.sh run`); a filtered run is never a pass either, and the reset before it still runs. It needs the `temporal` CLI on PATH (`brew install temporal`): every server run (tier 0's server check and each of tier 3's four runs) gets its own fresh in-memory dev server, started with `temporal server start-dev --headless --port <free port>` and the worker-versioning `--dynamic-config-value` flags (see `versioningArgs` in `internal/workflows/live_temporal_test.go`), and a fresh state directory, then stops both. Restarting only `agent-loop server` does not reload a profile, because the ProjectWorkflow that Temporal still holds keeps the config it started with; so by hand, start a new Temporal as well (or terminate the workflow). The steps below are the same checks by hand.
 
 ```sh
 export AGENT_LOOP_GATE_OWNER=<you> AGENT_LOOP_GATE_HUMAN=<human> AGENT_LOOP_GATE_BOT=<bot>
@@ -218,6 +218,14 @@ The test checks, as the fake run does, that the limit is reached after four agen
 Afterwards, close any items and pull requests a failed run left, delete the `agent/` branches, and put the profile's stages back.
 
 ## 4. The v0.2 additions (§11.2)
+
+`TestScenario_GateFix_Live` (`cmd/agent-loop`) checks gates before review and a gate fix with the 11.1 setup and its scripted handler, whose profile declares `contract = "1.1"` (plan #481 T8, work plan #489 D4). One item: its first head's gate reads pending until the board shows it `checking`, then fails; the address run must be `gate_failed` naming the gate, with nothing to answer, and pushes a fix whose gate passes; one clean round-1 review runs on the fix, never on the failed head, and the item merges with one `gate_fix` record and no escalation. It isn't a PRODUCT-SPEC §11 step (#492). The gate runs it as tier 3's `gate fix` run, alone with `--tiers 3gatefix`:
+
+```sh
+scripts/release-gate.sh --tiers 3gatefix --secrets env-file --secrets-file ~/.config/agent-loop/release-gate.secrets.env
+```
+
+The scenario's held gates read pending only on a reviewed head (the test sets the gate as the review's result goes back), so a held item passes `checking`, gets its review and waits at the merge check (#485 D10, #489 D3).
 
 `TestScenario11_2_Live` (`cmd/agent-loop`) is step 11. It takes the 11.1 setup, plus `capabilities = ["x", "agent"]` on `[stages.review]`: the test's own worker has only `agent`, so A11's review waits and the board shows `capable_host agent,x`; the test then starts a second worker, `scenario-h2`, with `agent,x`, and checks that only the review ran there.
 
