@@ -58,6 +58,6 @@ Write the draft to `/run/tmp/agent-draft.json` as one JSON object, with text inl
 ```
 
 - Give one reply for each finding and each manual comment to answer. `kind` is `fixed`, `explained`, `deferred`, `not_valid` or `needs_info`. `deferred` needs `deferred_to`, an open item that will do the work.
-- In a base update, `replies` and `manual_replies` are empty lists.
+- In a base update or a gate fix, `replies` and `manual_replies` are empty lists.
 
 Do not add other fields. The handler fills in the pushed head itself.
