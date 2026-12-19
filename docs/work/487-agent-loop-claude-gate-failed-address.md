@@ -24,7 +24,7 @@
 
 ## Steps
 
-- [ ] Address stage: `gate_failed` checks, with tests.
+- [x] Address stage: `gate_failed` checks, with tests.
 - [ ] Prompts: gate facts and hints, review rules, with tests.
 - [ ] Contract 1.1, release 0.4.0, README and CHANGELOGs, with the docs tests.
 
