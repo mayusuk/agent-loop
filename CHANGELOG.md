@@ -3,6 +3,22 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## 0.4.0
+
+Required gates pass before every review, and a failed gate goes back to the coder to fix (the
+gates-before-review plan in `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`).
+It ships with `agent-loop-claude` 0.4.0. This section is completed before the release (#489).
+
+### Added
+
+- The `checking` state: after every push, the worker waits for the required gates on the new head
+  before it starts a review (#485).
+- Gate fixes: a gate that fails before a review starts a `gate_failed` address run, up to
+  `max_gate_fixes` (default 2) between resumes; a gate that also fails on the base branch escalates
+  with `base_gate_failed` (#486).
+- Handler contract 1.1: the address stage's `gate_failed` mode and `failed_gates` input (#483), and
+  each gate's result, link, build system and run reference from the code host (#484).
+
 ## 0.3.0
 
 The starter handler mints: `agent-loop-claude mint` proposes the next plan from your specs with

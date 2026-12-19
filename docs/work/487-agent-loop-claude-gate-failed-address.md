@@ -26,7 +26,7 @@
 
 - [x] Address stage: `gate_failed` checks, with tests.
 - [x] Prompts: gate facts and hints, review rules, with tests.
-- [ ] Contract 1.1, release 0.4.0, README and CHANGELOGs, with the docs tests.
+- [x] Contract 1.1, release 0.4.0, README and CHANGELOGs, with the docs tests.
 
 ## Acceptance criteria
 

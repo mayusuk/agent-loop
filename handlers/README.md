@@ -12,15 +12,15 @@ these handlers: they meet the stage contracts like any other handler.
 ```toml
 [stages.implement]
 command  = ["agent-loop-claude", "implement"]
-contract = "1.0"
+contract = "1.1"
 
 [stages.review]
 command  = ["agent-loop-claude", "review"]
-contract = "1.0"
+contract = "1.1"
 ```
 
-Release: **0.3.0** (see [CHANGELOG.md](CHANGELOG.md)), for contract version **1.0**. It ships
-with agent-loop 0.3.0 and covers every stage: `implement`, `review`, `address` and `mint`.
+Release: **0.4.0** (see [CHANGELOG.md](CHANGELOG.md)), for contract version **1.1**. It ships
+with agent-loop 0.4.0 and covers every stage: `implement`, `review`, `address` and `mint`.
 
 ## Install
 
@@ -37,11 +37,11 @@ Homebrew puts it on your `PATH`. It must be on the `PATH` of the agent-loop work
 agent-loop-claude` installs a newer release. `version` prints:
 
 ```text
-agent-loop-claude 0.3.0
-contract versions: 1.0
+agent-loop-claude 0.4.0
+contract versions: 1.1
 ```
 
-`agent-loop-claude version --json` prints `{"version":"0.3.0","contracts":["1.0"]}`.
+`agent-loop-claude version --json` prints `{"version":"0.4.0","contracts":["1.1"]}`.
 
 To build from source instead, with Go 1.25:
 
@@ -62,28 +62,28 @@ requires `implement`, `review` and `address`; `mint` is optional, for `agent-loo
 ```toml
 [stages.implement]
 command      = ["agent-loop-claude", "implement"]
-contract     = "1.0"
+contract     = "1.1"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.review]
 command      = ["agent-loop-claude", "review"]
-contract     = "1.0"
+contract     = "1.1"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.address]
 command      = ["agent-loop-claude", "address"]
-contract     = "1.0"
+contract     = "1.1"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.mint]
 command      = ["agent-loop-claude", "mint"]
-contract     = "1.0"
+contract     = "1.1"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
@@ -91,7 +91,25 @@ time_limit   = "2h"
 
 Only `command` and `contract` are required (INTEGRATION-SPEC §12.4). `capabilities`, `runner` and
 `time_limit` show agent-loop's defaults (TECHNICAL-SPEC §7.1); leave them out to get the same.
-`contract = "1.0"` is the only version this release supports.
+Declare `contract = "1.1"`. Contract 1.1 adds the address stage's `gate_failed` mode: with
+`address` on 1.1, a required gate that fails before a review goes back to the coder to fix
+(agent-loop PRODUCT-SPEC FR-5 AC8). With `address` on `"1.0"`, agent-loop escalates a failed gate to
+you instead. The other stages run the same on either version.
+
+### Gate fixes
+
+In `gate_failed` mode, the run facts list each failed gate: its name, result, link and build system,
+and how to read its output. That is the gate's `hint` when agent-loop gives one, and for a GitHub
+Actions gate `gh run view --job <run_ref> --log-failed`, which uses the run's read-only `GH_TOKEN`.
+Claude reads why the gate failed, reproduces it, fixes the change, runs the repository's checks and
+commits; the stage pushes the fix and returns `done` with no replies. A run that commits nothing is
+`failed`. When the failure isn't the change's (the CI service, a missing secret, a flaky external
+service, or a gate that fails on the base branch too), Claude returns `needs_owner` naming the
+gate. These instructions are part of the run facts, so they follow a prompt file or skill too.
+
+The built-in review prompt scores two problems 5, so they always block: a change that skips,
+deletes or loosens a test, or edits CI configuration, to get past a gate; and a secret or token
+copied into the change.
 
 ### Mint
 
@@ -193,7 +211,7 @@ an attempt (INTEGRATION-SPEC §5.1). A limit with no reset time is a plain `fail
 
 ## Contract versions
 
-This release supports handler contract **1.0** (INTEGRATION-SPEC §2), as `version` reports. It
+This release supports handler contract **1.1** (INTEGRATION-SPEC §2), as `version` reports. It
 runs when the worker's `AGENT_LOOP_CONTRACT` is any 1.x, since it ignores the fields a later minor
 adds, and writes `failed` for any other major. Releases follow the contract's
 major version: a contract 2.x needs a new major release of `agent-loop-claude`.

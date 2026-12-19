@@ -59,9 +59,9 @@ func TestI12_4_ReadmeNamesTheReleaseAndProfiles(t *testing.T) {
 		}
 	}
 	for _, stage := range []string{"implement", "review", "address"} {
-		block := regexp.MustCompile(`(?m)^\[stages\.` + stage + `\]\ncommand +=\s+\["agent-loop-claude", "` + stage + `"\]\ncontract +=\s+"1\.0"\n`)
+		block := regexp.MustCompile(`(?m)^\[stages\.` + stage + `\]\ncommand +=\s+\["agent-loop-claude", "` + stage + `"\]\ncontract +=\s+"1\.1"\n`)
 		if !block.MatchString(readme) {
-			t.Errorf("README.md has no [stages.%s] entry with command [\"agent-loop-claude\", %q] and contract \"1.0\"", stage, stage)
+			t.Errorf("README.md has no [stages.%s] entry with command [\"agent-loop-claude\", %q] and contract \"1.1\"", stage, stage)
 		}
 	}
 }
@@ -73,9 +73,9 @@ func TestI12_4_ReadmeNamesTheReleaseAndProfiles(t *testing.T) {
 // (work plan #431 D1).
 func TestI12_4_ReadmeProfileHasMint(t *testing.T) {
 	readme := readRepoFile(t, "README.md")
-	block := regexp.MustCompile(`(?m)^\[stages\.mint\]\ncommand +=\s+\["agent-loop-claude", "mint"\]\ncontract +=\s+"1\.0"\n`)
+	block := regexp.MustCompile(`(?m)^\[stages\.mint\]\ncommand +=\s+\["agent-loop-claude", "mint"\]\ncontract +=\s+"1\.1"\n`)
 	if !block.MatchString(readme) {
-		t.Error(`README.md has no [stages.mint] entry with command ["agent-loop-claude", "mint"] and contract "1.0"`)
+		t.Error(`README.md has no [stages.mint] entry with command ["agent-loop-claude", "mint"] and contract "1.1"`)
 	}
 	for name, doc := range map[string]string{
 		"README.md":               readme,

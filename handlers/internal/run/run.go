@@ -41,8 +41,9 @@ const UnknownRunID = "unknown"
 // Version is the contract version these handlers are written for. It can be
 // lower than contract.Version: the core may add a minor (a new input mode)
 // before the handlers handle it, and a handler must not claim a version it
-// can't serve (INTEGRATION-SPEC §2, work plan #483 D5).
-const Version = "1.0"
+// can't serve (INTEGRATION-SPEC §2, work plan #483 D5). 1.1 adds the
+// address stage's gate_failed mode (work plan #487 D5).
+const Version = "1.1"
 
 // Contracts lists the contract versions this release supports (plan D7).
 var Contracts = []string{Version}

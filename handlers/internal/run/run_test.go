@@ -244,8 +244,8 @@ func TestD7_LaterMinorIsAccepted(t *testing.T) {
 	if !ran {
 		t.Fatalf("body did not run; stderr:\n%s", f.stderr.String())
 	}
-	if r := f.result(contract.StageImplement); r.ContractVersion != "1.0" {
-		t.Errorf("contract_version = %q, want 1.0", r.ContractVersion)
+	if r := f.result(contract.StageImplement); r.ContractVersion != "1.1" {
+		t.Errorf("contract_version = %q, want 1.1, the handler's own", r.ContractVersion)
 	}
 }
 
@@ -411,9 +411,11 @@ func TestFailedReasonIsOneValidLine(t *testing.T) {
 	}
 }
 
-func TestContractsListsVersionOneZero(t *testing.T) {
-	if len(Contracts) != 1 || Contracts[0] != "1.0" {
-		t.Errorf("Contracts = %v, want [1.0]", Contracts)
+// TestContractsListsVersionOneOne: agent-loop-claude serves contract 1.1,
+// the address stage's gate_failed mode included (work plan #487 D5).
+func TestContractsListsVersionOneOne(t *testing.T) {
+	if len(Contracts) != 1 || Contracts[0] != "1.1" {
+		t.Errorf("Contracts = %v, want [1.1]", Contracts)
 	}
 }
 
