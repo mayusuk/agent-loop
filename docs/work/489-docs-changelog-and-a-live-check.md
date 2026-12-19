@@ -3,7 +3,7 @@
 **Issue:** [#489](https://github.com/mayusuk/agent-loop/issues/489) (feature)
 **Branch:** `issue/489-docs-changelog-and-a-live-check`
 **Base:** `origin/main @ 1f15e3f` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -30,7 +30,7 @@ Finish the gates-before-review plan for 0.4.0: profiles written by `agent-loop i
 - [x] Live scenario: hold at the merge check, not before the review.
 - [x] Gate fix live test and the tier-3 `gatefix` sub-run.
 - [x] CHANGELOG, guide and LIVE-SCENARIO docs.
-- [ ] Run the gate fix live test once and record it.
+- [x] Run the gate fix live test once and record it.
 
 ## Acceptance criteria
 
@@ -56,4 +56,10 @@ Repository checks; one live run of `TestScenario_GateFix_Live` through `release-
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- `agent-loop init`, the release gate's profiles and the e2e seed declare contract 1.1 (D1, D2).
+- Live scenario: held gates read pending only on a held item's reviewed head (D3); `runGates` tracks the last state per head under a gate lock.
+- `TestScenario_GateFix_Live` and tier 3's `gate fix` run, `--tiers 3gatefix` (D4, D5); `Merge` reads only tier-4 sub-runs.
+- CHANGELOG 0.4.0 completed; handlers CHANGELOG notes the run reference (#488); GETTING-STARTED profile examples on 1.1 and the contract needed for gate fixes; LIVE-SCENARIO documents the run and the hold.
+- **Live run**, 2026-12-19, commit `35b8fcb`, `scripts/release-gate.sh --tiers 3gatefix` (partial run, never a pass): tier 3 `gate fix` passed in 3m16s. Item [mayusuk/agent-loop-sandbox#1925](https://github.com/mayusuk/agent-loop-sandbox/issues/1925), change [#1926](https://github.com/mayusuk/agent-loop-sandbox/pull/1926): it waited in `checking` on head `d665d87`, whose `ci` gate then failed; a `gate_failed` address run naming `ci` pushed `bb98e73`; its gate passed, one clean round-1 review ran on `bb98e73`, and the change merged with one `gate_fix` record and no escalation. NoCredentials passed.
+- Deviation: the scope grew beyond docs (contract 1.1 in init and the gate, the hold fix, the new run), because without them gate fixes were off for new projects and the live scenario couldn't run.
+- Not run: the full tier 3 (steps 1–9, §11.2), so the hold change is untested live; tier 3 runs for major releases.
