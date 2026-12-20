@@ -3,7 +3,7 @@
 **Issue:** [#524](https://github.com/mayusuk/agent-loop/issues/524) (bug)
 **Branch:** `issue/524-a-server-restart-applies-the-profile-s`
 **Base:** `origin/main @ 11c60df` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -36,7 +36,7 @@
 - [x] 2. `ProjectWorkflow` handles the `config` signal behind `GetVersion`, re-arms timers, carries the config across continue-as-new; `ConfigChanges` with a reflection test over `ProjectConfig`; testsuite tests for timer re-arming and a bad time zone.
 - [x] 3. `startServerWorkflows` signals-with-start the project; record `project_config_signal.json` with the new code and add it to the replay list.
 - [x] 4. Profile guard test: every `profile.Profile` field classified, matching §13 and `projectConfig`.
-- [ ] 5. Outcome, decisions review, verify.
+- [x] 5. Outcome, decisions review, verify.
 
 ## Acceptance criteria
 
@@ -68,4 +68,7 @@
 
 ## Outcome
 
-_Filled in before shipping._
+- `server start` sends the project its config with signal-with-start (`cmd/agent-loop/serverstart.go`); `ProjectWorkflow` takes the `config` signal behind `GetVersion("project-config-signal")`, re-arms the timers whose settings changed, gives waiting stages a slot when `limits.agent_runs` rises, and carries the config across continue-as-new (`internal/workflows/project.go`, `config.go`). `ConfigChanges` names the changed profile keys for the log; #525's dry run can build on it.
+- Tests: `internal/workflows/config_test.go` (the acceptance run, timer re-arming for poll, supervisor and day, the bad time zone, the raised slot limit, `ConfigChanges` over every field), `cmd/agent-loop/serverstart_test.go` (a second start reaches the running project), `cmd/agent-loop/profileeffect_test.go` (the guard). Two new replay histories: `project_config_signal_pre_change.json`, recorded at step 1 by the code before the change, and `project_config_signal.json`. Removing the `GetVersion` guard makes the first fail to replay (checked by hand).
+- Deviation: the approach first gave each re-armed timer its own cancellable context; it instead leaves a replaced timer to fire unheard and cancels it at continue-as-new, so the timer contexts of runs recorded before the change stay as they were.
+- No follow-up issues filed. D8 (the address stage's `contract` is also a server key) goes to the spec follow-up.
