@@ -35,7 +35,7 @@ Docs: handlers/README.md "Flags" (agent flags and `check-args`), the subcommand 
 
 ## Steps
 
-- [ ] 1. Handler: the allow list, `ParseFlags` after `--`, the claude argument order, the run log line (tests first: `TestTS7_2_*` for the allow list, order and log).
+- [x] 1. Handler: the allow list, `ParseFlags` after `--`, the claude argument order, the run log line (tests first: `TestTS7_2_*` for the allow list, order and log).
 - [ ] 2. Handler: the `check-args` subcommand (tests first: `TestI3_5_CheckArgs*`).
 - [ ] 3. Core: `project validate` runs `check-args` and reports `stage_args_refused` / `stage_args_unchecked`; docker stages skipped; init's hook tests updated for the extra calls (tests first: `TestI3_5_Validate*`).
 - [ ] 4. Docs: handlers/README.md and GETTING-STARTED §7.

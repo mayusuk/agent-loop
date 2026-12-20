@@ -70,7 +70,7 @@ func TestT2_FakeGetsPromptRunsInWorkspaceWithClosedStdin(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	_, err := Run(context.Background(), Options{
 		Bin:    fakeBin,
-		Args:   Args(prompt, "/run/settings.json"),
+		Args:   Args(nil, prompt, "/run/settings.json"),
 		Dir:    ws,
 		Env:    env("FAKECLAUDE_RECORD="+rec, "FAKECLAUDE_STDERR=working"),
 		Stdout: &stdout,
@@ -111,13 +111,16 @@ func TestT2_FakeGetsPromptRunsInWorkspaceWithClosedStdin(t *testing.T) {
 
 func TestD12_Args(t *testing.T) {
 	for _, tc := range []struct {
+		agent    []string
 		settings string
 		want     string
 	}{
-		{"", "-p --output-format json --permission-mode acceptEdits -- go"},
-		{"/s.json", "-p --output-format json --permission-mode acceptEdits --settings /s.json -- go"},
+		{nil, "", "-p --output-format json --permission-mode acceptEdits -- go"},
+		{nil, "/s.json", "-p --output-format json --permission-mode acceptEdits --settings /s.json -- go"},
+		// The stage's agent flags come first, in order (TECHNICAL-SPEC §7.2).
+		{[]string{"--model", "opus", "--effort=high"}, "/s.json", "--model opus --effort=high -p --output-format json --permission-mode acceptEdits --settings /s.json -- go"},
 	} {
-		got := strings.Join(Args("go", tc.settings), " ")
+		got := strings.Join(Args(tc.agent, "go", tc.settings), " ")
 		if got != tc.want {
 			t.Errorf("Args(settings %q) = %q, want %q", tc.settings, got, tc.want)
 		}
@@ -158,7 +161,7 @@ func TestD3_StopAt(t *testing.T) {
 func TestD3_StopTimePassedDoesNotStart(t *testing.T) {
 	rec := filepath.Join(t.TempDir(), "rec.json")
 	_, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env:    env("FAKECLAUDE_RECORD=" + rec),
 		StopAt: time.Now().Add(-time.Second),
 	})
@@ -206,7 +209,7 @@ func TestFR18AC4_SleepPastDeadlineStopsGroup(t *testing.T) {
 			pidfile := filepath.Join(t.TempDir(), "child.pid")
 			start := time.Now()
 			out, err := Run(context.Background(), Options{
-				Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+				Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 				Env:    env(append([]string{"FAKECLAUDE_CHILD_PIDFILE=" + pidfile, "FAKECLAUDE_SLEEP=60s"}, tc.script...)...),
 				StopAt: time.Now().Add(time.Second),
 				Grace:  500 * time.Millisecond,
@@ -231,7 +234,7 @@ func TestFR18AC4_SleepPastDeadlineStopsGroup(t *testing.T) {
 func TestD2_ChildKilledAfterNormalExit(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "child.pid")
 	if _, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env: env("FAKECLAUDE_CHILD_PIDFILE=" + pidfile),
 	}); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -245,7 +248,7 @@ func TestD2_ChildKilledAfterNormalExit(t *testing.T) {
 func TestD6_ChildHoldingStdoutDoesNotHang(t *testing.T) {
 	start := time.Now()
 	_, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env:    env("FAKECLAUDE_SHELL=sleep 60 >&2 &"),
 		Stderr: &bytes.Buffer{},
 		Grace:  500 * time.Millisecond,
@@ -262,7 +265,7 @@ func TestT2_CallerContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	_, err := Run(ctx, Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env:    env("FAKECLAUDE_SLEEP=60s"),
 		StopAt: time.Now().Add(time.Minute),
 		Grace:  200 * time.Millisecond,
@@ -274,7 +277,7 @@ func TestT2_CallerContextCancelled(t *testing.T) {
 
 func TestT2_NonZeroExitIsErrorWithCode(t *testing.T) {
 	out, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env: env("FAKECLAUDE_EXIT=3"),
 	})
 	var ee *ExitError
@@ -291,7 +294,7 @@ func TestT2_NonZeroExitIsErrorWithCode(t *testing.T) {
 
 func TestD6_KilledBySignalIsErrorWithSignal(t *testing.T) {
 	_, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env: env("FAKECLAUDE_OUTPUT_FIRST=1", "FAKECLAUDE_SLEEP=60s", "FAKECLAUDE_SHELL=kill -KILL $PPID"),
 	})
 	var ee *ExitError
@@ -308,7 +311,7 @@ func TestD6_KilledBySignalIsErrorWithSignal(t *testing.T) {
 
 func TestD5_UsageKeptWhenRunTimesOut(t *testing.T) {
 	out, err := Run(context.Background(), Options{
-		Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 		Env:    env("FAKECLAUDE_OUTPUT_FIRST=1", "FAKECLAUDE_SLEEP=60s"),
 		StopAt: time.Now().Add(time.Second),
 		Grace:  500 * time.Millisecond,
@@ -342,7 +345,7 @@ func TestFR18AC4_ExitBeforeStopTimeWhilePipesDrainIsNotTimeLimit(t *testing.T) {
 			pidfile := filepath.Join(t.TempDir(), "child.pid")
 			ctx := context.Background()
 			opts := Options{
-				Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(),
+				Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
 				Env:    env("FAKECLAUDE_SHELL=sleep 60 >&2 & printf %s $! >"+pidfile, "FAKECLAUDE_EXIT="+tc.exit),
 				Stderr: &bytes.Buffer{},
 				Grace:  2 * time.Second,
@@ -391,7 +394,7 @@ func TestT2_MissingBinaryIsError(t *testing.T) {
 }
 
 func TestD4_UsageFromJSONOutput(t *testing.T) {
-	out, err := Run(context.Background(), Options{Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(), Env: env()})
+	out, err := Run(context.Background(), Options{Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(), Env: env()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +408,7 @@ func TestD4_UsageFromJSONOutput(t *testing.T) {
 func TestD4_MalformedOrMissingOutputGivesNoUsage(t *testing.T) {
 	for _, o := range []string{"", "not json", `{"total_cost_usd":`, `[1,2]`, `{"result":"x"}`, `{"a":1}{"b":2}`} {
 		out, err := Run(context.Background(), Options{
-			Bin: fakeBin, Args: Args("p", ""), Dir: t.TempDir(), Env: env("FAKECLAUDE_OUTPUT=" + o),
+			Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(), Env: env("FAKECLAUDE_OUTPUT=" + o),
 		})
 		if err != nil {
 			t.Errorf("output %q: err %v", o, err)

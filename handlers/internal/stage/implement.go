@@ -153,9 +153,14 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		return run.Failed(err.Error())
 	}
 
+	if len(f.Agent) > 0 {
+		// The run log goes through the worker's redactor (TECHNICAL-SPEC
+		// §7.2, work plan #479 D3).
+		r.Logf("agent flags: %q", f.Agent)
+	}
 	out, err := claude.Run(ctx, claude.Options{
 		Bin:    bin,
-		Args:   mode.Args(p.Text),
+		Args:   mode.Args(f.Agent, p.Text),
 		Dir:    in.Workspace.Path,
 		Env:    append(append([]string(nil), env.Environ...), EnvDraft+"="+draftPath),
 		StopAt: stopAt,

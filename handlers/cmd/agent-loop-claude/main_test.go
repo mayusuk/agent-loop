@@ -145,9 +145,13 @@ func TestFR18AC3_StageMismatchThroughCLI(t *testing.T) {
 
 func TestStageArgumentsAreFailed(t *testing.T) {
 	cases := map[string][]string{
-		`implement: unknown argument "--model" (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`:      {"--model", "x"},
-		`implement: --skill is given more than once (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`: {"--skill", "a", "--skill", "b"},
-		`implement: --skill needs a skill name (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`:      {"--skill"},
+		`implement: unknown argument "--model" (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:      {"--model", "x"},
+		`implement: --skill is given more than once (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`: {"--skill", "a", "--skill", "b"},
+		`implement: --skill needs a skill name (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:      {"--skill"},
+		// A claude flag outside the allow list fails the run before claude
+		// starts, naming it (TECHNICAL-SPEC §7.2).
+		`implement: claude flag "--dangerously-skip-permissions" isn't allowed (allowed: --model, --fallback-model, --effort, --append-system-prompt) (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`: {"--", "--model", "opus", "--dangerously-skip-permissions"},
+		`implement: claude flag --model needs a value (write --model=<value> for a value that starts with -) (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:                                          {"--", "--model", "--settings=x"},
 	}
 	for want, args := range cases {
 		e := env(t, "implement")
@@ -169,6 +173,8 @@ func TestD7_SkillFlagIsAccepted(t *testing.T) {
 		{"--skill", "work-issue"}, {"--skill=work-issue"},
 		{"--claude", "/x/claude"}, {"--claude=/x/claude", "--deadline-margin=30s"},
 		{"--deadline-margin", "1m", "--skill", "review-pr"},
+		// Allowed claude flags after "--" (TECHNICAL-SPEC §7.2).
+		{"--", "--model", "opus", "--effort=high"}, {"--skill", "review-pr", "--", "--append-system-prompt", "Be terse."},
 	} {
 		e := env(t, "address")
 		var stdout, stderr bytes.Buffer
