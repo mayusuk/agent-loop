@@ -22,7 +22,7 @@ In `newInitEnv`, set `PATH` to the test's `bin`, then `/usr/bin`, `/bin`, `/usr/
 
 ## Steps
 
-- [ ] Test that fails because the inherited `PATH` reaches an installed handler
+- [x] Test that fails because the inherited `PATH` reaches an installed handler
 - [ ] Give `newInitEnv` a `PATH` of the test's `bin` and the system directories only
 - [ ] Run the `cmd/agent-loop` suite with the real handler installed on `PATH`, and the repository checks
 

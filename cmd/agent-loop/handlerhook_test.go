@@ -218,6 +218,30 @@ func TestFR1AC5_HookMissingProgramIsReported(t *testing.T) {
 	}
 }
 
+// TestFR1AC5_HookMissingProgramIgnoresInstalledHandler: init's tests run
+// with a PATH of their own bin and the system directories only, so an
+// agent-loop-claude the developer installed (for example in
+// /opt/homebrew/bin) can't stand in for the fake a test removed (#470).
+func TestFR1AC5_HookMissingProgramIgnoresInstalledHandler(t *testing.T) {
+	installed := t.TempDir()
+	if err := os.WriteFile(filepath.Join(installed, "agent-loop-claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", installed+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e := newInitEnv(t)
+	if err := os.Remove(filepath.Join(e.dir, "bin", "agent-loop-claude")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := exec.LookPath("agent-loop-claude"); err == nil {
+		t.Fatalf("agent-loop-claude still found at %s after the test removed its fake", p)
+	}
+	for _, tool := range []string{"sh", "env", "rm", "sleep"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Errorf("the hook scripts need %s on the test PATH: %v", tool, err)
+		}
+	}
+}
+
 // TestFR1AC5_HandlerProgramsDistinctInStageOrder: each program once, in
 // the order implement, review, address, then the other stages by name.
 func TestFR1AC5_HandlerProgramsDistinctInStageOrder(t *testing.T) {
