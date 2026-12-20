@@ -1,0 +1,65 @@
+# Work plan: Show items pinned to a build that no worker runs
+
+**Issue:** [#529](https://github.com/mayusuk/agent-loop/issues/529) (feature)
+**Branch:** `issue/529-show-items-pinned-to-a-build-that-no`
+**Base:** `origin/main @ 11c60df` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+Each worker now records its build ID (the release version) with its heartbeat. The board finds the open item, mint and materialise workflows pinned to a build that no healthy host runs, and shows the wait `build <id>` on their rows in place of every other wait. `agent-loop host check` lists the same workflows and exits 1 when there are any. No workflow code changes.
+
+## Context
+
+- PRODUCT-SPEC FR-11 AC4 (from #537): the board shows an item, mint or plan waiting for a worker of the version it started on, naming that version (FR-12 AC5).
+- TECHNICAL-SPEC §6.4 "Build wait": the worker records its build ID with its heartbeat in `hosts`; the board, when read, finds open item, mint and materialise workflows pinned to a build no healthy host runs, from Temporal's versioning info; the wait reason `build <id>` replaces every other wait, the slot and capable-host waits included; the next action is unchanged; `host check` lists the same workflows. The workflow neither detects nor records it.
+- TECHNICAL-SPEC §10 `hosts` table: name, capabilities, build ID, last seen, last check. §11: `host check` is local; from 0.5.0 it lists those workflows and exits 1 when there are any; `help` still marks it "(v0.3, FR-14 AC4)".
+- Plan `docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md` T3, D3. #530 (T4) builds on this: a workflow whose replay fails stays pinned and shows this wait.
+- Code: `internal/api/service.go` `Board` (slot and capable-host waits), `internal/api/temporal.go` `TemporalWorkflows`, `internal/projection/runs.go` `Host`, `ClaimHost`, `Hosts`, `internal/projection/db.go` schema, `cmd/agent-loop/worker.go` `recordHost`, `cmd/agent-loop/serverstart.go` (builds `api.Service`), `cmd/agent-loop/main.go` (`host` has no run function yet). `workflows.WorkerOptions` pins `ItemWorkflow`, `MintWorkflow`, `MaterialiseWorkflow` in deployment `agent-loop` with the release version as build ID.
+- Rules: tests never call real Temporal (fake `Workflows`, and `go.temporal.io/sdk/mocks` for the Temporal adapter); tests named after the requirement (`TestFR11AC4_...`).
+
+## Approach
+
+1. **Projection.** `Host` gets `BuildID`. The `hosts` table gets a `build_id TEXT NOT NULL DEFAULT ''` column: new databases create it, existing ones get it from an `ALTER TABLE` in `migrate` when the column is missing. `UpsertHost`, `ClaimHost` and `Hosts` write and read it. Schema version stays 1 (additive, like `rulesets`). `BoardRow` gets the item's `WorkflowID` from `items.workflow_id`.
+2. **Worker.** `recordHost` passes the worker's build (`resolvedVersion()`), so every heartbeat records it.
+3. **Temporal.** `Workflows` gets `Pinned(ctx) ([]PinnedWorkflow, error)`: `TemporalWorkflows` lists running `ItemWorkflow`, `MintWorkflow` and `MaterialiseWorkflow` executions through visibility, describes each, and returns those whose effective versioning behaviour is pinned in deployment `agent-loop`, with the build (a pinned override's version first, else the deployment version).
+4. **Rule.** `api.BuildWaits(pinned, hosts, current, now)` returns the workflows whose build is not the current build and that no healthy host runs. A healthy host with no recorded build (a worker older than 0.5.0) is taken to run any build.
+5. **Board.** `Service` gets `BuildID` (the server's build). `Board` calls `Pinned` once, and sets `build <id>` on an item row by its workflow ID, on the minting row for `mint/<project>`, and on a plan row for `plan/<project>/<key>`, after the slot and capable-host waits, so it replaces them. A `Pinned` error leaves the board without build waits.
+6. **host check.** `runHostCheck` loads the deployment config, opens the projection, dials Temporal, and prints each stranded workflow and exits 1, or prints that none waits and exits 0. Help keeps "(v0.3, FR-14 AC4)".
+
+## Steps
+
+- [ ] 1. Projection: `hosts.build_id` (new and migrated databases), `Host.BuildID` through `UpsertHost`, `ClaimHost`, `Hosts`; `BoardRow.WorkflowID`. Tests first.
+- [ ] 2. Worker records its build with each heartbeat. Test first.
+- [ ] 3. `api.PinnedWorkflow`, `Workflows.Pinned`, `TemporalWorkflows.Pinned` (mock client test), `BuildWaits`.
+- [ ] 4. Board shows `build <id>` (items, mint, plan rows), with precedence over the slot and capable-host waits; server passes its build. `TestFR11AC4_BoardShowsBuildWait` first.
+- [ ] 5. `agent-loop host check` lists the stranded workflows. Test first.
+
+## Acceptance criteria
+
+- With a fake Temporal client reporting an item pinned to `0.4.0` and only `0.5.0` hosts healthy, the board row shows `build 0.4.0` and `host check` lists the item. Test name: `TestFR11AC4_BoardShowsBuildWait` (FR-11 AC4 is the AC the spec assigns).
+- An item pinned to the current build, or to a build a healthy host runs, shows no such wait.
+- The board's other rows and the capable-host wait behave as before (existing board tests pass).
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC §6.4 "Build wait": a workflow pinned to the server's own build never shows the build wait, even with no healthy host; it is a capable-host wait then. Why: the issue's second criterion, and the server's build is the one workers are expected to run.
+- **D2** [gap] TECHNICAL-SPEC §6.4, §10 `hosts`: a healthy host with an empty build ID (a worker older than 0.5.0, which doesn't record one) is taken to run any build, so it hides the build wait. Why: a 0.4.0 worker the owner runs to finish old items (§6.3 "Upgrades") must not leave those items shown as stranded; the alternative shows a false wait.
+- **D3** [gap] TECHNICAL-SPEC §10: the `hosts.build_id` column is added to existing databases with `ALTER TABLE` when missing, default `''`, and the projection schema version stays 1. Why: the change is additive, like `rulesets`, and a 0.4.0 binary still opens the database.
+- **D4** [gap] TECHNICAL-SPEC §6.4: the effective build of a workflow is a pinned versioning override's version when there is one, else the deployment version of a workflow whose behaviour is pinned. Workflows of another deployment, unversioned ones, and ones that haven't completed a workflow task (no version yet) are never stranded. Why: an override is what #530 sets, and it takes precedence in Temporal.
+- **D5** [gap] TECHNICAL-SPEC §11 `Board`: when Temporal can't list or describe the pinned workflows, the board shows no build waits and the rest of the board as before; `host check` fails with exit 1 and the error. Why: the board already degrades when Temporal is down (deployment unknown), and `host check` must not say "none" when it couldn't look.
+- **D6** [gap] TECHNICAL-SPEC §6.4: a materialise workflow `plan/<project>/<key>` sets the wait on the board's plan row with that key, and a mint workflow `mint/<project>` on the `minting` row. Why: those are the rows FR-11 AC1 shows for them.
+- **D7** [gap] TECHNICAL-SPEC §11 `host check`: until v0.3 it does only this check. It prints one line per stranded workflow, `<workflow id>  <workflow type>  build <id>`, sorted by workflow ID, under the heading `Waiting for a build no healthy host runs:`, and exits 1; with none it prints `No workflow waits for a build: every pinned workflow's build has a healthy host.` and exits 0. Why: the spec names the content and exit code, not the format.
+
+## Verification
+
+Standard checks only. No live test: the live tier 1 upgrade test is #531.
+
+## Risks and open questions
+
+- Visibility may lag a just-started workflow by a moment; the next board read catches it.
+- Temporal's versioning info is experimental API; `TemporalWorkflows.Pinned`'s mock test pins the fields it reads.
+
+## Outcome
+
+_Filled in before shipping._
