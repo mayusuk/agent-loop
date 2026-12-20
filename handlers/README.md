@@ -172,6 +172,36 @@ Every stage subcommand takes the same flags, after the subcommand name in `comma
 | `--deadline-margin <duration>` | Stop `claude` this long before the run's deadline, so a result is still written. A Go duration; default `2m` |
 | `--unsandboxed` | Allow running `claude` when `AGENT_LOOP_CLAUDE_SETTINGS` is not set. If it is set, the settings are still checked and passed. Only for `runner = "local-unsandboxed"` |
 
+### Agent flags
+
+To choose a stage's model, effort and similar `claude` options, add them to its `command` after
+`--`. They go to `claude` in order, before the handler's own arguments and the prompt, under the
+local and docker runners alike (agent-loop TECHNICAL-SPEC §7.2):
+
+```toml
+[stages.implement]
+command  = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]
+contract = "1.1"
+
+[stages.address]
+command  = ["agent-loop-claude", "address", "--skill", "address-pr", "--", "--model", "sonnet"]
+contract = "1.1"
+```
+
+Only these flags are allowed, each with a value, as `--flag value` or `--flag=value`, and each at
+most once: `--model`, `--fallback-model`, `--effort` and `--append-system-prompt`. Write a value
+that starts with `-` as `--flag=value`. Any other argument after `--`, including every flag that
+sets permissions, settings, tools, directories, MCP servers, plugins, sessions or the output
+format, fails the run before `claude` starts, naming it, so a profile edit can't weaken the
+sandbox. The run log records the flags used (`agent flags: ["--model" "opus" ...]`). There is no
+profile-wide default: each stage's command carries its own flags.
+
+`agent-loop project validate` (and so `agent-loop init`) checks each stage's arguments before any
+run with `agent-loop-claude check-args <stage> <args...>`, which parses them as the run would and
+exits 1 with the reason on stderr for one it would refuse (agent-loop INTEGRATION-SPEC §3.5). A
+refusal is the error `stage_args_refused`. Stages with `runner = "docker"` aren't checked there,
+because their program is in the image; the run still refuses a bad flag.
+
 ## Prompts
 
 Each stage has a built-in prompt (`internal/prompt/builtin/`). A project can replace it in two

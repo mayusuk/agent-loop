@@ -215,6 +215,7 @@ You don't have to do any of this. Each step is optional:
 |---|---|---|
 | 1. Your prompts | How the agents implement and review | Add `.agent-loop/prompts/implement.md` (or `review.md`, `address.md`) to your repository's default branch, or point a stage at a skill: `command = ["agent-loop-claude", "review", "--skill", "review-pr"]` |
 | 1. Your limits | Rounds, WIP, daily runs, merge method | Edit `.agent-loop.toml` (`specs/INTEGRATION-SPEC.md` §13) |
+| 1. Your model | The model, effort, fallback model or an appended system prompt, per stage | Add them after `--` in the stage's command: `command = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]`. Only `--model`, `--fallback-model`, `--effort` and `--append-system-prompt` are allowed; `agent-loop project validate` reports any other as `stage_args_refused` (handlers/README.md "Agent flags") |
 | 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
 
