@@ -49,7 +49,7 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 
 - [x] TECHNICAL-SPEC: §6.1 to §6.5, §7.2, §7.3, §8.4, §10, §11, §13, §14, §15, §16
 - [x] INTEGRATION-SPEC: §2, §3.5, §4.2, §5.2, §6.5, §9.7, §11, §12.2, §12.4, §14
-- [ ] PRODUCT-SPEC: FR-11, FR-12, FR-15, FR-16, decision D49
+- [x] PRODUCT-SPEC: FR-11, FR-12, FR-15, FR-16, decision D49
 - [ ] Verify, and close #394 with a comment
 
 ## Acceptance criteria
