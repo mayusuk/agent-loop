@@ -109,6 +109,12 @@ type ProjectState struct {
 	HoldBypass []string `json:",omitempty"`
 }
 
+// ConfigSignal is the config signal's payload: the whole ProjectConfig as
+// the server built it from the profile (work plan #524 D7).
+type ConfigSignal struct {
+	Config ProjectConfig
+}
+
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
 type ProjectInput struct {
 	Config ProjectConfig
