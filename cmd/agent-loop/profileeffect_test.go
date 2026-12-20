@@ -76,7 +76,7 @@ var profileEffects = map[string]fieldEffect{
 	"Stages.Command": {class: effBoth, keys: []string{"stages.<stage>.command"}, spec: effWorker,
 		why: "§13: whether a stages.mint.command exists is a server change too (mint enabled)"},
 	"Stages.Contract": {class: effBoth, keys: []string{"stages.<stage>.contract"}, spec: effWorker,
-		why: "the address stage's contract decides whether items get gate fixes (work plan #524 D8)"},
+		why: "the address stage's contract decides whether items get gate fixes; PRODUCT-SPEC FR-12 AC5 wins over §13 until §13 is amended (work plan #524 D8, #545)"},
 	"Stages.Capabilities":     eff(effServer, "stages.<stage>.capabilities"),
 	"Stages.Runner":           eff(effWorker, "stages.<stage>.runner"),
 	"Stages.Image":            eff(effWorker, "stages.<stage>.image"),
