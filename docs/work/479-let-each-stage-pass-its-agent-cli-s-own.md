@@ -3,7 +3,7 @@
 **Issue:** [#479](https://github.com/mayusuk/agent-loop/issues/479) (feature)
 **Branch:** `issue/479-let-each-stage-pass-its-agent-cli-s-own`
 **Base:** `origin/main @ 11c60df` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -39,7 +39,7 @@ Docs: handlers/README.md "Flags" (agent flags and `check-args`), the subcommand 
 - [x] 2. Handler: the `check-args` subcommand (tests first: `TestI3_5_CheckArgs*`).
 - [x] 3. Core: `project validate` runs `check-args` and reports `stage_args_refused` / `stage_args_unchecked`; docker stages skipped; init's hook tests updated for the extra calls (tests first: `TestI3_5_Validate*`).
 - [x] 4. Docs: handlers/README.md and GETTING-STARTED §7.
-- [ ] 5. Outcome, verify, ship.
+- [x] 5. Outcome, verify, ship.
 
 ## Acceptance criteria
 
@@ -71,4 +71,8 @@ Standard checks. Handler tests use the fake `claude` and check the exact argumen
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `agent-loop-claude` passes allowed `claude` flags after `--` (`claude/agent.go` holds the allow list, `prompt.ParseFlags` splits at `--`, `Args`/`ContainerArgs`/`Mode.Args` put them first, the stage logs them), has a `check-args` subcommand that runs the stage's own argument parse, and `project validate` (so `init` step 8) runs it for each non-docker stage whose program was found, reporting `stage_args_refused` or the warning `stage_args_unchecked`. `runHook` now keeps the check form's stderr apart. The init hook tests filter step 8's `check-args` calls out of the setup-hook call lists and check them separately.
+
+Deviations: none from the approach. Left to 0.5.0 plan T7 (#533): both changelogs and `Release = "0.5.0"`.
+
+Follow-ups: D9 (custom handlers that don't know `check-args` now fail validate) is for the owner, in the spec follow-up.
