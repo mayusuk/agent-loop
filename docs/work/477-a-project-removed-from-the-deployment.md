@@ -38,8 +38,8 @@ A worker runs every activity on the `core` queue with the one project's adapters
 - [x] Failing test: a project workflow's `Poll` for an unserved project runs on the worker's adapters (`TestFR15AC3_WorkerRefusesForeignProjectActivity`)
 - [x] Scope interceptor: header from the workflow input, refusal on the activity side, workflow-ID fallback; installed by `WorkerOptions`, `ServeOnly` in `worker`; scenario harness runs with `ServeOnly("p")`
 - [x] Replay: replay the corpus with the interceptor, record and add a history with the header
-- [ ] `server start` refuses while an unregistered project's workflow runs
-- [ ] `project remove`: list, ask, terminate, free slots, remove the config entry
+- [x] `server start` refuses while an unregistered project's workflow runs
+- [x] `project remove`: list, ask, terminate, free slots, remove the config entry
 - [ ] GETTING-STARTED: removing a project; usage text
 
 ## Acceptance criteria
@@ -57,6 +57,13 @@ From the specs (the issue defers to them):
 - **D1** [ambiguity] TECHNICAL-SPEC §6.1 "carries the project's name in its input": the name is carried in the activity's Temporal header `agent-loop-project`, which a worker interceptor sets on every activity from the workflow's input (`ProjectInput.Config.Name`, `Settings.Project`), not as a field added to each request type. Why: it reaches every activity, including those whose argument is a plain string, a new activity can't leave it out, and headers aren't compared on replay.
 - **D2** [gap] TECHNICAL-SPEC §6.1: an activity with no project header (scheduled by an earlier build, including retries of one in flight across the upgrade) is scoped by the project its workflow ID names (`project/<p>`, `item/<p>/<n>`, `mint/<p>`, `plan/<p>/<plan>`). An activity whose workflow ID names no project (the deployment workflow) runs. Why: an activity keeps the header it was scheduled with, and the issue's stale `Poll` was one scheduled before the change.
 - **D3** [gap] TECHNICAL-SPEC §6.1: the refusal is a non-retryable application error of type `ForeignProject`: "activity <type> of workflow <id> is for project <p>, and this worker serves <q>: remove the project with agent-loop project remove <p>, or start a worker for it". The worker logs it at error level.
+- **D4** [gap] TECHNICAL-SPEC §6.1, §11 `server start`: the check runs once Temporal answers and before the server's workflow worker starts. It lists the running workflows and takes the `project/<name>` IDs whose name the deployment config doesn't register. The refusal (exit 1) names the config file and, for each, "project/<name>: stop it with agent-loop project remove <name>", then "then start the server again".
+- **D5** [gap] TECHNICAL-SPEC §11 `project remove`: "stops" is a Temporal terminate with the reason `agent-loop project remove`, the project workflow first, then its items, mint and plans in ID order. A workflow that ended in the meantime counts as stopped. Why: cancelling would run the workflows' cleanup activities, which no worker serves once the project is removed, and stopping the project workflow first means it starts nothing new.
+- **D6** [gap] TECHNICAL-SPEC §11 `project remove`: it lists what it will stop and remove and says the tracker and repository aren't changed, then asks "Remove it? [y/N]". Only y or yes goes ahead; anything else prints "Nothing changed." and exits 1. `--yes` doesn't ask, as `init --yes` doesn't.
+- **D7** [gap] TECHNICAL-SPEC §11 `project remove`: the entry is removed as text: the `[projects.<name>]` header (bare, "basic" or 'literal' key) and its lines up to the next table, keeping the comments just before that table. If the project is still registered afterwards (written another way, such as a dotted key), the file is restored and the command says to remove the entry by hand.
+- **D8** [gap] TECHNICAL-SPEC §11 `project remove`: the project need not be registered (the issue's case: then it only stops the workflows), and a registered project with nothing running only loses its entry. A project that is neither registered nor running is an error (exit 1, "nothing to remove"). It needs Temporal and changes nothing if it can't reach it. It ends by saying to restart the server and every worker.
+- **D9** [gap] TECHNICAL-SPEC §6.2, §11: after stopping the workflows, `project remove` sends the deployment workflow its existing register signal for `project/<name>` with `Fresh`, which frees the agent-run slots the project held (work plan #161 D6). Why: a terminated project never releases them, and the other projects would lose them for good.
+- **D10** [open] TECHNICAL-SPEC §6.2: the deployment workflow keeps a removed project's ID in its project list, so a later pause change logs that it couldn't tell it. Dropping it needs an unregister signal, a workflow change this issue doesn't need.
 
 ## Verification
 

@@ -128,6 +128,12 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer c.Close()
+	// A removed project's workflows must be stopped first, or they would
+	// run on this deployment (TECHNICAL-SPEC §6.1 "Project scoping", #477).
+	if err := checkNoStrayProjects(ctx, c, dep); err != nil {
+		l.Close()
+		return fail(err)
+	}
 
 	buildID := resolvedVersion()
 	opts := workflows.WorkerOptions(buildID)
