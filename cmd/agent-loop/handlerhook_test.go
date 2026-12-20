@@ -41,7 +41,33 @@ func writeHandler(t *testing.T, e *initEnv, script string) {
 	}
 }
 
+// hookCalls returns the setup hook's calls in log. Step 8's argument
+// checks (check-args, through project validate) are left out; argsCalls
+// returns them.
 func hookCalls(t *testing.T, log string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range allCalls(t, log) {
+		if !strings.HasPrefix(c, "check-args ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// argsCalls returns the argument checks' calls in log.
+func argsCalls(t *testing.T, log string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range allCalls(t, log) {
+		if strings.HasPrefix(c, "check-args ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func allCalls(t *testing.T, log string) []string {
 	t.Helper()
 	data, err := os.ReadFile(log)
 	if os.IsNotExist(err) {
@@ -76,6 +102,11 @@ func TestFR1AC5_HookCheckOncePerProgramAndSetupWithYes(t *testing.T) {
 	}
 	if got := hookCalls(t, log); !slices.Equal(got, []string{"init --check", "init"}) {
 		t.Errorf("hook calls %q", got)
+	}
+	// Step 8 checks each stage's arguments through project validate
+	// (INTEGRATION-SPEC §3.5, work plan #479).
+	if got := argsCalls(t, log); !slices.Equal(got, []string{"check-args implement", "check-args review", "check-args address"}) {
+		t.Errorf("argument checks %q", got)
 	}
 	for _, s := range []string{"agent-loop-claude: the repository needs setup (init --check exited 1)", "needs the widget cache", "+ run agent-loop-claude init in " + e.repo} {
 		if !strings.Contains(out, s) {

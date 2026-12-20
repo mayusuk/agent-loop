@@ -82,18 +82,21 @@ func TestFR1AC2_ValidateNamesEachSeededProblem(t *testing.T) {
 		"warning handler_unsandboxed: stages.implement runs with runner = \"local-unsandboxed\". " + runners.UnsandboxedWarning,
 		"error   handler_contract_unsupported: stages.review.contract:",
 		"error   handler_not_sandboxed: stages.address: \"sh\"",
+		// A program that isn't written for the argument check refuses it
+		// (INTEGRATION-SPEC §3.5, work plan #479 D9).
+		"error   stage_args_refused: stages.address.command: sh check-args refused the arguments (exit 127):\n        sh: check-args:",
 		"warning no_gates:",
 		"error   identity_conflict: identities.owners: account 1001 is the reviewer identity",
 		"error   label_missing: label x",
 		"error   app_permission_extra: the coder app has administration: write",
 		"warning approvals_required:",
-		"widgets: 6 error(s), 3 warning(s)",
+		"widgets: 7 error(s), 3 warning(s)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	if strings.Count(out, "        fix: ") != 9 {
+	if strings.Count(out, "        fix: ") != 10 {
 		t.Errorf("every problem needs a fix line:\n%s", out)
 	}
 }

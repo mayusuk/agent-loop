@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,8 +42,31 @@ var (
 // hookResult is how a hook run ended.
 type hookResult struct {
 	code     int    // the exit code, or -1 when a signal ended it
-	output   string // the check form's output
+	output   string // the check form's output, stdout and stderr
+	stderr   string // the check form's stderr alone
 	timedOut bool
+}
+
+// hookOutput collects a check-form hook's output: both streams in order
+// in all, and stderr alone in errs. exec copies each stream in its own
+// goroutine, so the writes are locked.
+type hookOutput struct {
+	mu        sync.Mutex
+	all, errs bytes.Buffer
+}
+
+type hookStream struct {
+	o      *hookOutput
+	stderr bool
+}
+
+func (s hookStream) Write(p []byte) (int, error) {
+	s.o.mu.Lock()
+	defer s.o.mu.Unlock()
+	if s.stderr {
+		s.o.errs.Write(p)
+	}
+	return s.o.all.Write(p)
 }
 
 // handlerPrograms are the distinct programs (command[0]) of the stages, in
@@ -98,7 +122,7 @@ func runHook(ctx context.Context, prog string, args []string, dir string, env []
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = hookGrace
-	var buf bytes.Buffer
+	var buf hookOutput
 	tty := -1
 	if interactive {
 		if f, ok := in.(*os.File); ok {
@@ -110,7 +134,7 @@ func runHook(ctx context.Context, prog string, args []string, dir string, env []
 		}
 		cmd.Stdout, cmd.Stderr = out, out
 	} else {
-		cmd.Stdout, cmd.Stderr = &buf, &buf
+		cmd.Stdout, cmd.Stderr = hookStream{o: &buf}, hookStream{o: &buf, stderr: true}
 	}
 	if tty >= 0 {
 		// init's group gets the terminal back after the run; it is in the
@@ -142,7 +166,9 @@ func runHook(ctx context.Context, prog string, args []string, dir string, env []
 	case <-ctx.Done():
 		werr = stopHook(pgid, done)
 	}
-	res.output = buf.String()
+	buf.mu.Lock()
+	res.output, res.stderr = buf.all.String(), buf.errs.String()
+	buf.mu.Unlock()
 	res.code = -1
 	var ee *exec.ExitError
 	switch {

@@ -18,6 +18,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/runners"
+	"github.com/mayusuk/agent-loop/internal/secrets"
 )
 
 // runValidate is `agent-loop project validate <project>` (FR-1 AC2, FR-13
@@ -190,6 +191,8 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 			// the daemon and the image are checked below (work plan #165 D1).
 		} else if err := findCommand(st.Command[0], filepath.Dir(p.Path)); err != nil {
 			add(ports.SeverityError, "handler_not_found", fmt.Sprintf("%s.command: %v", key, err), "install the handler, or fix the command's path")
+		} else {
+			out = append(out, checkArgs(ctx, name, st.Command, filepath.Dir(p.Path))...)
 		}
 		if err := contract.CheckVersion(st.Contract); err != nil {
 			add(ports.SeverityError, "handler_contract_unsupported", fmt.Sprintf("%s.contract: %v", key, err),
@@ -223,6 +226,49 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 		}
 	}
 	return out
+}
+
+// checkArgs runs the handler's argument check (INTEGRATION-SPEC §3.5):
+// `<command[0]> check-args <stage> <command[2:]...>`, in dir, the way init
+// runs `init --check`. Exit 0 accepts and 64 means the program has no such
+// check; any other exit is stage_args_refused, with the hook's stderr,
+// redacted and indented. A check that can't start or runs past the limit
+// is the warning stage_args_unchecked (work plan #479 D5 to D7).
+func checkArgs(ctx context.Context, stage string, command []string, dir string) []ports.Problem {
+	key := "stages." + stage + ".command"
+	prog := command[0]
+	args := []string{"check-args", stage}
+	if len(command) > 2 {
+		args = append(args, command[2:]...)
+	}
+	// A relative path names a file in the repository, as findCommand
+	// resolves it; the hook runs in dir, so it starts there too.
+	res, err := runHook(ctx, prog, args, dir, hookEnv(os.Environ()), false, nil, nil)
+	red := secrets.NewRedactor()
+	switch {
+	case err != nil:
+		return []ports.Problem{{Severity: ports.SeverityWarning, Code: "stage_args_unchecked",
+			Message: fmt.Sprintf("%s: %s check-args couldn't run: %s", key, prog, red.Redact(err.Error())),
+			Hint:    "make sure the handler can start; a run still refuses arguments it doesn't accept"}}
+	case res.timedOut:
+		return []ports.Problem{{Severity: ports.SeverityWarning, Code: "stage_args_unchecked",
+			Message: fmt.Sprintf("%s: %s check-args ran past %s and was stopped", key, prog, hookTimeout),
+			Hint:    "make sure the handler's check-args answers; a run still refuses arguments it doesn't accept"}}
+	case res.code == 0 || res.code == HookNoSetup:
+		return nil
+	}
+	msg := fmt.Sprintf("%s: %s check-args refused the arguments (exit %d)", key, prog, res.code)
+	var lines []string
+	for _, l := range strings.Split(strings.TrimRight(red.Redact(res.stderr), "\n"), "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, "        "+l)
+		}
+	}
+	if len(lines) > 0 {
+		msg += ":\n" + strings.Join(lines, "\n")
+	}
+	return []ports.Problem{{Severity: ports.SeverityError, Code: "stage_args_refused", Message: msg,
+		Hint: "fix the stage's command; the handler's documentation lists the arguments it accepts"}}
 }
 
 // findCommand resolves a handler command as the runner would start it in
