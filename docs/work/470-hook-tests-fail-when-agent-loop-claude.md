@@ -3,7 +3,7 @@
 **Issue:** [#470](https://github.com/mayusuk/agent-loop/issues/470) (bug)
 **Branch:** `issue/470-hook-tests-fail-when-agent-loop-claude`
 **Base:** `origin/main @ 99c0c44` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -24,7 +24,7 @@ In `newInitEnv`, set `PATH` to the test's `bin`, then `/usr/bin`, `/bin`, `/usr/
 
 - [x] Test that fails because the inherited `PATH` reaches an installed handler
 - [x] Give `newInitEnv` a `PATH` of the test's `bin` and the system directories only
-- [ ] Run the `cmd/agent-loop` suite with the real handler installed on `PATH`, and the repository checks
+- [x] Run the `cmd/agent-loop` suite with the real handler installed on `PATH`, and the repository checks
 
 ## Acceptance criteria
 
@@ -45,4 +45,4 @@ On a system where `sh` or `sleep` is only outside `/bin` and `/usr/bin` (for exa
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `newInitEnv` sets `PATH` to the test's `bin` and `/usr/bin:/bin:/usr/sbin:/sbin`. `TestFR1AC5_HookMissingProgramIgnoresInstalledHandler` failed before the fix and passes after it. With `/opt/homebrew/bin/agent-loop-claude` 0.4.0 installed and on `PATH`, the whole `cmd/agent-loop` suite and `wf.py verify` pass, so the local baseline no longer needs that directory taken off `PATH`. No follow-ups.
