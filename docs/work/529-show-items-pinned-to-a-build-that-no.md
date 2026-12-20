@@ -31,8 +31,8 @@ Each worker now records its build ID (the release version) with its heartbeat. T
 
 - [x] 1. Projection: `hosts.build_id` (new and migrated databases), `Host.BuildID` through `UpsertHost`, `ClaimHost`, `Hosts`; `BoardRow.WorkflowID`. Tests first.
 - [x] 2. Worker records its build with each heartbeat. Test first.
-- [ ] 3. `api.PinnedWorkflow`, `Workflows.Pinned`, `TemporalWorkflows.Pinned` (mock client test), `BuildWaits`.
-- [ ] 4. Board shows `build <id>` (items, mint, plan rows), with precedence over the slot and capable-host waits; server passes its build. `TestFR11AC4_BoardShowsBuildWait` first.
+- [x] 3. `api.PinnedWorkflow`, `Workflows.Pinned`, `TemporalWorkflows.Pinned` (mock client test), `BuildWaits`.
+- [x] 4. Board shows `build <id>` (items, mint, plan rows), with precedence over the slot and capable-host waits; server passes its build. `TestFR11AC4_BoardShowsBuildWait` first.
 - [ ] 5. `agent-loop host check` lists the stranded workflows. Test first.
 
 ## Acceptance criteria
