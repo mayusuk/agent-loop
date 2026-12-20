@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -254,28 +255,50 @@ func TestFR16AC2_RaisedAgentRunLimitGrantsAWaiter(t *testing.T) {
 	noSlotLeak(t, *in.State)
 }
 
-// configLeaf is a leaf field of ProjectConfig: a value that isn't a
-// struct. Maps and slices are leaves.
-type configLeaf struct {
-	path  string
-	index []int
-}
-
-func configLeaves(t reflect.Type, prefix string, index []int) []configLeaf {
-	var out []configLeaf
+// configLeaves are the leaf field paths of ProjectConfig: values that
+// aren't structs. A map is a leaf (a stage added or removed), and a map of
+// structs also has a leaf for each field of its values, under "[]" (a
+// field changed in an existing stage's limits).
+func configLeaves(t reflect.Type, prefix string) []string {
+	var out []string
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
 			continue
 		}
-		idx := append(slices.Clone(index), i)
-		if f.Type.Kind() == reflect.Struct && f.Type != reflect.TypeOf(time.Time{}) {
-			out = append(out, configLeaves(f.Type, prefix+f.Name+".", idx)...)
-			continue
+		path := prefix + f.Name
+		switch {
+		case f.Type.Kind() == reflect.Struct:
+			out = append(out, configLeaves(f.Type, path+".")...)
+		case f.Type.Kind() == reflect.Map && f.Type.Elem().Kind() == reflect.Struct:
+			out = append(out, path)
+			out = append(out, configLeaves(f.Type.Elem(), path+".[].")...)
+		default:
+			out = append(out, path)
 		}
-		out = append(out, configLeaf{prefix + f.Name, idx})
 	}
 	return out
+}
+
+// mutateConfigField changes the leaf at path inside v; "[]" changes it in
+// every value of a map. It reports whether it found a value to change.
+func mutateConfigField(t *testing.T, v reflect.Value, path []string) bool {
+	t.Helper()
+	switch {
+	case len(path) == 0:
+		mutateValue(t, v)
+		return true
+	case path[0] == "[]":
+		found := false
+		for _, k := range v.MapKeys() {
+			e := reflect.New(v.Type().Elem()).Elem()
+			e.Set(v.MapIndex(k))
+			found = mutateConfigField(t, e, path[1:]) || found
+			v.SetMapIndex(k, e)
+		}
+		return found
+	}
+	return mutateConfigField(t, v.FieldByName(path[0]), path[1:])
 }
 
 // mutateValue changes v to another value of its type: a map or slice gets
@@ -338,14 +361,20 @@ func TestFR12AC5_ConfigChangesCoversEveryField(t *testing.T) {
 	if got := ConfigChanges(base, copyConfig(t, base)); len(got) != 0 {
 		t.Fatalf("an unchanged config names %v", got)
 	}
-	for _, l := range configLeaves(reflect.TypeOf(base), "", nil) {
+	leaves := configLeaves(reflect.TypeOf(base), "")
+	if !slices.Contains(leaves, "Item.Policy.Stages.[].Attempts") {
+		t.Fatalf("leaves %v don't reach into the stages' limits", leaves)
+	}
+	for _, l := range leaves {
 		c := copyConfig(t, base)
-		mutateValue(t, reflect.ValueOf(&c).Elem().FieldByIndex(l.index))
+		if !mutateConfigField(t, reflect.ValueOf(&c).Elem(), strings.Split(l, ".")) {
+			t.Fatalf("%s: the base config has no value to change", l)
+		}
 		if reflect.DeepEqual(c, base) {
-			t.Fatalf("%s: the mutation changed nothing", l.path)
+			t.Fatalf("%s: the mutation changed nothing", l)
 		}
 		if got := ConfigChanges(base, c); len(got) == 0 {
-			t.Errorf("a change to %s names no key", l.path)
+			t.Errorf("a change to %s names no key", l)
 		}
 	}
 	b := copyConfig(t, base)
@@ -353,5 +382,105 @@ func TestFR12AC5_ConfigChangesCoversEveryField(t *testing.T) {
 	b.Item.Policy.Stages[contract.StageReview] = core.StageLimits{TimeLimit: time.Hour, Attempts: 3}
 	if got, want := ConfigChanges(base, b), []string{"max_rounds", "stages.review.attempts", "wip"}; !slices.Equal(got, want) {
 		t.Fatalf("changes %v, want %v", got, want)
+	}
+}
+
+// FR-9 AC1, FR-12 AC5, TECHNICAL-SPEC §6.2, §13, #523 D-b: a mint started
+// after a config signal takes the new config. The project starts with mint
+// disabled, so the owner's mint is refused with minter_disabled; a config
+// signal turns mint on (a source_of_truth and a mint stage command were
+// added) and changes the mint stage's limits; the next mint is started,
+// and its MintWorkflow gets the new item settings.
+func TestFR12AC5_MintAfterAConfigSignalUsesTheNewConfig(t *testing.T) {
+	w := newWF(t)
+	w.cfg.Item.Policy.MaxRounds = 2
+	var mu sync.Mutex
+	var started []MintInput
+	w.env.OnWorkflow(MintWorkflow, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in MintInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		started = append(started, in)
+		return nil
+	})
+	refused := w.mintAt(5 * time.Minute)
+	b := copyConfig(t, w.cfg)
+	b.MintEnabled = true
+	b.Item.Policy.MaxRounds = 7
+	b.Item.Policy.Stages = map[contract.Stage]core.StageLimits{contract.StageMint: {TimeLimit: 3 * time.Hour, Attempts: 4}}
+	w.signalAt(10*time.Minute, SignalConfig, ConfigSignal{Config: b})
+	allowed := w.mintAt(15 * time.Minute)
+	w.runProjectInput(nil)
+
+	if !refused.done || refused.err != nil || refused.reply.Refused != ReasonMinterDisabled {
+		t.Fatalf("mint before the signal: %+v, want refused with %s", refused, ReasonMinterDisabled)
+	}
+	if !allowed.done || allowed.err != nil || allowed.reply.Refused != "" {
+		t.Fatalf("mint after the signal: %+v, want it started", allowed)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(started) != 1 {
+		t.Fatalf("%d mint workflows started, want 1", len(started))
+	}
+	want := b.Item
+	want.Project = b.Name
+	if !reflect.DeepEqual(started[0].Settings, want) {
+		t.Fatalf("the mint got settings %+v, want config B's %+v", started[0].Settings, want)
+	}
+}
+
+// TECHNICAL-SPEC §6.2, work plan #524 D3, D6: every server start sends the
+// config, usually unchanged. An unchanged config re-arms no timer and asks
+// for no slot: the run still continues as new at its supervisor interval
+// from the start, not a full interval after the signal, and polls on its
+// old schedule.
+func TestFR12AC5_UnchangedConfigSignalChangesNothing(t *testing.T) {
+	w := newWF(t)
+	w.cfg.SupervisorInterval = 30 * time.Minute
+	w.cfg.PollInterval = 10 * time.Minute
+	w.cfg.AgentRuns = 1
+	var mu sync.Mutex
+	var polls []time.Duration
+	start := w.env.Now()
+	w.env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "Poll" {
+			mu.Lock()
+			polls = append(polls, w.env.Now().Sub(start))
+			mu.Unlock()
+		}
+	})
+	var a admissions
+	a.watch(w)
+	st := &ProjectState{Daily: core.DailyCount{Day: w.f.Now().UTC().Format(time.DateOnly)}}
+	// a1 holds the only slot and b1 waits for it while the signal comes.
+	w.signalAt(time.Minute, SignalAdmit, agentReq("a", "a1"))
+	w.signalAt(2*time.Minute, SignalAdmit, agentReq("b", "b1"))
+	w.signalAt(15*time.Minute, SignalConfig, ConfigSignal{Config: copyConfig(t, w.cfg)})
+	requests := func() int {
+		w.dep.mu.Lock()
+		defer w.dep.mu.Unlock()
+		return w.dep.requests
+	}
+	var before, after int
+	w.env.RegisterDelayedCallback(func() { before = requests() }, 14*time.Minute)
+	w.env.RegisterDelayedCallback(func() { after = requests() }, 16*time.Minute)
+	in := w.runProjectInput(st)
+
+	if got := w.env.Now().Sub(start); got != 30*time.Minute {
+		t.Fatalf("the run continued as new %s after its start, want 30m: an unchanged config re-armed the supervisor timer", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []time.Duration{10 * time.Minute, 20 * time.Minute, 30 * time.Minute}; !slices.Equal(polls, want) {
+		t.Fatalf("polls at %v, want %v: an unchanged config re-armed the poll timer", polls, want)
+	}
+	if before != 1 || after != before {
+		t.Fatalf("deployment requests %d before the signal, %d after; want a1's 1 both times: an unchanged config asked for a slot", before, after)
+	}
+	if want := []string{"fake/a a1 granted", "fake/b b1 wait_slot"}; !slices.Equal(a.list(), want) {
+		t.Fatalf("admissions %v, want %v", a.list(), want)
+	}
+	if !reflect.DeepEqual(in.Config, w.cfg) {
+		t.Fatalf("continue-as-new carried %+v, want the unchanged %+v", in.Config, w.cfg)
 	}
 }
