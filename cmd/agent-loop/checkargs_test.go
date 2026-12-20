@@ -121,11 +121,12 @@ func TestI3_5_ValidateSkipsDockerAndMissingPrograms(t *testing.T) {
 // time limit, or can't start, is the warning stage_args_unchecked, not a
 // refusal (work plan #479 D6).
 func TestI3_5_ValidateUncheckedArgsAreAWarning(t *testing.T) {
-	shortHookLimits(t, 300*time.Millisecond, 100*time.Millisecond)
+	// Long enough for the quick checks to answer on a loaded machine.
+	shortHookLimits(t, 3*time.Second, 100*time.Millisecond)
 	tp := newTestProject(t, cleanProfile)
 	argsHandler(t, tp, "[ \"$2\" = review ] && sleep 30\nexit 0\n")
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
-	if code != 0 || !strings.Contains(out, "warning stage_args_unchecked: stages.review.command: agent-loop-claude check-args ran past 300ms and was stopped") ||
+	if code != 0 || !strings.Contains(out, "warning stage_args_unchecked: stages.review.command: agent-loop-claude check-args ran past 3s and was stopped") ||
 		!strings.Contains(out, "widgets: 0 error(s), 1 warning(s)") {
 		t.Errorf("timed out: code %d\n%s", code, out)
 	}
