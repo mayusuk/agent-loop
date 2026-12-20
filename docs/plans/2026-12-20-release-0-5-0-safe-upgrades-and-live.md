@@ -1,8 +1,8 @@
 # Plan: Release 0.5.0: safe upgrades and live profile changes
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ 99c0c44`
-**Tracking issue:** —
+**Tracking issue:** #526
 
 ## Goal
 
@@ -78,8 +78,7 @@ This is release 0.5.0, not a PRODUCT-SPEC §12 milestone. Per-project container 
 
 ## Tasks
 
-### T1: Spec: safe upgrades, profile changes, project scoping and agent flags
-
+### T1: Spec: safe upgrades, profile changes, project scoping and agent flags (#527)
 Docs only. Record #523's rulings D-a to D-c and this plan's D1 to D13 in the specs, then close #523. PRODUCT-SPEC: an upgrade AC under FR-12 (D1, D2), the `build <id>` wait in FR-11 and §6 (D3), the raised-limit wake in FR-16 AC4 (D7), the running-config display in FR-11 (D8), project scoping and `project remove` in FR-15 (D9), and the profile-change AC with D-a to D-c, all in the decision list. TECHNICAL-SPEC: §6.3 "Workflow code changes" with the move-on-start procedure (D1, D2), §6.2 for the `config` signal, §6.4's capable-host paragraph reworded as #523 asks, §11 for `project reload [--dry-run]` and `project remove`, §13 with a "takes effect" column, §14 for N-1 compatibility, the corpus and the tier 1 upgrade test (D4 to D6), and §7.2 for the agent-flag allow list (D10). INTEGRATION-SPEC §3.5: the `check-args` hook (D11, D12).
 
 **Depends on:** —
@@ -90,8 +89,7 @@ Docs only. Record #523's rulings D-a to D-c and this plan's D1 to D13 in the spe
 - TECHNICAL-SPEC §14 names `TestLiveTemporal_Upgrade` in tier 1 and the corpus path.
 - `sh scripts/validate-plans.sh` and the doc tests pass. #523 is closed by the PR.
 
-### T2: Specs: fold the 0.4.0 gates follow-ups and the older release-gate follow-ups
-
+### T2: Specs: fold the 0.4.0 gates follow-ups and the older release-gate follow-ups (#528)
 Docs only. Fold each `spec` follow-up's decisions into the spec section it cites, as #464 to #468 did after 0.3.0: #490, #492, #494, #496, #499, #501, #503, #505 and #507 (the gates-before-review plan), and #349, #384, #396 and #405 (release-gate and live-flake details). Close each follow-up in the PR. For #393's follow-up #394: PR #395 was closed without merging, so close #394 as its body says.
 
 **Depends on:** —
@@ -101,8 +99,7 @@ Docs only. Fold each `spec` follow-up's decisions into the spec section it cites
 - #507 D4's open point (no PRODUCT-SPEC §11 step for gate fixes) is either given a §11 step or recorded as open in PRODUCT-SPEC §16 or the equivalent open-questions list.
 - The PR closes #349, #384, #394, #396, #405, #490, #492, #494, #496, #499, #501, #503, #505 and #507.
 
-### T3: Show items pinned to a build that no worker runs
-
+### T3: Show items pinned to a build that no worker runs (#529)
 In `internal/api` and `internal/projection` (board) and `cmd/agent-loop` (`host check`): find open item, mint and materialise workflows whose pinned build has no healthy host. Use Temporal visibility (the deployment version search attribute) or `DescribeWorkflowExecution`, and the `hosts` table's build per worker. Record each worker's build ID with its heartbeat if it isn't recorded yet. The board's row for such a workflow shows the wait `build <id>`, which takes precedence over the other waits (D3). `host check` lists them. No workflow code changes.
 
 **Depends on:** T1
@@ -112,8 +109,7 @@ In `internal/api` and `internal/projection` (board) and `cmd/agent-loop` (`host 
 - An item pinned to the current build, or to a build a healthy host runs, shows no such wait.
 - The board's other rows and the capable-host wait behave as before (existing board tests pass).
 
-### T4: Move pinned workflows to the current build when the server starts
-
+### T4: Move pinned workflows to the current build when the server starts (#530)
 In `cmd/agent-loop/serverstart.go`, with a helper in `internal/workflows` (for example `upgrade.go`): before the project workflows start, list open `ItemWorkflow`, `MintWorkflow` and `MaterialiseWorkflow` executions pinned to another build ID in deployment `agent-loop`. For each, fetch the history, replay it with `worker.NewWorkflowReplayer` against the current build's registrations, and on success call `UpdateWorkflowExecutionOptions` with a pinned versioning override to the current build. Log a decision and print `moved <workflow> from <old> to <new>`. On a replay failure, leave the workflow, print it with the diverging event and the owner's options, and notify once per workflow and build (D2). Make the step idempotent, so a second start moves nothing twice. Closes #510.
 
 **Depends on:** T1, T3
@@ -125,8 +121,7 @@ In `cmd/agent-loop/serverstart.go`, with a helper in `internal/workflows` (for e
 - Mint and materialise workflows are moved the same way as items.
 - `ProjectWorkflow` and `DeploymentWorkflow` (AutoUpgrade) are never overridden.
 
-### T5: Previous-release history corpus, cross-version replay, and the tier 1 upgrade test
-
+### T5: Previous-release history corpus, cross-version replay, and the tier 1 upgrade test (#531)
 Covers #511 (close it with this PR). Add a recorder test in `internal/workflows` (build tag `recordhistories`) that drives fake-adapter scenarios to every stop state #511 lists: implementing, in_review, addressing, checking, merging, escalated (round limit, gate failed), paused, waiting_limit, waiting for a slot, a mint in progress, a plan in `materialise_escalated`, and just before continue-as-new. It writes each history to `internal/workflows/testdata/histories/<version>/`. Add `scripts/record-histories.sh <tag>`, which runs the recorder in a worktree of the tag (copying the recorder in where the tag lacks it, D5), and record the 0.4.0 corpus. Extend the replay test to replay every corpus version back to N-1 (D4). Add `TestLiveTemporal_Upgrade` to live tier 1 (`tools/release-gate`, D6): build the previous release from its tag, start items on it against a dev server, stop it in the corpus states, start the current build's server and worker (which runs T4), signal the items (resume, remove `needs-owner`, pause, abort) and drive them to merge or escalation. Update docs/RELEASING.md so making a release runs `record-histories.sh` for the new version. Extend the release test that checks `CHANGELOG.md` sections to check that the previous version's corpus exists.
 
 **Depends on:** T4
@@ -137,8 +132,7 @@ Covers #511 (close it with this PR). Add a recorder test in `internal/workflows`
 - `TestLiveTemporal_Upgrade` passes on the dev server, and fails when T4's move is disabled (an item stops getting workflow tasks).
 - The release test fails when the previous version's corpus directory is missing.
 
-### T6: A raised daily limit wakes waiting items, and the board shows the running config
-
+### T6: A raised daily limit wakes waiting items, and the board shows the running config (#532)
 Covers the parts of #480 that #524 and #525 don't. In `internal/workflows/project.go`, when a `config` signal (#524) or `limits` signal raises the daily agent-run count or spend limit, wake every item waiting in `waiting_limit` for the daily limit, through the same path as `DayBoundary` (D7). Guard it with `workflow.GetVersion` and add a replay history. In the projection and board, show per project a short hash of the running server config and when it was applied (D8). Add `--dry-run` to `agent-loop project reload` (#525) to list the differences between the profile file and the running config, without signalling. Close #480 when this merges.
 
 **Depends on:** #524, #525
@@ -150,8 +144,7 @@ Covers the parts of #480 that #524 and #525 don't. In `internal/workflows/projec
 - `project reload --dry-run` prints the changed keys, sorted into server and worker settings, and sends no signal (API test with a fake workflow client).
 - Replay tests pass for histories recorded before the change, including the 0.4.0 corpus.
 
-### T7: Docs, changelogs and the 0.5.0 release
-
+### T7: Docs, changelogs and the 0.5.0 release (#533)
 Write the 0.5.0 sections of `CHANGELOG.md` and `handlers/CHANGELOG.md`, and set `Release` in `handlers/cmd/agent-loop-claude/main.go` to `0.5.0`. In docs/GETTING-STARTED.md, add short sections on "Upgrading" (what `server start` does with in-flight items, the `build` wait, N-1, upgrade through each minor release), "Changing the profile" (restart and `project reload`, and which settings need a worker restart), and "Removing a project" (`project remove`). In handlers/README.md, document the agent-flag allow list and `check-args`. Record the 0.5.0 history corpus (T5) and run the release gate for `v0.5.0`, including the tier 1 upgrade test.
 
 **Depends on:** T2, T5, T6, #477, #479, #498, #509, #470
