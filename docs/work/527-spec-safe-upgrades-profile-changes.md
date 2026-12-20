@@ -47,7 +47,7 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 
 ## Steps
 
-- [ ] TECHNICAL-SPEC: §6.1 to §6.5, §7.2, §7.3, §8.4, §10, §11, §13, §14, §15, §16
+- [x] TECHNICAL-SPEC: §6.1 to §6.5, §7.2, §7.3, §8.4, §10, §11, §13, §14, §15, §16
 - [ ] INTEGRATION-SPEC: §2, §3.5, §4.2, §5.2, §6.5, §9.7, §11, §12.2, §12.4, §14
 - [ ] PRODUCT-SPEC: FR-11, FR-12, FR-15, FR-16, decision D49
 - [ ] Verify, and close #394 with a comment
@@ -63,7 +63,13 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 
 ## Decisions
 
-None.
+- **D1** [ambiguity] PRODUCT-SPEC FR-16 AC4, TECHNICAL-SPEC §6.5 (0.5.0 plan D7, T6 #532): only a `config` signal that raises the project's `limits.daily_agent_runs` or `limits.daily_spend` wakes items waiting for the daily limit. The deployment's `[limits]` holds only `agent_runs`, the deployment-wide concurrent slots (§13), so a deployment `limits` signal never changes the daily limit. Plan D7 and T6's second acceptance criterion read as if it could. Why: the daily limit is a per-project profile setting.
+- **D2** [gap] TECHNICAL-SPEC §10 (0.5.0 plan D8): the board's project line shows `config <hash> applied <RFC 3339 UTC time>`. The hash is the first 12 hex digits of the SHA-256 of the `ProjectConfig` the server sent, and the time is when the workflow took it, both from the workflow's state query. Why: the plan said "a short hash" without a format, and the state query already carries the config.
+- **D3** [gap] TECHNICAL-SPEC §11 (0.5.0 plan D9): `agent-loop project remove` asks before it stops anything, stops the project's project, item, mint and plan workflows, removes its deployment-config entry, and never writes to the tracker or repository. Adding the project again adopts its items as after a restart. Why: it ends running work, and the plan didn't say what happens to the tracker.
+- **D4** [gap] TECHNICAL-SPEC §11 (0.5.0 plan D3): `host check` exits 1 when a workflow is pinned to a build that no healthy host runs. Why: it is a check, and the plan only said it lists them.
+- **D5** [gap] TECHNICAL-SPEC §6.4 (0.5.0 plan D3): the `build <id>` wait replaces every other wait on the row, the slot and capable-host waits included. Why: nothing else can move the workflow until its build runs or it is moved.
+- **D6** [gap] TECHNICAL-SPEC §13 (#523): besides `server` and `worker`, a third "Takes effect" value, `both`, covers `types` and `source_of_truth`, which both processes read. `stages.<stage>.*` is split by sub-key. Keys the table doesn't list (`tracker.*`, `code_host.*`, `release_apps`, a stage's `command`, `runner` and `contract`) are `worker`. Why: #523's list didn't name these keys, and its "mint enabled" setting depends on both.
+- **D7** [gap] TECHNICAL-SPEC §15 (#482 D12): a "Numbered releases" note under the milestone table lists what 0.3.0, 0.4.0 and 0.5.0 ship. Why: the milestone rows can't hold releases between milestones, and #482 D12 asked for a release-mapping entry.
 
 ## Verification
 
