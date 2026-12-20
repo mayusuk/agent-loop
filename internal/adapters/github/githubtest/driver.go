@@ -471,7 +471,8 @@ const contentsWriteTries = 4
 // and when a later read of the file holds what a PUT that got a 5xx or no
 // answer sent, that write landed and the branch tip is returned without
 // writing again, even if a stale read and a 409 came in between (#509
-// D2, D3). Any other error is returned at once.
+// D2, D3); a PUT that would not change the file is never taken as landed.
+// Any other error is returned at once.
 func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message string, build func(old string) string) (ports.Commit, error) {
 	step := d.ReadRetryStep
 	if step <= 0 {
@@ -519,7 +520,11 @@ func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message strin
 		}
 		stale := ce.status == http.StatusConflict && bytes.Contains(ce.body, []byte("does not match"))
 		unanswered := ce.noAnswer || ce.status >= 500
-		if unanswered {
+		// A write of the content the file already held can't be told
+		// from one that did not land, so it is not taken as landed: it is
+		// written again, at worst as a second commit with no change (#509
+		// D2, review R4).
+		if unanswered && sent != old {
 			lost[sent] = true
 		}
 		if !stale && !unanswered {

@@ -278,6 +278,32 @@ func TestIssue509_LandedWriteNotRepeatedAfterStaleRead(t *testing.T) {
 	}
 }
 
+// Issue #509 (review R4): a PushFiles of the content the file already
+// holds whose PUT gets a 5xx that did not land is retried, not taken as
+// landed: the content can't tell the two apart, and the caller expects
+// a new commit.
+func TestIssue509_UnchangedContentRetriedAfter5xx(t *testing.T) {
+	s := newContentsStub(t)
+	d, owner, _ := s.driver()
+	files := map[string]string{"plans/c22/plan.md": "# Plan\n"}
+	if _, err := d.PushFiles(owner, "b1", files); err != nil {
+		t.Fatalf("first PushFiles: %v", err)
+	}
+	s.mu.Lock()
+	s.script = []putAnswer{{status: 500, body: `{"message":"Server Error"}`}}
+	s.mu.Unlock()
+	got, err := d.PushFiles(owner, "b1", files)
+	if err != nil {
+		t.Fatalf("second PushFiles: %v", err)
+	}
+	if got != "c2" {
+		t.Errorf("commit %q, want the retry's new commit c2", got)
+	}
+	if puts, _ := s.counts(); puts != 3 {
+		t.Errorf("%d PUTs, want 3 (the first push, the 500, the retry)", puts)
+	}
+}
+
 // Issue #509: a write refused on every try fails after 4 tries with the
 // last error, waiting 1s, 2s and 4s between them.
 func TestIssue509_ContentsWriteBounded(t *testing.T) {
