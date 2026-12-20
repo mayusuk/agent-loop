@@ -3,7 +3,7 @@
 **Issue:** [#477](https://github.com/mayusuk/agent-loop/issues/477) (bug)
 **Branch:** `issue/477-a-project-removed-from-the-deployment`
 **Base:** `origin/main @ 11c60df` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -64,6 +64,7 @@ From the specs (the issue defers to them):
 - **D8** [gap] TECHNICAL-SPEC §11 `project remove`: the project need not be registered (the issue's case: then it only stops the workflows), and a registered project with nothing running only loses its entry. A project that is neither registered nor running is an error (exit 1, "nothing to remove"). It needs Temporal and changes nothing if it can't reach it. It ends by saying to restart the server and every worker.
 - **D9** [gap] TECHNICAL-SPEC §6.2, §11: after stopping the workflows, `project remove` sends the deployment workflow its existing register signal for `project/<name>` with `Fresh`, which frees the agent-run slots the project held (work plan #161 D6). Why: a terminated project never releases them, and the other projects would lose them for good.
 - **D10** [open] TECHNICAL-SPEC §6.2: the deployment workflow keeps a removed project's ID in its project list, so a later pause change logs that it couldn't tell it. Dropping it needs an unregister signal, a workflow change this issue doesn't need.
+- **D11** [open] TECHNICAL-SPEC §10 (#477 "Also"): a tracker cursor `conflict` that can't clear is retried on every pass with no owner notice. Filed as #550.
 
 ## Verification
 
@@ -77,4 +78,8 @@ From the specs (the issue defers to them):
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The scope interceptor (`internal/workflows/scope.go`) sets the `agent-loop-project` header on every activity from the workflow's input and, in `agent-loop worker` (`ServeOnly`), refuses another project's activity with a non-retryable `ForeignProject` error. `TestFR15AC3_WorkerRefusesForeignProjectActivity` failed on the base (the stale `mdtoc-e2e` workflow read `mayusuk-focus`'s feed 121 times and moved its item to merge) and passes now. The scenario harness runs every workflow test with a worker scoped to project `p`, and the replay test replays all 16 earlier histories (no header) and the new `item_claim_to_merge_scoped.json` (recorded with the header on a dev server) with the interceptor installed. No `workflow.GetVersion` was needed: the header changes no command.
+
+`server start` refuses while an unregistered project's `project/<name>` workflow runs (`cmd/agent-loop/projectremove.go`), and `agent-loop project remove` stops a project's workflows, frees its deployment slots and removes its config entry. GETTING-STARTED has "Remove a project" and a troubleshooting row.
+
+Deviation: none from the approach. Follow-ups: #550 (the cursor conflict retried forever, the issue's second "Also"); D10 is left open for the spec issue.
