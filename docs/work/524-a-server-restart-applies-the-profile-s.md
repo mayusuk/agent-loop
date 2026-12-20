@@ -35,7 +35,7 @@
 - [x] 1. Failing tests for the bug: `startServerWorkflows` sends the config with signal-with-start (extend `startClient`); a Temporal testsuite run where item 1 keeps config A, a config B signal raises WIP and `max_rounds`, item 2 is picked under B's WIP and runs with B's policy, and continue-as-new carries B. Declare `SignalConfig` and `ConfigSignal` only. Record `project_config_signal_pre_change.json` with this code (the signal is unhandled) and add it to the replay list.
 - [x] 2. `ProjectWorkflow` handles the `config` signal behind `GetVersion`, re-arms timers, carries the config across continue-as-new; `ConfigChanges` with a reflection test over `ProjectConfig`; testsuite tests for timer re-arming and a bad time zone.
 - [x] 3. `startServerWorkflows` signals-with-start the project; record `project_config_signal.json` with the new code and add it to the replay list.
-- [ ] 4. Profile guard test: every `profile.Profile` field classified, matching §13 and `projectConfig`.
+- [x] 4. Profile guard test: every `profile.Profile` field classified, matching §13 and `projectConfig`.
 - [ ] 5. Outcome, decisions review, verify.
 
 ## Acceptance criteria
