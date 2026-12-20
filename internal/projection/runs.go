@@ -208,6 +208,10 @@ type Host struct {
 	Capabilities []string
 	LastSeen     time.Time
 	LastCheck    string // the last host check's result
+	// BuildID is the release version the worker runs, recorded with its
+	// heartbeat, for the build wait (TECHNICAL-SPEC §6.4). Empty for a
+	// worker older than 0.5.0.
+	BuildID string
 }
 
 // HostHealthWindow is how recently a host must have been seen to be
@@ -244,10 +248,10 @@ func (p *DB) UpsertHost(ctx context.Context, h Host) error {
 	if err != nil {
 		return fmt.Errorf("projection: host: %w", err)
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check)
-		VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
-		last_seen = excluded.last_seen, last_check = excluded.last_check`,
-		h.Name, string(caps), nanos(h.LastSeen), h.LastCheck)
+	_, err = p.db.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
+		last_seen = excluded.last_seen, last_check = excluded.last_check, build_id = excluded.build_id`,
+		h.Name, string(caps), nanos(h.LastSeen), h.LastCheck, h.BuildID)
 	if err != nil {
 		return fmt.Errorf("projection: host: %w", err)
 	}
@@ -268,11 +272,11 @@ func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, 
 	if err != nil {
 		return false, Host{}, fmt.Errorf("projection: host: %w", err)
 	}
-	res, err := p.db.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check)
-		VALUES (?, ?, ?, '') ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
-		last_seen = excluded.last_seen
+	res, err := p.db.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id)
+		VALUES (?, ?, ?, '', ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
+		last_seen = excluded.last_seen, build_id = excluded.build_id
 		WHERE hosts.capabilities = excluded.capabilities OR hosts.last_seen = 0 OR hosts.last_seen < ?`,
-		h.Name, string(caps), nanos(h.LastSeen), now.Add(-HostHealthWindow).UnixNano())
+		h.Name, string(caps), nanos(h.LastSeen), h.BuildID, now.Add(-HostHealthWindow).UnixNano())
 	if err != nil {
 		return false, Host{}, fmt.Errorf("projection: host: %w", err)
 	}
@@ -297,7 +301,7 @@ func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, 
 
 // Hosts returns every host, by name.
 func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT name, capabilities, last_seen, last_check FROM hosts ORDER BY name`)
+	rows, err := p.db.QueryContext(ctx, `SELECT name, capabilities, last_seen, last_check, build_id FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("projection: hosts: %w", err)
 	}
@@ -307,7 +311,7 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 		var h Host
 		var caps string
 		var seen int64
-		if err := rows.Scan(&h.Name, &caps, &seen, &h.LastCheck); err != nil {
+		if err := rows.Scan(&h.Name, &caps, &seen, &h.LastCheck, &h.BuildID); err != nil {
 			return nil, fmt.Errorf("projection: hosts: %w", err)
 		}
 		if err := json.Unmarshal([]byte(caps), &h.Capabilities); err != nil {
