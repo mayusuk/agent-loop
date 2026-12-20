@@ -33,7 +33,7 @@ Each worker now records its build ID (the release version) with its heartbeat. T
 - [x] 2. Worker records its build with each heartbeat. Test first.
 - [x] 3. `api.PinnedWorkflow`, `Workflows.Pinned`, `TemporalWorkflows.Pinned` (mock client test), `BuildWaits`.
 - [x] 4. Board shows `build <id>` (items, mint, plan rows), with precedence over the slot and capable-host waits; server passes its build. `TestFR11AC4_BoardShowsBuildWait` first.
-- [ ] 5. `agent-loop host check` lists the stranded workflows. Test first.
+- [x] 5. `agent-loop host check` lists the stranded workflows. Test first.
 
 ## Acceptance criteria
 
@@ -49,7 +49,8 @@ Each worker now records its build ID (the release version) with its heartbeat. T
 - **D4** [gap] TECHNICAL-SPEC §6.4: the effective build of a workflow is a pinned versioning override's version when there is one, else the deployment version of a workflow whose behaviour is pinned. Workflows of another deployment, unversioned ones, and ones that haven't completed a workflow task (no version yet) are never stranded. Why: an override is what #530 sets, and it takes precedence in Temporal.
 - **D5** [gap] TECHNICAL-SPEC §11 `Board`: when Temporal can't list or describe the pinned workflows, the board shows no build waits and the rest of the board as before; `host check` fails with exit 1 and the error. Why: the board already degrades when Temporal is down (deployment unknown), and `host check` must not say "none" when it couldn't look.
 - **D6** [gap] TECHNICAL-SPEC §6.4: a materialise workflow `plan/<project>/<key>` sets the wait on the board's plan row with that key, and a mint workflow `mint/<project>` on the `minting` row. Why: those are the rows FR-11 AC1 shows for them.
-- **D7** [gap] TECHNICAL-SPEC §11 `host check`: until v0.3 it does only this check. It prints one line per stranded workflow, `<workflow id>  <workflow type>  build <id>`, sorted by workflow ID, under the heading `Waiting for a build no healthy host runs:`, and exits 1; with none it prints `No workflow waits for a build: every pinned workflow's build has a healthy host.` and exits 0. Why: the spec names the content and exit code, not the format.
+- **D7** [gap] TECHNICAL-SPEC §11 `host check`: until v0.3 it does only this check. It prints one line per stranded workflow, `<workflow id>  <workflow type>  build <id>`, sorted by workflow ID, under the heading `Waiting for a build no healthy host runs:`, and exits 1; with none it prints `No workflow waits for a build: every pinned workflow's build has a healthy host.` and exits 0. It reads Temporal and the projection itself, so it works without the server, and judges against its own build. A failed lookup exits 1 with the error. `host` without `check`, or with other arguments, is a usage error (exit 2). Why: the spec names the content and exit code, not the format.
+- **D8** [gap] TECHNICAL-SPEC §11 `host check`: `help` describes it as "List work pinned to an agent-loop version no healthy worker runs; the host bootstrap check follows (v0.3, FR-14 AC4)". Why: §11 keeps the "(v0.3, FR-14 AC4)" mark, and the command now does something before v0.3.
 
 ## Verification
 
