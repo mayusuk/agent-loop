@@ -1,0 +1,74 @@
+# Work plan: Let each stage pass its agent CLI's own flags (model, effort and others) through the handler
+
+**Issue:** [#479](https://github.com/mayusuk/agent-loop/issues/479) (feature)
+**Branch:** `issue/479-let-each-stage-pass-its-agent-cli-s-own`
+**Base:** `origin/main @ 11c60df` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+A stage can choose its agent's model, effort, fallback model and an appended system prompt in its own `command`: `agent-loop-claude <stage> [handler flags] -- <claude flags>` passes the flags to `claude`, within an allow list (`--model`, `--fallback-model`, `--effort`, `--append-system-prompt`), and refuses any other flag before `claude` starts. A new optional handler hook, `<program> check-args <stage> <args...>`, lets `project validate` (and so `init`) report a refused flag before any run, as `stage_args_refused`.
+
+## Context
+
+- TECHNICAL-SPEC §7.2 "Agent flags" (0.5.0 plan D10 to D12): the allow list, `--flag value` or `--flag=value`, passed in order before the handler's fixed arguments and the prompt, any other flag fails the run naming it, the run log records the flags after redaction, no profile-wide default.
+- INTEGRATION-SPEC §3.5 "Argument check": `<program> check-args <stage> <args after command[1]>`, run like `init --check` (working directory, environment, no stdin, captured output, 10 minute limit). Exit 0 accepts, 64 means no such check, any other exit refuses with the reason on stderr, shown indented and redacted. `project validate` runs it for each stage whose program is on the owner's `PATH`; docker stages are skipped. Error code `stage_args_refused` on the stage's `command`. `init` runs it through `project validate`. INTEGRATION-SPEC §12.4 "Agent flags" bullet.
+- Owner decision on #479 (2026-12-20): allow list, not deny list; no profile default; no `claude` version reporting.
+- Code: `handlers/internal/prompt/flags.go` (`ParseFlags`, the stage subcommands' flags), `handlers/internal/claude/claude.go` (`Args`) and `container.go` (`Mode.Args`, `ContainerArgs`), `handlers/internal/stage/implement.go` (`agent`, the one place claude runs), `handlers/cmd/agent-loop-claude/main.go` (subcommands). Core: `cmd/agent-loop/validate.go` (`checkStages`), `cmd/agent-loop/handlerhook.go` (`runHook`, `hookEnv`, used by init's setup hook), `cmd/agent-loop/init.go` step 8 calls `validateProject`.
+- Rules: handlers import only `contract/` from this module; handler tests use the fake `claude`; tests named after the requirement.
+- 0.5.0 plan T7 (#533) writes both changelogs and sets `Release` to 0.5.0, so this issue leaves `CHANGELOG.md`, `handlers/CHANGELOG.md` and `Release` alone. It documents the flags in handlers/README.md and GETTING-STARTED §7 here, since the feature is unusable without them.
+
+## Approach
+
+Handler:
+- `claude.AgentFlags` (the allow list) and `claude.CheckAgentArgs(args) error`: each argument must be an allowed `--flag value` or `--flag=value`; anything else is refused, naming it.
+- `prompt.ParseFlags` splits at the first `--`: before it, the handler flags as today; after it, `Flags.Agent`, checked with `CheckAgentArgs`. `prompt.Usage` gains `[-- <claude flags>]`.
+- `claude.Args(agent, prompt, settings)`, `ContainerArgs(agent, prompt)` and `Mode.Args(agent, prompt)` put the agent flags first, then `-p --output-format json` and the sandbox arguments, then `--` and the prompt.
+- `stage.agent` logs `agent flags: [...]` (the run log goes through the worker's redactor) when there are any, then passes `f.Agent`.
+- `agent-loop-claude check-args <stage> <args...>`: the stage must be one of the four; the arguments get the same `ParseFlags` as a run. Exit 0 accepts, 1 refuses with the reason on stderr, 2 for a missing stage.
+
+Core:
+- `runHook` keeps stderr apart for the check form (`hookResult.stderr`).
+- `checkStages` runs `<command[0]> check-args <stage> <command[2:]...>` for each agent stage whose runner isn't docker and whose program was found, in the profile's directory with `hookEnv`. Exit 0 and 64 pass; another exit is the error `stage_args_refused` with the redacted stderr indented under it; a check that can't start or runs past the limit is a warning `stage_args_unchecked`.
+
+Docs: handlers/README.md "Flags" (agent flags and `check-args`), the subcommand list, and GETTING-STARTED §7.
+
+## Steps
+
+- [ ] 1. Handler: the allow list, `ParseFlags` after `--`, the claude argument order, the run log line (tests first: `TestTS7_2_*` for the allow list, order and log).
+- [ ] 2. Handler: the `check-args` subcommand (tests first: `TestI3_5_CheckArgs*`).
+- [ ] 3. Core: `project validate` runs `check-args` and reports `stage_args_refused` / `stage_args_unchecked`; docker stages skipped; init's hook tests updated for the extra calls (tests first: `TestI3_5_Validate*`).
+- [ ] 4. Docs: handlers/README.md and GETTING-STARTED §7.
+- [ ] 5. Outcome, verify, ship.
+
+## Acceptance criteria
+
+- A stage's `command` can carry `-- <claude flags>`; the allowed ones reach `claude`, in order, before the handler's fixed arguments and the prompt, under the local and docker runners.
+- Any flag outside the allow list fails the run before `claude` starts, naming the flag.
+- The run log records the agent flags used.
+- `project validate` (and `init`) report a refused flag before any run, as `stage_args_refused`; docker stages aren't checked.
+- handlers/README.md and GETTING-STARTED §7 show how.
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC §7.2: in the `--flag value` form, a value that starts with `-` is refused ("--model needs a value"); such a value must use `--flag=value`. An empty value (`--model=` or `--model ""`) is refused too. Why: `claude`'s own parser might read a dash-led value as a flag, which would get past the allow list.
+- **D2** [gap] TECHNICAL-SPEC §7.2: an argument after `--` that isn't an allowed long flag (a bare word, a single-dash flag such as `-m`, a second `--`) is refused, naming it. A flag given twice is refused. `--` with nothing after it is accepted and passes nothing. Why: the spec allows only flags with their values; a repeat has no clear meaning.
+- **D3** [gap] TECHNICAL-SPEC §7.2: the run log line is `agent flags: ["--model" "opus" ...]` (Go-quoted, as given), written before `claude` starts and only when there are any. Why: the spec says only that the flags are recorded.
+- **D4** [gap] INTEGRATION-SPEC §3.5, §12.4: `agent-loop-claude check-args <stage> <args...>` runs the same argument parse as the stage run, so it also refuses a bad handler flag (`--skill` name, `--deadline-margin`), not only the agent flags. A stage other than implement, review, address or mint is refused (exit 1); no stage is a usage error (exit 2). The reason is on stderr as `agent-loop-claude check-args: <stage>: <reason>`. Why: a typo in a handler flag also costs a run; one parser keeps the check and the run in step.
+- **D5** [gap] INTEGRATION-SPEC §3.5: `project validate` runs `check-args` for the agent stages it already checks (implement, review, address, mint), only when the program was found (no `handler_not_found`), in the profile's directory (the repository), with `init`'s hook environment (without agent-loop secrets and stage-contract variables). A `local-unsandboxed` stage is checked like a `local` one. Why: the spec names the working directory as `init --check`'s, which is the repository.
+- **D6** [gap] INTEGRATION-SPEC §3.5: a `check-args` that can't start or runs past the time limit is the warning `stage_args_unchecked` on that stage's command, not an error. Why: like `init`'s hook, a check that didn't answer isn't a refusal; the run still refuses a bad flag.
+- **D7** [ambiguity] INTEGRATION-SPEC §3.5 "its stderr": only the hook's stderr is shown under a refusal; its stdout is dropped. The message is `stages.<stage>.command: <program> check-args refused the arguments (exit <n>):` followed by each non-empty stderr line indented. Why: the spec names stderr; `init --check`'s combined output is a different form.
+- **D8** [gap] #479 proposal: no first-class handler flags (`--model`, `--effort`) are added before `--`. Why: TECHNICAL-SPEC §7.2 names only the `--` form; one way to write them keeps the allow list in one place.
+- **D9** [open] INTEGRATION-SPEC §3.5: a stage program that isn't a handler written for agent-loop (for example `["sh", "-c", "..."]` or `["python3", "handler.py"]`) gets `check-args` as its first argument and usually exits with something other than 0 or 64, so `project validate` now reports `stage_args_refused` for it. This follows the spec ("any other exit refuses") and matches how `init --check` already treats such programs, but it turns a working custom handler's profile into a validate error after the upgrade. The spec may want to say so in GETTING-STARTED level 2, or only treat exit 0 and 1 as answers.
+
+## Verification
+
+Standard checks. Handler tests use the fake `claude` and check the exact arguments it got.
+
+## Risks and open questions
+
+- D9: custom (level 2) handlers that ignore the hook get a validate error. Implemented per spec; flagged for the owner.
+
+## Outcome
+
+_Filled in before shipping._
