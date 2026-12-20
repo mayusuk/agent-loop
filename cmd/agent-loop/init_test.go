@@ -77,7 +77,11 @@ func newInitEnv(t *testing.T) *initEnv {
 	if err := os.WriteFile(filepath.Join(dir, "bin", "agent-loop-claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Only the test's bin and the system directories, never the inherited
+	// PATH: a developer's installed agent-loop-claude would otherwise stand
+	// in for a fake a test removes (#470). The hook scripts need only sh
+	// and the basic tools in /bin and /usr/bin.
+	t.Setenv("PATH", strings.Join([]string{filepath.Join(dir, "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator)))
 	if err := os.WriteFile(e.cfg, []byte("[secrets]\nbackend = \"envfile\"\npath = \""+e.secrets+"\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
