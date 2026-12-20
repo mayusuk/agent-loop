@@ -3,7 +3,7 @@
 **Issue:** [#529](https://github.com/mayusuk/agent-loop/issues/529) (feature)
 **Branch:** `issue/529-show-items-pinned-to-a-build-that-no`
 **Base:** `origin/main @ 11c60df` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -63,4 +63,6 @@ Standard checks only. No live test: the live tier 1 upgrade test is #531.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. Workers record their build in `hosts.build_id` (added to existing databases on open). `api.TemporalWorkflows.Pinned` lists the running item, mint and materialise workflows and their pinned build; `api.Stranded` applies the rule; the board puts `build <id>` on item, minting and plan rows, after the slot and capable-host waits so it replaces them; the server passes its build to the board. `agent-loop host check` is now built for this check only (D7, D8). Tests: `TestFR11AC4_BoardShowsBuildWait` and the other `TestFR11AC4_*Build*`, `TestFR11AC4_TemporalListsPinnedWorkflowsWithTheirBuild` (Temporal SDK mock client), `TestFR11AC4_HostCheck*`, and the projection tests for the column and its migration.
+
+Deviation: none from the approach. The board describes every open pinned-type workflow on each read (one visibility list plus one describe per workflow); with WIP-sized item counts that is cheap, and it keeps the workflow out of it as §6.4 asks. No follow-up issues: the CHANGELOG entry and the GETTING-STARTED "Upgrading" section are T7 (#533).
