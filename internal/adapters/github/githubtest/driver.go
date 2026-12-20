@@ -160,8 +160,9 @@ const readRetryMaxWait = time.Minute
 // times while the answer is transient: a 5xx, a secondary rate limit, or
 // no answer at all (a connection error). Each wait doubles from ReadRetryStep, or is the Retry-After
 // wait when that is longer, capped at readRetryMaxWait. Writes and every
-// other error are not retried: the driver's writes have no idempotency
-// key (issue #444, work plan D1).
+// other error are not retried here: the driver's writes have no idempotency
+// key (issue #444, work plan D1). Contents writes, which are conditional on
+// a blob SHA, are retried by writeContents (#509 D2).
 func (d *Driver) callRepoRead(as ports.Actor, repo, method, path string, in, out any) error {
 	if method != http.MethodGet {
 		return d.callRepoOnce(as, repo, method, path, in, out)
@@ -467,9 +468,10 @@ const contentsWriteTries = 4
 // tried again, up to contentsWriteTries times with the read retry's
 // waits, reading the file afresh first. A PUT carries the blob SHA it
 // replaces, so a repeat of a write that landed is refused, not applied;
-// and when the file read after a 5xx or no answer already holds what was
-// sent, the write landed and the branch tip is returned without writing
-// again (#509 D2, D3). Any other error is returned at once.
+// and when a later read of the file holds what a PUT that got a 5xx or no
+// answer sent, that write landed and the branch tip is returned without
+// writing again, even if a stale read and a 409 came in between (#509
+// D2, D3). Any other error is returned at once.
 func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message string, build func(old string) string) (ports.Commit, error) {
 	step := d.ReadRetryStep
 	if step <= 0 {
@@ -480,7 +482,7 @@ func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message strin
 		sleep = time.Sleep
 	}
 	var err error
-	sent, lost := "", false
+	lost := map[string]bool{} // what PUTs that got a 5xx or no answer sent
 	for i := 0; i < contentsWriteTries; i++ {
 		if i > 0 {
 			sleep(min(step<<(i-1), readRetryMaxWait))
@@ -495,12 +497,12 @@ func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message strin
 			raw, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
 			old = string(raw)
 			in["sha"] = cur.SHA
-			if lost && old == sent {
+			if lost[old] {
 				tip, terr := d.tipIn(as, repo, branch)
 				return ports.Commit(tip), terr
 			}
 		}
-		sent = build(old)
+		sent := build(old)
 		in["content"] = base64.StdEncoding.EncodeToString([]byte(sent))
 		var out struct {
 			Commit struct {
@@ -516,8 +518,11 @@ func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message strin
 			return "", err
 		}
 		stale := ce.status == http.StatusConflict && bytes.Contains(ce.body, []byte("does not match"))
-		lost = ce.noAnswer || ce.status >= 500
-		if !stale && !lost {
+		unanswered := ce.noAnswer || ce.status >= 500
+		if unanswered {
+			lost[sent] = true
+		}
+		if !stale && !unanswered {
 			return "", err
 		}
 	}

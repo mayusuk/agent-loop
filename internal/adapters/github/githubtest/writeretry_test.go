@@ -18,6 +18,7 @@ import (
 
 // putAnswer is a scripted answer to one PUT /contents: status and body,
 // and whether the write is made first (a write whose response was lost).
+// Status 0 closes the connection without an answer.
 type putAnswer struct {
 	status int
 	body   string
@@ -31,12 +32,15 @@ type putAnswer struct {
 type contentsStub struct {
 	srv *httptest.Server
 
-	mu     sync.Mutex
-	files  map[string]stubFile
-	script []putAnswer
-	puts   int
-	reads  int
-	commit int
+	mu        sync.Mutex
+	files     map[string]stubFile
+	script    []putAnswer
+	stale     int  // contents reads still to serve the blob before the last write
+	staleNext bool // the next PUT sets stale to 1
+	prev      map[string]stubFile
+	puts      int
+	reads     int
+	commit    int
 }
 
 type stubFile struct {
@@ -46,7 +50,7 @@ type stubFile struct {
 
 func newContentsStub(t *testing.T, script ...putAnswer) *contentsStub {
 	t.Helper()
-	s := &contentsStub{files: map[string]stubFile{}, script: script}
+	s := &contentsStub{files: map[string]stubFile{}, prev: map[string]stubFile{}, script: script}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -63,6 +67,10 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/contents/"):
 		s.reads++
 		f, ok := s.files[strings.TrimPrefix(p, "/contents/")]
+		if s.stale > 0 {
+			s.stale--
+			f, ok = s.prev[strings.TrimPrefix(p, "/contents/")]
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
@@ -71,6 +79,9 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": f.sha, "content": base64.StdEncoding.EncodeToString([]byte(f.content))})
 	case r.Method == http.MethodPut && strings.HasPrefix(p, "/contents/"):
 		s.puts++
+		if s.staleNext {
+			s.staleNext, s.stale = false, 1
+		}
 		path := strings.TrimPrefix(p, "/contents/")
 		var in struct {
 			SHA     string `json:"sha"`
@@ -82,6 +93,12 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 			s.script = s.script[1:]
 			if a.land {
 				s.write(path, in.Content)
+			}
+			if a.status == 0 {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
 			}
 			w.WriteHeader(a.status)
 			_, _ = w.Write([]byte(a.body))
@@ -102,6 +119,7 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 func (s *contentsStub) write(path, b64 string) {
 	raw, _ := base64.StdEncoding.DecodeString(b64)
 	s.commit++
+	s.prev[path] = s.files[path]
 	s.files[path] = stubFile{sha: fmt.Sprintf("b%d", s.commit), content: string(raw)}
 }
 
@@ -156,6 +174,7 @@ func TestIssue509_ContentsWriteRetried(t *testing.T) {
 		{"409 does not match", putAnswer{status: 409, body: doesNotMatch}},
 		{"500", putAnswer{status: 500, body: `{"message":"Server Error"}`}},
 		{"502", putAnswer{status: 502, body: `{"message":"Bad Gateway"}`}},
+		{"no answer", putAnswer{status: 0}},
 	}
 	for _, w := range writes {
 		for _, c := range answers {
@@ -205,25 +224,57 @@ func TestIssue509_PushRetryUsesFreshSHA(t *testing.T) {
 // branch tip is returned.
 func TestIssue509_LandedWriteNotRepeated(t *testing.T) {
 	for _, w := range writes {
-		t.Run(w.name, func(t *testing.T) {
-			s := newContentsStub(t, putAnswer{status: 500, body: `{"message":"Server Error"}`, land: true})
-			d, owner, _ := s.driver()
-			got, err := w.do(d, owner)
-			if err != nil {
-				t.Fatalf("%s: %v", w.name, err)
-			}
-			if got != "c1" {
-				t.Errorf("commit %q, want the tip c1", got)
-			}
-			if puts, _ := s.counts(); puts != 1 {
-				t.Errorf("%d PUTs, want 1", puts)
-			}
-			if w.name == "Push" {
-				if got, want := s.file(w.path), "push 1 by owner\n"; got != want {
-					t.Errorf("file %q, want %q", got, want)
+		for _, a := range []putAnswer{{status: 500, body: `{"message":"Server Error"}`, land: true}, {status: 0, land: true}} {
+			t.Run(fmt.Sprintf("%s/%d", w.name, a.status), func(t *testing.T) {
+				s := newContentsStub(t, a)
+				d, owner, _ := s.driver()
+				got, err := w.do(d, owner)
+				if err != nil {
+					t.Fatalf("%s: %v", w.name, err)
 				}
-			}
-		})
+				if got != "c1" {
+					t.Errorf("commit %q, want the tip c1", got)
+				}
+				if puts, _ := s.counts(); puts != 1 {
+					t.Errorf("%d PUTs, want 1", puts)
+				}
+				if w.name == "Push" {
+					if got, want := s.file(w.path), "push 1 by owner\n"; got != want {
+						t.Errorf("file %q, want %q", got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Issue #509 (review R1): a write that landed although its answer was a
+// 5xx, then a stale read and a 409 for the retry built from it, is still
+// recognised once the read is fresh: one write, and the tip returned.
+func TestIssue509_LandedWriteNotRepeatedAfterStaleRead(t *testing.T) {
+	s := newContentsStub(t)
+	d, owner, _ := s.driver()
+	if _, err := d.Push(owner, "b1"); err != nil {
+		t.Fatalf("first Push: %v", err)
+	}
+	s.mu.Lock()
+	// PUT 2 lands and answers 500; the read after it serves the old blob,
+	// so PUT 3 carries a stale SHA and is refused as GitHub does.
+	s.script = []putAnswer{{status: 500, body: `{"message":"Server Error"}`, land: true}}
+	s.mu.Unlock()
+	s.serveStaleAfterNextWrite()
+	got, err := d.Push(owner, "b1")
+	if err != nil {
+		t.Fatalf("second Push: %v", err)
+	}
+	if got != "c2" {
+		t.Errorf("commit %q, want the tip c2", got)
+	}
+	if want := "push 2 by owner\npush 1 by owner\n"; s.file(githubtest.ChangedFile) != want {
+		t.Errorf("file %q, want %q", s.file(githubtest.ChangedFile), want)
+	}
+	if puts, _ := s.counts(); puts != 3 {
+		t.Errorf("%d PUTs, want 3 (the first push, the landed one, the refused one)", puts)
 	}
 }
 
@@ -276,4 +327,12 @@ func TestIssue509_OtherWriteErrorsNotRetried(t *testing.T) {
 			})
 		}
 	}
+}
+
+// serveStaleAfterNextWrite makes the first contents read after the next
+// PUT serve the blob that PUT replaced, as GitHub can right after a write.
+func (s *contentsStub) serveStaleAfterNextWrite() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.staleNext = true
 }
