@@ -80,8 +80,10 @@ type hostStore interface {
 	ClaimHost(ctx context.Context, h projection.Host, now time.Time) (bool, projection.Host, error)
 }
 
-// recordHost records the worker's name, capabilities and heartbeat at
-// now, keeping the host's last check (FR-11 AC4, FR-14 AC1). It refuses,
+// recordHost records the worker's name, capabilities, build and heartbeat
+// at now, keeping the host's last check (FR-11 AC4, FR-14 AC1). The build
+// is this binary's release version, for the board's build wait
+// (TECHNICAL-SPEC §6.4). It refuses,
 // writing nothing, when a healthy host already uses the name with other
 // capabilities: one name is one host (plan D3), so two workers with it
 // must poll the same queues, or the board would switch between their
@@ -89,7 +91,7 @@ type hostStore interface {
 // conditional write, so two workers that start at the same moment can't
 // both pass it.
 func recordHost(ctx context.Context, db hostStore, name string, caps []string, now time.Time) error {
-	ok, holder, err := db.ClaimHost(ctx, projection.Host{Name: name, Capabilities: caps, LastSeen: now}, now)
+	ok, holder, err := db.ClaimHost(ctx, projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now}, now)
 	if err != nil {
 		return err
 	}

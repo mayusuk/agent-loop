@@ -91,9 +91,12 @@ func TestFR14AC1_WorkerName(t *testing.T) {
 }
 
 // TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck: each heartbeat records
-// the worker's name, capabilities and time, and keeps the host's last
-// check result (TECHNICAL-SPEC §10).
+// the worker's name, capabilities, build and time, and keeps the host's
+// last check result (TECHNICAL-SPEC §6.4 "Build wait", §10).
 func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
+	old := version
+	version = "0.5.0"
+	t.Cleanup(func() { version = old })
 	_, _, db := testServer(t, "p")
 	ctx := context.Background()
 	if err := db.UpsertHost(ctx, projection.Host{Name: "h2", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Hour), LastCheck: "ok"}); err != nil {
@@ -110,8 +113,8 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []projection.Host{
-		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok"},
-		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second)},
+		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", BuildID: "0.5.0"},
+		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second), BuildID: "0.5.0"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("hosts:\n got %+v\nwant %+v", got, want)
