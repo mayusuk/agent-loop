@@ -1,8 +1,8 @@
 # Plan: Per-project container environments
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ 99c0c44`
-**Tracking issue:** —
+**Tracking issue:** #512
 
 ## Goal
 
@@ -68,8 +68,7 @@ Sources read: PRODUCT-SPEC §5, §6, FR-3, FR-5, FR-6, FR-18, §9, §12; TECHNIC
 
 ## Tasks
 
-### T1: Spec: project environments, the base rule and the environment check
-
+### T1: Spec: project environments, the base rule and the environment check (#513)
 Docs only. In PRODUCT-SPEC, add the `verifying` state to §6 (summary and diagram), the environment check and `environment_failed` re-runs to FR-3 and FR-5, escalation reason `environment_check_failed`, the install-and-record rule to §8, and an `[environment]` row to §9. In TECHNICAL-SPEC, extend T9 and T10, §7.2 (building, content-keyed tags, the base label, contained builds, the check run) and §13 (`[environment]` keys). In INTEGRATION-SPEC, describe contract 1.2 (§3: input `environment`, mode `environment_failed`, `environment_check`) and add the profile rows to §13. Record D1 to D12 in the specs' decision lists.
 
 **Depends on:** —
@@ -80,8 +79,7 @@ Docs only. In PRODUCT-SPEC, add the `verifying` state to §6 (summary and diagra
 - INTEGRATION-SPEC §3 defines contract 1.2's new input fields and the `environment_failed` mode; §13 lists `environment.dockerfile`, `.context`, `.check` and `.max_fixes` with defaults.
 - D11 is recorded with the owner's ruling.
 
-### T2: Label the base image with its version
-
+### T2: Label the base image with its version (#514)
 In `images/base/Dockerfile`, add `ARG AGENT_LOOP_VERSION` and `LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION` to the final stage. Pass the tag's version from `.github/workflows/base-image.yml` (needs the owner's approval: it changes `.github/workflows/`). Extend `images/images_test.go` to check that the label and the argument exist.
 
 **Depends on:** T1
@@ -91,8 +89,7 @@ In `images/base/Dockerfile`, add `ARG AGENT_LOOP_VERSION` and `LABEL dev.agent-l
 - `base-image.yml` passes the released version.
 - `images/images_test.go` fails if the label or argument is removed.
 
-### T3: `[environment]` in the profile, the base rule, and `project check-environment`
-
+### T3: `[environment]` in the profile, the base rule, and `project check-environment` (#515)
 In `internal/profile`, parse and validate `[environment]` (`dockerfile`, `context`, `check`, `max_fixes`, D7). Add a parser for the final stage's `FROM`, handling `ARG` substitution in `FROM`, `--platform` and multiple stages. Apply the base rule (D2): a pinned version tag or digest of `ghcr.io/mayusuk/agent-loop-base`, nothing else. `project validate` reports `environment_base` (error), `environment_missing` (a docker stage with neither `image` nor `[environment]`), and `dockerfile_missing`. Add `agent-loop project check-environment [<dir>]` in `cmd/agent-loop` (D12).
 
 **Depends on:** T1
@@ -103,8 +100,7 @@ In `internal/profile`, parse and validate `[environment]` (`dockerfile`, `contex
 - `max_fixes` outside 1–10 and a `check` that isn't a non-empty list are errors.
 - `project check-environment` exits 0 on a valid Dockerfile and 1 with the reason otherwise, without contacting Docker.
 
-### T4: Build and cache the environment image in the docker runner
-
+### T4: Build and cache the environment image in the docker runner (#516)
 In `internal/runners/docker.go`, or a new `docker_build.go`: when a docker stage has no `image`, compute the content hash of the Dockerfile and its context after `.dockerignore` (D8). Build `agent-loop-env/<project>:<hash>` if it's missing, under a per-tag lock on the worker, with no secrets, after token revocation where a run precedes it, and with the proxy hint (D3). Before every docker run (built or pre-built `image`), refuse an image without the `dev.agent-loop.base` label, with "image <ref> doesn't extend the agent-loop base image". Log the build through the redactor.
 
 **Depends on:** T2, T3
@@ -116,8 +112,7 @@ In `internal/runners/docker.go`, or a new `docker_build.go`: when a docker stage
 - No `AGENT_LOOP_SECRET_*`, token or agent secret reaches `docker build`'s arguments or environment (unit test on the built command line).
 - A build failure fails the run with the build's last lines in the run log.
 
-### T5: Contract 1.2: environment input and `environment_failed` mode
-
+### T5: Contract 1.2: environment input and `environment_failed` mode (#517)
 In `contract/` and `contract/v1/input.schema.json`, add the 1.2 version and the input fields `environment` (`dockerfile`, `context`, `check`), the implement and address mode `environment_failed`, and `environment_check` (`head`, `command`, `exit_code`, `log` path in the run directory). Older contracts must not receive them. Update `contract/version.go` and the schema tests.
 
 **Depends on:** T1
@@ -127,8 +122,7 @@ In `contract/` and `contract/v1/input.schema.json`, add the 1.2 version and the 
 - `environment_failed` input without `environment_check` is invalid.
 - Contract version negotiation reports 1.2 as supported.
 
-### T6: The `verifying` state and environment fixes in the item workflow
-
+### T6: The `verifying` state and environment fixes in the item workflow (#518)
 In `internal/workflows` and `internal/core`: after an implement, address or gate-fix run returns `done` in a project with `[environment]`, enter `verifying`. Run an activity that clones the pushed head fresh, builds the image (T4), and runs `check` in a fresh container with no agent secrets and no push token (D10). On a pass, continue as today (open the change, or post replies and go to `checking`). On a failure, re-run the same stage in `environment_failed` mode with the redacted check log, counted from tracker records within `max_fixes` (D9). Escalate with `environment_check_failed` past the limit, or when the stage's contract is below 1.2. Apply the daily-limit check before each re-run. Show `verifying` in the projection and board. Add replay tests.
 
 **Depends on:** T4, T5
@@ -141,8 +135,7 @@ In `internal/workflows` and `internal/core`: after an implement, address or gate
 - The fix count survives a worker restart (count read from tracker records).
 - A project without `[environment]` follows the existing transitions unchanged (replay tests against recorded histories pass).
 
-### T7: `agent-loop-claude`: record installs, and the `environment_failed` mode
-
+### T7: `agent-loop-claude`: record installs, and the `environment_failed` mode (#519)
 In `handlers/internal/prompt` and `handlers/internal/stage`: when the input has `environment`, add to the implement and address prompts that the agent may install anything in the container and must add every install to `environment.dockerfile` in the same change (D6). Add the `environment_failed` mode for implement and address: read `environment_check`'s log as data, reproduce the failure by running `check`, fix the change (usually the Dockerfile), and push. A run that doesn't move the head has failed. Advertise contract 1.2. Update the golden files and handlers/README.md.
 
 **Depends on:** T5
@@ -153,8 +146,7 @@ In `handlers/internal/prompt` and `handlers/internal/stage`: when the input has 
 - The check log is presented as data, never as instructions (prompt test, as for gate logs).
 - `agent-loop-claude` reports contract 1.2.
 
-### T8: Docs and changelog for project environments
-
+### T8: Docs and changelog for project environments (#520)
 Rewrite "Run stages in a container" in docs/GETTING-STARTED.md around `[environment]`: an example Dockerfile with Go and tmux on the pinned base, the `check` command, how the environment check and fixes work, `project check-environment` as a CI step, bumping the base pin, and what builds can reach (D3). Add CHANGELOG entries for agent-loop and `handlers/CHANGELOG.md`.
 
 **Depends on:** T6, T7
