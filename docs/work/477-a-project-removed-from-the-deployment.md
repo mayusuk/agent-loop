@@ -40,7 +40,7 @@ A worker runs every activity on the `core` queue with the one project's adapters
 - [x] Replay: replay the corpus with the interceptor, record and add a history with the header
 - [x] `server start` refuses while an unregistered project's workflow runs
 - [x] `project remove`: list, ask, terminate, free slots, remove the config entry
-- [ ] GETTING-STARTED: removing a project; usage text
+- [x] GETTING-STARTED: removing a project; usage text
 
 ## Acceptance criteria
 
