@@ -3,7 +3,7 @@
 **Issue:** [#509](https://github.com/mayusuk/agent-loop/issues/509) (bug)
 **Branch:** `issue/509-live-tier-2-flake-test-driver-file`
 **Base:** `origin/main @ 11c60df` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -35,7 +35,7 @@ In `internal/adapters/github/githubtest/driver.go`, one helper used by both `Pus
 
 - [x] 1. Failing tests (`internal/adapters/github/githubtest/writeretry_test.go`) against an `httptest` contents stub: a 409 "does not match" then success re-reads and retries (`Push` and `PushFiles`); a 5xx then success retries; a 5xx whose write landed is not written twice; every PUT refused fails after 4 tries with the last error and `(after 4 tries)`; another 4xx (422) is not retried. The retry tests fail on the base, which makes one PUT.
 - [x] 2. `writeContents` with the bounded retry and the landed check; `Push` and `PushFiles` use it. Tests pass.
-- [ ] 3. Outcome, Decisions review, `verify --plan`.
+- [x] 3. Outcome, Decisions review, `verify --plan`.
 
 ## Acceptance criteria
 
@@ -60,4 +60,6 @@ Unit tests only (`go test ./internal/adapters/github/githubtest/`). The live tie
 
 ## Outcome
 
-_Filled in before shipping._
+`Push` and `PushFiles` in `internal/adapters/github/githubtest/driver.go` now write through `writeContents`, which retries a contents `PUT` refused with 409 "does not match", answered with a 5xx, or not answered, 4 tries in all (waits 1 s, 2 s, 4 s), reading the file afresh before each retry, and does not write again when a lost write is found to have landed. Tests in `writeretry_test.go` cover both retries for both writes, the fresh SHA, the landed write, the bound with the last error, and the errors that are not retried.
+
+Deviations: none from the approach. The live tier 2 was not run (it needs the owner's credentials). No follow-up issues filed.
