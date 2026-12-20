@@ -37,7 +37,7 @@ A worker runs every activity on the `core` queue with the one project's adapters
 
 - [x] Failing test: a project workflow's `Poll` for an unserved project runs on the worker's adapters (`TestFR15AC3_WorkerRefusesForeignProjectActivity`)
 - [x] Scope interceptor: header from the workflow input, refusal on the activity side, workflow-ID fallback; installed by `WorkerOptions`, `ServeOnly` in `worker`; scenario harness runs with `ServeOnly("p")`
-- [ ] Replay: replay the corpus with the interceptor, record and add a history with the header
+- [x] Replay: replay the corpus with the interceptor, record and add a history with the header
 - [ ] `server start` refuses while an unregistered project's workflow runs
 - [ ] `project remove`: list, ask, terminate, free slots, remove the config entry
 - [ ] GETTING-STARTED: removing a project; usage text

@@ -3,6 +3,8 @@ package workflows
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
@@ -170,5 +173,98 @@ func TestFR15AC3_HeaderNamesTheInputsProject(t *testing.T) {
 	p, _ := converter.GetDefaultDataConverter().ToPayload("hdr")
 	if got, ok := activityProject(map[string]*commonpb.Payload{ProjectHeader: p}, "item/other/1"); got != "hdr" || !ok {
 		t.Errorf("header ignored: %q %v", got, ok)
+	}
+}
+
+// scopedItemHistory is an item from claim to merge recorded with the
+// project scope: every activity it schedules carries ProjectHeader (work
+// plan #477). The histories recorded before carry none, and both replay.
+const scopedItemHistory = "item_claim_to_merge_scoped.json"
+
+// TestFR15AC3_RecordScopedHistory writes scopedItemHistory from a run on a
+// local Temporal dev server, with the workers scoped as cmd/agent-loop
+// scopes them. It runs only with AGENT_LOOP_LIVE=1 and AGENT_LOOP_RECORD=1.
+func TestFR15AC3_RecordScopedHistory(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newWF(t)
+	w.a.Now = time.Now
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+		wk := worker.New(c, q, ServeOnly(worker.Options{Identity: historyIdentity, Interceptors: ScopeInterceptors()}, []string{"p"}))
+		if q == CoreQueue {
+			RegisterWorkflows(wk)
+		}
+		RegisterActivities(wk, w.a)
+		if err := wk.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer wk.Stop()
+	}
+	cfg := w.cfg
+	cfg.PollInterval = time.Second
+	cfg.Item.PollInterval = time.Second
+	cfg.SupervisorInterval = time.Hour
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	itemID := core.ClaimFor("p", string(item), 0).WorkflowID
+	deadline := time.Now().Add(time.Minute)
+	for {
+		it, err := w.f.Tracker().Item(ctx, item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it.CloseReason == ports.CloseCompleted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the item did not merge within a minute")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := c.GetWorkflow(ctx, itemID, "").Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	saveHistory(t, c, itemID, "", w.a.RunsDir, scopedItemHistory)
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// TestFR15AC3_ScopedHistoryCarriesTheProject: every activity in the scoped
+// history names project p in its header, so the replay test covers it.
+func TestFR15AC3_ScopedHistoryCarriesTheProject(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", "histories", scopedItemHistory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h, err := client.HistoryFromJSON(f, client.HistoryJSONOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range h.Events {
+		a := e.GetActivityTaskScheduledEventAttributes()
+		if a == nil {
+			continue
+		}
+		n++
+		if got, ok := activityProject(a.GetHeader().GetFields(), ""); !ok || got != "p" {
+			t.Errorf("activity %s names project %q", a.GetActivityType().GetName(), got)
+		}
+	}
+	if n == 0 {
+		t.Fatal("the history schedules no activity")
 	}
 }
