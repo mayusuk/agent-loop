@@ -22,8 +22,8 @@
 - `internal/workflows`: `SignalConfig = "config"` and `ConfigSignal{Config ProjectConfig}` (a struct, so #525/#532 can add fields). `ProjectWorkflow` adds the channel to its selector and drains it before continue-as-new. Handling a signal calls `workflow.GetVersion(ctx, "project-config-signal", DefaultVersion, 1)` lazily, at the first config signal of a run; on the default version (a history from before this change) the signal is ignored, so it replays. Otherwise `p.applyConfig`:
   - refuses a config whose time zone does not load (keeps the old config, logs an error);
   - replaces `p.cfg`, recomputes `p.loc` when `Timezone` or `ClockOffset` changed;
-  - logs `config applied` with the changed profile keys (`ConfigChanges`, exported so #525's dry run can build on it);
-  - re-arms the poll, supervisor and day timers whose settings changed (each timer gets its own cancellable context);
+  - logs `config applied` with the changed profile keys (`ConfigChanges`, exported so #525's dry run can build on it; a reflection test makes every `ProjectConfig` field name a key);
+  - re-arms the poll, supervisor and day timers whose settings changed. The replaced timer is left to fire unheard (the selector waits only on the current one) and is cancelled at continue-as-new with the rest, so the timer contexts of runs recorded before the change are unchanged;
   - asks for an agent-run slot again (`askSlot`), so a raised `limits.agent_runs` reaches waiters at once.
   Continue-as-new carries `p.cfg`.
 - `cmd/agent-loop/serverstart.go`: `startServerWorkflows` uses `SignalWithStartWorkflow(ProjectID, SignalConfig, ConfigSignal{pcfg}, ..., ProjectInput{Config: pcfg})`.
@@ -33,7 +33,7 @@
 ## Steps
 
 - [x] 1. Failing tests for the bug: `startServerWorkflows` sends the config with signal-with-start (extend `startClient`); a Temporal testsuite run where item 1 keeps config A, a config B signal raises WIP and `max_rounds`, item 2 is picked under B's WIP and runs with B's policy, and continue-as-new carries B. Declare `SignalConfig` and `ConfigSignal` only. Record `project_config_signal_pre_change.json` with this code (the signal is unhandled) and add it to the replay list.
-- [ ] 2. `ProjectWorkflow` handles the `config` signal behind `GetVersion`, re-arms timers, carries the config across continue-as-new; `ConfigChanges` with a reflection test over `ProjectConfig`; testsuite tests for timer re-arming and a bad time zone.
+- [x] 2. `ProjectWorkflow` handles the `config` signal behind `GetVersion`, re-arms timers, carries the config across continue-as-new; `ConfigChanges` with a reflection test over `ProjectConfig`; testsuite tests for timer re-arming and a bad time zone.
 - [ ] 3. `startServerWorkflows` signals-with-start the project; record `project_config_signal.json` with the new code and add it to the replay list.
 - [ ] 4. Profile guard test: every `profile.Profile` field classified, matching §13 and `projectConfig`.
 - [ ] 5. Outcome, decisions review, verify.
@@ -53,6 +53,7 @@
 - **D4** [gap] TECHNICAL-SPEC §6.2: a config whose time zone doesn't load is refused as a whole: the workflow keeps its config and logs an error. Why: the server validates the profile first, so this only keeps a bad signal from failing the workflow.
 - **D5** [gap] TECHNICAL-SPEC §6.2, FR-16 AC4: after a time zone change, the day's count and spend follow the new zone's date: when the new zone is already on another date, they start again from zero. Raising the daily limit doesn't wake waiting items here (#532).
 - **D6** [gap] FR-2 AC3, FR-16 AC2: a raised `wip` takes effect at the next poll's pick; a raised `limits.agent_runs` asks for a slot at once for stages already waiting. Lowered values don't stop or take back anything already claimed or held.
+- **D9** [gap] TECHNICAL-SPEC §6.2: the logged keys are the profile's key names (`wip`, `max_rounds`, `stages.review.attempts`, `limits.agent_runs`, ...); the address stage's gate-fix switch is logged as `stages.address.contract` and mint enabled as `source_of_truth or stages.mint.command`. Why: the owner edits the profile, so its names are the ones they recognise.
 - **D7** [gap] TECHNICAL-SPEC §6.2: the `config` signal's payload is `ConfigSignal{Config ProjectConfig}`, the whole config every time, as `server start` builds it; the workflow compares it with its own and only re-arms what changed. Why: a struct lets #525 and #532 add fields without a new signal.
 - **D8** [ambiguity] TECHNICAL-SPEC §13 "Takes effect": `stages.<stage>.contract` is listed as a worker key, but the address stage's contract also decides whether the server's item settings allow gate fixes (`NoGateFixes`, INTEGRATION-SPEC §2, #481 D3), so changing it is a server change too, like adding or removing the mint stage's command. The guard table classes `stages.<stage>.command` and `stages.<stage>.contract` as `both`. §13's paragraph should name the contract next to the mint command.
 

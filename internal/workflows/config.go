@@ -1,0 +1,111 @@
+package workflows
+
+import (
+	"slices"
+
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/core"
+)
+
+// configSignalVersion guards the project's config signal (TECHNICAL-SPEC
+// §6.2 "Profile changes", work plan #524 D2). A run whose history has a
+// config signal but no version marker was recorded by code that ignored
+// the signal, and ignores it again on replay.
+const configSignalVersion = "project-config-signal"
+
+// configSignal takes a config signal: it reports whether the run took it.
+// The version check is made at the first signal, not at the start of the
+// run, so a run that started on the code before the change takes the
+// signal at once (work plan #524 D2).
+func (p *projectWF) configSignal(s ConfigSignal) bool {
+	if workflow.GetVersion(p.ctx, configSignalVersion, workflow.DefaultVersion, 1) < 1 {
+		workflow.GetLogger(p.ctx).Warn("config signal ignored by a run recorded before the project took it")
+		return false
+	}
+	return p.applyConfig(s.Config)
+}
+
+// applyConfig replaces the project's config (TECHNICAL-SPEC §6.2, #523
+// D-a, D-b). Items, mints and materialise runs started from now on take
+// their settings from it; running ones keep the settings they started
+// with. A config whose time zone doesn't load is refused whole (work plan
+// #524 D4). A raised agent-run limit gives waiting stages a slot at once
+// (D6).
+func (p *projectWF) applyConfig(c ProjectConfig) bool {
+	log := workflow.GetLogger(p.ctx)
+	old := p.cfg
+	changed := ConfigChanges(old, c)
+	if c.Timezone != old.Timezone || c.ClockOffset != old.ClockOffset {
+		loc, err := location(c.Timezone)
+		if err != nil {
+			log.Error("config refused: bad time zone", "timezone", c.Timezone, "error", err)
+			return false
+		}
+		p.loc = core.DayLocation(loc, c.ClockOffset, workflow.Now(p.ctx))
+	}
+	p.cfg = c
+	log.Info("config applied", "changed", changed)
+	if c.AgentRuns != old.AgentRuns {
+		p.askSlot()
+	}
+	return true
+}
+
+// ConfigChanges names the profile keys whose values differ between two
+// project configs (TECHNICAL-SPEC §6.2, §13), sorted. The project logs
+// them when it takes a config.
+func ConfigChanges(a, b ProjectConfig) []string {
+	var out []string
+	add := func(changed bool, key string) {
+		if changed {
+			out = append(out, key)
+		}
+	}
+	add(a.Name != b.Name || a.Item.Project != b.Item.Project, "project")
+	add(!slices.Equal(a.Pick.Types, b.Pick.Types), "types")
+	add(!slices.Equal(a.Pick.Priority, b.Pick.Priority), "priority")
+	add(a.Pick.WIP != b.Pick.WIP, "wip")
+	add(a.DailyRuns != b.DailyRuns, "limits.daily_agent_runs")
+	add(a.DailySpend != b.DailySpend, "limits.daily_spend")
+	add(a.AgentRuns != b.AgentRuns, "limits.agent_runs")
+	add(a.Timezone != b.Timezone, "timezone")
+	add(a.ClockOffset != b.ClockOffset, "live test clock")
+	add(a.PollInterval != b.PollInterval || a.Item.PollInterval != b.Item.PollInterval, "intervals.poll")
+	add(a.SupervisorInterval != b.SupervisorInterval || a.Item.SupervisorInterval != b.Item.SupervisorInterval, "intervals.supervisor")
+	add(a.MintEnabled != b.MintEnabled, "source_of_truth or stages.mint.command")
+	add(a.Item.EventLimit != b.Item.EventLimit, "item event limit")
+	pa, pb := a.Item.Policy, b.Item.Policy
+	add(pa.MaxRounds != pb.MaxRounds, "max_rounds")
+	add(pa.ResumeRounds != pb.ResumeRounds, "resume_rounds")
+	add(pa.BlockingThreshold != pb.BlockingThreshold, "blocking_threshold")
+	add(pa.MaxBaseUpdates != pb.MaxBaseUpdates, "max_base_updates")
+	add(pa.MaxGateFixes != pb.MaxGateFixes, "max_gate_fixes")
+	add(pa.NoGateFixes != pb.NoGateFixes, "stages.address.contract")
+	add(pa.ProviderWait != pb.ProviderWait, "limits.provider_wait")
+	add(pa.NoGateCheck != pb.NoGateCheck, "gate check before review")
+	for _, st := range stageUnion(pa.Stages, pb.Stages) {
+		la, lb := pa.Stages[st], pb.Stages[st]
+		add(la.TimeLimit != lb.TimeLimit, "stages."+string(st)+".time_limit")
+		add(la.Attempts != lb.Attempts, "stages."+string(st)+".attempts")
+	}
+	for _, st := range stageUnion(a.Item.StageCaps, b.Item.StageCaps) {
+		add(!slices.Equal(a.Item.StageCaps[st], b.Item.StageCaps[st]), "stages."+string(st)+".capabilities")
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// stageUnion is the stages either map has, sorted.
+func stageUnion[V any](a, b map[contract.Stage]V) []contract.Stage {
+	var out []contract.Stage
+	for st := range a {
+		out = append(out, st)
+	}
+	for st := range b {
+		out = append(out, st)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
