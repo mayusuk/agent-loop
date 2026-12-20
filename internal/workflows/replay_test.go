@@ -164,7 +164,12 @@ var planHistories = []string{"plan_wait_to_continue_as_new.json", "plan_fix_to_m
 func TestT16_ReplayRecordedHistories(t *testing.T) {
 	for _, name := range histories {
 		t.Run(name, func(t *testing.T) {
-			r := worker.NewWorkflowReplayer()
+			// Replayed as the server runs them, with the project scope
+			// (work plan #477).
+			r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{Interceptors: ScopeInterceptors()})
+			if err != nil {
+				t.Fatal(err)
+			}
 			RegisterWorkflows(r)
 			f, err := os.Open(filepath.Join("testdata", "histories", name))
 			if err != nil {

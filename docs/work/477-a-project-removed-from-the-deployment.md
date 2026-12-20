@@ -15,6 +15,7 @@ A worker runs every activity on the `core` queue with the one project's adapters
 - **Reproduction.** In the testsuite, a `ProjectWorkflow` whose config names project `mdtoc-e2e`, on a worker built for `mayusuk-focus`, runs its `Poll` activity against `mayusuk-focus`'s fake tracker. The test in step 1 asserts that the activity is refused and the adapters aren't called; it fails on the base.
 - **Every workflow knows its project.** `ProjectInput.Config.Name`; `ItemInput`, `MintInput` and `MaterialiseInput` carry `Settings.Project` (set by the project workflow when it starts them). The workflow IDs name it too: `project/<p>`, `item/<p>/<n>` (`core.ClaimFor`), `mint/<p>`, `plan/<p>/<plan>`. `DeploymentWorkflow` (`deployment`) belongs to no project.
 - **Replay.** The Go SDK matches a replayed `ScheduleActivityTask` command to its event by activity ID and type only (`internal_task_handlers.go` `isCommandMatchEvent`), not by input or header, so a header added to every activity changes no command and needs no `workflow.GetVersion`. The recorded histories (no header) must still replay with the interceptor installed, and a new history recorded with it must replay too (TECHNICAL-SPEC §6.3 "Workflow code changes").
+- **What a refusal does to the stale workflow.** The workflows already treat a failed activity as they do today: `ProjectWorkflow` logs a failed `Poll` and goes on, and fails when `DailyRuns` fails, so in the step 1 test the stale project workflow ends failed at its first pass without touching the other project. Nothing is retried, since the error is non-retryable.
 - **Deployment slots.** `DeploymentWorkflow` keeps the slots a project holds until the project releases them or registers again with `Fresh` (work plan #161 D6). A terminated project's slots would stay held, so `project remove` frees them.
 - **Specs.** TECHNICAL-SPEC §6.1 "Project scoping", §11 rows for `project remove` and `server start`; PRODUCT-SPEC FR-15 AC3 and D49 (f). GETTING-STARTED says nothing about removing a project (the issue's "Also").
 
@@ -35,7 +36,7 @@ A worker runs every activity on the `core` queue with the one project's adapters
 ## Steps
 
 - [x] Failing test: a project workflow's `Poll` for an unserved project runs on the worker's adapters (`TestFR15AC3_WorkerRefusesForeignProjectActivity`)
-- [ ] Scope interceptor: header from the workflow input, refusal on the activity side, workflow-ID fallback; installed by `WorkerOptions`, `ServeOnly` in `worker`; scenario harness runs with `ServeOnly("p")`
+- [x] Scope interceptor: header from the workflow input, refusal on the activity side, workflow-ID fallback; installed by `WorkerOptions`, `ServeOnly` in `worker`; scenario harness runs with `ServeOnly("p")`
 - [ ] Replay: replay the corpus with the interceptor, record and add a history with the header
 - [ ] `server start` refuses while an unregistered project's workflow runs
 - [ ] `project remove`: list, ask, terminate, free slots, remove the config entry
