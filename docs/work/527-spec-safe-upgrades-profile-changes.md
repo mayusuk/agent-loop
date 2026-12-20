@@ -3,7 +3,7 @@
 **Issue:** [#527](https://github.com/mayusuk/agent-loop/issues/527) (feature)
 **Branch:** `issue/527-spec-safe-upgrades-profile-changes`
 **Base:** `origin/main @ 99c0c44` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -50,7 +50,7 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 - [x] TECHNICAL-SPEC: §6.1 to §6.5, §7.2, §7.3, §8.4, §10, §11, §13, §14, §15, §16
 - [x] INTEGRATION-SPEC: §2, §3.5, §4.2, §5.2, §6.5, §9.7, §11, §12.2, §12.4, §14
 - [x] PRODUCT-SPEC: FR-11, FR-12, FR-15, FR-16, decision D49
-- [ ] Verify, and close #394 with a comment
+- [x] Verify, and close #394 with a comment
 
 ## Acceptance criteria
 
@@ -84,4 +84,6 @@ None: every entry is an owner decision, a ruling recorded in the 0.5.0 plan, or 
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach, in one PR as the owner asked. Every entry of #523, #534 and the thirteen follow-ups in #528 is written, marked covered, or recorded as an open question: TECHNICAL-SPEC §16 Q9 to Q11 and INTEGRATION-SPEC §14 IQ5 and IQ6. #394 is closed without folding, because PR #395 was closed without merging. #521 stays open for 0.6.0.
+
+Deviations: the 0.5.0 plan's D7, and T6's (#532) second acceptance criterion, wrongly include the deployment's `[limits]`, which hold only concurrent slots (D1). T6's text should drop that criterion. The specs say what D1 says.
