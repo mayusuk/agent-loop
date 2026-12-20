@@ -94,7 +94,15 @@ var schema = []string{
 		capabilities TEXT   NOT NULL,
 		last_seen    BIGINT NOT NULL,
 		last_check   TEXT   NOT NULL,
-		build_id     TEXT   NOT NULL DEFAULT ''
+		unknown_build_seen BIGINT NOT NULL DEFAULT 0
+	)`,
+	// host_builds has each build heartbeating under a host name, since
+	// workers of two builds can share a name (work plan #529 D9).
+	`CREATE TABLE IF NOT EXISTS host_builds (
+		name     TEXT   NOT NULL,
+		build_id TEXT   NOT NULL,
+		seen     BIGINT NOT NULL,
+		PRIMARY KEY (name, build_id)
 	)`,
 	// plans has one row per mint (work plan #158 D6); added without a
 	// version change, like rulesets.
@@ -172,7 +180,7 @@ func (p *DB) migrate(ctx context.Context) error {
 			return fmt.Errorf("projection: schema: %w", err)
 		}
 	}
-	if err := addHostsBuildID(ctx, tx); err != nil {
+	if err := addHostsUnknownBuildSeen(ctx, tx); err != nil {
 		return err
 	}
 	var v int
@@ -189,18 +197,19 @@ func (p *DB) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// addHostsBuildID adds hosts.build_id to a database written before 0.5.0,
-// whose hosts table lacks it. The column is additive, so the schema version
-// stays 1 and an older build still opens the database (work plan #529 D3).
-func addHostsBuildID(ctx context.Context, tx *sql.Tx) error {
+// addHostsUnknownBuildSeen adds hosts.unknown_build_seen to a database
+// written before 0.5.0, whose hosts table lacks it. The column and the
+// host_builds table are additive, so the schema version stays 1 and an
+// older build still opens and writes the database (work plan #529 D3).
+func addHostsUnknownBuildSeen(ctx context.Context, tx *sql.Tx) error {
 	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = 'build_id'`).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = 'unknown_build_seen'`).Scan(&n); err != nil {
 		return fmt.Errorf("projection: schema: %w", err)
 	}
 	if n > 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE hosts ADD COLUMN build_id TEXT NOT NULL DEFAULT ''`); err != nil {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE hosts ADD COLUMN unknown_build_seen BIGINT NOT NULL DEFAULT 0`); err != nil {
 		return fmt.Errorf("projection: schema: %w", err)
 	}
 	return nil

@@ -113,8 +113,10 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []projection.Host{
-		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", BuildID: "0.5.0"},
-		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second), BuildID: "0.5.0"},
+		// h2's earlier row, written with no build, was a worker of unknown
+		// build an hour ago (work plan #529 D9).
+		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", Builds: map[string]time.Time{"0.5.0": testNow}, UnknownBuildSeen: testNow.Add(-time.Hour)},
+		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second), Builds: map[string]time.Time{"0.5.0": testNow.Add(-time.Second)}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("hosts:\n got %+v\nwant %+v", got, want)

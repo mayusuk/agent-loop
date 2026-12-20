@@ -136,30 +136,33 @@ func TestFR11AC4_TemporalPinnedFailsWhenTemporalFails(t *testing.T) {
 }
 
 // TestFR11AC4_StrandedWorkflows: a workflow waits for its build when the
-// build isn't the server's own and no healthy host runs it. A healthy host
-// with no recorded build (older than 0.5.0) may run any build, and an
-// unhealthy host runs none (work plan #529 D1, D2).
+// build isn't the server's own and no worker of it heartbeated within a
+// minute, under any host name. A worker that records no build (older than
+// 0.5.0) may run any build, and a build last seen over a minute ago runs
+// nowhere (work plan #529 D1, D2, D9).
 func TestFR11AC4_StrandedWorkflows(t *testing.T) {
 	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	recent, old := now.Add(-10*time.Second), now.Add(-2*time.Minute)
 	pinned := []PinnedWorkflow{
 		{WorkflowID: "item/p/9", Type: "ItemWorkflow", BuildID: "0.3.0"},
 		{WorkflowID: "item/p/42", Type: "ItemWorkflow", BuildID: "0.4.0"},
 		{WorkflowID: "item/p/7", Type: "ItemWorkflow", BuildID: "0.5.0"},
 		{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.4.1"},
 	}
-	healthy := func(name, build string) projection.Host {
-		return projection.Host{Name: name, Capabilities: []string{"agent"}, BuildID: build, LastSeen: now.Add(-10 * time.Second)}
+	host := func(name string, builds map[string]time.Time, unknown time.Time) projection.Host {
+		return projection.Host{Name: name, Capabilities: []string{"agent"}, LastSeen: recent, Builds: builds, UnknownBuildSeen: unknown}
 	}
-	stale := projection.Host{Name: "old", Capabilities: []string{"agent"}, BuildID: "0.4.0", LastSeen: now.Add(-2 * time.Minute)}
 	for _, tc := range []struct {
 		name  string
 		hosts []projection.Host
 		want  []string
 	}{
-		{"only current-build hosts", []projection.Host{healthy("mac", "0.5.0"), stale}, []string{"item/p/42", "item/p/9", "mint/p"}},
+		{"only current-build hosts", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent, "0.4.0": old}, time.Time{})}, []string{"item/p/42", "item/p/9", "mint/p"}},
 		{"no hosts", nil, []string{"item/p/42", "item/p/9", "mint/p"}},
-		{"a healthy 0.4.1 host", []projection.Host{healthy("mac", "0.5.0"), healthy("box", "0.4.1")}, []string{"item/p/42", "item/p/9"}},
-		{"a healthy host of unknown build", []projection.Host{healthy("mac", "0.5.0"), healthy("box", "")}, nil},
+		{"a 0.4.1 worker on another host", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, time.Time{}), host("box", map[string]time.Time{"0.4.1": recent}, time.Time{})}, []string{"item/p/42", "item/p/9"}},
+		{"0.4.0 and 0.5.0 under one name", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent, "0.4.0": recent}, time.Time{})}, []string{"item/p/9", "mint/p"}},
+		{"a worker of unknown build", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, recent)}, nil},
+		{"a worker of unknown build that stopped", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, old)}, []string{"item/p/42", "item/p/9", "mint/p"}},
 	} {
 		var got []string
 		for _, w := range Stranded(pinned, tc.hosts, "0.5.0", now) {

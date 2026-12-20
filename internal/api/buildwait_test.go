@@ -135,3 +135,29 @@ func TestFR11AC4_BoardWithoutTemporalShowsNoBuildWait(t *testing.T) {
 		t.Fatalf("wait %q, want none", r.GetWaitReason())
 	}
 }
+
+// TestFR11AC4_NoBuildWaitWhileAnOldWorkerSharesTheName: review R1. A
+// 0.5.0 worker and a worker that records no build (0.4.0) heartbeat under
+// one name, the 0.5.0 one last. Item 42, pinned to 0.4.0, shows no build
+// wait, since the old worker may run it (work plan #529 D2, D9).
+func TestFR11AC4_NoBuildWaitWhileAnOldWorkerSharesTheName(t *testing.T) {
+	s, db, _ := buildWaitService(t)
+	ctx := context.Background()
+	claim := func(build string, at time.Time) {
+		t.Helper()
+		if ok, _, err := db.ClaimHost(ctx, projection.Host{Name: "mac", Capabilities: []string{"agent", "x"}, BuildID: build, LastSeen: at}, at); !ok || err != nil {
+			t.Fatalf("claim %q: ok=%v err=%v", build, ok, err)
+		}
+	}
+	claim("0.5.0", hostsNow.Add(-20*time.Second))
+	claim("", hostsNow.Add(-10*time.Second))
+	claim("0.5.0", hostsNow.Add(-5*time.Second))
+	if r := boardRow(t, s, "42"); r.GetWaitReason() != "" {
+		t.Fatalf("item 42: wait %q, want none while the old worker heartbeats", r.GetWaitReason())
+	}
+	s.Now = func() time.Time { return hostsNow.Add(55 * time.Second) }
+	claim("0.5.0", hostsNow.Add(50*time.Second))
+	if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.0" {
+		t.Fatalf("item 42 after the old worker stopped: wait %q, want build 0.4.0", r.GetWaitReason())
+	}
+}

@@ -285,7 +285,8 @@ func TestHosts_UpsertAndList(t *testing.T) {
 	}
 	want := []Host{
 		{Name: "box"},
-		{Name: "mac", Capabilities: []string{"agent", "docker"}, LastSeen: t0.Add(time.Minute), LastCheck: "docker missing"},
+		// Upserted with no build, so a worker of unknown build (work plan #529 D9).
+		{Name: "mac", Capabilities: []string{"agent", "docker"}, LastSeen: t0.Add(time.Minute), LastCheck: "docker missing", UnknownBuildSeen: t0.Add(time.Minute)},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("hosts:\n got %+v\nwant %+v", got, want)

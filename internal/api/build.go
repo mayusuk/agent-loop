@@ -89,24 +89,20 @@ func pinnedBuild(vi *workflowpb.WorkflowExecutionVersioningInfo) (string, bool) 
 }
 
 // Stranded returns the pinned workflows that wait for their build, sorted
-// by workflow ID: the build isn't current (the server's own) and no healthy
-// host runs it. A healthy host that recorded no build is a worker older
-// than 0.5.0 and may run any build, so while one is healthy nothing is
-// stranded (TECHNICAL-SPEC §6.4 "Build wait", work plan #529 D1, D2).
+// by workflow ID: the build isn't current (the server's own) and no worker
+// of it heartbeated within the health window under any host name. A worker
+// that records no build is older than 0.5.0 and may run any build, so
+// while one heartbeats nothing is stranded (TECHNICAL-SPEC §6.4 "Build
+// wait", work plan #529 D1, D2, D9).
 func Stranded(pinned []PinnedWorkflow, hosts []projection.Host, current string, now time.Time) []PinnedWorkflow {
-	running := map[string]bool{}
 	for _, h := range hosts {
-		if !h.Healthy(now) {
-			continue
-		}
-		if h.BuildID == "" {
+		if h.UnknownBuild(now) {
 			return nil
 		}
-		running[h.BuildID] = true
 	}
 	var out []PinnedWorkflow
 	for _, w := range pinned {
-		if w.BuildID != current && !running[w.BuildID] {
+		if w.BuildID != current && !slices.ContainsFunc(hosts, func(h projection.Host) bool { return h.RunsBuild(w.BuildID, now) }) {
 			out = append(out, w)
 		}
 	}
