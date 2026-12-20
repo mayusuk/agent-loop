@@ -233,6 +233,49 @@ func TestI3_5_InitHasNoSetup(t *testing.T) {
 	}
 }
 
+// TestI3_5_CheckArgsAcceptsWhatARunAccepts: check-args exits 0, printing
+// nothing, for arguments a stage run accepts, agent flags included
+// (INTEGRATION-SPEC §3.5, work plan #479 D4).
+func TestI3_5_CheckArgsAcceptsWhatARunAccepts(t *testing.T) {
+	for _, args := range [][]string{
+		{"implement"},
+		{"implement", "--", "--model", "opus", "--effort", "high"},
+		{"review", "--skill", "review-pr", "--", "--fallback-model=sonnet"},
+		{"address", "--deadline-margin", "1m", "--"},
+		{"mint", "--unsandboxed", "--", "--append-system-prompt", "Be terse."},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := realMain(append([]string{"check-args"}, args...), os.Getenv, &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// TestI3_5_CheckArgsRefuses: check-args exits 1 with the reason on stderr
+// for a claude flag outside the allow list, a bad handler flag and a stage
+// it doesn't run, and 2 without a stage (INTEGRATION-SPEC §3.5,
+// TECHNICAL-SPEC §7.2, work plan #479 D4).
+func TestI3_5_CheckArgsRefuses(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"implement", "--", "--model", "opus", "--dangerously-skip-permissions"}, ExitRefused,
+			`agent-loop-claude check-args: implement: claude flag "--dangerously-skip-permissions" isn't allowed (allowed: --model, --fallback-model, --effort, --append-system-prompt) (usage: implement `},
+		{[]string{"review", "--model", "opus"}, ExitRefused, `agent-loop-claude check-args: review: unknown argument "--model"`},
+		{[]string{"address", "--skill", "a b"}, ExitRefused, `invalid skill name "a b"`},
+		{[]string{"merge", "--", "--model", "opus"}, ExitRefused, `agent-loop-claude check-args: "merge" isn't a stage this handler runs`},
+		{nil, ExitUsage, "usage: agent-loop-claude check-args <stage> [args...]"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := realMain(append([]string{"check-args"}, c.args...), os.Getenv, &stdout, &stderr)
+		if code != c.code || stdout.Len() != 0 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("%q: exit %d (want %d), stdout %q, stderr %q, want %q", c.args, code, c.code, stdout.String(), stderr.String(), c.want)
+		}
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	cases := map[string][]string{
 		"no command":       nil,
