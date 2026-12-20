@@ -34,7 +34,7 @@ In `internal/adapters/github/githubtest/driver.go`, one helper used by both `Pus
 ## Steps
 
 - [x] 1. Failing tests (`internal/adapters/github/githubtest/writeretry_test.go`) against an `httptest` contents stub: a 409 "does not match" then success re-reads and retries (`Push` and `PushFiles`); a 5xx then success retries; a 5xx whose write landed is not written twice; every PUT refused fails after 4 tries with the last error and `(after 4 tries)`; another 4xx (422) is not retried. The retry tests fail on the base, which makes one PUT.
-- [ ] 2. `writeContents` with the bounded retry and the landed check; `Push` and `PushFiles` use it. Tests pass.
+- [x] 2. `writeContents` with the bounded retry and the landed check; `Push` and `PushFiles` use it. Tests pass.
 - [ ] 3. Outcome, Decisions review, `verify --plan`.
 
 ## Acceptance criteria
