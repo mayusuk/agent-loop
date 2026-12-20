@@ -48,7 +48,7 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 ## Steps
 
 - [x] TECHNICAL-SPEC: §6.1 to §6.5, §7.2, §7.3, §8.4, §10, §11, §13, §14, §15, §16
-- [ ] INTEGRATION-SPEC: §2, §3.5, §4.2, §5.2, §6.5, §9.7, §11, §12.2, §12.4, §14
+- [x] INTEGRATION-SPEC: §2, §3.5, §4.2, §5.2, §6.5, §9.7, §11, §12.2, §12.4, §14
 - [ ] PRODUCT-SPEC: FR-11, FR-12, FR-15, FR-16, decision D49
 - [ ] Verify, and close #394 with a comment
 
@@ -70,6 +70,9 @@ Where each entry goes (P = PRODUCT-SPEC, T = TECHNICAL-SPEC, I = INTEGRATION-SPE
 - **D5** [gap] TECHNICAL-SPEC §6.4 (0.5.0 plan D3): the `build <id>` wait replaces every other wait on the row, the slot and capable-host waits included. Why: nothing else can move the workflow until its build runs or it is moved.
 - **D6** [gap] TECHNICAL-SPEC §13 (#523): besides `server` and `worker`, a third "Takes effect" value, `both`, covers `types` and `source_of_truth`, which both processes read. `stages.<stage>.*` is split by sub-key. Keys the table doesn't list (`tracker.*`, `code_host.*`, `release_apps`, a stage's `command`, `runner` and `contract`) are `worker`. Why: #523's list didn't name these keys, and its "mint enabled" setting depends on both.
 - **D7** [gap] TECHNICAL-SPEC §15 (#482 D12): a "Numbered releases" note under the milestone table lists what 0.3.0, 0.4.0 and 0.5.0 ship. Why: the milestone rows can't hold releases between milestones, and #482 D12 asked for a release-mapping entry.
+- **D8** [gap] INTEGRATION-SPEC §3.5 (0.5.0 plan D11): `check-args` gets the stage's name and the stage's `command` after `command[1]`. It runs as `init --check` runs. `project validate` reports a refusal as the error `stage_args_refused` on the stage's `command`. Why: the plan named the hook but not its arguments or the error code.
+- **D9** [gap] INTEGRATION-SPEC §3.5: `project validate` doesn't run `check-args` for a docker stage, because the stage's program is in its image, as validate already skips looking up a docker stage's command (TECHNICAL-SPEC §11). The handler checks the flags again when the run starts. Why: running the host's copy could check a different version.
+- **D10** [gap] INTEGRATION-SPEC §12.4 (#487 D5): the example profile in §12.4 now shows an address stage and contract `1.1` on every stage, matching the handlers' README. Why: the spec still showed 1.0 after 0.4.0 changed the README.
 
 ## Verification
 
