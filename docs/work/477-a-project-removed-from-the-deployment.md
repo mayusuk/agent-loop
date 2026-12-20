@@ -1,0 +1,72 @@
+# Work plan: A project removed from the deployment keeps its workflow, and the worker runs it with the new project's adapters
+
+**Issue:** [#477](https://github.com/mayusuk/agent-loop/issues/477) (bug)
+**Branch:** `issue/477-a-project-removed-from-the-deployment`
+**Base:** `origin/main @ 11c60df` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+A worker runs every activity on the `core` queue with the one project's adapters it was built with, so a `ProjectWorkflow` left running after its project was removed from `deployment.toml` acts through the new project's tracker and code host. Now every activity a project, item, mint or materialise workflow schedules carries its project's name, and a worker refuses, non-retryably, an activity of a project it doesn't serve. `server start` refuses to start while a removed project's `project/<name>` workflow runs, and the new `agent-loop project remove <name>` stops a project's workflows and removes its entry from the deployment config (TECHNICAL-SPEC §6.1 "Project scoping", §11; PRODUCT-SPEC FR-15 AC3, D49 (f); 0.5.0 plan D9).
+
+## Context
+
+- **Root cause.** `cmd/agent-loop/worker.go` builds one `*workflows.Activities` for `onlyProject(dep)` and registers it on every queue it polls. Activities are registered by method name and their inputs (`PollRequest`, `MarkerRequest`, plain `string` item IDs and so on) carry no project. So an activity task from any workflow on `core` runs against that project's adapters, whichever workflow scheduled it. Neither `server start` nor `worker` looks for running workflows of unregistered projects, and there is no supported way to stop them short of the Temporal CLI.
+- **Reproduction.** In the testsuite, a `ProjectWorkflow` whose config names project `mdtoc-e2e`, on a worker built for `mayusuk-focus`, runs its `Poll` activity against `mayusuk-focus`'s fake tracker. The test in step 1 asserts that the activity is refused and the adapters aren't called; it fails on the base.
+- **Every workflow knows its project.** `ProjectInput.Config.Name`; `ItemInput`, `MintInput` and `MaterialiseInput` carry `Settings.Project` (set by the project workflow when it starts them). The workflow IDs name it too: `project/<p>`, `item/<p>/<n>` (`core.ClaimFor`), `mint/<p>`, `plan/<p>/<plan>`. `DeploymentWorkflow` (`deployment`) belongs to no project.
+- **Replay.** The Go SDK matches a replayed `ScheduleActivityTask` command to its event by activity ID and type only (`internal_task_handlers.go` `isCommandMatchEvent`), not by input or header, so a header added to every activity changes no command and needs no `workflow.GetVersion`. The recorded histories (no header) must still replay with the interceptor installed, and a new history recorded with it must replay too (TECHNICAL-SPEC §6.3 "Workflow code changes").
+- **Deployment slots.** `DeploymentWorkflow` keeps the slots a project holds until the project releases them or registers again with `Fresh` (work plan #161 D6). A terminated project's slots would stay held, so `project remove` frees them.
+- **Specs.** TECHNICAL-SPEC §6.1 "Project scoping", §11 rows for `project remove` and `server start`; PRODUCT-SPEC FR-15 AC3 and D49 (f). GETTING-STARTED says nothing about removing a project (the issue's "Also").
+
+## Approach
+
+**Project scope interceptor (`internal/workflows/scope.go`).** One `interceptor.WorkerInterceptor`:
+- Workflow side: `ExecuteWorkflow` reads the project from the workflow's input; the outbound `ExecuteActivity` and `ExecuteLocalActivity` set the header `agent-loop-project` to it. `WorkerOptions` installs it, so the server's workflow worker sets it on every activity.
+- Activity side, only when built with the projects a worker serves (`ServeOnly(opts, projects)`): before an activity runs, its project is the header, or else the project its workflow ID names (activities scheduled by an earlier build). A project the worker doesn't serve is refused with a non-retryable `ForeignProject` application error, logged with the workflow ID and activity type. An activity of a workflow that names no project (the deployment workflow) runs as before.
+- `cmd/agent-loop/worker.go` builds its options with `ServeOnly(opts, []string{name})`.
+- The replay test replays with the interceptor installed; a new history, recorded with it, joins the corpus.
+
+**`server start`.** Before the workflow worker starts, list the open workflows (`ExecutionStatus = 'Running'`), pick the `project/<name>` IDs whose project isn't registered, and refuse to start, naming each and `agent-loop project remove <name>`. The listing is behind a small interface so it is tested with a fake.
+
+**`agent-loop project remove [--config <path>] [--yes] <project>`.** Loads the deployment config (the project need not be registered), lists the project's open workflows (`project/<p>`, `item/<p>/…`, `mint/<p>`, `plan/<p>/…`), says what it will stop and that the entry will be removed, and asks. On yes it terminates the project workflow first, then the others; tells the deployment workflow the project's run is gone so its slots are freed; removes `[projects.<name>]` from the config as text, leaving the rest; and prints what it did and that the server and workers need a restart. Nothing is written to the tracker or repository.
+
+**Docs.** GETTING-STARTED gets "Remove a project".
+
+## Steps
+
+- [ ] Failing test: a project workflow's `Poll` for an unserved project runs on the worker's adapters (`TestFR15AC3_WorkerRefusesForeignProjectActivity`)
+- [ ] Scope interceptor: header from the workflow input, refusal on the activity side, workflow-ID fallback; installed by `WorkerOptions`, `ServeOnly` in `worker`; scenario harness runs with `ServeOnly("p")`
+- [ ] Replay: replay the corpus with the interceptor, record and add a history with the header
+- [ ] `server start` refuses while an unregistered project's workflow runs
+- [ ] `project remove`: list, ask, terminate, free slots, remove the config entry
+- [ ] GETTING-STARTED: removing a project; usage text
+
+## Acceptance criteria
+
+From the specs (the issue defers to them):
+- A worker never runs one project's activity with another project's tracker, code host or credentials: an activity for a project it doesn't serve is refused, non-retryably, and logged (FR-15 AC3, TECHNICAL-SPEC §6.1).
+- Every activity a project, item, mint or materialise workflow runs carries the project's name (§6.1).
+- `server start` lists the running `project/<name>` workflows of unregistered projects and refuses to start while there are any, naming each and `agent-loop project remove <name>` (§6.1, §11).
+- `agent-loop project remove <name>` asks before it stops anything, stops the project's workflows (project, items, mint, plans), removes `[projects.<name>]` from the deployment config, says what it stopped, and never writes to the tracker or repository (§11, FR-15 AC3).
+- Recorded histories still replay (§6.3).
+- GETTING-STARTED says how to remove a project (issue, "Also").
+
+## Decisions
+
+- **D1** [ambiguity] TECHNICAL-SPEC §6.1 "carries the project's name in its input": the name is carried in the activity's Temporal header `agent-loop-project`, which a worker interceptor sets on every activity from the workflow's input (`ProjectInput.Config.Name`, `Settings.Project`), not as a field added to each request type. Why: it reaches every activity, including those whose argument is a plain string, a new activity can't leave it out, and headers aren't compared on replay.
+- **D2** [gap] TECHNICAL-SPEC §6.1: an activity with no project header (scheduled by an earlier build, including retries of one in flight across the upgrade) is scoped by the project its workflow ID names (`project/<p>`, `item/<p>/<n>`, `mint/<p>`, `plan/<p>/<plan>`). An activity whose workflow ID names no project (the deployment workflow) runs. Why: an activity keeps the header it was scheduled with, and the issue's stale `Poll` was one scheduled before the change.
+- **D3** [gap] TECHNICAL-SPEC §6.1: the refusal is a non-retryable application error of type `ForeignProject`: "activity <type> of workflow <id> is for project <p>, and this worker serves <q>: remove the project with agent-loop project remove <p>, or start a worker for it". The worker logs it at error level.
+
+## Verification
+
+- The step 1 test fails on the base and passes after step 2.
+- `TestT16_ReplayRecordedHistories` replays every history, old and new, with the interceptor installed.
+- `wf.py verify --plan`.
+
+## Risks and open questions
+
+- Visibility on `temporal server start-dev` (SQLite) supports `ExecutionStatus = 'Running'`; the ID filtering is done in Go so no `STARTS_WITH` support is needed.
+
+## Outcome
+
+_Filled in before shipping._
