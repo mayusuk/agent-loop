@@ -3,7 +3,7 @@
 **Issue:** [#564](https://github.com/mayusuk/agent-loop/issues/564) (feature)
 **Branch:** `issue/564-address-every-finding-while-rounds`
 **Base:** `origin/main @ 00d6dbb` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -27,7 +27,7 @@ While the item has round allowance left, the coder addresses every unresolved re
 - [x] Spec changes (PRODUCT-SPEC, TECHNICAL-SPEC).
 - [x] Core change and tests.
 - [x] Reviewer prompt note and goldens.
-- [ ] Full local checks.
+- [x] Full local checks.
 
 ## Acceptance criteria
 
@@ -54,4 +54,4 @@ More address runs and rounds per item (cost); bounded by `max_rounds`. Items in 
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+Done as planned. PRODUCT-SPEC FR-6 AC2 now holds the review table, with AC3, AC6, FR-8 AC1, the §6 summary and diagram, §11.1 step 2 and new D50; TECHNICAL-SPEC §8.2 rule 5 matches. `reviewDone` and `chooseNext` follow the table; the merge-time guard is unchanged. The reviewer prompt says sub-threshold findings are addressed while rounds remain (goldens updated). The §11.1 step 2 scenario (fake and live) now has a second address run and a third round before the base update. Deviation: the handler changelog note went into the core changelog's 0.5.0 section, since `handlers/CHANGELOG.md`'s newest section must match the released handler version. No follow-up issues filed.
