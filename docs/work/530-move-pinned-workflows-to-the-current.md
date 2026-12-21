@@ -27,7 +27,7 @@ When `agent-loop server start` comes up on build B, before it starts the project
 3. **Projection.** A `workflow_moves` table records each move and each refused move: workflow ID, run ID, from build, to build, time, outcome (`moved` or `replay_failed`) and the diverging event. `RecordMove` returns whether the row is new (key: workflow ID, from build, to build, outcome), which gates the once-only notification.
 4. **`cmd/agent-loop/upgrade.go`.** `movePinned` lists the pinned workflows (types `ItemWorkflow`, `MintWorkflow`, `MaterialiseWorkflow` only), and for each one pinned to a build other than B: fetch, replay, move. It prints `moved <workflow> from <old> to <new>` or the refusal with the event and options, records the outcome, and notifies on a new refusal. An error reading or moving one workflow is printed and that workflow is left for the next start; an error listing them fails the start.
 5. **`server start`** runs `movePinned` after `setCurrentVersion` and before `startServerWorkflows`, with the deployment's notifier.
-6. **Live test** (`AGENT_LOOP_LIVE=1`): an item started on build A is paused (an owner command signal), A's workers stop, B's start and become current, the item is replay-checked and moved to B, then the resume signal reaches it and it merges.
+6. **Live test** (`AGENT_LOOP_LIVE=1`): an item started on build A is paused (an owner command signal), A's workers stop, B's start and become current. The owner's resume then waits, since the item gets no workflow task; after the replay check and the move to B, the waiting resume reaches it and it merges.
 
 ## Steps
 
@@ -35,7 +35,7 @@ When `agent-loop server start` comes up on build B, before it starts the project
 - [x] 2. `PinnedWorkflow.RunID`; projection `workflow_moves` and `RecordMove`. Tests first.
 - [x] 3. `movePinned` in `cmd/agent-loop/upgrade.go`: moves, refusals, output, records, once-only notification, idempotent second start, auto-upgrade types never moved. Tests first with fakes.
 - [x] 4. `server start` runs it before the project workflows start.
-- [ ] 5. Live dev-server test `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild`.
+- [x] 5. Live dev-server test `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild`.
 
 ## Acceptance criteria
 
@@ -52,6 +52,7 @@ When `agent-loop server start` comes up on build B, before it starts the project
 - **D3** [gap] TECHNICAL-SPEC §6.3: the "event that diverged" is the history event type and the replay command it met, as the SDK reports them (for example `history event ActivityTaskScheduled (activity Renamed), replay command ScheduleActivityTask (activity RecordDecision)`); for any other replay error, its first line. Why: the SDK's error carries no event ID.
 - **D4** [gap] TECHNICAL-SPEC §6.3, §11 `server start`: a move prints `moved <workflow> from <old> to <new>` on stdout. A refusal prints, also on stdout and on every start while it lasts, `can't move <workflow> from build <old> to <new>: its history doesn't replay on <new>: <event>. Run an agent-loop <old> worker until it ends, or abort it (agent-loop item abort <item>).` For a mint or plan workflow, which has no abort command, the sentence ends after "until it ends.". The notification carries the same text, with reason `build_replay_failed`, the workflow's project, and the item key for an item.
 - **D5** [gap] TECHNICAL-SPEC §6.3: a failure to list the pinned workflows stops `server start` (exit 1), so an upgrade never silently strands items; a failure to read, replay-check (other than a divergence) or move one workflow is printed as a warning on stderr (`agent-loop server start: warning: can't check|move <workflow> ...: <error>. It stays on build <old>; the next start tries again.`), that workflow is left on its build without a notification, and the next start tries again.
+- **D7** [open] TECHNICAL-SPEC §14 tier 1: `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild` isn't in the release gate's tier 1 list; #531 adds `TestLiveTemporal_Upgrade` there and can take this one in or replace it.
 - **D6** [gap] TECHNICAL-SPEC §6.3: the move runs after this build is made the deployment's current version and before the project workflows get their config signal. Why: a pinned override to B needs B's version to exist.
 
 ## Verification
