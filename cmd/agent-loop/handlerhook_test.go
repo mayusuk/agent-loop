@@ -41,7 +41,33 @@ func writeHandler(t *testing.T, e *initEnv, script string) {
 	}
 }
 
+// hookCalls returns the setup hook's calls in log. Step 8's argument
+// checks (check-args, through project validate) are left out; argsCalls
+// returns them.
 func hookCalls(t *testing.T, log string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range allCalls(t, log) {
+		if !strings.HasPrefix(c, "check-args ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// argsCalls returns the argument checks' calls in log.
+func argsCalls(t *testing.T, log string) []string {
+	t.Helper()
+	var out []string
+	for _, c := range allCalls(t, log) {
+		if strings.HasPrefix(c, "check-args ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func allCalls(t *testing.T, log string) []string {
 	t.Helper()
 	data, err := os.ReadFile(log)
 	if os.IsNotExist(err) {
@@ -76,6 +102,12 @@ func TestFR1AC5_HookCheckOncePerProgramAndSetupWithYes(t *testing.T) {
 	}
 	if got := hookCalls(t, log); !slices.Equal(got, []string{"init --check", "init"}) {
 		t.Errorf("hook calls %q", got)
+	}
+	// Step 8 checks stage arguments through project validate, and these
+	// stages pass none after the stage (INTEGRATION-SPEC §3.5, work plan
+	// #479 D9).
+	if got := argsCalls(t, log); len(got) != 0 {
+		t.Errorf("argument checks %q, want none", got)
 	}
 	for _, s := range []string{"agent-loop-claude: the repository needs setup (init --check exited 1)", "needs the widget cache", "+ run agent-loop-claude init in " + e.repo} {
 		if !strings.Contains(out, s) {
@@ -522,5 +554,63 @@ func TestFR1AC5_HookExitCodeWhenOutputOutlivesIt(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(readPid(t, pidFile), syscall.SIGKILL) })
 	if err != nil || res.timedOut || res.code != 0 || !strings.Contains(res.output, "partial") {
 		t.Errorf("res %+v, err %v", res, err)
+	}
+}
+
+// TestI3_5_InitChecksStageArgs: init's step 8 runs project validate, which
+// checks a stage whose command passes arguments after the stage, and
+// reports a refusal (INTEGRATION-SPEC §3.5, work plan #479 D9).
+func TestI3_5_InitChecksStageArgs(t *testing.T) {
+	e := newInitEnv(t)
+	setUp(t, e)
+	path := filepath.Join(e.repo, ".agent-loop.toml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const from = `["agent-loop-claude", "implement"]`
+	if !strings.Contains(string(data), from) {
+		t.Fatalf("the profile has no %s:\n%s", from, data)
+	}
+	prof := strings.Replace(string(data), from, `["agent-loop-claude", "implement", "--", "--settings", "x"]`, 1)
+	if err := os.WriteFile(path, []byte(prof), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(e.dir, "hook.log")
+	writeHandler(t, e, "#!/bin/sh\necho \"$*\" >> '"+log+"'\n[ \"$1\" = check-args ] && { echo 'claude flag \"--settings\" is not allowed' >&2; exit 1; }\nexit 64\n")
+	_, out, _ := e.run(t, "", "--check")
+	if got := argsCalls(t, log); !slices.Equal(got, []string{"check-args implement -- --settings x"}) {
+		t.Errorf("argument checks %q", got)
+	}
+	if !strings.Contains(out, "error   stage_args_refused: stages.implement.command: agent-loop-claude check-args refused the arguments (exit 1):\n        claude flag \"--settings\" is not allowed") {
+		t.Errorf("init doesn't report the refusal:\n%s", out)
+	}
+}
+
+// TestFR1AC5_HookCheckOutputKeepsWriteOrder: the check form captures
+// stdout and stderr through one pipe, so init --check shows the hook's
+// output in the order it was written, every time (review R1 on #549).
+func TestFR1AC5_HookCheckOutputKeepsWriteOrder(t *testing.T) {
+	dir := t.TempDir()
+	script := `for i in 1 2 3 4 5 6 7 8 9 10; do echo "out $i"; echo "err $i" >&2; done`
+	var want strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&want, "out %d\nerr %d\n", i, i)
+	}
+	for range 20 {
+		res, err := runHook(context.Background(), "/bin/sh", []string{"-c", script}, dir, os.Environ(), false, nil, nil)
+		if err != nil || res.code != 0 || res.output != want.String() {
+			t.Fatalf("res %+v, err %v; want output %q", res, err, want.String())
+		}
+	}
+}
+
+// TestI3_5_HookCheckStderrDropsStdout: the check-args form captures only
+// stderr; stdout goes to the null device (work plan #479 D7).
+func TestI3_5_HookCheckStderrDropsStdout(t *testing.T) {
+	dir := t.TempDir()
+	res, err := runHookForm(context.Background(), "/bin/sh", []string{"-c", "echo chatter; echo reason >&2; exit 3"}, dir, os.Environ(), hookCheckStderr, nil, nil)
+	if err != nil || res.code != 3 || res.output != "reason\n" {
+		t.Errorf("res %+v, err %v; want code 3 and output %q", res, err, "reason\n")
 	}
 }

@@ -81,12 +81,14 @@ func Find(flag string, getenv func(string) string) (string, error) {
 	return p, nil
 }
 
-// Args returns claude's arguments for one headless run. settings is the
-// sandbox settings file, or "" for none. The prompt is last, after "--",
-// so a prompt that starts with "-" isn't read as a flag (work plan D1).
-// It never contains --dangerously-skip-permissions (D12).
-func Args(prompt, settings string) []string {
-	args := []string{"-p", "--output-format", "json", "--permission-mode", "acceptEdits"}
+// Args returns claude's arguments for one headless run. agent are the
+// stage's agent flags (CheckAgentArgs), first and in order, before the
+// handler's fixed arguments (TECHNICAL-SPEC §7.2). settings is the sandbox
+// settings file, or "" for none. The prompt is last, after "--", so a
+// prompt that starts with "-" isn't read as a flag (work plan D1). It
+// never contains --dangerously-skip-permissions (D12).
+func Args(agent []string, prompt, settings string) []string {
+	args := append(append([]string(nil), agent...), "-p", "--output-format", "json", "--permission-mode", "acceptEdits")
 	if settings != "" {
 		args = append(args, "--settings", settings)
 	}

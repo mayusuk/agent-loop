@@ -173,6 +173,18 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
 
+### Remove a project
+
+To stop running a project, remove it with agent-loop rather than by editing `deployment.toml`:
+
+```bash
+agent-loop project remove <project>
+```
+
+It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again adopts them. Then restart `agent-loop server start` and every worker. `--yes` skips the question.
+
+If you already removed the project from `deployment.toml` by hand, `server start` refuses to start while its workflows run and names the command to run, `agent-loop project remove <project>`, which then only stops them. A worker never runs another project's work: it refuses it and logs `Refused another project's activity`.
+
 ## 6a. Plan the next milestone (v0.2)
 
 Instead of writing issues yourself, you can have an agent propose the next milestone from your specs and create the issues once you approve. This needs two things in `.agent-loop.toml`: `source_of_truth`, an ordered list of the spec files, and a `[stages.mint]` handler. From 0.3.0 the starter handler mints:
@@ -215,6 +227,7 @@ You don't have to do any of this. Each step is optional:
 |---|---|---|
 | 1. Your prompts | How the agents implement and review | Add `.agent-loop/prompts/implement.md` (or `review.md`, `address.md`) to your repository's default branch, or point a stage at a skill: `command = ["agent-loop-claude", "review", "--skill", "review-pr"]` |
 | 1. Your limits | Rounds, WIP, daily runs, merge method | Edit `.agent-loop.toml` (`specs/INTEGRATION-SPEC.md` §13) |
+| 1. Your model | The model, effort, fallback model or an appended system prompt, per stage | Add them after `--` in the stage's command: `command = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]`. Only `--model`, `--fallback-model`, `--effort` and `--append-system-prompt` are allowed; `agent-loop project validate` reports any other as `stage_args_refused` (handlers/README.md "Agent flags") |
 | 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
 
@@ -389,4 +402,5 @@ own image does the same.
 | Stuck in `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
+| `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Remove a project") |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |

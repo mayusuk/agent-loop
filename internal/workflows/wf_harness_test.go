@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -202,6 +203,9 @@ func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 	w.env.SetStartTime(h.f.Now())
 	w.env.SetTestTimeout(10 * time.Second)
 	w.env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: ProjectID("p")})
+	// The worker serves only project p, as cmd/agent-loop's worker does
+	// (TECHNICAL-SPEC §6.1, #477).
+	w.env.SetWorkerOptions(ServeOnly(worker.Options{}, []string{"p"}))
 	RegisterWorkflows(w.env)
 	RegisterActivities(w.env, h.a)
 	// The fake's clock follows the workflow clock, so records and

@@ -45,9 +45,14 @@ Stage commands (run by the agent-loop worker, INTEGRATION-SPEC §3):
   mint        propose the next plan
 
 Other commands:
-  version [--json]   print the release and the supported contract versions
-  init [--check]     repository setup for agent-loop init (none in this release)
+  version [--json]             print the release and the supported contract versions
+  init [--check]               repository setup for agent-loop init (none in this release)
+  check-args <stage> [args]    check a stage's arguments for agent-loop project validate
 `
+
+// ExitRefused is check-args' exit code for arguments a stage run would
+// refuse (INTEGRATION-SPEC §3.5, work plan #479 D4).
+const ExitRefused = 1
 
 func main() {
 	os.Exit(realMain(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
@@ -85,6 +90,8 @@ func realMain(args []string, getenv func(string) string, stdout, stderr io.Write
 	case "init":
 		fmt.Fprintln(stderr, "agent-loop-claude: no repository setup in this release")
 		return ExitNoSetup
+	case "check-args":
+		return checkArgs(rest, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -107,6 +114,30 @@ func withFlags(body stageBody) run.Body {
 		}
 		return body(r, f)
 	}
+}
+
+// checkArgs is the argument check hook (INTEGRATION-SPEC §3.5):
+// `check-args <stage> <args...>` gets a stage's name and its command after
+// the subcommand, and parses them as that stage's run would, so a flag the
+// run would refuse, an agent flag outside the allow list included, is
+// refused before any run (TECHNICAL-SPEC §7.2, work plan #479 D4).
+func checkArgs(args []string, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, "agent-loop-claude check-args: name a stage\nusage: agent-loop-claude check-args <stage> [args...]\n")
+		return ExitUsage
+	}
+	st, rest := args[0], args[1:]
+	switch contract.Stage(st) {
+	case contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageMint:
+	default:
+		fmt.Fprintf(stderr, "agent-loop-claude check-args: %q isn't a stage this handler runs (implement, review, address, mint)\n", st)
+		return ExitRefused
+	}
+	if _, err := prompt.ParseFlags(rest); err != nil {
+		fmt.Fprintf(stderr, "agent-loop-claude check-args: %s: %v (usage: %s %s)\n", st, err, st, prompt.Usage)
+		return ExitRefused
+	}
+	return 0
 }
 
 func printVersion(args []string, stdout, stderr io.Writer) int {

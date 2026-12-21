@@ -41,9 +41,24 @@ var (
 // hookResult is how a hook run ended.
 type hookResult struct {
 	code     int    // the exit code, or -1 when a signal ended it
-	output   string // the check form's output
+	output   string // the check form's output (see hookForm)
 	timedOut bool
 }
+
+// hookForm is how a hook runs and what of its output is kept.
+type hookForm int
+
+const (
+	// hookCheck has no stdin; stdout and stderr share one pipe, so the
+	// captured output keeps the order the hook wrote it (init --check).
+	hookCheck hookForm = iota
+	// hookCheckStderr has no stdin; only stderr is captured and stdout
+	// goes to the null device (check-args, work plan #479 D7).
+	hookCheckStderr
+	// hookInteractive gets in and out, and the terminal when in is one
+	// (init).
+	hookInteractive
+)
 
 // handlerPrograms are the distinct programs (command[0]) of the stages, in
 // the order implement, review, address, then the other stages by name
@@ -93,6 +108,16 @@ func hookEnv(environ []string) []string {
 // and its output is captured. The interactive form gets in and out, and,
 // when in is a terminal, the terminal for the run (work plan #167 D6).
 func runHook(ctx context.Context, prog string, args []string, dir string, env []string, interactive bool, in io.Reader, out io.Writer) (hookResult, error) {
+	form := hookCheck
+	if interactive {
+		form = hookInteractive
+	}
+	return runHookForm(ctx, prog, args, dir, env, form, in, out)
+}
+
+// runHookForm is runHook with the form named (hookForm).
+func runHookForm(ctx context.Context, prog string, args []string, dir string, env []string, form hookForm, in io.Reader, out io.Writer) (hookResult, error) {
+	interactive := form == hookInteractive
 	cmd := exec.Command(prog, args...)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -109,7 +134,11 @@ func runHook(ctx context.Context, prog string, args []string, dir string, env []
 			}
 		}
 		cmd.Stdout, cmd.Stderr = out, out
+	} else if form == hookCheckStderr {
+		cmd.Stderr = &buf // stdout is nil: the null device
 	} else {
+		// One writer for both: exec gives the hook a single pipe, so the
+		// output keeps its order.
 		cmd.Stdout, cmd.Stderr = &buf, &buf
 	}
 	if tty >= 0 {
