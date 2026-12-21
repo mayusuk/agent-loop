@@ -22,7 +22,7 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   follow-up: while the item has round allowance left, an address run answers them and a counted
   round follows. Once the allowance is used up, a finding at or above the threshold escalates, as
   before, and findings only below it merge and file the follow-up. Items take more rounds and file
-  far fewer follow-ups.
+  far fewer follow-ups. `agent-loop-claude`'s review prompt says so.
 
 ## 0.4.0
 

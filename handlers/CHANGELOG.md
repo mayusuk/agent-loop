@@ -3,14 +3,6 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
-## 0.5.0 (unreleased)
-
-### Changed
-
-- The built-in review prompt says that every open finding, whatever its score, goes back to the
-  coder while review rounds remain, and that a finding under the blocking threshold is filed as a
-  follow-up only if it is still open after the last round (#564, PRODUCT-SPEC D50).
-
 ## 0.4.0
 
 Released with agent-loop 0.4.0 (gates-before-review plan, `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`).
