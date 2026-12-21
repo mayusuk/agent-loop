@@ -67,3 +67,4 @@ Closes #480.
 - `project reload --dry-run` (`ProjectReloadRequest.dry_run`) reuses the reload's validation and reply lists, and sends nothing (D6).
 - Docs: GETTING-STARTED (daily limit, "Changing the profile"); CHANGELOG 0.5.0.
 - Deviation: the `dry_run` proto field was added in step 4's regeneration and used in step 5. The 0.4.0 corpus isn't on main yet (D7); #531 covers it. No follow-up issues filed. The PR closes #480 (plan D13) along with #532.
+- Review round 1 (PR #563): R1 (tests) added the testsuite test that a provider-limit wait stays when a config raises the daily limit, which step 3 listed; R2 (tests) added the test that a run started from a carried state keeps the applied time for the same config and records its own start otherwise. No pushbacks.

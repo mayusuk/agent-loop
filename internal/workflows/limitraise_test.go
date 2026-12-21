@@ -3,6 +3,7 @@ package workflows
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,5 +156,40 @@ func TestFR16AC4_LoweredLimitDoesntStopARunningStage(t *testing.T) {
 	}
 	if mid != ConfigHash(lowered) {
 		t.Fatalf("while implement ran the project ran config %q, want the lowered one %q", mid, ConfigHash(lowered))
+	}
+}
+
+// TestFR16AC4_RaisedDailyLimitLeavesAProviderWait: an item whose implement
+// run stopped at its provider's limit (retry_at in 6h) used the day's only
+// agent run. A config signal at 3h raises daily_agent_runs: the item isn't
+// among the daily-limit waiters, gets no daily_limit_raised, and runs again
+// only at retry_at (TECHNICAL-SPEC §6.5, review R1).
+func TestFR16AC4_RaisedDailyLimitLeavesAProviderWait(t *testing.T) {
+	w := newWF(t)
+	w.cfg.DailyRuns = 1
+	w.cfg.SupervisorInterval = 20 * time.Hour
+	w.cfg.PollInterval = 30 * time.Minute
+	item := w.item()
+	start := w.env.Now()
+	w.handle(contract.StageImplement, limitedThen(1, 6*time.Hour, "claude:me", passing("agent/"+string(item))))
+	w.handle(contract.StageReview, approving())
+	b := w.cfg
+	b.DailyRuns = 5
+	w.signalAt(3*time.Hour, SignalConfig, ConfigSignal{Config: b})
+	var mid ProjectState
+	w.queryProject(4*time.Hour, &mid)
+	w.runProject()
+	if len(mid.Waiting) != 0 || mid.ConfigHash != ConfigHash(b) {
+		t.Fatalf("after the raise: waiting %v, config %q; want no daily-limit waiter and the raised config", mid.Waiting, mid.ConfigHash)
+	}
+	ts := w.rec.implementStarts(t, item)
+	if len(ts) != 2 || ts[1].Before(start.Add(6*time.Hour)) {
+		t.Fatalf("implement starts %v; want the second at retry_at, not at the raise", ts)
+	}
+	if ev := w.rec.events(); slices.Contains(ev, "daily_limit_raised") {
+		t.Fatalf("decision events %v: the provider wait got the raise", ev)
+	}
+	if rs := w.rec.waitReasons(item); len(rs) != 1 || !strings.HasPrefix(rs[0], "provider limit (claude:me) until ") {
+		t.Fatalf("board waits %q, want only the provider wait", rs)
 	}
 }

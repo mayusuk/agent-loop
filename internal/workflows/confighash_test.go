@@ -68,3 +68,40 @@ func TestFR11AC1_ConfigHashIsTwelveHexDigits(t *testing.T) {
 		}
 	}
 }
+
+// TestFR11AC1_ARunFromCarriedStateKeepsTheAppliedTime: a run started from
+// a carried state with its own config's hash (continue-as-new, or a restart
+// with the same settings) keeps the carried applied time; one started from
+// a state with another config's hash, or none (an older build's state),
+// records its own start (work plan #532 D4, review R2).
+func TestFR11AC1_ARunFromCarriedStateKeepsTheAppliedTime(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hash func(a ProjectConfig) string
+		keep bool
+	}{
+		{"same config", ConfigHash, true},
+		{"other config", func(a ProjectConfig) string { a.Pick.WIP++; return ConfigHash(a) }, false},
+		{"older state", func(ProjectConfig) string { return "" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWF(t)
+			start := w.env.Now()
+			earlier := start.Add(-2 * time.Hour)
+			st := &ProjectState{ConfigHash: tc.hash(w.cfg), ConfigApplied: earlier}
+			var mid ProjectState
+			w.queryProject(time.Minute, &mid)
+			in := w.runProjectInput(st)
+			want := start
+			if tc.keep {
+				want = earlier
+			}
+			if mid.ConfigHash != ConfigHash(w.cfg) || !mid.ConfigApplied.Equal(want) {
+				t.Fatalf("running: config %q applied %v, want %q at %v", mid.ConfigHash, mid.ConfigApplied, ConfigHash(w.cfg), want)
+			}
+			if in.State.ConfigHash != ConfigHash(w.cfg) || !in.State.ConfigApplied.Equal(want) {
+				t.Fatalf("carried: config %q applied %v, want %q at %v", in.State.ConfigHash, in.State.ConfigApplied, ConfigHash(w.cfg), want)
+			}
+		})
+	}
+}
