@@ -13,6 +13,11 @@
 # A tag without the recorder (0.4.0) gets this checkout's copy of it. Nothing
 # is written when the recording fails. Needs the tag, Go, and network access
 # for the dev server's first download.
+#
+# v0.5.0's own recorder fails its merging scene on 0.5.0's code (#564), so
+# this script fails for v0.5.0. Its corpus was recorded with these steps by
+# hand, with the fixed recorder copied into the tag's worktree (#533 work
+# plan D7, PR #575).
 set -eu
 
 if [ $# -ne 1 ] || [ -z "$1" ]; then

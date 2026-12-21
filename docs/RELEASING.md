@@ -57,6 +57,21 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    writes the histories and `corpus.json` into this checkout, replacing any
    earlier recording of that version. A patch release records its corpus too.
 
+   The script uses the tag's own recorder, so check the recorder on the
+   commit you will tag before step 3 (a few minutes; it writes only to a
+   temporary directory):
+
+   ```sh
+   AGENT_LOOP_LIVE=1 AGENT_LOOP_CORPUS_VERSION=X.Y.Z AGENT_LOOP_CORPUS_DIR=$(mktemp -d) \
+     go test -tags recordhistories -run '^TestFR12AC5_RecordHistoryCorpus$' -count=1 -timeout 30m ./internal/workflows
+   ```
+
+   If it fails, fix the recorder (`internal/workflows/record_corpus_test.go`)
+   before tagging. v0.5.0 shipped a recorder whose `merging` scene fails on
+   0.5.0's own code (#564), so `scripts/record-histories.sh v0.5.0` fails. Its
+   corpus was recorded by the script's steps by hand, with the fixed recorder
+   copied into a worktree of the tag (PR #575, #533 work plan D7).
+
 ## One-time setup
 
 Run `scripts/release-gate-bootstrap.sh` once from the repository root on your
