@@ -16,6 +16,7 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/mayusuk/agent-loop/internal/api"
+	"github.com/mayusuk/agent-loop/internal/notify"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -145,6 +146,19 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	}
 	defer w.Stop()
 	if err := setCurrentVersion(ctx, c, buildID); err != nil {
+		l.Close()
+		return fail(err)
+	}
+	// Move the workflows an earlier build left running to this one, before
+	// the project workflows start (TECHNICAL-SPEC §6.3 "Upgrades", work plan
+	// #530 D6). The worker prints the notifier's warnings, so they aren't
+	// repeated here.
+	note, _, err := notify.New(dep.Notifiers, notify.Options{})
+	if err != nil {
+		l.Close()
+		return fail(err)
+	}
+	if err := movePinned(ctx, temporalMover{api.TemporalWorkflows{Client: c}}, db, note, buildID, time.Now, stdout, stderr); err != nil {
 		l.Close()
 		return fail(err)
 	}

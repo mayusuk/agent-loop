@@ -76,17 +76,17 @@ func movePinned(ctx context.Context, m pinnedMover, db moveStore, n ports.Notifi
 			refuseMove(ctx, w, re, db, n, build, now(), stdout, stderr)
 			continue
 		case err != nil:
-			fmt.Fprintf(stderr, "warning: can't check %s on build %s: %v. It stays on build %s; the next start tries again.\n", w.WorkflowID, build, err, w.BuildID)
+			fmt.Fprintf(stderr, "agent-loop server start: warning: can't check %s on build %s: %v. It stays on build %s; the next start tries again.\n", w.WorkflowID, build, err, w.BuildID)
 			continue
 		}
 		if err := m.Move(ctx, w, build); err != nil {
-			fmt.Fprintf(stderr, "warning: can't move %s to build %s: %v. It stays on build %s; the next start tries again.\n", w.WorkflowID, build, err, w.BuildID)
+			fmt.Fprintf(stderr, "agent-loop server start: warning: can't move %s to build %s: %v. It stays on build %s; the next start tries again.\n", w.WorkflowID, build, err, w.BuildID)
 			continue
 		}
 		fmt.Fprintf(stdout, "moved %s from %s to %s\n", w.WorkflowID, w.BuildID, build)
 		mv := projection.Move{WorkflowID: w.WorkflowID, RunID: w.RunID, From: w.BuildID, To: build, At: now(), Outcome: projection.MoveMoved}
 		if _, err := db.RecordMove(ctx, mv); err != nil {
-			fmt.Fprintf(stderr, "warning: recording the move of %s: %v\n", w.WorkflowID, err)
+			fmt.Fprintf(stderr, "agent-loop server start: warning: recording the move of %s: %v\n", w.WorkflowID, err)
 		}
 	}
 	return nil
@@ -106,7 +106,7 @@ func refuseMove(ctx context.Context, w api.PinnedWorkflow, re *workflows.ReplayE
 	fmt.Fprintln(stdout, msg)
 	isNew, err := db.RecordMove(ctx, projection.Move{WorkflowID: w.WorkflowID, RunID: w.RunID, From: w.BuildID, To: build, At: at, Outcome: projection.MoveReplayFailed, Event: re.Event})
 	if err != nil {
-		fmt.Fprintf(stderr, "warning: recording the refused move of %s, so the owner isn't notified: %v\n", w.WorkflowID, err)
+		fmt.Fprintf(stderr, "agent-loop server start: warning: recording the refused move of %s, so the owner isn't notified: %v\n", w.WorkflowID, err)
 		return
 	}
 	if !isNew {
@@ -117,7 +117,7 @@ func refuseMove(ctx context.Context, w api.PinnedWorkflow, re *workflows.ReplayE
 		Key: ports.IdemKey(fmt.Sprintf("%s#move:%s:%s", w.WorkflowID, w.BuildID, build)),
 	}
 	if err := n.Notify(ctx, note); err != nil {
-		fmt.Fprintf(stderr, "warning: notifying the owner about %s: %v\n", w.WorkflowID, err)
+		fmt.Fprintf(stderr, "agent-loop server start: warning: notifying the owner about %s: %v\n", w.WorkflowID, err)
 	}
 }
 

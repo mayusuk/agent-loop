@@ -170,8 +170,8 @@ func TestFR12AC5_ServerStartLeavesAWorkflowItCantReachForTheNextStart(t *testing
 		t.Fatalf("moved %v, notifications %+v", m.moved, n.sent)
 	}
 	for _, w := range []string{
-		"warning: can't check item/p/1 on build 0.5.0: history unavailable. It stays on build 0.4.0; the next start tries again.",
-		"warning: can't move item/p/2 to build 0.5.0: override denied. It stays on build 0.4.0; the next start tries again.",
+		"agent-loop server start: warning: can't check item/p/1 on build 0.5.0: history unavailable. It stays on build 0.4.0; the next start tries again.",
+		"agent-loop server start: warning: can't move item/p/2 to build 0.5.0: override denied. It stays on build 0.4.0; the next start tries again.",
 	} {
 		if !strings.Contains(errOut.String(), w) {
 			t.Errorf("stderr %q lacks %q", errOut.String(), w)
