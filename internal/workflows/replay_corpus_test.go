@@ -32,8 +32,23 @@ var corpusRoot = filepath.Join("testdata", "histories")
 // first, whatever follows them ("(unreleased)").
 func changelogVersions(changelog string) []string {
 	var out []string
-	for _, m := range regexp.MustCompile(`(?m)^## (\d+\.\d+\.\d+)\b`).FindAllStringSubmatch(changelog, -1) {
-		out = append(out, m[1])
+	heading := regexp.MustCompile(`^## (\d+\.\d+\.\d+)\b`)
+	fence := regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
+	open := "" // the open fence's run, as release-notes.sh tracks it (review R7)
+	for _, line := range strings.Split(changelog, "\n") {
+		if m := fence.FindStringSubmatch(line); m != nil {
+			rest := strings.TrimSpace(line[strings.Index(line, m[1])+len(m[1]):])
+			switch {
+			case open == "" && (m[1][0] == '~' || !strings.Contains(rest, "`")):
+				open = m[1]
+			case open != "" && m[1][0] == open[0] && len(m[1]) >= len(open) && rest == "":
+				open = ""
+			}
+			continue
+		}
+		if m := heading.FindStringSubmatch(line); m != nil && open == "" {
+			out = append(out, m[1])
+		}
 	}
 	return out
 }
@@ -213,6 +228,10 @@ func TestFR12AC5_PreviousReleaseIsTheSecondChangelogVersion(t *testing.T) {
 	got := changelogVersions("# Changelog\n\n## 0.10.0 (unreleased)\n\n### Added\n\n## 0.9.1\n\n## 0.9.0\n")
 	if strings.Join(got, " ") != "0.10.0 0.9.1 0.9.0" {
 		t.Fatalf("versions %v", got)
+	}
+	fenced := changelogVersions("## 0.6.0\n\n```md\n## 0.5.9\n```\n\n~~~~\n## 0.5.8\n~~~\n## 0.5.7\n~~~~\n\n## 0.5.1\n")
+	if strings.Join(fenced, " ") != "0.6.0 0.5.1" {
+		t.Fatalf("fenced versions %v, want 0.6.0 0.5.1", fenced)
 	}
 	for _, c := range []struct {
 		a, b string

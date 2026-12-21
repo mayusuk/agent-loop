@@ -424,6 +424,15 @@ func TestFR12AC5_ReleaseNeedsThePreviousReleaseCorpus(t *testing.T) {
 	if code, _, errOut := releaseNotesAt(t, "1.0.0", "## 1.0.0\n\nCore.\n\n## 0.9.0\n\nOld.\n", nil); code != 1 || !strings.Contains(errOut, "0.9.0") {
 		t.Fatalf("1.0.0: code %d, stderr %q", code, errOut)
 	}
+	// A version heading in a fenced example isn't the previous release
+	// (review R7).
+	fenced := "## 0.6.0\n\nCore.\n\n```md\n## 0.5.9\n```\n\n~~~\n## 0.5.8\n~~~\n\n## 0.5.1\n\nFix.\n"
+	if code, _, errOut := releaseNotesAt(t, "0.6.0", fenced, corpus("0.5.1")); code != 0 {
+		t.Fatalf("fenced heading: code %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := releaseNotesAt(t, "0.6.0", fenced, nil); code != 1 || !strings.Contains(errOut, "previous release 0.5.1") {
+		t.Fatalf("fenced heading, no corpus: code %d, stderr %q", code, errOut)
+	}
 }
 
 // TestFR12AC5_ThisReleaseCarriesThePreviousCorpus: the repository's own
@@ -558,5 +567,37 @@ func TestIssue451_LatestReleaseAndBaseImageVersions(t *testing.T) {
 	doc := "FROM ghcr.io/mayusuk/agent-loop-base:0.2.0\nghcr.io/mayusuk/agent-loop-base:<version>\nFROM ghcr.io/mayusuk/agent-loop-base:0.1.9 AS x\n"
 	if got := baseImageVersions(doc); strings.Join(got, ",") != "0.2.0,0.1.9" {
 		t.Errorf("base image versions %q, want 0.2.0 and 0.1.9", got)
+	}
+}
+
+// TestFR12AC5_RecordHistoriesRefusesBadArguments: scripts/record-histories.sh
+// without a tag prints its usage and exits 2, and with a tag the
+// repository doesn't have it exits 1 naming the tag, before it adds a
+// worktree or touches the corpus (work plan #531 D3, review R6).
+func TestFR12AC5_RecordHistoriesRefusesBadArguments(t *testing.T) {
+	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "record-histories.sh"))
+	run := func(args ...string) (int, string) {
+		cmd := exec.Command("sh", append([]string{script}, args...)...)
+		cmd.Dir = filepath.Join("..", "..")
+		out, err := cmd.CombinedOutput()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return ee.ExitCode(), string(out)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return 0, string(out)
+	}
+	if code, out := run(); code != 2 || !strings.Contains(out, "usage:") {
+		t.Fatalf("no tag: exit %d, output %q", code, out)
+	}
+	if code, out := run("a", "b"); code != 2 || !strings.Contains(out, "usage:") {
+		t.Fatalf("two tags: exit %d, output %q", code, out)
+	}
+	if code, out := run("v9.9.9-no-such-tag"); code != 1 || !strings.Contains(out, "no tag v9.9.9-no-such-tag") {
+		t.Fatalf("missing tag: exit %d, output %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "internal", "workflows", "testdata", "histories", "9.9.9-no-such-tag")); !os.IsNotExist(err) {
+		t.Fatalf("a refused run left a corpus directory: %v", err)
 	}
 }

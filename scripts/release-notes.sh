@@ -113,9 +113,25 @@ major=${version%%.*}
 minor=${version#*.}
 minor=${minor%%.*}
 if [ "$major" -gt 0 ] || [ "$minor" -ge 5 ]; then
+	# Headings inside a code fence don't count, as in section() (review R7).
 	prev=$(awk -v want="## $version" '
-		$0 == want { found = 1; next }
-		found && /^## [0-9]+\.[0-9]+\.[0-9]+([^0-9.]|$)/ { sub(/^## /, ""); sub(/[^0-9.].*$/, ""); print; exit }
+		fence == "" && $0 == want { found = 1; next }
+		found && fence == "" && /^## [0-9]+\.[0-9]+\.[0-9]+([^0-9.]|$)/ { sub(/^## /, ""); sub(/[^0-9.].*$/, ""); print; exit }
+		{
+			ind = 0
+			while (ind < 4 && substr($0, ind + 1, 1) == " ") ind++
+			c = substr($0, ind + 1, 1); n = 0
+			if (ind < 4 && (c == "`" || c == "~"))
+				while (substr($0, ind + n + 1, 1) == c) n++
+			if (n >= 3) {
+				rest = substr($0, ind + n + 1)
+				if (fence == "") {
+					if (c == "~" || index(rest, "`") == 0) { fence = c; flen = n }
+				} else if (c == fence && n >= flen && rest ~ /^[ \t]*$/) {
+					fence = ""
+				}
+			}
+		}
 	' CHANGELOG.md)
 	if [ -n "$prev" ] && [ ! -r "internal/workflows/testdata/histories/$prev/corpus.json" ]; then
 		echo "release-notes: no history corpus for the previous release $prev (internal/workflows/testdata/histories/$prev/; record it with scripts/record-histories.sh v$prev)" >&2
