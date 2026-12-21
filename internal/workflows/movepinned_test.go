@@ -89,6 +89,10 @@ func (failingLog) RecordMove(context.Context, projection.Move) (bool, error) {
 	return false, errors.New("disk full")
 }
 
+func (failingLog) RefusedFrom(context.Context, string, string, string) (string, bool, error) {
+	return "", false, errors.New("disk full")
+}
+
 func pinnedOn(id, typ, build string) PinnedWorkflow {
 	return PinnedWorkflow{WorkflowID: id, Type: typ, BuildID: build, RunID: "run-" + id}
 }
@@ -337,8 +341,11 @@ func TestFR12AC5_FailedRecordIsAWarning(t *testing.T) {
 // old build that still runs can add to the history between the check and
 // the override. The history is checked again after the override; when the
 // added part doesn't replay, the workflow is moved back to its build and
-// refused as if the first check had failed. When it can't be checked
-// again, the move stands, with a warning (work plan #530 D8).
+// refused as if the first check had failed. When the move back fails too,
+// it is refused all the same (printed, logged, notified once) and stays
+// pinned to the new build, and every later start tries to move it back
+// until that works. When it can't be checked again, the move stands, with
+// a warning (work plan #530 D8).
 func TestFR12AC5_WorkflowThatChangedOnItsOldBuildIsMovedBack(t *testing.T) {
 	db := openMoveDB(t)
 	ctx := context.Background()
@@ -371,24 +378,60 @@ func TestFR12AC5_WorkflowThatChangedOnItsOldBuildIsMovedBack(t *testing.T) {
 		t.Fatalf("moved %v, rechecked %v", m.moved, m.rechecked)
 	}
 	wantOut := "can't move item/p/7 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 7).\n" +
+		"can't move item/p/8 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. It is still pinned to 0.5.0, because moving it back to 0.4.0 failed (override denied); the next start tries again. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 8).\n" +
 		"moved item/p/9 from 0.4.0 to 0.5.0\n" +
 		"moved item/p/42 from 0.4.0 to 0.5.0\n"
 	if out.String() != wantOut {
 		t.Fatalf("stdout:\n%s\nwant:\n%s", out.String(), wantOut)
 	}
-	for _, w := range []string{
-		"agent-loop server start: warning: item/p/8 changed on build 0.4.0 while it was moved, doesn't replay on 0.5.0 any more, and can't be moved back: override denied",
-		"agent-loop server start: warning: can't check item/p/9 again after moving it to build 0.5.0: history unavailable",
-	} {
-		if !strings.Contains(errOut.String(), w) {
-			t.Errorf("stderr %q lacks %q", errOut.String(), w)
-		}
+	if w := "agent-loop server start: warning: can't check item/p/9 again after moving it to build 0.5.0: history unavailable"; !strings.Contains(errOut.String(), w) {
+		t.Errorf("stderr %q lacks %q", errOut.String(), w)
 	}
-	if len(n.sent) != 1 || n.sent[0].Item != "7" {
-		t.Fatalf("notifications %+v, want one for item 7", n.sent)
+	if len(n.sent) != 2 || n.sent[0].Item != "7" || n.sent[1].Item != "8" || !strings.Contains(n.sent[1].Message, "still pinned to 0.5.0") {
+		t.Fatalf("notifications %+v, want one each for items 7 and 8", n.sent)
 	}
 	if got := logLines(t, db, "p", "7"); !reflect.DeepEqual(got, []string{"build_move_refused: stays on build 0.4.0: e-late"}) {
 		t.Fatalf("log of 7: %q", got)
+	}
+	if got := logLines(t, db, "p", "8"); !reflect.DeepEqual(got, []string{"build_move_refused: still pinned to build 0.5.0, which can't replay it, until it is moved back to 0.4.0: e-late"}) {
+		t.Fatalf("log of 8: %q", got)
+	}
+
+	// The next start lists item 8 on 0.5.0 and tries the move back again;
+	// it fails once more, then works. Item 42, moved, stays.
+	next := func(moveErr error) *fakeMover {
+		return &fakeMover{
+			pinned:   []PinnedWorkflow{pinnedOn("item/p/8", "ItemWorkflow", "0.5.0"), pinnedOn("item/p/42", "ItemWorkflow", "0.5.0")},
+			moveErrs: map[string]error{"item/p/8->0.4.0": moveErr},
+		}
+	}
+	m2 := next(errors.New("still denied"))
+	out.Reset()
+	errOut.Reset()
+	if err := MovePinned(ctx, m2, db, n, "0.5.0", func() time.Time { return moveNow.Add(time.Hour) }, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if w := "agent-loop server start: warning: can't move item/p/8 back to build 0.4.0: still denied. It stays pinned to build 0.5.0, which can't replay it; the next start tries again."; !strings.Contains(errOut.String(), w) || out.Len() != 0 || len(m2.moved) != 0 {
+		t.Fatalf("second start: stdout %q, stderr %q, moved %v", out.String(), errOut.String(), m2.moved)
+	}
+	m3 := next(nil)
+	if err := MovePinned(ctx, m3, db, n, "0.5.0", func() time.Time { return moveNow.Add(2 * time.Hour) }, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if want := "moved item/p/8 back from 0.5.0 to 0.4.0, since its history doesn't replay on 0.5.0. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 8).\n"; out.String() != want || !reflect.DeepEqual(m3.moved, []string{"item/p/8@run-item/p/8->0.4.0"}) {
+		t.Fatalf("third start: stdout %q, moved %v", out.String(), m3.moved)
+	}
+	if len(n.sent) != 2 || len(logLines(t, db, "p", "8")) != 1 {
+		t.Fatalf("the move back notified or logged again: %+v", n.sent)
+	}
+	// A run on the server's build whose refusals can't be read is a
+	// warning.
+	errOut.Reset()
+	if err := MovePinned(ctx, next(nil), failingLog{}, n, "0.5.0", time.Now, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if w := "agent-loop server start: warning: can't read the refused moves of item/p/8: disk full"; !strings.Contains(errOut.String(), w) {
+		t.Fatalf("stderr %q lacks %q", errOut.String(), w)
 	}
 }
 

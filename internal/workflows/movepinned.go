@@ -130,6 +130,7 @@ type Mover interface {
 // MoveLog records moves (projection.DB).
 type MoveLog interface {
 	RecordMove(ctx context.Context, m projection.Move) (bool, error)
+	RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error)
 }
 
 // TemporalMover is Mover over a Temporal client.
@@ -231,7 +232,9 @@ const warnPrefix = "agent-loop server start: warning: "
 // notified once per workflow, its build and this one (work plan #530 D2,
 // D4). Each move and refusal is a decision in the item's or mint's log
 // (D1). A workflow that changed on its old build between the check and the
-// override is checked again, and moved back if it no longer replays (D8).
+// override is checked again, moved back if it no longer replays, and
+// refused; one that can't be moved back is refused all the same, and
+// each later start tries to move it back until that works (D8).
 // An error describing, reading or moving one workflow is a warning on
 // stderr and leaves it for the next start; an error listing them is
 // returned (D5). A second start finds the moved workflows on build
@@ -245,12 +248,45 @@ func MovePinned(ctx context.Context, m Mover, db MoveLog, n ports.Notifier, buil
 		fmt.Fprintf(stderr, warnPrefix+"can't read %s: %v. If it is pinned to another build, it stays there; the next start tries again.\n", f.WorkflowID, f.Err)
 	}
 	for _, w := range pinned {
-		if w.BuildID == build || !movable[w.Type] {
-			continue
+		switch {
+		case !movable[w.Type]:
+		case w.BuildID == build:
+			moveBack(ctx, m, db, w, stdout, stderr)
+		default:
+			moveOne(ctx, m, db, n, w, build, now, stdout, stderr)
 		}
-		moveOne(ctx, m, db, n, w, build, now, stdout, stderr)
 	}
 	return nil
+}
+
+// moveBack moves a run on build back to the build its move was refused
+// from, when an earlier start moved it, found it no longer replays, and
+// couldn't move it back (work plan #530 D8). A run on build with no such
+// refusal is left alone.
+func moveBack(ctx context.Context, m Mover, db MoveLog, w PinnedWorkflow, stdout, stderr io.Writer) {
+	from, ok, err := db.RefusedFrom(ctx, w.WorkflowID, w.RunID, w.BuildID)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, warnPrefix+"can't read the refused moves of %s: %v. If it waits to be moved back, the next start tries again.\n", w.WorkflowID, err)
+		return
+	case !ok:
+		return
+	}
+	if err := m.Move(ctx, w, from); err != nil {
+		fmt.Fprintf(stderr, warnPrefix+"can't move %s back to build %s: %v. It stays pinned to build %s, which can't replay it; the next start tries again.\n", w.WorkflowID, from, err, w.BuildID)
+		return
+	}
+	fmt.Fprintf(stdout, "moved %s back from %s to %s, since its history doesn't replay on %s. %s\n", w.WorkflowID, w.BuildID, from, w.BuildID, ownerOptions(w.WorkflowID, from))
+}
+
+// ownerOptions is the owner's options for a workflow that stays on build
+// (work plan #530 D4).
+func ownerOptions(id, build string) string {
+	msg := fmt.Sprintf("Run an agent-loop %s worker until it ends", build)
+	if _, item := workflowOwner(id); item != "" {
+		msg += fmt.Sprintf(", or abort it (agent-loop item abort %s)", item)
+	}
+	return msg + "."
 }
 
 // moveOne checks, moves and records one workflow (MovePinned).
@@ -260,7 +296,7 @@ func moveOne(ctx context.Context, m Mover, db MoveLog, n ports.Notifier, w Pinne
 	var re *ReplayError
 	switch {
 	case errors.As(err, &re):
-		refuseMove(ctx, w, ck, re, db, n, build, now(), stdout, stderr)
+		refuseMove(ctx, w, ck, re, nil, db, n, build, now(), stdout, stderr)
 		return
 	case err != nil:
 		fmt.Fprintf(stderr, warnPrefix+"can't check %s on build %s: %v. %s\n", w.WorkflowID, build, err, stays)
@@ -275,11 +311,13 @@ func moveOne(ctx context.Context, m Mover, db MoveLog, n ports.Notifier, w Pinne
 	case errors.As(err, &re):
 		// Its old build ran on after the check, into code this build
 		// can't replay: put it back.
+		// When it can't be put back, it is refused all the same, and
+		// the next start tries the move back again (moveBack).
+		var backErr error
 		if err := m.Move(ctx, w, w.BuildID); err != nil {
-			fmt.Fprintf(stderr, warnPrefix+"%s changed on build %s while it was moved, doesn't replay on %s any more, and can't be moved back: %v\n", w.WorkflowID, w.BuildID, build, err)
-			return
+			backErr = err
 		}
-		refuseMove(ctx, w, ck, re, db, n, build, now(), stdout, stderr)
+		refuseMove(ctx, w, ck, re, backErr, db, n, build, now(), stdout, stderr)
 		return
 	case err != nil:
 		fmt.Fprintf(stderr, warnPrefix+"can't check %s again after moving it to build %s: %v\n", w.WorkflowID, build, err)
@@ -304,17 +342,22 @@ func logOwner(w PinnedWorkflow, ck Checked) (project, item string) {
 
 // refuseMove prints a workflow that can't move with the diverging event
 // and the owner's options, records it, and notifies the owner the first
-// time it is recorded (work plan #530 D2, D4).
-func refuseMove(ctx context.Context, w PinnedWorkflow, ck Checked, re *ReplayError, db MoveLog, n ports.Notifier, build string, at time.Time, stdout, stderr io.Writer) {
+// time it is recorded (work plan #530 D2, D4). backErr is the error of a
+// move back that failed, which leaves it pinned to build until a later
+// start moves it back (D8).
+func refuseMove(ctx context.Context, w PinnedWorkflow, ck Checked, re *ReplayError, backErr error, db MoveLog, n ports.Notifier, build string, at time.Time, stdout, stderr io.Writer) {
 	project, item := workflowOwner(w.WorkflowID)
-	msg := fmt.Sprintf("can't move %s from build %s to %s: its history doesn't replay on %s: %s. Run an agent-loop %s worker until it ends",
-		w.WorkflowID, w.BuildID, build, build, re.Event, w.BuildID)
-	if item != "" {
-		msg += fmt.Sprintf(", or abort it (agent-loop item abort %s)", item)
+	msg := fmt.Sprintf("can't move %s from build %s to %s: its history doesn't replay on %s: %s. ",
+		w.WorkflowID, w.BuildID, build, build, re.Event)
+	if backErr != nil {
+		msg += fmt.Sprintf("It is still pinned to %s, because moving it back to %s failed (%v); the next start tries again. ", build, w.BuildID, backErr)
 	}
-	msg += "."
+	msg += ownerOptions(w.WorkflowID, w.BuildID)
 	fmt.Fprintln(stdout, msg)
 	mv := projection.Move{WorkflowID: w.WorkflowID, RunID: w.RunID, From: w.BuildID, To: build, At: at, Outcome: projection.MoveReplayFailed, Event: re.Event}
+	if backErr != nil {
+		mv.PinnedTo = build
+	}
 	mv.Project, mv.Item = logOwner(w, ck)
 	isNew, err := db.RecordMove(ctx, mv)
 	if err != nil {

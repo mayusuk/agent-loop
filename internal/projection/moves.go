@@ -41,6 +41,11 @@ type Move struct {
 	At            time.Time
 	Outcome       MoveOutcome
 	Event         string // the diverging event of a refused move
+	// PinnedTo is set on a refused move whose workflow was moved to the
+	// server's build and couldn't be moved back: the build it is still
+	// pinned to. It only words the decision; it isn't stored (work plan
+	// #530 D8).
+	PinnedTo string
 }
 
 // RecordMove records m, and reports whether it is new: no move with the
@@ -111,6 +116,9 @@ func moveDecision(ctx context.Context, tx *sql.Tx, m Move) error {
 	event, action := EventBuildMoved, fmt.Sprintf("moved from build %s to %s", m.From, m.To)
 	if m.Outcome == MoveReplayFailed {
 		event, action = EventBuildMoveRefused, fmt.Sprintf("stays on build %s: %s", m.From, m.Event)
+		if m.PinnedTo != "" {
+			action = fmt.Sprintf("still pinned to build %s, which can't replay it, until it is moved back to %s: %s", m.PinnedTo, m.From, m.Event)
+		}
 	}
 	basis, err := json.Marshal(toBasisJSON(core.Basis{}))
 	if err != nil {
@@ -126,6 +134,24 @@ func moveDecision(ctx context.Context, tx *sql.Tx, m Move) error {
 		VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', '', ?)`,
 		m.WorkflowID, seq, m.Project, m.Item, nanos(m.At), event, state, state, string(basis), string(acts))
 	return err
+}
+
+// RefusedFrom returns the build a refused move of the run named it was
+// refused from, when it was refused for the server build to: a run of
+// that workflow listed on to with such a refusal is one server start
+// couldn't move back (work plan #530 D8).
+func (p *DB) RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error) {
+	var from string
+	err := p.db.QueryRowContext(ctx, `SELECT from_build FROM workflow_moves
+		WHERE workflow_id = ? AND run_id = ? AND to_build = ? AND outcome = ? ORDER BY at LIMIT 1`,
+		workflowID, runID, to, string(MoveReplayFailed)).Scan(&from)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("projection: refused move: %w", err)
+	}
+	return from, true, nil
 }
 
 // Moves returns every recorded move, oldest first.

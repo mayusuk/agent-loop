@@ -123,3 +123,40 @@ func TestFR12AC5_MoveIsADecisionInTheItemsLog(t *testing.T) {
 		t.Fatalf("moves %+v, want 4", ms)
 	}
 }
+
+// TestFR12AC5_RefusedFromFindsTheRefusedRun: a refusal for the server's
+// build names the build the run was refused from; another run, another
+// server build or a move that went through finds nothing (work plan #530
+// D8). A refusal of a workflow left pinned to the new build says so in
+// its log.
+func TestFR12AC5_RefusedFromFindsTheRefusedRun(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	for _, m := range []Move{
+		{WorkflowID: "item/p/7", RunID: "r1", Project: "p", Item: "7", From: "0.4.0", To: "0.5.0", At: t0, Outcome: MoveReplayFailed, Event: "e1", PinnedTo: "0.5.0"},
+		{WorkflowID: "item/p/8", RunID: "r8", From: "0.4.0", To: "0.5.0", At: t0, Outcome: MoveMoved},
+	} {
+		if _, err := p.RecordMove(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		id, run, to string
+		from        string
+		ok          bool
+	}{
+		{"item/p/7", "r1", "0.5.0", "0.4.0", true},
+		{"item/p/7", "r2", "0.5.0", "", false},
+		{"item/p/7", "r1", "0.6.0", "", false},
+		{"item/p/8", "r8", "0.5.0", "", false},
+	} {
+		from, ok, err := p.RefusedFrom(ctx, c.id, c.run, c.to)
+		if err != nil || from != c.from || ok != c.ok {
+			t.Errorf("%s %s on %s: %q %v %v, want %q %v", c.id, c.run, c.to, from, ok, err, c.from, c.ok)
+		}
+	}
+	ds, err := p.Decisions(ctx, "p", "7")
+	if err != nil || len(ds) != 1 || !reflect.DeepEqual(ds[0].Record.Actions, []string{"still pinned to build 0.5.0, which can't replay it, until it is moved back to 0.4.0: e1"}) {
+		t.Fatalf("log %+v, %v", ds, err)
+	}
+}
