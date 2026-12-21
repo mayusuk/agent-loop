@@ -199,8 +199,9 @@ profile-wide default: each stage's command carries its own flags.
 `agent-loop project validate` (and so `agent-loop init`) checks each stage's arguments before any
 run with `agent-loop-claude check-args <stage> <args...>`, which parses them as the run would and
 exits 1 with the reason on stderr for one it would refuse (agent-loop INTEGRATION-SPEC §3.5). A
-refusal is the error `stage_args_refused`. Stages with `runner = "docker"` aren't checked there,
-because their program is in the image; the run still refuses a bad flag.
+refusal is the error `stage_args_refused`. Only a command with arguments after its stage name is
+checked. Stages with `runner = "docker"` aren't checked there, because their program is in the
+image; the run still refuses a bad flag.
 
 ## Prompts
 

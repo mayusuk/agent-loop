@@ -42,12 +42,15 @@ func withFlags(prof string) string {
 }
 
 // TestI3_5_ValidateRunsCheckArgs: project validate runs `<program>
-// check-args <stage> <command after command[1]>` for each stage, in the
-// repository, without agent-loop's secrets; exit 0 and 64 are no problem
-// (INTEGRATION-SPEC §3.5, work plan #479 D5).
+// check-args <stage> <command after command[1]>` for each stage whose
+// command is `<program> <stage> <args...>`, in the repository, without
+// agent-loop's secrets; exit 0 and 64 are no problem (INTEGRATION-SPEC
+// §3.5, work plan #479 D5, D9).
 func TestI3_5_ValidateRunsCheckArgs(t *testing.T) {
+	prof := strings.Replace(withFlags(cleanProfile), `command  = ["agent-loop-claude", "review"]`,
+		`command  = ["agent-loop-claude", "review", "--deadline-margin", "1m"]`, 1)
 	for _, exit := range []string{"0", "64"} {
-		tp := newTestProject(t, withFlags(cleanProfile))
+		tp := newTestProject(t, prof)
 		log := argsHandler(t, tp, "exit "+exit+"\n")
 		t.Setenv("AGENT_LOOP_SECRET_WEBHOOK", "hook-secret")
 		code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
@@ -58,13 +61,47 @@ func TestI3_5_ValidateRunsCheckArgs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// address has no arguments after its stage, so it isn't checked.
 		want := []string{
 			"check-args implement --skill work-issue -- --model opus|" + repo + "|0",
-			"check-args review|" + repo + "|0",
-			"check-args address|" + repo + "|0",
+			"check-args review --deadline-margin 1m|" + repo + "|0",
 		}
 		if got := readLines(t, log); !slices.Equal(got, want) {
 			t.Errorf("exit %s: calls\n%q\nwant\n%q", exit, got, want)
+		}
+	}
+}
+
+// TestI3_5_ValidateChecksOnlyExtraArgs: only a command of the form
+// `<program> <stage> <args...>` is checked. A command with nothing after
+// the stage, one whose command[1] isn't the stage (a script, sh -c), and a
+// program alone aren't, even when the program would refuse (owner ruling
+// on work plan #479 D9).
+func TestI3_5_ValidateChecksOnlyExtraArgs(t *testing.T) {
+	for _, c := range []struct {
+		command string
+		checked bool
+	}{
+		{`["agent-loop-claude", "implement"]`, false},
+		{`["agent-loop-claude"]`, false},
+		{`["agent-loop-claude", "-c", "true"]`, false},
+		{`["agent-loop-claude", "handler.py", "implement"]`, false},
+		{`["agent-loop-claude", "review", "implement"]`, false},
+		{`["agent-loop-claude", "implement", "--"]`, true},
+		{`["agent-loop-claude", "implement", "--model", "opus"]`, true},
+	} {
+		prof := strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "implement"]`, "command  = "+c.command, 1)
+		tp := newTestProject(t, prof)
+		log := argsHandler(t, tp, "echo 'refused' >&2\nexit 1\n")
+		code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
+		calls := readLines(t, log)
+		if c.checked {
+			if code != 1 || len(calls) != 1 || !strings.HasPrefix(calls[0], "check-args implement ") ||
+				!strings.Contains(out, "error   stage_args_refused: stages.implement.command: agent-loop-claude check-args refused the arguments (exit 1):\n        refused") {
+				t.Errorf("%s: code %d, calls %q\n%s", c.command, code, calls, out)
+			}
+		} else if code != 0 || len(calls) != 0 || strings.Contains(out, "stage_args_") {
+			t.Errorf("%s was checked: code %d, calls %q\n%s", c.command, code, calls, out)
 		}
 	}
 }
@@ -104,12 +141,12 @@ func TestI3_5_ValidateSkipsDockerAndMissingPrograms(t *testing.T) {
 	fakeDockerCLI(t, true, true)
 	prof := strings.NewReplacer(
 		`command  = ["agent-loop-claude", "review"]`, `command  = ["agent-loop-claude", "review", "--", "--model", "opus"]`+"\nrunner = \"docker\"\nimage = \"ghcr.io/acme/widgets:1\"",
-		`command  = ["agent-loop-claude", "address"]`, `command  = ["./bin/no-such-handler", "address"]`,
-	).Replace(cleanProfile)
+		`command  = ["agent-loop-claude", "address"]`, `command  = ["./bin/no-such-handler", "address", "--", "--model", "opus"]`,
+	).Replace(withFlags(cleanProfile))
 	tp := newTestProject(t, prof)
 	log := argsHandler(t, tp, "exit 1\n")
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
-	if got := readLines(t, log); len(got) != 1 || !strings.HasPrefix(got[0], "check-args implement|") {
+	if got := readLines(t, log); len(got) != 1 || !strings.HasPrefix(got[0], "check-args implement ") {
 		t.Errorf("calls %q, want implement's only", got)
 	}
 	if code != 1 || strings.Count(out, "stage_args_refused") != 1 || !strings.Contains(out, "error   handler_not_found: stages.address.command") {
@@ -123,7 +160,9 @@ func TestI3_5_ValidateSkipsDockerAndMissingPrograms(t *testing.T) {
 func TestI3_5_ValidateUncheckedArgsAreAWarning(t *testing.T) {
 	// Long enough for the quick checks to answer on a loaded machine.
 	shortHookLimits(t, 3*time.Second, 100*time.Millisecond)
-	tp := newTestProject(t, cleanProfile)
+	prof := withFlags(strings.Replace(cleanProfile, `command  = ["agent-loop-claude", "review"]`,
+		`command  = ["agent-loop-claude", "review", "--", "--effort", "low"]`, 1))
+	tp := newTestProject(t, prof)
 	argsHandler(t, tp, "[ \"$2\" = review ] && sleep 30\nexit 0\n")
 	code, out, _ := runCLI("project", "validate", "--config", tp.cfg, "widgets")
 	if code != 0 || !strings.Contains(out, "warning stage_args_unchecked: stages.review.command: agent-loop-claude check-args ran past 3s and was stopped") ||
@@ -131,12 +170,12 @@ func TestI3_5_ValidateUncheckedArgsAreAWarning(t *testing.T) {
 		t.Errorf("timed out: code %d\n%s", code, out)
 	}
 
-	tp = newTestProject(t, cleanProfile)
+	tp = newTestProject(t, prof)
 	if err := os.WriteFile(filepath.Join(tp.dir, "bin", "agent-loop-claude"), []byte("#!/no/such/interpreter\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	code, out, _ = runCLI("project", "validate", "--config", tp.cfg, "widgets")
-	if code != 0 || strings.Count(out, "warning stage_args_unchecked: ") != 3 || !strings.Contains(out, "agent-loop-claude check-args couldn't run: ") {
+	if code != 0 || strings.Count(out, "warning stage_args_unchecked: ") != 2 || !strings.Contains(out, "agent-loop-claude check-args couldn't run: ") {
 		t.Errorf("can't start: code %d\n%s", code, out)
 	}
 }

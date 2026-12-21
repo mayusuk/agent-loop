@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,25 +82,23 @@ func TestFR1AC2_ValidateNamesEachSeededProblem(t *testing.T) {
 		"warning handler_unsandboxed: stages.implement runs with runner = \"local-unsandboxed\". " + runners.UnsandboxedWarning,
 		"error   handler_contract_unsupported: stages.review.contract:",
 		"error   handler_not_sandboxed: stages.address: \"sh\"",
-		// A program that isn't written for the argument check refuses it
-		// (INTEGRATION-SPEC §3.5, work plan #479 D9). The exit code and
-		// message are the shell's own: 127 on macOS, 2 on Debian's dash.
-		"error   stage_args_refused: stages.address.command: sh check-args refused the arguments (exit ",
 		"warning no_gates:",
 		"error   identity_conflict: identities.owners: account 1001 is the reviewer identity",
 		"error   label_missing: label x",
 		"error   app_permission_extra: the coder app has administration: write",
 		"warning approvals_required:",
-		"widgets: 7 error(s), 3 warning(s)",
+		"widgets: 6 error(s), 3 warning(s)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	if !regexp.MustCompile(`sh check-args refused the arguments \(exit \d+\):\n        sh: .*check-args`).MatchString(out) {
-		t.Errorf("the refusal doesn't show the shell's stderr, indented:\n%s", out)
+	// ["sh", "-c", "true"] isn't `<program> <stage> <args>`, so its
+	// arguments aren't checked (owner ruling on work plan #479 D9).
+	if strings.Contains(out, "stage_args_") {
+		t.Errorf("a command not of the form <program> <stage> <args> was checked:\n%s", out)
 	}
-	if strings.Count(out, "        fix: ") != 10 {
+	if strings.Count(out, "        fix: ") != 9 {
 		t.Errorf("every problem needs a fix line:\n%s", out)
 	}
 }

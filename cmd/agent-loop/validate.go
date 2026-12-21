@@ -191,7 +191,7 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 			// the daemon and the image are checked below (work plan #165 D1).
 		} else if err := findCommand(st.Command[0], filepath.Dir(p.Path)); err != nil {
 			add(ports.SeverityError, "handler_not_found", fmt.Sprintf("%s.command: %v", key, err), "install the handler, or fix the command's path")
-		} else {
+		} else if hasExtraArgs(name, st.Command) {
 			out = append(out, checkArgs(ctx, name, st.Command, filepath.Dir(p.Path))...)
 		}
 		if err := contract.CheckVersion(st.Contract); err != nil {
@@ -226,6 +226,16 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 		}
 	}
 	return out
+}
+
+// hasExtraArgs reports whether a stage's command passes its handler
+// arguments to check: it has the form `<program> <stage> <args...>`, with
+// the stage's own name as command[1] and at least one argument after it,
+// as agent-loop-claude's commands do. Any other command, such as
+// ["python3", "handler.py"] or ["sh", "-c", "..."], has nothing the check
+// is for and isn't checked (owner ruling on work plan #479 D9).
+func hasExtraArgs(stage string, command []string) bool {
+	return len(command) > 2 && command[1] == stage
 }
 
 // checkArgs runs the handler's argument check (INTEGRATION-SPEC §3.5):
