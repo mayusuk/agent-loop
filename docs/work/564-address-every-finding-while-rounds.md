@@ -24,7 +24,7 @@ While the item has round allowance left, the coder addresses every unresolved re
 
 ## Steps
 
-- [ ] Spec changes (PRODUCT-SPEC, TECHNICAL-SPEC).
+- [x] Spec changes (PRODUCT-SPEC, TECHNICAL-SPEC).
 - [ ] Core change and tests.
 - [ ] Reviewer prompt note and goldens.
 - [ ] Full local checks.
