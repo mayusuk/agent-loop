@@ -148,8 +148,11 @@ func Tiers() []Tier {
 	return []Tier{
 		{N: 0, Name: "preflight"},
 		{N: 1, Name: "temporal", Runs: []Run{{
-			Name: "temporal", Pkg: "./internal/workflows", Pattern: "^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$",
-			Expect:  []string{"TestLiveTemporal_DevServer", "TestLiveTemporal_ComposeStack", "TestLiveTemporal_CapableHostWait"},
+			Name: "temporal", Pkg: "./internal/workflows", Pattern: "^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait|Upgrade|FR12AC5_MovedItemRunsOnTheNewBuild)$",
+			// From 0.5.0 the upgrade from the previous release, and the
+			// move of a pinned item to the new build (work plan #531 D8).
+			Expect: []string{"TestLiveTemporal_DevServer", "TestLiveTemporal_ComposeStack", "TestLiveTemporal_CapableHostWait",
+				"TestLiveTemporal_Upgrade", "TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild"},
 			Timeout: tierTemporalTimeout,
 		}}},
 		{N: 2, Name: "github adapter", Runs: []Run{{
