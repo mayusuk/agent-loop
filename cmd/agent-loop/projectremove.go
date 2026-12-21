@@ -103,15 +103,17 @@ func configName(dep *profile.Deployment) string {
 
 // projectWorkflowIDs are the running workflows of project p: its project
 // workflow first, then its items, mint and plans in ID order (work plan
-// #477 D5). They are matched by p's own IDs, so a name with a slash in it
-// is found too (review R4).
+// #477 D5). An ID's project is read with the parser server start and the
+// worker use, so a project whose name extends p's (p/web) is not p's
+// (work plan #477 D2, review R4, R6).
 func projectWorkflowIDs(ids []string, p string) []string {
 	var first, rest []string
 	for _, id := range ids {
-		switch {
+		switch got, ok := workflows.ProjectOfWorkflow(id); {
+		case !ok || got != p:
 		case id == workflows.ProjectID(p):
 			first = append(first, id)
-		case id == workflows.MintWorkflowID(p), strings.HasPrefix(id, "item/"+p+"/"), strings.HasPrefix(id, "plan/"+p+"/"):
+		default:
 			rest = append(rest, id)
 		}
 	}

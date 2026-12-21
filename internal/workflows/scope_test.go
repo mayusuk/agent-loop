@@ -137,7 +137,7 @@ func TestFR15AC3_WorkerRunsItsOwnProjectsActivities(t *testing.T) {
 func TestFR15AC3_ProjectOfWorkflow(t *testing.T) {
 	for id, want := range map[string]string{
 		"project/mdtoc-e2e": "mdtoc-e2e", "item/p/3": "p", "mint/p": "p", "plan/p/plan-1": "p",
-		"deployment": "", "project/": "", "item/p": "", "plan//x": "", "mint/a/b": "a/b", "project/acme/web": "acme/web", "other/p": "",
+		"deployment": "", "project/": "", "item/p": "", "item/acme/web/3": "acme/web", "plan/acme/web/plan-1": "acme/web", "item/p/": "", "plan//x": "", "mint/a/b": "a/b", "project/acme/web": "acme/web", "other/p": "",
 	} {
 		got, ok := ProjectOfWorkflow(id)
 		if got != want || ok != (want != "") {

@@ -411,3 +411,31 @@ func TestFR15AC3_ProjectRemoveConfigFailures(t *testing.T) {
 		t.Fatalf("read-only config directory: exit %d, terminated %v: %s", code, e.f.terminated, errs)
 	}
 }
+
+// Review R6, work plan #477 D2: removing project acme stops only acme's
+// workflows, not those of a project acme/web, and the other way round;
+// server start reads both names exactly.
+func TestFR15AC3_ProjectRemoveLeavesALongerNamedProject(t *testing.T) {
+	running := []string{"project/acme", "item/acme/1", "plan/acme/plan-1", "mint/acme",
+		"project/acme/web", "item/acme/web/3", "plan/acme/web/plan-1", "mint/acme/web"}
+	e := newRemoveEnv(t, running...)
+	err := checkNoStrayProjects(context.Background(), e.f, loadDep(t, e.cfg))
+	for _, want := range []string{"project/acme: stop it with agent-loop project remove acme\n", "project/acme/web: stop it with agent-loop project remove acme/web"} {
+		if err == nil || !strings.Contains(err.Error()+"\n", want) {
+			t.Errorf("server start: %v, want %q", err, want)
+		}
+	}
+	if code, out, errs := e.run(t, "", "--yes", "acme"); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errs)
+	}
+	if want := []string{"project/acme", "item/acme/1", "mint/acme", "plan/acme/plan-1"}; !slices.Equal(e.f.terminated, want) {
+		t.Fatalf("remove acme stopped %v, want %v", e.f.terminated, want)
+	}
+	e.f.terminated = nil
+	if code, out, errs := e.run(t, "", "--yes", "acme/web"); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errs)
+	}
+	if want := []string{"project/acme/web", "item/acme/web/3", "mint/acme/web", "plan/acme/web/plan-1"}; !slices.Equal(e.f.terminated, want) {
+		t.Fatalf("remove acme/web stopped %v, want %v", e.f.terminated, want)
+	}
+}
