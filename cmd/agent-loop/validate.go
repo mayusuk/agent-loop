@@ -253,7 +253,7 @@ func checkArgs(ctx context.Context, stage string, command []string, dir string) 
 	}
 	// A relative path names a file in the repository, as findCommand
 	// resolves it; the hook runs in dir, so it starts there too.
-	res, err := runHook(ctx, prog, args, dir, hookEnv(os.Environ()), false, nil, nil)
+	res, err := runHookForm(ctx, prog, args, dir, hookEnv(os.Environ()), hookCheckStderr, nil, nil)
 	red := secrets.NewRedactor()
 	switch {
 	case err != nil:
@@ -269,7 +269,7 @@ func checkArgs(ctx context.Context, stage string, command []string, dir string) 
 	}
 	msg := fmt.Sprintf("%s: %s check-args refused the arguments (exit %d)", key, prog, res.code)
 	var lines []string
-	for _, l := range strings.Split(strings.TrimRight(red.Redact(res.stderr), "\n"), "\n") {
+	for _, l := range strings.Split(strings.TrimRight(red.Redact(res.output), "\n"), "\n") {
 		if strings.TrimSpace(l) != "" {
 			lines = append(lines, "        "+l)
 		}

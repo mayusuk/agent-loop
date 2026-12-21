@@ -586,3 +586,31 @@ func TestI3_5_InitChecksStageArgs(t *testing.T) {
 		t.Errorf("init doesn't report the refusal:\n%s", out)
 	}
 }
+
+// TestFR1AC5_HookCheckOutputKeepsWriteOrder: the check form captures
+// stdout and stderr through one pipe, so init --check shows the hook's
+// output in the order it was written, every time (review R1 on #549).
+func TestFR1AC5_HookCheckOutputKeepsWriteOrder(t *testing.T) {
+	dir := t.TempDir()
+	script := `for i in 1 2 3 4 5 6 7 8 9 10; do echo "out $i"; echo "err $i" >&2; done`
+	var want strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&want, "out %d\nerr %d\n", i, i)
+	}
+	for range 20 {
+		res, err := runHook(context.Background(), "/bin/sh", []string{"-c", script}, dir, os.Environ(), false, nil, nil)
+		if err != nil || res.code != 0 || res.output != want.String() {
+			t.Fatalf("res %+v, err %v; want output %q", res, err, want.String())
+		}
+	}
+}
+
+// TestI3_5_HookCheckStderrDropsStdout: the check-args form captures only
+// stderr; stdout goes to the null device (work plan #479 D7).
+func TestI3_5_HookCheckStderrDropsStdout(t *testing.T) {
+	dir := t.TempDir()
+	res, err := runHookForm(context.Background(), "/bin/sh", []string{"-c", "echo chatter; echo reason >&2; exit 3"}, dir, os.Environ(), hookCheckStderr, nil, nil)
+	if err != nil || res.code != 3 || res.output != "reason\n" {
+		t.Errorf("res %+v, err %v; want code 3 and output %q", res, err, "reason\n")
+	}
+}
