@@ -43,6 +43,15 @@ func TestPostReviewPlacement(t *testing.T) {
 	if len(rrs) != 1 || len(rrs[0].Threads) != 3 || rrs[0].Threads["F4"] != "" || rrs[0].Threads["F5"] != "" || rrs[0].Author.ID != itoa(p.reviewer.ID) {
 		t.Fatalf("review records %+v", rrs)
 	}
+	// Each thread links to its first comment, the finding (#498 D1).
+	for _, f := range []ports.FindingID{"F1", "F2", "F3"} {
+		if l := rrs[0].Links[f]; !strings.HasPrefix(l, "https://github.com/") || !strings.Contains(l, "/pull/"+strconv.Itoa(n)+"#discussion_r") {
+			t.Errorf("%s's link %q: want its first comment's URL", f, l)
+		}
+	}
+	if len(rrs[0].Links) != 3 {
+		t.Errorf("links %v: want one per thread", rrs[0].Links)
+	}
 	var body string
 	reviews := p.srv.Reviews(n)
 	if len(reviews) != 1 {

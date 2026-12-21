@@ -155,6 +155,10 @@ func TestScenario11_1_Step2_BaseUpdateAndFollowUp(t *testing.T) {
 	if !strings.Contains(body, "| F2 | 2 | open |") || strings.Contains(body, "F1") || strings.Contains(body, "finding body") {
 		t.Fatalf("follow-up body must list F2 by ID, score, status and link only:\n%s", body)
 	}
+	// F2's row links to its thread, not by its thread ID (#498).
+	if !strings.Contains(body, "| F2 | 2 | open | fake://pulls/"+string(ref)+"#thread-") || strings.Contains(body, "(thread") {
+		t.Fatalf("F2's row must link to its thread:\n%s", body)
+	}
 }
 
 // Step 3: a manual comment during C's round 3, which still has a score-5
