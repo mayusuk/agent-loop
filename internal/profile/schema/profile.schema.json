@@ -63,6 +63,11 @@
       "minimum": 1,
       "maximum": 5
     },
+    "address_threshold": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
     "resume_rounds": {
       "type": "integer",
       "minimum": 1,

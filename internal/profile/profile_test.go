@@ -32,6 +32,7 @@ func TestTechSpec13_Defaults(t *testing.T) {
 		{"wip", p.WIP, 2},
 		{"max_rounds", p.MaxRounds, 3},
 		{"blocking_threshold", p.BlockingThreshold, 4},
+		{"address_threshold", p.AddressThreshold, 1},
 		{"resume_rounds", p.ResumeRounds, 1},
 		{"max_base_updates", p.MaxBaseUpdates, 3},
 		{"max_gate_fixes", p.MaxGateFixes, 2},
@@ -300,6 +301,7 @@ priority = ["type:chore", "newest"]
 wip = 5
 max_rounds = 4
 blocking_threshold = 3
+address_threshold = 2
 resume_rounds = 2
 max_base_updates = 6
 max_gate_fixes = 4
@@ -350,6 +352,7 @@ attempts = 1
 		{"wip", p.WIP, 5},
 		{"max_rounds", p.MaxRounds, 4},
 		{"blocking_threshold", p.BlockingThreshold, 3},
+		{"address_threshold", p.AddressThreshold, 2},
 		{"resume_rounds", p.ResumeRounds, 2},
 		{"max_base_updates", p.MaxBaseUpdates, 6},
 		{"max_gate_fixes", p.MaxGateFixes, 4},
@@ -422,6 +425,24 @@ func TestD5_Priority(t *testing.T) {
 	p := mustLoad(t, `priority = ["oldest"]`, "")
 	if !slices.Equal(p.Priority, []string{"oldest"}) {
 		t.Errorf("priority = %v", p.Priority)
+	}
+}
+
+// TestFR6AC2_AddressThresholdAtMostBlockingThreshold: address_threshold is
+// 1 to 5 and no more than blocking_threshold (D50).
+func TestFR6AC2_AddressThresholdAtMostBlockingThreshold(t *testing.T) {
+	_, err := load(t, "address_threshold = 5", "")
+	wantProblem(t, err, testFile, "address_threshold", "5 is more than blocking_threshold (4)")
+	_, err = load(t, "blocking_threshold = 2\naddress_threshold = 3", "")
+	wantProblem(t, err, testFile, "address_threshold", "3 is more than blocking_threshold (2)")
+	if _, err := load(t, "address_threshold = 0", ""); err == nil {
+		t.Fatal("address_threshold = 0 was accepted")
+	}
+	if p := mustLoad(t, "address_threshold = 4", ""); p.AddressThreshold != 4 || p.Policy().AddressThreshold != 4 {
+		t.Fatalf("address_threshold = %d", p.AddressThreshold)
+	}
+	if p := mustLoad(t, "blocking_threshold = 1", ""); p.AddressThreshold != 1 {
+		t.Fatalf("default address_threshold with blocking_threshold 1 = %d", p.AddressThreshold)
 	}
 }
 
@@ -619,7 +640,7 @@ func TestLoadProfileFileErrors(t *testing.T) {
 func TestPolicyCopiesProfile(t *testing.T) {
 	p := mustLoad(t, `timezone = "Europe/Berlin"`, "[limits]\ndaily_spend = 3\n")
 	pol := p.Policy()
-	if pol.WIP != 2 || pol.MaxRounds != 3 || pol.BlockingThreshold != 4 || pol.ResumeRounds != 1 ||
+	if pol.WIP != 2 || pol.MaxRounds != 3 || pol.BlockingThreshold != 4 || pol.AddressThreshold != 1 || pol.ResumeRounds != 1 ||
 		pol.MaxBaseUpdates != 3 || pol.MaxGateFixes != 2 || pol.MergeMethod != "squash" || pol.FollowUpType != "feature" ||
 		pol.DailyAgentRuns != 20 || pol.DailySpend != 3 || pol.AgentRuns != 2 ||
 		pol.SupervisorInterval != 10*time.Minute || pol.PollInterval != time.Minute ||

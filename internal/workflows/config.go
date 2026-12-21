@@ -120,6 +120,7 @@ func ConfigChanges(a, b ProjectConfig) []string {
 	add(pa.MaxRounds != pb.MaxRounds, "max_rounds")
 	add(pa.ResumeRounds != pb.ResumeRounds, "resume_rounds")
 	add(pa.BlockingThreshold != pb.BlockingThreshold, "blocking_threshold")
+	add(pa.AddressThreshold != pb.AddressThreshold, "address_threshold")
 	add(pa.MaxBaseUpdates != pb.MaxBaseUpdates, "max_base_updates")
 	add(pa.MaxGateFixes != pb.MaxGateFixes, "max_gate_fixes")
 	add(pa.NoGateFixes != pb.NoGateFixes, "stages.address.contract")

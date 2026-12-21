@@ -663,3 +663,45 @@ func TestFR10AC5_RoundLimitResumeThenSubThresholdFollowsTheTable(t *testing.T) {
 	h.do(Resumed{At: h.at()}).addressMode(contract.ModeFindings)
 	h.addressed("h2").reviewKind(contract.KindRound).reviewed([]Finding{fixed4, open2}).addressMode(contract.ModeFindings)
 }
+
+// TestFR6AC2_AddressThresholdFromPolicy: address_threshold decides which
+// findings go to the coder while the allowance lasts; equal to
+// blocking_threshold, it is the behaviour before D50.
+func TestFR6AC2_AddressThresholdFromPolicy(t *testing.T) {
+	open3 := f("F4", 3, contract.StatusOpen)
+	// Default 1: a score-2 finding is addressed.
+	inReview(t, Policy{}).reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
+	// 4 (= blocking_threshold): only blocking findings are addressed; the
+	// others merge with a follow-up.
+	inReview(t, Policy{AddressThreshold: 4}).reviewed([]Finding{open2, open3}).state(StateMerging)
+	inReview(t, Policy{AddressThreshold: 4}).reviewed([]Finding{open2, open4}).addressMode(contract.ModeFindings)
+	// 3: the score-3 finding is addressed, and the address run answers
+	// every unresolved finding, the score-2 one too (FR-5 AC1).
+	h := inReview(t, Policy{AddressThreshold: 3}).reviewed([]Finding{open2, open3}).addressMode(contract.ModeFindings)
+	if a := h.runStage().Address; !slices.Equal(a.AnswerFindings, []string{"F2", "F4"}) {
+		t.Fatalf("address input = %+v", a)
+	}
+	inReview(t, Policy{AddressThreshold: 3}).reviewed([]Finding{open2}).state(StateMerging)
+	// The allowance used up: the blocking threshold decides, as before.
+	inReview(t, Policy{MaxRounds: 1, AddressThreshold: 4}).reviewed([]Finding{open4}).escalation(ReasonRoundLimit)
+	inReview(t, Policy{MaxRounds: 1, AddressThreshold: 2}).reviewed([]Finding{open2}).state(StateMerging)
+	// Below address_threshold, merged findings are filed as a follow-up.
+	h = inReview(t, Policy{AddressThreshold: 4}).reviewed([]Finding{open2}).state(StateMerging)
+	h.check(MergeChecked{Head: "h1", ContainsBase: true}).mergeResult(MergeMerged).state(StateMerged)
+	if !hasAction[FileFollowUp](h.acts) {
+		t.Fatal("no follow-up for the score-2 finding below address_threshold")
+	}
+}
+
+// TestFR10AC2_Rule5UsesAddressThreshold: after a wait, rule 5 sends only
+// findings at or above address_threshold to the coder (D50).
+func TestFR10AC2_Rule5UsesAddressThreshold(t *testing.T) {
+	wait := func(h *harness) *harness {
+		h.s.State, h.s.Run = StateEscalated, nil
+		h.s.Escalation = &Escalation{Reason: ReasonNeedsOwner}
+		return h.do(Resumed{At: h.at()})
+	}
+	h := inReview(t, Policy{}).reviewed([]Finding{open2})
+	h.p.AddressThreshold = 4 // the item took a profile with address_threshold 4
+	wait(h).state(StateMerging)
+}

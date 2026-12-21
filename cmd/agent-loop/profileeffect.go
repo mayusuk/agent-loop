@@ -55,6 +55,7 @@ var profileEffects = map[string]fieldEffect{
 	"WIP":                   eff(effServer, "wip"),
 	"MaxRounds":             eff(effServer, "max_rounds"),
 	"BlockingThreshold":     eff(effServer, "blocking_threshold"),
+	"AddressThreshold":      eff(effServer, "address_threshold"),
 	"ResumeRounds":          eff(effServer, "resume_rounds"),
 	"MaxBaseUpdates":        eff(effServer, "max_base_updates"),
 	"MaxGateFixes":          eff(effServer, "max_gate_fixes"),

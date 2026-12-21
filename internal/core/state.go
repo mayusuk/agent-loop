@@ -299,6 +299,19 @@ func (s ItemState) Blocking(p Policy) []string {
 	return ids
 }
 
+// Addressable returns the IDs of unresolved findings at or above the
+// address threshold: the ones that go to the coder while round allowance
+// is left (product spec FR-6 AC2, D50).
+func (s ItemState) Addressable(p Policy) []string {
+	var ids []string
+	for _, f := range s.Findings {
+		if f.Unresolved() && f.Score >= p.addressThreshold() {
+			ids = append(ids, f.ID)
+		}
+	}
+	return ids
+}
+
 // UnresolvedFindings returns the IDs of every unresolved finding.
 func (s ItemState) UnresolvedFindings() []string {
 	var ids []string

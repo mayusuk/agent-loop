@@ -171,7 +171,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 		Item: workflows.ItemSettings{
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
-				MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, NoGateFixes: !gateFixes(p),
+				AddressThreshold: p.AddressThreshold, MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, NoGateFixes: !gateFixes(p),
 				Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},

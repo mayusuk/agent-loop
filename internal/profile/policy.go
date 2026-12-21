@@ -17,6 +17,7 @@ type Policy struct {
 	WIP               int
 	MaxRounds         int
 	BlockingThreshold int
+	AddressThreshold  int
 	ResumeRounds      int
 	MaxBaseUpdates    int
 	MaxGateFixes      int
@@ -83,6 +84,7 @@ func (p *Profile) Policy() Policy {
 		WIP:                p.WIP,
 		MaxRounds:          p.MaxRounds,
 		BlockingThreshold:  p.BlockingThreshold,
+		AddressThreshold:   p.AddressThreshold,
 		ResumeRounds:       p.ResumeRounds,
 		MaxBaseUpdates:     p.MaxBaseUpdates,
 		MaxGateFixes:       p.MaxGateFixes,

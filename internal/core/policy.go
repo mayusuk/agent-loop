@@ -13,7 +13,11 @@ type Policy struct {
 	MaxRounds         int
 	ResumeRounds      int
 	BlockingThreshold int
-	MaxBaseUpdates    int
+	// AddressThreshold is address_threshold: unresolved findings at or
+	// above it go to the coder while round allowance is left (product spec
+	// FR-6 AC2, D50). Zero is DefaultAddressThreshold.
+	AddressThreshold int `json:",omitempty"`
+	MaxBaseUpdates   int
 	// MaxGateFixes is max_gate_fixes: the gate fixes an item gets between
 	// owner resumes (product spec FR-6 AC11).
 	MaxGateFixes int `json:",omitempty"`
@@ -46,6 +50,7 @@ const (
 	DefaultMaxRounds         = 3
 	DefaultResumeRounds      = 1
 	DefaultBlockingThreshold = 4
+	DefaultAddressThreshold  = 1
 	DefaultMaxBaseUpdates    = 3
 	DefaultMaxGateFixes      = 2
 	DefaultTimeLimit         = 2 * time.Hour
@@ -63,6 +68,9 @@ func (p Policy) maxRounds() int    { return orDefault(p.MaxRounds, DefaultMaxRou
 func (p Policy) resumeRounds() int { return orDefault(p.ResumeRounds, DefaultResumeRounds) }
 func (p Policy) blockingThreshold() int {
 	return orDefault(p.BlockingThreshold, DefaultBlockingThreshold)
+}
+func (p Policy) addressThreshold() int {
+	return orDefault(p.AddressThreshold, DefaultAddressThreshold)
 }
 func (p Policy) maxBaseUpdates() int { return orDefault(p.MaxBaseUpdates, DefaultMaxBaseUpdates) }
 func (p Policy) maxGateFixes() int   { return orDefault(p.MaxGateFixes, DefaultMaxGateFixes) }
