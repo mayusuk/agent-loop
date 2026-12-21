@@ -248,12 +248,15 @@ var pauseKinds = map[string]apiv1.PauseCommandKind{
 }
 
 func runProject(args []string, stdout, stderr io.Writer) int {
-	const usage = "project validate|pause|resume [--config <path>] <project>"
+	const usage = "project validate|pause|resume|remove [--config <path>] <project>"
 	if len(args) == 0 {
 		return usageErr(stderr, usage)
 	}
-	if args[0] == "validate" {
+	switch args[0] {
+	case "validate":
 		return runValidate(args[1:], stdout, stderr)
+	case "remove":
+		return runProjectRemove(args[1:], stdout, stderr)
 	}
 	kind, ok := pauseKinds[args[0]]
 	fs, cfg := newFlags("project "+args[0], stderr)

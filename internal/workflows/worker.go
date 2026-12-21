@@ -16,9 +16,11 @@ const DeploymentName = "agent-loop"
 // (TECHNICAL-SPEC §6.3): an item workflow is pinned to the build that
 // started it, so it is never replayed against incompatible code. The
 // project and deployment workflows continue as new often and move to the
-// current build (work plan D7).
+// current build (work plan D7). Every activity its workflows schedule
+// names their project (TECHNICAL-SPEC §6.1, work plan #477 D1).
 func WorkerOptions(buildID string) worker.Options {
 	return worker.Options{
+		Interceptors: ScopeInterceptors(),
 		DeploymentOptions: worker.DeploymentOptions{
 			UseVersioning:             true,
 			Version:                   worker.WorkerDeploymentVersion{DeploymentName: DeploymentName, BuildID: buildID},
