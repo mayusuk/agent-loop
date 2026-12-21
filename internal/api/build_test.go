@@ -95,10 +95,10 @@ func TestFR11AC4_TemporalListsPinnedWorkflowsWithTheirBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PinnedWorkflow{
-		{WorkflowID: "item/p/42", Type: "ItemWorkflow", BuildID: "0.4.0"},
-		{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.5.0"},
-		{WorkflowID: "item/p/override", Type: "ItemWorkflow", BuildID: "0.5.0"},
-		{WorkflowID: "plan/p/003-auth", Type: "MaterialiseWorkflow", BuildID: "0.4.0"},
+		{WorkflowID: "item/p/42", Type: "ItemWorkflow", BuildID: "0.4.0", RunID: "run-item/p/42"},
+		{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.5.0", RunID: "run-mint/p"},
+		{WorkflowID: "item/p/override", Type: "ItemWorkflow", BuildID: "0.5.0", RunID: "run-item/p/override"},
+		{WorkflowID: "plan/p/003-auth", Type: "MaterialiseWorkflow", BuildID: "0.4.0", RunID: "run-plan/p/003-auth"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pinned:\n got %+v\nwant %+v", got, want)

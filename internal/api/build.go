@@ -3,15 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
-
-	enumspb "go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/serviceerror"
-	workflowpb "go.temporal.io/api/workflow/v1"
-	"go.temporal.io/api/workflowservice/v1"
 
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
@@ -19,73 +13,22 @@ import (
 
 // PinnedWorkflow is an open item, mint or materialise workflow and the
 // build it is pinned to (TECHNICAL-SPEC §6.4 "Build wait").
-type PinnedWorkflow struct {
-	WorkflowID string
-	Type       string // ItemWorkflow, MintWorkflow or MaterialiseWorkflow
-	BuildID    string
-}
+type PinnedWorkflow = workflows.PinnedWorkflow
 
-// pinnedQuery lists the running workflows that are registered as pinned
-// (workflows.RegisterWorkflows).
-const pinnedQuery = "ExecutionStatus = 'Running' AND WorkflowType IN ('ItemWorkflow', 'MintWorkflow', 'MaterialiseWorkflow')"
-
-// Pinned lists the running item, mint and materialise workflows through
-// Temporal's visibility, describes each, and returns those pinned to a
-// build in the agent-loop worker deployment (work plan #529 D4). A
-// workflow that closed or went away between the list and its describe is
-// left out.
+// Pinned lists the running item, mint and materialise workflows pinned to
+// a build in the agent-loop worker deployment (workflows.ListPinned, work
+// plan #529 D4). A workflow that closed or went away between the list and
+// its describe is left out; one that can't be described fails the list,
+// since the board and host check can't say what waits without it.
 func (t TemporalWorkflows) Pinned(ctx context.Context) ([]PinnedWorkflow, error) {
-	var out []PinnedWorkflow
-	var token []byte
-	for {
-		resp, err := t.Client.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Query: pinnedQuery, NextPageToken: token})
-		if err != nil {
-			return nil, fmt.Errorf("listing pinned workflows: %w", err)
-		}
-		for _, e := range resp.GetExecutions() {
-			id := e.GetExecution().GetWorkflowId()
-			d, err := t.Client.DescribeWorkflowExecution(ctx, id, e.GetExecution().GetRunId())
-			var nf *serviceerror.NotFound
-			switch {
-			case errors.As(err, &nf):
-				continue
-			case err != nil:
-				return nil, fmt.Errorf("describing %s: %w", id, err)
-			}
-			info := d.GetWorkflowExecutionInfo()
-			if info.GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-				continue
-			}
-			if build, ok := pinnedBuild(info.GetVersioningInfo()); ok {
-				out = append(out, PinnedWorkflow{WorkflowID: id, Type: e.GetType().GetName(), BuildID: build})
-			}
-		}
-		if token = resp.GetNextPageToken(); len(token) == 0 {
-			return out, nil
-		}
+	out, failed, err := workflows.ListPinned(ctx, t.Client)
+	if err != nil {
+		return nil, err
 	}
-}
-
-// pinnedBuild is the build a workflow is pinned to in the agent-loop
-// deployment: a pinned override's version first, then the version of a
-// workflow whose own behaviour is pinned. An auto-upgrade override, an
-// unversioned workflow, one with no version yet (no workflow task
-// completed) and one of another deployment aren't pinned here (work plan
-// #529 D4).
-func pinnedBuild(vi *workflowpb.WorkflowExecutionVersioningInfo) (string, bool) {
-	v := vi.GetDeploymentVersion()
-	switch o := vi.GetVersioningOverride(); {
-	case o.GetPinned() != nil:
-		v = o.GetPinned().GetVersion()
-	case o.GetAutoUpgrade():
-		return "", false
-	case vi.GetBehavior() != enumspb.VERSIONING_BEHAVIOR_PINNED:
-		return "", false
+	if len(failed) > 0 {
+		return nil, fmt.Errorf("describing %s: %w", failed[0].WorkflowID, failed[0].Err)
 	}
-	if v.GetDeploymentName() != workflows.DeploymentName || v.GetBuildId() == "" {
-		return "", false
-	}
-	return v.GetBuildId(), true
+	return out, nil
 }
 
 // Stranded returns the pinned workflows that wait for their build, sorted
