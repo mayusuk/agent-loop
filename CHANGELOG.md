@@ -79,8 +79,9 @@ over the work of the release before it, and upgrades that skip a release aren't 
 - **Specs** (#527, #528, #523, PR #537): the specs record the 0.5.0 decisions (PRODUCT-SPEC FR-12
   AC5, FR-15 AC3 and D49; TECHNICAL-SPEC §6.3 "Upgrades", §6.4 "Build wait", §7.2 "Agent flags",
   §13's "Takes effect" column and §14 "Upgrade compatibility"; INTEGRATION-SPEC §3.5 "Argument
-  check"), #523's rulings on when a profile change takes effect, and the open spec follow-ups from
-  earlier releases.
+  check"), #523's rulings on when a profile change takes effect, this release's spec follow-ups
+  #534 and #536, and the open spec follow-ups from earlier releases: #349, #384, #396, #405, #490,
+  #492, #494, #496, #499, #501, #503, #505 and #507.
 
 ### Fixed
 
