@@ -57,8 +57,8 @@ func TestFR11AC1_BoardShowsEachClaimedItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []BoardRow{
-		{ItemRow: ItemRow{Project: "p", Item: "42", State: core.StateInReview, Round: 2, RoundsAllowed: 3, Blocking: 2, Host: "mac", NextAction: "review", EnteredAt: t0}, TimeInState: time.Hour},
-		{ItemRow: ItemRow{Project: "p", Item: "7", State: core.StateWaitingLimit, RoundsAllowed: 3, NextAction: "implement", WaitReason: "daily_limit", EnteredAt: t0.Add(20 * time.Minute)}, TimeInState: 40 * time.Minute},
+		{ItemRow: ItemRow{Project: "p", Item: "42", State: core.StateInReview, Round: 2, RoundsAllowed: 3, Blocking: 2, Host: "mac", NextAction: "review", EnteredAt: t0}, WorkflowID: "item/p/42", TimeInState: time.Hour},
+		{ItemRow: ItemRow{Project: "p", Item: "7", State: core.StateWaitingLimit, RoundsAllowed: 3, NextAction: "implement", WaitReason: "daily_limit", EnteredAt: t0.Add(20 * time.Minute)}, WorkflowID: "item/p/7", TimeInState: 40 * time.Minute},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("board:\n got %+v\nwant %+v", got, want)
@@ -285,7 +285,8 @@ func TestHosts_UpsertAndList(t *testing.T) {
 	}
 	want := []Host{
 		{Name: "box"},
-		{Name: "mac", Capabilities: []string{"agent", "docker"}, LastSeen: t0.Add(time.Minute), LastCheck: "docker missing"},
+		// Upserted with no build, so a worker of unknown build (work plan #529 D9).
+		{Name: "mac", Capabilities: []string{"agent", "docker"}, LastSeen: t0.Add(time.Minute), LastCheck: "docker missing", UnknownBuildSeen: t0.Add(time.Minute)},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("hosts:\n got %+v\nwant %+v", got, want)
@@ -380,9 +381,9 @@ func TestFR11AC1_AbortedPausedAndBlockedItemsStayOnTheBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []BoardRow{
-		{ItemRow: ItemRow{Project: "p", Item: "1", State: core.StateAborted, RoundsAllowed: 3, NextAction: "owner", WaitReason: "aborted", EnteredAt: t0}, TimeInState: time.Hour},
-		{ItemRow: ItemRow{Project: "p", Item: "2", State: core.StatePaused, RoundsAllowed: 3, NextAction: "owner", WaitReason: "paused", EnteredAt: t0.Add(time.Minute)}, TimeInState: 59 * time.Minute},
-		{ItemRow: ItemRow{Project: "p", Item: "3", State: core.StateBlocked, RoundsAllowed: 3, NextAction: "wait", WaitReason: "dependency #5", EnteredAt: t0.Add(2 * time.Minute)}, TimeInState: 58 * time.Minute},
+		{ItemRow: ItemRow{Project: "p", Item: "1", State: core.StateAborted, RoundsAllowed: 3, NextAction: "owner", WaitReason: "aborted", EnteredAt: t0}, WorkflowID: "item/p/1", TimeInState: time.Hour},
+		{ItemRow: ItemRow{Project: "p", Item: "2", State: core.StatePaused, RoundsAllowed: 3, NextAction: "owner", WaitReason: "paused", EnteredAt: t0.Add(time.Minute)}, WorkflowID: "item/p/2", TimeInState: 59 * time.Minute},
+		{ItemRow: ItemRow{Project: "p", Item: "3", State: core.StateBlocked, RoundsAllowed: 3, NextAction: "wait", WaitReason: "dependency #5", EnteredAt: t0.Add(2 * time.Minute)}, WorkflowID: "item/p/3", TimeInState: 58 * time.Minute},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("board:\n got %+v\nwant %+v", got, want)
