@@ -211,6 +211,9 @@ type ReviewRecord struct {
 	SubmittedAt time.Time
 	Record      Record                  // the review record
 	Threads     map[FindingID]ThreadRef // the thread of each finding that has one
+	// Links is the code host's URL of each thread in Threads: its first
+	// comment, the finding. A follow-up links to it (FR-8 AC1, #498 D1).
+	Links map[FindingID]string
 }
 
 // ReviewPost is a review the worker posts as the reviewer identity. The

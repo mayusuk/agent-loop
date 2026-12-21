@@ -242,6 +242,7 @@ var cases = []struct {
 	{"TestC23_CommentOnChangeIsAnIdempotentLoopComment", c23},
 	{"TestC24_FindItemLooksUpWithoutCreating", c24},
 	{"TestC25_GateDetailsAndBaseTip", c25},
+	{"TestC26_FindingLinksToItsThread", c26},
 }
 
 // suite is one case's state.

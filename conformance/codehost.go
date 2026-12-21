@@ -451,3 +451,36 @@ func c25(s *suite) {
 		s.t.Errorf("head after a base-tip pass: %+v, want still failing", got)
 	}
 }
+
+// c26: ReviewRecords links each finding that has a thread to that thread
+// on the code host, not to the change and not by its thread ID; a finding
+// with no thread has no link (FR-8 AC1, INTEGRATION-SPEC §6.6, #498 D1,
+// D4).
+func c26(s *suite) {
+	e := s.env()
+	ctx := s.ctx()
+	it := s.item()
+	ch, head := s.loopChange(it)
+	k := s.key("review")
+	_, err := e.Host.PostReview(ctx, ch, ports.ReviewPost{Commit: head, Record: rec(ports.RecordReview, k), Findings: []ports.FindingPost{
+		{ID: "F1", Score: 2, Status: "open", Path: ChangedFile, Line: 1, Record: rec(ports.RecordFinding, s.key("f1"))},
+		{ID: "F2", Score: 1, Status: "open", Record: rec(ports.RecordFinding, s.key("f2"))},
+	}}, k)
+	s.must(err)
+	rrs, err := e.Host.ReviewRecords(ctx, ch)
+	s.must(err)
+	if len(rrs) != 1 {
+		s.t.Fatalf("%d review records, want 1", len(rrs))
+	}
+	rr, url := rrs[0], s.getChange(ch).URL
+	link := rr.Links["F1"]
+	if rr.Threads["F1"] == "" {
+		s.t.Fatal("the finding with a path has no thread (I8)")
+	}
+	if link == "" || link == url || link == string(rr.Threads["F1"]) {
+		s.t.Errorf("F1's link %q: want the URL of its thread, not empty, the change's URL (%s) or the thread ID", link, url)
+	}
+	if l, ok := rr.Links["F2"]; ok {
+		s.t.Errorf("F2 has no thread but has the link %q", l)
+	}
+}
