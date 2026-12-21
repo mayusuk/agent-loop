@@ -296,16 +296,22 @@ func corpusMerging(s *corpusScene) {
 	item := s.w.item()
 	branch := "agent/" + string(item)
 	s.w.handle(contract.StageImplement, passing(branch))
-	// The review approves with a non-blocking finding, and the gate on the
-	// head is then pending again, so the merge check waits for it.
-	approve := reviewer(nil, []newF{{score: 2}})
-	s.w.handle(contract.StageReview, func(h *harness, in contract.Input, out string) string {
-		res := approve(h, in, out)
-		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePending); err != nil {
-			h.t.Errorf("gate: %v", err)
+	// The first review leaves a non-blocking finding (score 2). On 0.4.0's
+	// code it approves at once (D11 of work plan #531). From 0.5.0 the coder
+	// answers it while rounds remain (#564), and the next review clears it.
+	// Either way the gate on the head is then pending again, so the merge
+	// check waits for it.
+	pending := func(rev handler) handler {
+		return func(h *harness, in contract.Input, out string) string {
+			res := rev(h, in, out)
+			if err := h.f.SetGate(h.head(branch), "ci", ports.GatePending); err != nil {
+				h.t.Errorf("gate: %v", err)
+			}
+			return res
 		}
-		return res
-	})
+	}
+	s.w.handle(contract.StageReview, nth(1, pending(reviewer(nil, []newF{{score: 2}})), pending(clearing())))
+	s.w.handle(contract.StageAddress, fixing(branch))
 	s.start(nil)
 	id := s.itemIn(item, core.StateMerging)
 	time.Sleep(3 * time.Second) // a merge check or two
