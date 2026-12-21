@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -252,6 +253,158 @@ func TestFR8_FollowUpIsFiledOnceWithReferencesOnly(t *testing.T) {
 	recs, _ := h.f.Tracker().FindRecords(context.Background(), item, ports.RecordFollowUp)
 	if len(cs) == 0 || len(recs) != 1 {
 		t.Fatalf("comments %v, followup records on the item %d", cs, len(recs))
+	}
+}
+
+// TestFR8AC1_FollowUpRowsLinkToTheFinding: a finding with a thread links
+// to its comment on the code host, a finding with no thread links to the
+// change, and the thread's code-host ID is never written (issue #498, work
+// plan D2, D3).
+func TestFR8AC1_FollowUpRowsLinkToTheFinding(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	ch := h.implemented(item)
+	ctx := context.Background()
+	post := ports.ReviewPost{Commit: ch.Head, Record: ports.Record{Type: ports.RecordReview, Data: json.RawMessage(`{}`)},
+		Findings: []ports.FindingPost{
+			{ID: "F1", Score: 2, Status: "open", Path: "main.go", Line: 1, Record: ports.Record{Type: ports.RecordFinding, Data: json.RawMessage(`{"id":"F1"}`)}},
+			{ID: "F2", Score: 1, Status: "open", Record: ports.Record{Type: ports.RecordFinding, Data: json.RawMessage(`{"id":"F2"}`)}},
+		}}
+	if _, err := h.a.Host.PostReview(ctx, ch.Ref, post, "review:1"); err != nil {
+		t.Fatal(err)
+	}
+	rrs, err := h.a.Host.ReviewRecords(ctx, ch.Ref)
+	if err != nil || len(rrs) != 1 || rrs[0].Threads["F1"] == "" {
+		t.Fatalf("review records %+v, %v", rrs, err)
+	}
+	thread := string(rrs[0].Threads["F1"])
+	h.f.SetGate(ch.Head, "ci", ports.GatePass)
+	h.a.Merge(ctx, core.Merge{Key: "m", Change: string(ch.Ref), Pinned: string(ch.Head)})
+	act := core.FileFollowUp{Key: "followup:" + string(ch.Ref), Item: string(item), Change: string(ch.Ref),
+		Rows: []core.FollowUpRow{
+			{ID: "F1", Score: 2, Status: contract.StatusOpen, Comment: thread},
+			{ID: "F2", Score: 1, Status: contract.StatusOpen},
+		}}
+	if _, err := h.a.FileFollowUp(ctx, FollowUpRequest{Action: act}); err != nil {
+		t.Fatal(err)
+	}
+	body := untrusted.Read(x.items[0].Body)
+	changeURL := "fake://pulls/" + string(ch.Ref)
+	if want := "| F1 | 2 | open | " + changeURL + "#thread-" + thread + " |"; !strings.Contains(body, want) {
+		t.Errorf("F1's row doesn't link to its thread's comment, want %q:\n%s", want, body)
+	}
+	if want := "| F2 | 1 | open | " + changeURL + " |"; !strings.Contains(body, want) {
+		t.Errorf("F2 has no thread, so its row links to the change, want %q:\n%s", want, body)
+	}
+	if strings.Contains(body, "(thread") {
+		t.Errorf("the body names a thread ID:\n%s", body)
+	}
+}
+
+// reviewRecordsHost changes what ReviewRecords returns: err fails the call,
+// and noLinks drops every finding's link while keeping its thread.
+type reviewRecordsHost struct {
+	ports.CodeHost
+	err     error
+	noLinks bool
+}
+
+func (x *reviewRecordsHost) ReviewRecords(ctx context.Context, ref ports.ChangeRef) ([]ports.ReviewRecord, error) {
+	if x.err != nil {
+		return nil, x.err
+	}
+	rrs, err := x.CodeHost.ReviewRecords(ctx, ref)
+	if x.noLinks {
+		for i := range rrs {
+			rrs[i].Links = nil
+		}
+	}
+	return rrs, err
+}
+
+// followUpOnThreadedFinding posts a review with F1 on a line, so it has a
+// thread, merges the change, and returns the follow-up action for F1 with
+// its thread ref.
+func followUpOnThreadedFinding(t *testing.T, h *harness, item ports.ItemRef) (ports.Change, core.FileFollowUp) {
+	t.Helper()
+	ctx := context.Background()
+	ch := h.implemented(item)
+	post := ports.ReviewPost{Commit: ch.Head, Record: ports.Record{Type: ports.RecordReview, Data: json.RawMessage(`{}`)},
+		Findings: []ports.FindingPost{{ID: "F1", Score: 2, Status: "open", Path: "main.go", Line: 1,
+			Record: ports.Record{Type: ports.RecordFinding, Data: json.RawMessage(`{"id":"F1"}`)}}}}
+	if _, err := h.a.Host.PostReview(ctx, ch.Ref, post, "review:1"); err != nil {
+		t.Fatal(err)
+	}
+	rrs, err := h.a.Host.ReviewRecords(ctx, ch.Ref)
+	if err != nil || len(rrs) != 1 || rrs[0].Threads["F1"] == "" {
+		t.Fatalf("review records %+v, %v", rrs, err)
+	}
+	h.f.SetGate(ch.Head, "ci", ports.GatePass)
+	h.a.Merge(ctx, core.Merge{Key: "m", Change: string(ch.Ref), Pinned: string(ch.Head)})
+	return ch, core.FileFollowUp{Key: "followup:" + string(ch.Ref), Item: string(item), Change: string(ch.Ref),
+		Rows: []core.FollowUpRow{{ID: "F1", Score: 2, Status: contract.StatusOpen, Comment: string(rrs[0].Threads["F1"])}}}
+}
+
+// TestFR8AC1_FollowUpRowWithNoLinkFromTheHostLinksToTheChange: a finding
+// that has a thread but no link from the code host (GitHub returned no
+// comment URL) links to the bare change URL, and its thread ref is never
+// written (#498 D3, review R1).
+func TestFR8AC1_FollowUpRowWithNoLinkFromTheHostLinksToTheChange(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	ch, act := followUpOnThreadedFinding(t, h, item)
+	h.a.Host = &reviewRecordsHost{CodeHost: h.a.Host, noLinks: true}
+	if _, err := h.a.FileFollowUp(context.Background(), FollowUpRequest{Action: act}); err != nil {
+		t.Fatal(err)
+	}
+	body := untrusted.Read(x.items[0].Body)
+	if want := "| F1 | 2 | open | fake://pulls/" + string(ch.Ref) + " |"; !strings.Contains(body, want) {
+		t.Errorf("want the row %q:\n%s", want, body)
+	}
+	if thread := act.Rows[0].Comment; strings.Contains(body, thread) || strings.Contains(body, "(thread") {
+		t.Errorf("the body names the thread %s:\n%s", thread, body)
+	}
+}
+
+// TestFR8AC3_FollowUpNotFiledWhenReviewRecordsFails: when reading the
+// finding links fails, FileFollowUp returns the error and files nothing,
+// and the retry files exactly one follow-up (review R2).
+func TestFR8AC3_FollowUpNotFiledWhenReviewRecordsFails(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	_, act := followUpOnThreadedFinding(t, h, item)
+	failing := &reviewRecordsHost{CodeHost: h.a.Host, err: ports.ErrTransient}
+	h.a.Host = failing
+	ctx := context.Background()
+	if _, err := h.a.FileFollowUp(ctx, FollowUpRequest{Action: act}); !errors.Is(err, ports.ErrTransient) {
+		t.Fatalf("FileFollowUp with ReviewRecords failing: %v, want %v", err, ports.ErrTransient)
+	}
+	if len(x.items) != 0 {
+		t.Fatalf("filed %d follow-ups while ReviewRecords failed", len(x.items))
+	}
+	if recs, _ := h.f.Tracker().FindRecords(ctx, item, ports.RecordFollowUp); len(recs) != 0 {
+		t.Fatalf("%d follow-up records on the item while ReviewRecords failed", len(recs))
+	}
+	failing.err = nil
+	var refs []string
+	for i := 0; i < 2; i++ {
+		ref, err := h.a.FileFollowUp(ctx, FollowUpRequest{Action: act})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, ref)
+	}
+	if refs[0] != refs[1] {
+		t.Fatalf("two follow-ups: %v", refs)
+	}
+	if recs, _ := h.f.Tracker().FindRecords(ctx, item, ports.RecordFollowUp); len(recs) != 1 {
+		t.Fatalf("%d follow-up records on the item, want 1", len(recs))
 	}
 }
 

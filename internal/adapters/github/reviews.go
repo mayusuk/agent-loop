@@ -54,10 +54,13 @@ func (h *Host) ReviewRecords(ctx context.Context, ref ports.ChangeRef) ([]ports.
 			continue
 		}
 		rr := ports.ReviewRecord{Ref: ports.ReviewRef(id), Author: rec.Author, SubmittedAt: r.SubmittedAt, Record: rec,
-			Threads: map[ports.FindingID]ports.ThreadRef{}}
+			Threads: map[ports.FindingID]ports.ThreadRef{}, Links: map[ports.FindingID]string{}}
 		for fid, ft := range threads {
 			if ft.review == r.ID {
 				rr.Threads[fid] = ports.ThreadRef(ft.thread.ID)
+				if ft.url != "" {
+					rr.Links[fid] = ft.url
+				}
 			}
 		}
 		out = append(out, rr)

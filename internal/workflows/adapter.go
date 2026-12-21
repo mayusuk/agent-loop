@@ -433,13 +433,28 @@ func (a *Activities) FileFollowUp(ctx context.Context, req FollowUpRequest) (str
 	if err != nil {
 		return "", err
 	}
+	// Each finding links to its thread on the code host; one with no
+	// thread, or none the host links, links to the change. The thread's
+	// own ID is never written (#498 D2, D3).
+	rrs, err := a.Host.ReviewRecords(ctx, ports.ChangeRef(act.Change))
+	if err != nil {
+		return "", err
+	}
+	links := map[ports.FindingID]string{}
+	for _, rr := range rrs {
+		for id, l := range rr.Links {
+			if l != "" {
+				links[id] = l
+			}
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Findings left open when change %s (%s) for item %s (%s) merged.\n\n", ch.Ref, ch.URL, orig.Ref, orig.URL)
 	b.WriteString("| Finding | Score | Status | Link |\n|---|---|---|---|\n")
 	for _, r := range act.Rows {
-		link := ch.URL
-		if r.Comment != "" {
-			link = fmt.Sprintf("%s (thread %s)", ch.URL, r.Comment)
+		link, ok := links[ports.FindingID(r.ID)]
+		if !ok {
+			link = ch.URL
 		}
 		fmt.Fprintf(&b, "| %s | %d | %s | %s |\n", r.ID, r.Score, r.Status, link)
 	}
