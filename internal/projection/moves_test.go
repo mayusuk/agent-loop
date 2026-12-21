@@ -52,7 +52,8 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("moves:\n got %+v\nwant %+v", got, want)
 	}
-	for _, bad := range []Move{{RunID: "r", From: "a", To: "b", At: t0, Outcome: MoveMoved}, {WorkflowID: "w", From: "a", To: "b", At: t0}} {
+	for _, bad := range []Move{{RunID: "r", From: "a", To: "b", At: t0, Outcome: MoveMoved}, {WorkflowID: "w", From: "a", To: "b", At: t0},
+		{WorkflowID: "w", Item: "42", From: "a", To: "b", At: t0, Outcome: MoveMoved}} {
 		if _, err := p.RecordMove(ctx, bad); err == nil {
 			t.Errorf("%+v: want an error", bad)
 		}
