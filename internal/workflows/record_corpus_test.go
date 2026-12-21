@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -96,10 +97,15 @@ func TestFR12AC5_RecordHistoryCorpus(t *testing.T) {
 		{"project_continue_as_new", corpusProjectContinueAsNew},
 		{"mint_in_progress", corpusMintInProgress},
 		{"plan_materialise_escalated", corpusPlanEscalated},
+		{"escalated_needs_owner", corpusNeedsOwner},
+		{"blocked", corpusBlocked},
+		{"aborted", corpusAborted},
+		{"mint_escalated", corpusMintEscalated},
+		{"plan_proposed", corpusPlanProposed},
 	}
 	for _, sc := range scenes {
 		t.Run(sc.name, func(t *testing.T) {
-			s := newCorpusScene(t, rec, sc.name == "mint_in_progress" || sc.name == "plan_materialise_escalated")
+			s := newCorpusScene(t, rec, strings.HasPrefix(sc.name, "mint_") || strings.HasPrefix(sc.name, "plan_"))
 			defer close(s.hold)
 			sc.run(s)
 		})
@@ -452,4 +458,83 @@ func corpusPlanEscalated(s *corpusScene) {
 		return v.State.State == core.StateMaterialiseEscalated
 	})
 	s.save(planID, "", "plan_materialise_escalated", string(core.StateMaterialiseEscalated))
+}
+
+func corpusNeedsOwner(s *corpusScene) {
+	item := s.w.item()
+	s.w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		write(h.t, out, "q.md", "Which API?")
+		return resultJSON(in, "needs_owner", map[string]any{"question_file": "q.md"})
+	})
+	s.start(nil)
+	id := s.itemIn(item, core.StateEscalated)
+	s.save(id, "", "item_escalated_needs_owner", "escalated needs_owner")
+}
+
+func corpusBlocked(s *corpusScene) {
+	// The dependency is an item nobody marked ready, so it stays open.
+	dep, err := s.w.f.NewItem(fake.Owner, "dependency", "body", ports.MarkerTypeFeature)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	item := s.w.item()
+	s.w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		return resultJSON(in, "blocked", map[string]any{"reason_file": write(h.t, out, "why.md", "needs the other item"), "dependency": string(dep)})
+	})
+	s.start(nil)
+	id := s.itemIn(item, core.StateBlocked)
+	time.Sleep(3 * time.Second) // a dependency poll or two
+	s.save(id, "", "item_blocked", "blocked")
+}
+
+func corpusAborted(s *corpusScene) {
+	item := s.w.item()
+	s.w.handle(contract.StageImplement, implementer("agent/"+string(item)))
+	s.start(nil)
+	id := s.itemIn(item, core.StateChecking)
+	s.command(id, core.CommandAbort)
+	s.itemIn(item, core.StateAborted)
+	s.save(id, "", "item_aborted", "aborted")
+}
+
+// projectPlan waits for the project's last plan decision to leave its plan
+// in state, and saves the project's history.
+func (s *corpusScene) projectPlan(state core.State, name string) {
+	s.t.Helper()
+	s.until("the project's plan in "+string(state), func() bool {
+		s.w.rec.mu.Lock()
+		defer s.w.rec.mu.Unlock()
+		n := len(s.w.rec.plans)
+		return n > 0 && s.w.rec.plans[n-1].Plan.State == state
+	})
+	time.Sleep(2 * time.Second)
+	s.save(ProjectID("p"), "", name, "project with a plan in "+string(state))
+}
+
+func (s *corpusScene) mint() {
+	s.t.Helper()
+	h, err := s.c.UpdateWorkflow(s.ctx, client.UpdateWorkflowOptions{WorkflowID: ProjectID("p"), UpdateName: UpdateMint, WaitForStage: client.WorkflowUpdateStageCompleted})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var reply MintReply
+	if err := h.Get(s.ctx, &reply); err != nil || reply.Refused != "" {
+		s.t.Fatalf("mint = %+v, %v", reply, err)
+	}
+}
+
+func corpusMintEscalated(s *corpusScene) {
+	s.w.handle(contract.StageMint, needsOwner())
+	s.start(nil)
+	time.Sleep(3 * time.Second) // the project's first poll
+	s.mint()
+	s.projectPlan(core.StateMintEscalated, "project_mint_escalated")
+}
+
+func corpusPlanProposed(s *corpusScene) {
+	s.w.handle(contract.StageMint, minter("004-next", validPlan("plans/004-next", "004-next")))
+	s.start(nil)
+	time.Sleep(3 * time.Second) // the project's first poll
+	s.mint()
+	s.projectPlan(core.StatePlanProposed, "project_plan_proposed")
 }

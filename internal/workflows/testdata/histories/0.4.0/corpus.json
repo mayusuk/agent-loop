@@ -5,9 +5,19 @@
     "state": "deployment with the slot granted"
   },
   {
+    "file": "item_aborted.json",
+    "workflow_id": "item/p/3",
+    "state": "aborted"
+  },
+  {
     "file": "item_addressing.json",
     "workflow_id": "item/p/3",
     "state": "addressing"
+  },
+  {
+    "file": "item_blocked.json",
+    "workflow_id": "item/p/4",
+    "state": "blocked"
   },
   {
     "file": "item_checking.json",
@@ -23,6 +33,11 @@
     "file": "item_escalated_gate_failed.json",
     "workflow_id": "item/p/3",
     "state": "escalated gate_failed"
+  },
+  {
+    "file": "item_escalated_needs_owner.json",
+    "workflow_id": "item/p/3",
+    "state": "escalated needs_owner"
   },
   {
     "file": "item_escalated_round_limit.json",
@@ -73,6 +88,16 @@
     "file": "project_continue_as_new.json",
     "workflow_id": "project/p",
     "state": "project run ended by continue-as-new, with an item open"
+  },
+  {
+    "file": "project_mint_escalated.json",
+    "workflow_id": "project/p",
+    "state": "project with a plan in mint_escalated"
+  },
+  {
+    "file": "project_plan_proposed.json",
+    "workflow_id": "project/p",
+    "state": "project with a plan in plan_proposed"
   },
   {
     "file": "project_slots.json",

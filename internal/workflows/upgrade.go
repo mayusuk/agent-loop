@@ -33,34 +33,18 @@ func (e *ReplayError) Unwrap() error { return e.Err }
 func ReplayCheck(h *historypb.History, exec workflow.Execution) error {
 	r := worker.NewWorkflowReplayer()
 	RegisterWorkflows(r)
-	err := replayRecovering(h, func() error {
-		return r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: exec})
-	})
+	err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: exec})
 	if err == nil {
 		return nil
 	}
 	return &ReplayError{Event: divergedEventIn(h, err.Error()), Err: err}
 }
 
-// replayRecovering runs replay, and turns a panic of the SDK's replayer
-// (some divergences, such as a scheduled activity the code doesn't
-// schedule, panic rather than fail) into its error, so a history that
-// can't be taken over is a refused move, not a crashed server start (work
-// plan #531 D10).
-func replayRecovering(h *historypb.History, replay func() error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("replay panicked: %v", r)
-		}
-	}()
-	return replay()
-}
-
 var scheduledIDRe = regexp.MustCompile(`(?:scheduleEventID: |history event position )(\d+)`)
 
 // divergedEventIn is divergedEvent, naming an event the error gives only
 // by its ID (a scheduled event, or a position) by its type (and activity)
-// from h.
+// from h (work plan #531 D10).
 func divergedEventIn(h *historypb.History, msg string) string {
 	ev := divergedEvent(msg)
 	if strings.HasPrefix(ev, "history event") || strings.HasPrefix(ev, "replay command") {

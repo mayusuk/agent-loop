@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,10 +120,7 @@ func replayCorpusFileIn(root, version string, f corpusFile) error {
 	if err != nil {
 		return fmt.Errorf("%s/%s: %w", version, f.File, err)
 	}
-	err = replayRecovering(h, func() error {
-		return r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: f.WorkflowID}})
-	})
-	if err != nil {
+	if err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: f.WorkflowID}}); err != nil {
 		return fmt.Errorf("%s/%s (%s, %s) doesn't replay on this code: %s\n%w", version, f.File, f.WorkflowID, f.State, divergedEventIn(h, err.Error()), err)
 	}
 	return nil
@@ -158,26 +156,53 @@ func TestFR12AC5_ReplayPreviousReleaseCorpus(t *testing.T) {
 }
 
 // corpusStates are the stop states every corpus covers (TECHNICAL-SPEC §14
-// "History corpus"), by the start of the state corpus.json gives.
+// "History corpus", work plan #531 D5, D12), as corpus.json names them.
+// They must match exactly, so one entry can't stand in for another.
 var corpusStates = []string{
 	"implementing", "checking", "in_review", "addressing", "merging",
-	"escalated round_limit", "escalated gate_failed", "paused", "waiting_limit",
+	"escalated round_limit", "escalated gate_failed", "escalated needs_owner",
+	"paused", "blocked", "aborted", "waiting_limit provider_limit",
 	"implementing waiting for a slot", "minting", "materialise_escalated",
-	"item run ended by continue-as-new", "project run ended by continue-as-new",
-	"deployment",
+	"project with a plan in mint_escalated", "project with a plan in plan_proposed",
+	"item run ended by continue-as-new", "project run ended by continue-as-new, with an item open",
+	"project with a slot held and a waiter", "deployment with the slot granted",
 }
 
 // checkCorpusStates fails when a corpus lacks a state.
-func checkCorpusStates(t *testing.T, version string, fs []corpusFile) {
+func checkCorpusStates(t testing.TB, version string, fs []corpusFile) {
 	t.Helper()
+	for _, want := range missingCorpusStates(fs) {
+		t.Errorf("corpus %s has no history in state %q", version, want)
+	}
+}
+
+// missingCorpusStates are the corpusStates no history of fs is in.
+func missingCorpusStates(fs []corpusFile) []string {
+	var out []string
 	for _, want := range corpusStates {
-		ok := false
-		for _, f := range fs {
-			ok = ok || f.State == want || strings.HasPrefix(f.State, want+" ") || strings.HasPrefix(f.State, want+",")
+		if !slices.ContainsFunc(fs, func(f corpusFile) bool { return f.State == want }) {
+			out = append(out, want)
 		}
-		if !ok {
-			t.Errorf("corpus %s has no history in state %q", version, want)
+	}
+	return out
+}
+
+// TestFR12AC5_CorpusStatesMatchExactly: a corpus without the plain
+// implementing history misses it, though another history's state starts
+// with "implementing" (review R3).
+func TestFR12AC5_CorpusStatesMatchExactly(t *testing.T) {
+	var fs []corpusFile
+	for _, st := range corpusStates {
+		if st != "implementing" {
+			fs = append(fs, corpusFile{File: st + ".json", State: st})
 		}
+	}
+	if got := missingCorpusStates(fs); !slices.Equal(got, []string{"implementing"}) {
+		t.Fatalf("missing %q, want just implementing", got)
+	}
+	fs = append(fs, corpusFile{File: "x.json", State: "implementing"})
+	if got := missingCorpusStates(fs); len(got) != 0 {
+		t.Fatalf("missing %q, want none", got)
 	}
 }
 
