@@ -15,6 +15,13 @@ import (
 // the signal, and ignores it again on replay.
 const configSignalVersion = "project-config-signal"
 
+// limitRaiseVersion guards the wake of a raised daily limit (TECHNICAL-SPEC
+// §6.5, work plan #532). It is asked only when a config would wake items,
+// so a run with no such config records no marker; a run recorded before
+// the change took the raise without waking anyone, and does so again on
+// replay.
+const limitRaiseVersion = "project-config-raises-daily-limit"
+
 // configSignal takes a config signal: it reports whether the run took it.
 // The version check is made at the first signal, not at the start of the
 // run, so a run that started on the code before the change takes the
@@ -32,10 +39,12 @@ func (p *projectWF) configSignal(s ConfigSignal) bool {
 // their settings from it; running ones keep the settings they started
 // with. A config whose time zone doesn't load is refused whole (work plan
 // #524 D4). A raised agent-run limit gives waiting stages a slot at once
-// (D6).
+// (D6), and a raised daily limit wakes the items waiting for it (§6.5,
+// work plan #532).
 func (p *projectWF) applyConfig(c ProjectConfig) bool {
 	log := workflow.GetLogger(p.ctx)
 	old := p.cfg
+	wasReached := p.limitReached(workflow.Now(p.ctx))
 	changed := ConfigChanges(old, c)
 	if c.Timezone != old.Timezone || c.ClockOffset != old.ClockOffset {
 		loc, err := location(c.Timezone)
@@ -49,6 +58,11 @@ func (p *projectWF) applyConfig(c ProjectConfig) bool {
 	log.Info("config applied", "changed", changed)
 	if c.AgentRuns != old.AgentRuns {
 		p.askSlot()
+	}
+	if (c.DailyRuns != old.DailyRuns || c.DailySpend != old.DailySpend) && wasReached &&
+		!p.limitReached(workflow.Now(p.ctx)) && len(p.st.Waiting) > 0 &&
+		workflow.GetVersion(p.ctx, limitRaiseVersion, workflow.DefaultVersion, 1) >= 1 {
+		p.wakeWaiting(MustSignal(core.DailyLimitRaised{At: core.At{Time: workflow.Now(p.ctx)}}))
 	}
 	return true
 }

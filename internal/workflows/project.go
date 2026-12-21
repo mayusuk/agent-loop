@@ -537,11 +537,18 @@ func (p *projectWF) dayBoundary() {
 	next, _, notify := core.DayReset(p.st.Daily, now, p.loc)
 	p.st.Daily = next
 	p.st.Spend = Spend{Day: next.Day}
-	waiting := p.st.Waiting
-	p.st.Waiting = map[string]string{}
-	if len(waiting) == 0 && !notify {
+	if !p.wakeWaiting(MustSignal(core.DayBoundary{At: core.At{Time: now}})) && !notify {
 		return
 	}
+	p.notify(fmt.Sprintf("%s:daily_reset:%s", ProjectID(p.cfg.Name), next.Day), "daily_reset",
+		"The daily limit was reset: waiting items continue.")
+}
+
+// wakeWaiting clears the items waiting for the daily limit and sends s to
+// each that still runs, in key order. It reports whether any waited.
+func (p *projectWF) wakeWaiting(s ItemSignal) bool {
+	waiting := p.st.Waiting
+	p.st.Waiting = map[string]string{}
 	var ids []string
 	for item := range waiting {
 		if _, ok := p.st.Items[item]; ok {
@@ -549,9 +556,8 @@ func (p *projectWF) dayBoundary() {
 		}
 	}
 	slices.Sort(ids)
-	p.broadcast(MustSignal(core.DayBoundary{At: core.At{Time: now}}), ids)
-	p.notify(fmt.Sprintf("%s:daily_reset:%s", ProjectID(p.cfg.Name), next.Day), "daily_reset",
-		"The daily limit was reset: waiting items continue.")
+	p.broadcast(s, ids)
+	return len(waiting) > 0
 }
 
 func (p *projectWF) notify(key, reason, msg string) {

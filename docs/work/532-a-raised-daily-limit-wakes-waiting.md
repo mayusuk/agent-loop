@@ -29,7 +29,7 @@ Closes #480.
 
 - [x] 1. Recorder test for a project run whose config signal raises the daily limit while an item waits; record its pre-change history with the current code and add it to the replayed histories.
 - [x] 2. Core event `DailyLimitRaised` and its item signal; core and wire tests.
-- [ ] 3. The project wakes daily-limit waiters on a raising config signal, behind `GetVersion`; testsuite tests (wakes; still reached; provider wait stays; lowered limit doesn't stop a running stage); record the post-change history.
+- [x] 3. The project wakes daily-limit waiters on a raising config signal, behind `GetVersion`; testsuite tests (wakes; still reached; provider wait stays; lowered limit doesn't stop a running stage); record the post-change history.
 - [ ] 4. Config hash and applied time in the project state and query, the board reply and `agent-loop board`.
 - [ ] 5. `project reload --dry-run` in the API and the CLI.
 - [ ] 6. Docs and changelog.
@@ -44,6 +44,8 @@ Closes #480.
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §6.5 "Raised daily limit", §8.1: the project wakes each waiting item with a new item event, `daily_limit_raised` (`core.DailyLimitRaised`), which the core handles exactly as `day_boundary`: a daily-limit wait goes to the next stage, a provider-limit wait stays, and in any other state it is ignored. Why: the spec says "in the same way the day boundary does"; a separate event keeps the decision log truthful about why the item woke (NFR-5 AC1) instead of logging a day boundary at, say, 15:00.
+- **D2** [gap] TECHNICAL-SPEC §6.5: "raises ... above what the day has used" is read as: the config changes `daily_agent_runs` or `daily_spend`, the limit was reached under the old config and isn't under the new one. So taking a spend limit away (0) wakes too, and a raise that leaves the limit reached (spend 1.5 against a limit raised from 1.0 to 1.2) wakes nothing. The wake sends no owner notification (the owner made the change), and the day's "limit reached" notice isn't sent again if the raised limit is reached later that day. Mints refused at the limit ended and aren't woken (§6.3).
+- **D3** [gap] TECHNICAL-SPEC §6.5, §14: the wake is behind `workflow.GetVersion("project-config-raises-daily-limit")`, asked only when a config would wake items, so other runs record no marker. Replay histories: `project_limit_raise_pre_change.json` (recorded before the change: the raise wakes nobody) and `project_limit_raise.json` (the item wakes and merges), by `TestFR16AC4_RecordLimitRaiseHistory`.
 
 ## Verification
 

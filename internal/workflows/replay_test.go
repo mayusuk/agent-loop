@@ -40,7 +40,7 @@ var histories = []string{
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
 	providerHistories[0], providerHistories[1],
 	itemRunStartHistory, mintRunIDHistory, itemResumeHeadHistory, itemResumePreHeadHistory,
-	scopedItemHistory, configHistories[0], configHistories[1], limitRaiseHistories[0],
+	scopedItemHistory, configHistories[0], configHistories[1], limitRaiseHistories[0], limitRaiseHistories[1],
 }
 
 // itemResumeHeadHistory is an item that is paused, pushed to by the owner
