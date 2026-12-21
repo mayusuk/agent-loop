@@ -30,7 +30,8 @@ const ForeignProjectError = "ForeignProject"
 
 // ProjectOfWorkflow is the project a workflow ID names: project/<p>,
 // item/<p>/<n>, mint/<p> or plan/<p>/<plan>. It is false for any other ID,
-// such as the deployment workflow's.
+// such as the deployment workflow's. In item and plan IDs the project is
+// the part before the next slash.
 func ProjectOfWorkflow(id string) (string, bool) {
 	kind, rest, ok := strings.Cut(id, "/")
 	if !ok || rest == "" {
@@ -38,9 +39,8 @@ func ProjectOfWorkflow(id string) (string, bool) {
 	}
 	switch kind {
 	case "project", "mint":
-		if !strings.Contains(rest, "/") {
-			return rest, true
-		}
+		// The rest is the whole name, slashes and all (review R4).
+		return rest, true
 	case "item", "plan":
 		if p, tail, ok := strings.Cut(rest, "/"); ok && p != "" && tail != "" {
 			return p, true

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -57,8 +58,10 @@ func runningWorkflowIDs(ctx context.Context, c temporalWorkflows) ([]string, err
 func strayProjects(ids []string, dep *profile.Deployment) []string {
 	var out []string
 	for _, id := range ids {
-		name, ok := strings.CutPrefix(id, "project/")
-		if !ok || name == "" {
+		// The same parse project remove uses, so the command named here
+		// finds the workflow (review R4).
+		name, ok := workflows.ProjectOfWorkflow(id)
+		if !ok || id != workflows.ProjectID(name) {
 			continue
 		}
 		if _, reg := dep.Projects[name]; !reg && !slices.Contains(out, name) {
@@ -100,16 +103,15 @@ func configName(dep *profile.Deployment) string {
 
 // projectWorkflowIDs are the running workflows of project p: its project
 // workflow first, then its items, mint and plans in ID order (work plan
-// #477 D5).
+// #477 D5). They are matched by p's own IDs, so a name with a slash in it
+// is found too (review R4).
 func projectWorkflowIDs(ids []string, p string) []string {
 	var first, rest []string
 	for _, id := range ids {
-		if got, ok := workflows.ProjectOfWorkflow(id); !ok || got != p {
-			continue
-		}
-		if id == workflows.ProjectID(p) {
+		switch {
+		case id == workflows.ProjectID(p):
 			first = append(first, id)
-		} else {
+		case id == workflows.MintWorkflowID(p), strings.HasPrefix(id, "item/"+p+"/"), strings.HasPrefix(id, "plan/"+p+"/"):
 			rest = append(rest, id)
 		}
 	}
@@ -168,6 +170,13 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	if !registered && len(running) == 0 {
 		return fail(fmt.Errorf("project %q isn't registered in %s and has no running workflows: nothing to remove", name, configName(dep)))
 	}
+	// The config edit is checked before anything is stopped, so a config
+	// it can't edit changes nothing (review R3, work plan #477 D7).
+	if registered {
+		if _, err := unregisteredText(dep.Path, name); err != nil {
+			return fail(err)
+		}
+	}
 	fmt.Fprintf(stdout, "Removing project %s:\n", name)
 	for _, id := range running {
 		fmt.Fprintf(stdout, "  stop %s\n", id)
@@ -195,7 +204,7 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(running) > 0 {
 		// The deployment frees the slots the project's run held, as it does
-		// for a project's fresh run (work plan #477 D6).
+		// for a project's fresh run (work plan #477 D9).
 		err := c.SignalWorkflow(ctx, workflows.DeploymentID, "", workflows.SignalRegister, workflows.RegisterSignal{WorkflowID: workflows.ProjectID(name), Fresh: true})
 		var nf *serviceerror.NotFound
 		if err != nil && !errors.As(err, &nf) {
@@ -221,18 +230,58 @@ var anyTable = regexp.MustCompile(`^\s*\[`)
 
 // unregisterProject removes the [projects.<name>] table, its keys and the
 // blank lines after it from the deployment config at cfg, leaving the rest
-// as it was. If the project is still registered afterwards (it was written
-// another way), the file is restored and the owner is told to remove it
-// by hand (work plan #477 D7).
+// as it was. If the project would still be registered afterwards (it was
+// written another way), the file is left as it was and the owner is told
+// to remove it by hand (work plan #477 D7).
 func unregisterProject(cfg, name string) error {
-	old, err := os.ReadFile(cfg)
+	text, err := unregisteredText(cfg, name)
 	if err != nil {
 		return err
 	}
+	return os.WriteFile(cfg, text, 0o600)
+}
+
+// unregisteredText is the deployment config at cfg without project name's
+// entry. It is checked by loading it from a file beside cfg, so relative
+// profile paths resolve as they do in cfg; cfg itself isn't changed. It
+// fails when the result doesn't load or still registers the project.
+func unregisteredText(cfg, name string) ([]byte, error) {
+	old, err := os.ReadFile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	text := []byte(withoutProject(string(old), name))
+	refuse := func(err error) ([]byte, error) {
+		return nil, fmt.Errorf("can't remove [projects.%s] from %s (%v), so nothing was changed: remove the project's entry by hand, then run this again", name, cfg, err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(cfg), ".deployment-*.toml")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(text); err != nil {
+		tmp.Close()
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	dep, err := profile.LoadDeployment(tmp.Name())
+	if err != nil {
+		return refuse(err)
+	}
+	if _, still := dep.Projects[name]; still {
+		return refuse(errors.New("it is still registered after removing its table"))
+	}
+	return text, nil
+}
+
+// withoutProject is text without the [projects.<name>] table: its header,
+// its keys and the blank lines after it. The comments just before the next
+// table belong to that table and stay.
+func withoutProject(text, name string) string {
 	var out, section []string
 	in := false
-	// endSection keeps the comments just before the next table, which
-	// belong to it, and drops the rest of the removed table.
 	endSection := func() {
 		keep := len(section)
 		for keep > 0 {
@@ -248,7 +297,7 @@ func unregisterProject(cfg, name string) error {
 		out = append(out, section[keep:]...)
 		section, in = nil, false
 	}
-	for _, l := range strings.SplitAfter(string(old), "\n") {
+	for _, l := range strings.SplitAfter(text, "\n") {
 		if in && anyTable.MatchString(l) {
 			endSection()
 		}
@@ -265,18 +314,7 @@ func unregisterProject(cfg, name string) error {
 	if in {
 		endSection()
 	}
-	if err := os.WriteFile(cfg, []byte(strings.Join(out, "")), 0o600); err != nil {
-		return err
-	}
-	dep, err := profile.LoadDeployment(cfg)
-	if err == nil {
-		if _, still := dep.Projects[name]; !still {
-			return nil
-		}
-		err = errors.New("it is still registered")
-	}
-	_ = os.WriteFile(cfg, old, 0o600)
-	return fmt.Errorf("couldn't remove [projects.%s] from %s (%v), so the file is left as it was: remove the project's entry by hand", name, cfg, err)
+	return strings.Join(out, "")
 }
 
 // tableKey is a TOML key as written: bare, "basic" or 'literal'.

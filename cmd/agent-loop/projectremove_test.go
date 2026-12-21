@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,9 +27,16 @@ type fakeTemporal struct {
 	signals    []workflows.RegisterSignal
 	reasons    []string
 	gone       map[string]bool // terminate answers NotFound
+	// The errors list, terminate (by workflow ID) and signal answer.
+	listErr      error
+	terminateErr map[string]error
+	signalErr    error
 }
 
 func (f *fakeTemporal) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	if req.GetQuery() != "ExecutionStatus = 'Running'" {
 		return nil, serviceerror.NewInvalidArgument("query " + req.GetQuery())
 	}
@@ -51,6 +59,9 @@ func (f *fakeTemporal) TerminateWorkflow(_ context.Context, id, _, reason string
 	if f.gone[id] {
 		return serviceerror.NewNotFound("gone")
 	}
+	if err := f.terminateErr[id]; err != nil {
+		return err
+	}
 	f.terminated = append(f.terminated, id)
 	f.reasons = append(f.reasons, reason)
 	return nil
@@ -59,6 +70,9 @@ func (f *fakeTemporal) TerminateWorkflow(_ context.Context, id, _, reason string
 func (f *fakeTemporal) SignalWorkflow(_ context.Context, id, _, name string, arg any) error {
 	if id != workflows.DeploymentID || name != workflows.SignalRegister {
 		return serviceerror.NewInvalidArgument("signal " + id + " " + name)
+	}
+	if f.signalErr != nil {
+		return f.signalErr
 	}
 	f.signals = append(f.signals, arg.(workflows.RegisterSignal))
 	return nil
@@ -259,5 +273,102 @@ func TestFR15AC3_UnregisterProjectOtherForms(t *testing.T) {
 		if c.name == "quoted" && !strings.Contains(string(after), "[projects.c]") {
 			t.Errorf("quoted: removed the next project too\n%s", after)
 		}
+	}
+}
+
+// Review R2, work plan #477 D8: project remove's failures. A failed listing
+// or dial changes nothing; a failed stop ends the command before the
+// config is edited or the deployment is told; a deployment that can't be
+// told is a warning.
+func TestFR15AC3_ProjectRemoveFailures(t *testing.T) {
+	unavailable := serviceerror.NewUnavailable("temporal is down")
+	for _, c := range []struct {
+		name       string
+		set        func(*fakeTemporal)
+		dialErr    error
+		code       int
+		stderr     string
+		terminated []string
+		signalled  bool
+		edited     bool
+	}{
+		{name: "dial fails", dialErr: errors.New("connecting to Temporal at localhost:7233: refused"), code: 1, stderr: "connecting to Temporal"},
+		{name: "listing fails", set: func(f *fakeTemporal) { f.listErr = unavailable }, code: 1, stderr: "listing the running workflows"},
+		{name: "stop fails", set: func(f *fakeTemporal) { f.terminateErr = map[string]error{"item/mdtoc-e2e/3": unavailable} },
+			code: 1, stderr: "stopping item/mdtoc-e2e/3", terminated: []string{"project/mdtoc-e2e"}},
+		{name: "signal fails", set: func(f *fakeTemporal) { f.signalErr = unavailable },
+			code: 0, stderr: "wasn't told to free mdtoc-e2e's agent-run slots", terminated: []string{"project/mdtoc-e2e", "item/mdtoc-e2e/3"}, edited: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRemoveEnv(t, "project/mdtoc-e2e", "item/mdtoc-e2e/3")
+			if c.set != nil {
+				c.set(e.f)
+			}
+			if c.dialErr != nil {
+				dialWorkflows = func(*profile.Deployment) (temporalWorkflows, func(), error) { return nil, nil, c.dialErr }
+			}
+			before, _ := os.ReadFile(e.cfg)
+			code, out, errs := e.run(t, "", "--yes", "mdtoc-e2e")
+			if code != c.code || !strings.Contains(errs, c.stderr) {
+				t.Fatalf("exit %d, want %d, stderr %q, want %q\n%s", code, c.code, errs, c.stderr, out)
+			}
+			if !slices.Equal(e.f.terminated, c.terminated) {
+				t.Errorf("terminated %v, want %v", e.f.terminated, c.terminated)
+			}
+			if got := len(e.f.signals) > 0; got != c.signalled {
+				t.Errorf("deployment told: %v", got)
+			}
+			after, _ := os.ReadFile(e.cfg)
+			if edited := !bytes.Equal(before, after); edited != c.edited {
+				t.Errorf("config edited: %v\n%s", edited, after)
+			}
+		})
+	}
+}
+
+// Review R3, work plan #477 D7: when the config's entry can't be removed,
+// project remove says so before it stops anything.
+func TestFR15AC3_ProjectRemoveChecksTheConfigEditFirst(t *testing.T) {
+	e := newRemoveEnv(t, "project/web", "item/web/1")
+	prof := filepath.Join(filepath.Dir(e.cfg), "web.toml")
+	b, _ := os.ReadFile(e.cfg)
+	text := "projects.web.profile = \"" + prof + "\"\n" + string(b)
+	if err := os.WriteFile(e.cfg, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadDep(t, e.cfg).Projects["web"]; !ok {
+		t.Fatal("setup: web isn't registered")
+	}
+	code, out, errs := e.run(t, "", "--yes", "web")
+	if code != 1 || !strings.Contains(errs, "by hand") || !strings.Contains(errs, "nothing was changed") {
+		t.Fatalf("exit %d: %s%s", code, out, errs)
+	}
+	if len(e.f.terminated) != 0 || len(e.f.signals) != 0 {
+		t.Fatalf("stopped %v before finding the config can't be edited", e.f.terminated)
+	}
+	if after, _ := os.ReadFile(e.cfg); string(after) != text {
+		t.Fatalf("config changed:\n%s", after)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(e.cfg), ".deployment-*")); len(left) != 0 {
+		t.Fatalf("left the check's files %v", left)
+	}
+}
+
+// Review R4: server start and project remove read project workflow IDs
+// the same way, so the command server start names finds the workflows,
+// for a name with a slash too.
+func TestFR15AC3_ServerStartNamesACommandThatFindsTheWorkflows(t *testing.T) {
+	running := []string{"project/acme/web", "item/acme/web/3", "mint/acme/web", "plan/acme/web/plan-1", "item/acme/other/1", "project/acme"}
+	e := newRemoveEnv(t, running...)
+	err := checkNoStrayProjects(context.Background(), e.f, loadDep(t, e.cfg))
+	if err == nil || !strings.Contains(err.Error(), "project/acme/web: stop it with agent-loop project remove acme/web") {
+		t.Fatalf("server start: %v", err)
+	}
+	code, out, errs := e.run(t, "", "--yes", "acme/web")
+	if code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out, errs)
+	}
+	if want := []string{"project/acme/web", "item/acme/web/3", "mint/acme/web", "plan/acme/web/plan-1"}; !slices.Equal(e.f.terminated, want) {
+		t.Fatalf("terminated %v, want %v", e.f.terminated, want)
 	}
 }
