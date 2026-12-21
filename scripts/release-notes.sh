@@ -21,6 +21,12 @@
 # A "release-gate-waived: <reason>" line in the agent-loop section adds a
 # "## Release gate" section naming the reason (release-gate plan T6, D2).
 #
+# From 0.5.0 on, it also fails when the previous release, the next "## X.Y.Z"
+# heading below this version's in CHANGELOG.md, has no workflow history
+# corpus (internal/workflows/testdata/histories/<previous>/corpus.json): each
+# release must carry N-1's corpus, which its replay test runs (TECHNICAL-SPEC
+# §14 "Upgrade compatibility", work plan #531).
+#
 # Exits 1, printing nothing to stdout, if a section is missing or empty, so
 # a release without notes fails before it publishes anything.
 set -eu
@@ -101,6 +107,37 @@ if [ "$release" != "$version" ]; then
 	exit 1
 fi
 core=$(section CHANGELOG.md close)
+
+# The previous release's corpus, from 0.5.0 on (work plan #531 D6).
+major=${version%%.*}
+minor=${version#*.}
+minor=${minor%%.*}
+if [ "$major" -gt 0 ] || [ "$minor" -ge 5 ]; then
+	# Headings inside a code fence don't count, as in section() (review R7).
+	prev=$(awk -v want="## $version" '
+		fence == "" && $0 == want { found = 1; next }
+		found && fence == "" && /^## [0-9]+\.[0-9]+\.[0-9]+([^0-9.]|$)/ { sub(/^## /, ""); sub(/[^0-9.].*$/, ""); print; exit }
+		{
+			ind = 0
+			while (ind < 4 && substr($0, ind + 1, 1) == " ") ind++
+			c = substr($0, ind + 1, 1); n = 0
+			if (ind < 4 && (c == "`" || c == "~"))
+				while (substr($0, ind + n + 1, 1) == c) n++
+			if (n >= 3) {
+				rest = substr($0, ind + n + 1)
+				if (fence == "") {
+					if (c == "~" || index(rest, "`") == 0) { fence = c; flen = n }
+				} else if (c == fence && n >= flen && rest ~ /^[ \t]*$/) {
+					fence = ""
+				}
+			}
+		}
+	' CHANGELOG.md)
+	if [ -n "$prev" ] && [ ! -r "internal/workflows/testdata/histories/$prev/corpus.json" ]; then
+		echo "release-notes: no history corpus for the previous release $prev (internal/workflows/testdata/histories/$prev/; record it with scripts/record-histories.sh v$prev)" >&2
+		exit 1
+	fi
+fi
 handlers=$(section handlers/CHANGELOG.md close)
 printf '%s\n\n## agent-loop-claude %s\n\n%s\n' "$core" "$version" "$handlers"
 

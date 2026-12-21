@@ -246,11 +246,25 @@ func scrub(m protoreflect.Message, runsDir, host string) {
 	})
 }
 
-// TestT16_HistoriesCarryNoMachineDetails: the committed histories name no
-// worker but historyIdentity and no local path (review R2).
+// TestT16_HistoriesCarryNoMachineDetails: the committed histories, and
+// every corpus's (work plan #531), name no worker but historyIdentity and
+// no local path (review R2).
 func TestT16_HistoriesCarryNoMachineDetails(t *testing.T) {
 	host, _ := os.Hostname()
-	for _, name := range histories {
+	names := slices.Clone(histories)
+	corpora, err := filepath.Glob(filepath.Join("testdata", "histories", "*", "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range corpora {
+		if filepath.Base(p) != "corpus.json" {
+			names = append(names, filepath.Join(filepath.Base(filepath.Dir(p)), filepath.Base(p)))
+		}
+	}
+	if len(names) == len(histories) {
+		t.Fatal("no corpus history found")
+	}
+	for _, name := range names {
 		b, err := os.ReadFile(filepath.Join("testdata", "histories", name))
 		if err != nil {
 			t.Fatal(err)

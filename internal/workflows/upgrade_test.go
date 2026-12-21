@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,5 +153,64 @@ func TestFR12AC5_MoveToBuildSetsAPinnedOverride(t *testing.T) {
 	c.On("UpdateWorkflowExecutionOptions", mock.Anything, mock.Anything).Return(client.WorkflowExecutionOptions{}, errors.New("denied")).Once()
 	if err := MoveToBuild(context.Background(), c, "item/p/42", "run1", "0.5.0"); err == nil {
 		t.Fatal("want the override's error")
+	}
+}
+
+// TestFR12AC5_ReplayCheckNamesAnEventGivenByID: an SDK error that names
+// the diverging event only by its ID or position is named by the event's
+// type and activity from the history (work plan #531 D10).
+func TestFR12AC5_ReplayCheckNamesAnEventGivenByID(t *testing.T) {
+	h := loadHistory(t, "item_claim_to_merge.json")
+	var id int64
+	for _, e := range h.Events {
+		if e.GetActivityTaskScheduledEventAttributes() != nil {
+			id = e.GetEventId()
+			break
+		}
+	}
+	for _, msg := range []string{
+		fmt.Sprintf("[TMPRL1100] lookup failed for scheduledEventID to activityID: scheduleEventID: %d, activityID: %d", id, id),
+		fmt.Sprintf("[TMPRL1100] During replay, a matching Signal command was expected in history event position %d. However, the replayed code did not produce that.", id),
+	} {
+		want := fmt.Sprintf("history event ActivityTaskScheduled (activity LoadItem), event %d, which the replay doesn't produce", id)
+		if ev := divergedEventIn(h, msg); ev != want {
+			t.Errorf("%q: event %q, want %q", msg, ev, want)
+		}
+	}
+	if ev := divergedEventIn(h, "something else\nmore"); ev != "something else" {
+		t.Errorf("other error: event %q, want its first line", ev)
+	}
+}
+
+// TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity: a 0.4.0
+// item history whose gates-before-review version marker says the old
+// version makes this code skip the gate check the history scheduled, as a
+// change that loses its guard does. The SDK's replayer meets the scheduled
+// activity it has no command for (a workflow panic it reports as an
+// error). ReplayCheck, as server start's move calls it, returns a
+// *ReplayError naming the event (work plan #531 D10, review R5).
+func TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity(t *testing.T) {
+	h := loadHistory(t, filepath.Join("0.4.0", "item_checking.json"))
+	found := false
+	for _, e := range h.Events {
+		d := e.GetMarkerRecordedEventAttributes().GetDetails()
+		if id := d["change-id"]; id != nil && string(id.GetPayloads()[0].GetData()) == `"`+gatesBeforeReviewVersion+`"` {
+			d["version"].GetPayloads()[0].Data = []byte("-1")
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no gates-before-review marker in the history")
+	}
+	err := ReplayCheck(h, workflow.Execution{ID: "item/p/3"})
+	var re *ReplayError
+	if !errors.As(err, &re) {
+		t.Fatalf("err %v (%T), want a *ReplayError", err, err)
+	}
+	if !strings.Contains(re.Err.Error(), "lookup failed for scheduledEventID") {
+		t.Fatalf("err %v, want the replayer's lookup failure", re.Err)
+	}
+	if want := "history event ActivityTaskScheduled (activity CheckGates), event "; !strings.HasPrefix(re.Event, want) {
+		t.Fatalf("event %q, want %q...", re.Event, want)
 	}
 }

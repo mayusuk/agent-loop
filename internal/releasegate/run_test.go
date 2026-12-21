@@ -10,6 +10,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -137,7 +138,7 @@ func contains(s []string, v string) bool {
 
 func passing(t *testing.T) *fakeGate {
 	return &fakeGate{t: t, results: map[string][][2]string{
-		"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$": {{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}, {"TestLiveTemporal_CapableHostWait", "pass"}},
+		"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait|Upgrade|FR12AC5_MovedItemRunsOnTheNewBuild)$": {{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}, {"TestLiveTemporal_CapableHostWait", "pass"}, {"TestLiveTemporal_Upgrade", "pass"}, {"TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild", "pass"}},
 		"^TestLiveConformance$":                  {{"TestLiveConformance", "pass"}, {"TestLiveConformance/C1", "pass"}},
 		"^TestScenario11_1_Live$":                {{"TestScenario11_1_Live", "pass"}},
 		"^TestScenario11_1_Live_Step9$":          {{"TestScenario11_1_Live_Step9", "pass"}},
@@ -470,13 +471,37 @@ func TestI300_TheAgentCredentialsAreScrubbed(t *testing.T) {
 
 func TestT4_Tier1RequiresTheCapableHostWaitTest(t *testing.T) {
 	f := passing(t)
-	f.results["^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$"] = [][2]string{{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}}
+	f.results["^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait|Upgrade|FR12AC5_MovedItemRunsOnTheNewBuild)$"] = [][2]string{{"TestLiveTemporal_DevServer", "pass"}, {"TestLiveTemporal_ComposeStack", "pass"}}
 	res := f.runner().Execute(context.Background(), []int{1}, "c", nil)
 	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "TestLiveTemporal_CapableHostWait did not run") {
 		t.Fatalf("result %+v", res)
 	}
 	if got := Tiers()[1].Runs[0].Pattern; !strings.Contains(got, "CapableHostWait") {
 		t.Fatalf("tier 1 pattern %q", got)
+	}
+}
+
+// TestFR12AC5_Tier1RequiresTheUpgradeTests: tier 1 runs and requires the
+// upgrade from the previous release and the move of a pinned item
+// (TECHNICAL-SPEC §14, work plan #531 D8); one that doesn't run fails it.
+func TestFR12AC5_Tier1RequiresTheUpgradeTests(t *testing.T) {
+	run := Tiers()[1].Runs[0]
+	for _, name := range []string{"TestLiveTemporal_Upgrade", "TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild"} {
+		if !regexp.MustCompile(run.Pattern).MatchString(name) || !slices.Contains(run.Expect, name) {
+			t.Errorf("tier 1 (pattern %q, expect %v) doesn't require %s", run.Pattern, run.Expect, name)
+		}
+		f := passing(t)
+		var rest [][2]string
+		for _, r := range f.results[run.Pattern] {
+			if r[0] != name {
+				rest = append(rest, r)
+			}
+		}
+		f.results[run.Pattern] = rest
+		res := f.runner().Execute(context.Background(), []int{1}, "c", nil)
+		if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, name+" did not run") {
+			t.Errorf("without %s: result %+v", name, res)
+		}
 	}
 }
 
@@ -888,7 +913,7 @@ func TestT4_RunFilterNarrowsTier2AndIsNeverAPass(t *testing.T) {
 	if res.FirstFailure != "" || res.Complete || res.Passed {
 		t.Fatalf("filtered result %+v", res)
 	}
-	want := []string{"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait)$", "^TestLiveConformance$/^TestC(7|14)_"}
+	want := []string{"^TestLiveTemporal_(DevServer|ComposeStack|CapableHostWait|Upgrade|FR12AC5_MovedItemRunsOnTheNewBuild)$", "^TestLiveConformance$/^TestC(7|14)_"}
 	if strings.Join(patterns, "|") != strings.Join(want, "|") {
 		t.Fatalf("patterns %q, want %q", patterns, want)
 	}

@@ -37,7 +37,31 @@ func ReplayCheck(h *historypb.History, exec workflow.Execution) error {
 	if err == nil {
 		return nil
 	}
-	return &ReplayError{Event: divergedEvent(err.Error()), Err: err}
+	return &ReplayError{Event: divergedEventIn(h, err.Error()), Err: err}
+}
+
+var scheduledIDRe = regexp.MustCompile(`(?:scheduleEventID: |history event position )(\d+)`)
+
+// divergedEventIn is divergedEvent, naming an event the error gives only
+// by its ID (a scheduled event, or a position) by its type (and activity)
+// from h (work plan #531 D10).
+func divergedEventIn(h *historypb.History, msg string) string {
+	ev := divergedEvent(msg)
+	if strings.HasPrefix(ev, "history event") || strings.HasPrefix(ev, "replay command") {
+		return ev
+	}
+	if m := scheduledIDRe.FindStringSubmatch(msg); m != nil {
+		for _, e := range h.GetEvents() {
+			if fmt.Sprint(e.GetEventId()) == m[1] {
+				name := ""
+				if a := e.GetActivityTaskScheduledEventAttributes(); a != nil {
+					name = " (activity " + a.GetActivityType().GetName() + ")"
+				}
+				return fmt.Sprintf("history event %s%s, event %s, which the replay doesn't produce", e.GetEventType(), name, m[1])
+			}
+		}
+	}
+	return ev
 }
 
 var (

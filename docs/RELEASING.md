@@ -39,6 +39,24 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    - the version's `CHANGELOG.md` section has a line
      `release-gate-waived: <reason>` with a reason (D2).
 
+   From 0.5.0 on, `scripts/release-notes.sh` in the same workflow also fails
+   when the previous release (the next `## X.Y.Z` section below this one in
+   `CHANGELOG.md`) has no history corpus in
+   `internal/workflows/testdata/histories/<previous>/` (TECHNICAL-SPEC §14
+   "Upgrade compatibility").
+5. Record the new release's workflow history corpus with its own code, and
+   merge it to `main` in a pull request, so the next release replays it:
+
+   ```sh
+   scripts/record-histories.sh vX.Y.Z   # a few minutes; starts a Temporal dev server
+   git add internal/workflows/testdata/histories/X.Y.Z
+   ```
+
+   The script checks the tag out in a temporary worktree, runs the recorder
+   (`TestFR12AC5_RecordHistoryCorpus`, build tag `recordhistories`) there and
+   writes the histories and `corpus.json` into this checkout, replacing any
+   earlier recording of that version. A patch release records its corpus too.
+
 ## One-time setup
 
 Run `scripts/release-gate-bootstrap.sh` once from the repository root on your
