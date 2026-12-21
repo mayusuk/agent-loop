@@ -41,6 +41,8 @@ Release step 1 of `docs/RELEASING.md` for 0.5.0, and the docs: the `## 0.5.0` se
 ## Decisions
 
 - **D1** [gap] RELEASING.md, #533: this PR does release step 1 and the docs only. The release gate, the `v0.5.0` tag and the 0.5.0 history corpus (steps 2 to 5) are the owner's after it merges, so the PR says "Part of #533" and #533 stays open for them. Why: the owner asked for that split; the gate runs on the merged commit that gets tagged, and the corpus is recorded from the tag.
+- **D2** [ambiguity] PRODUCT-SPEC FR-16 AC4, 0.5.0 plan D7 and T6: the plan says a raised daily limit wakes waiting items when it comes "from the project's profile (restart or reload) or the deployment's `[limits]`", and T6 names `SignalLimits`. FR-16 AC4 says "the project's daily limit", and what merged (#532) wakes items only on a `config` signal that raises the profile's `limits.daily_agent_runs` or `limits.daily_spend`; the deployment config's `[limits]` holds only `agent_runs` (no daily limit), and `project reload` doesn't read it (#525 D1). Reading chosen: FR-16 AC4's, so the changelog says only the profile's daily limits wake items. The plan's D7 and T6 should drop the deployment `[limits]` wording.
+- **D3** [gap] RELEASING.md step 1: bumping `Release` also bumps the pinned release in `TestI12_4_VersionIsTheRelease` and the version lines in handlers/README.md, and the guide's base image example moves to `agent-loop-base:0.5.0` (`TestIssue451_GuideNamesTheCurrentReleaseBaseImage` ties it to the newest CHANGELOG section). Why: the tests pin them to the release by design; RELEASING.md step 1 names only the changelogs and `Release`.
 
 ## Verification
 
