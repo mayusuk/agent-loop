@@ -30,6 +30,7 @@ const (
 	AgentLoop_ItemLog_FullMethodName           = "/agentloop.api.v1.AgentLoop/ItemLog"
 	AgentLoop_Mint_FullMethodName              = "/agentloop.api.v1.AgentLoop/Mint"
 	AgentLoop_PlanAbandon_FullMethodName       = "/agentloop.api.v1.AgentLoop/PlanAbandon"
+	AgentLoop_ProjectReload_FullMethodName     = "/agentloop.api.v1.AgentLoop/ProjectReload"
 )
 
 // AgentLoopClient is the client API for AgentLoop service.
@@ -53,6 +54,10 @@ type AgentLoopClient interface {
 	// PlanAbandon abandons a plan in materialise_escalated, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(ctx context.Context, in *PlanAbandonRequest, opts ...grpc.CallOption) (*PlanAbandonReply, error)
+	// ProjectReload reads the project's profile again, validates it and sends
+	// the server settings to the project's workflow (FR-12 AC5, TECHNICAL-SPEC
+	// §11, #525). A profile with errors is refused in the reply.
+	ProjectReload(ctx context.Context, in *ProjectReloadRequest, opts ...grpc.CallOption) (*ProjectReloadReply, error)
 }
 
 type agentLoopClient struct {
@@ -133,6 +138,16 @@ func (c *agentLoopClient) PlanAbandon(ctx context.Context, in *PlanAbandonReques
 	return out, nil
 }
 
+func (c *agentLoopClient) ProjectReload(ctx context.Context, in *ProjectReloadRequest, opts ...grpc.CallOption) (*ProjectReloadReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProjectReloadReply)
+	err := c.cc.Invoke(ctx, AgentLoop_ProjectReload_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentLoopServer is the server API for AgentLoop service.
 // All implementations must embed UnimplementedAgentLoopServer
 // for forward compatibility.
@@ -154,6 +169,10 @@ type AgentLoopServer interface {
 	// PlanAbandon abandons a plan in materialise_escalated, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(context.Context, *PlanAbandonRequest) (*PlanAbandonReply, error)
+	// ProjectReload reads the project's profile again, validates it and sends
+	// the server settings to the project's workflow (FR-12 AC5, TECHNICAL-SPEC
+	// §11, #525). A profile with errors is refused in the reply.
+	ProjectReload(context.Context, *ProjectReloadRequest) (*ProjectReloadReply, error)
 	mustEmbedUnimplementedAgentLoopServer()
 }
 
@@ -184,6 +203,9 @@ func (UnimplementedAgentLoopServer) Mint(context.Context, *MintRequest) (*MintRe
 }
 func (UnimplementedAgentLoopServer) PlanAbandon(context.Context, *PlanAbandonRequest) (*PlanAbandonReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method PlanAbandon not implemented")
+}
+func (UnimplementedAgentLoopServer) ProjectReload(context.Context, *ProjectReloadRequest) (*ProjectReloadReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProjectReload not implemented")
 }
 func (UnimplementedAgentLoopServer) mustEmbedUnimplementedAgentLoopServer() {}
 func (UnimplementedAgentLoopServer) testEmbeddedByValue()                   {}
@@ -332,6 +354,24 @@ func _AgentLoop_PlanAbandon_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentLoop_ProjectReload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProjectReloadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentLoopServer).ProjectReload(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentLoop_ProjectReload_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentLoopServer).ProjectReload(ctx, req.(*ProjectReloadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentLoop_ServiceDesc is the grpc.ServiceDesc for AgentLoop service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -366,6 +406,10 @@ var AgentLoop_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PlanAbandon",
 			Handler:    _AgentLoop_PlanAbandon_Handler,
+		},
+		{
+			MethodName: "ProjectReload",
+			Handler:    _AgentLoop_ProjectReload_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

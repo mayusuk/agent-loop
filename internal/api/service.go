@@ -68,6 +68,14 @@ type Service struct {
 	StageCaps map[string]map[contract.Stage][]string
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
+	// Reloader reads a project's profile again for ProjectReload (#525);
+	// nil refuses reloads. Running is each project's config as the server
+	// last sent it, at start or by a reload, which a reload's server
+	// changes are counted from (work plan #525 D4). A reload replaces it
+	// and the project's StageCaps.
+	Reloader Reloader
+	Running  map[string]workflows.ProjectConfig
+	reload   reloads
 }
 
 var _ apiv1.AgentLoopServer = (*Service)(nil)
@@ -130,7 +138,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "board: %v", err)
 				}
-				if caps := s.StageCaps[p][contract.StageMint]; queued && !capableHost(hosts, caps, now) {
+				if caps := s.stageCaps(p, contract.StageMint); queued && !capableHost(hosts, caps, now) {
 					pb.Plans[0].Reason = CapableHostWait(caps)
 				}
 			}
@@ -149,7 +157,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				// work plan #161 D7).
 				r.WaitReason = workflows.SlotWait
 			} else if r.QueuedStage != "" {
-				if caps := s.StageCaps[p][r.QueuedStage]; !capableHost(hosts, caps, now) {
+				if caps := s.stageCaps(p, r.QueuedStage); !capableHost(hosts, caps, now) {
 					r.WaitReason = CapableHostWait(caps)
 				}
 			}

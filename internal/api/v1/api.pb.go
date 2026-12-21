@@ -761,6 +761,205 @@ func (x *ProjectCommandRequest) GetCommand() PauseCommandKind {
 	return PauseCommandKind_PAUSE_COMMAND_KIND_UNSPECIFIED
 }
 
+type ProjectReloadRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectReloadRequest) Reset() {
+	*x = ProjectReloadRequest{}
+	mi := &file_api_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectReloadRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectReloadRequest) ProtoMessage() {}
+
+func (x *ProjectReloadRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectReloadRequest.ProtoReflect.Descriptor instead.
+func (*ProjectReloadRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ProjectReloadRequest) GetProject() string {
+	if x != nil {
+		return x.Project
+	}
+	return ""
+}
+
+// ValidationProblem is one problem project validate reports.
+type ValidationProblem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// severity is "error" or "warning".
+	Severity      string `protobuf:"bytes,1,opt,name=severity,proto3" json:"severity,omitempty"`
+	Code          string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	Message       string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	Hint          string `protobuf:"bytes,4,opt,name=hint,proto3" json:"hint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ValidationProblem) Reset() {
+	*x = ValidationProblem{}
+	mi := &file_api_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ValidationProblem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ValidationProblem) ProtoMessage() {}
+
+func (x *ValidationProblem) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ValidationProblem.ProtoReflect.Descriptor instead.
+func (*ValidationProblem) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ValidationProblem) GetSeverity() string {
+	if x != nil {
+		return x.Severity
+	}
+	return ""
+}
+
+func (x *ValidationProblem) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *ValidationProblem) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *ValidationProblem) GetHint() string {
+	if x != nil {
+		return x.Hint
+	}
+	return ""
+}
+
+type ProjectReloadReply struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// workflow_id is the project workflow the config was signalled to; empty
+	// when the reload was refused.
+	WorkflowId string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	// refused: the profile has errors, so nothing was sent and the running
+	// config is unchanged (work plan #525 D2).
+	Refused bool `protobuf:"varint,2,opt,name=refused,proto3" json:"refused,omitempty"`
+	// problems are the validation errors and warnings.
+	Problems []*ValidationProblem `protobuf:"bytes,3,rep,name=problems,proto3" json:"problems,omitempty"`
+	// server_changes are the server settings that changed from the config
+	// the project ran with, as profile keys, sorted.
+	ServerChanges []string `protobuf:"bytes,4,rep,name=server_changes,json=serverChanges,proto3" json:"server_changes,omitempty"`
+	// worker_changes are the worker settings that differ from the profile
+	// the server started with; they apply when the workers restart.
+	WorkerChanges []string `protobuf:"bytes,5,rep,name=worker_changes,json=workerChanges,proto3" json:"worker_changes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProjectReloadReply) Reset() {
+	*x = ProjectReloadReply{}
+	mi := &file_api_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProjectReloadReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProjectReloadReply) ProtoMessage() {}
+
+func (x *ProjectReloadReply) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProjectReloadReply.ProtoReflect.Descriptor instead.
+func (*ProjectReloadReply) Descriptor() ([]byte, []int) {
+	return file_api_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ProjectReloadReply) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *ProjectReloadReply) GetRefused() bool {
+	if x != nil {
+		return x.Refused
+	}
+	return false
+}
+
+func (x *ProjectReloadReply) GetProblems() []*ValidationProblem {
+	if x != nil {
+		return x.Problems
+	}
+	return nil
+}
+
+func (x *ProjectReloadReply) GetServerChanges() []string {
+	if x != nil {
+		return x.ServerChanges
+	}
+	return nil
+}
+
+func (x *ProjectReloadReply) GetWorkerChanges() []string {
+	if x != nil {
+		return x.WorkerChanges
+	}
+	return nil
+}
+
 type DeploymentCommandRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Command       PauseCommandKind       `protobuf:"varint,1,opt,name=command,proto3,enum=agentloop.api.v1.PauseCommandKind" json:"command,omitempty"`
@@ -770,7 +969,7 @@ type DeploymentCommandRequest struct {
 
 func (x *DeploymentCommandRequest) Reset() {
 	*x = DeploymentCommandRequest{}
-	mi := &file_api_proto_msgTypes[8]
+	mi := &file_api_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -782,7 +981,7 @@ func (x *DeploymentCommandRequest) String() string {
 func (*DeploymentCommandRequest) ProtoMessage() {}
 
 func (x *DeploymentCommandRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[8]
+	mi := &file_api_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -795,7 +994,7 @@ func (x *DeploymentCommandRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeploymentCommandRequest.ProtoReflect.Descriptor instead.
 func (*DeploymentCommandRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *DeploymentCommandRequest) GetCommand() PauseCommandKind {
@@ -815,7 +1014,7 @@ type CommandReply struct {
 
 func (x *CommandReply) Reset() {
 	*x = CommandReply{}
-	mi := &file_api_proto_msgTypes[9]
+	mi := &file_api_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -827,7 +1026,7 @@ func (x *CommandReply) String() string {
 func (*CommandReply) ProtoMessage() {}
 
 func (x *CommandReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[9]
+	mi := &file_api_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -840,7 +1039,7 @@ func (x *CommandReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandReply.ProtoReflect.Descriptor instead.
 func (*CommandReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CommandReply) GetWorkflowId() string {
@@ -859,7 +1058,7 @@ type MintRequest struct {
 
 func (x *MintRequest) Reset() {
 	*x = MintRequest{}
-	mi := &file_api_proto_msgTypes[10]
+	mi := &file_api_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -871,7 +1070,7 @@ func (x *MintRequest) String() string {
 func (*MintRequest) ProtoMessage() {}
 
 func (x *MintRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[10]
+	mi := &file_api_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -884,7 +1083,7 @@ func (x *MintRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MintRequest.ProtoReflect.Descriptor instead.
 func (*MintRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MintRequest) GetProject() string {
@@ -904,7 +1103,7 @@ type MintReply struct {
 
 func (x *MintReply) Reset() {
 	*x = MintReply{}
-	mi := &file_api_proto_msgTypes[11]
+	mi := &file_api_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -916,7 +1115,7 @@ func (x *MintReply) String() string {
 func (*MintReply) ProtoMessage() {}
 
 func (x *MintReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[11]
+	mi := &file_api_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -929,7 +1128,7 @@ func (x *MintReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MintReply.ProtoReflect.Descriptor instead.
 func (*MintReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MintReply) GetWorkflowId() string {
@@ -951,7 +1150,7 @@ type PlanAbandonRequest struct {
 
 func (x *PlanAbandonRequest) Reset() {
 	*x = PlanAbandonRequest{}
-	mi := &file_api_proto_msgTypes[12]
+	mi := &file_api_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -963,7 +1162,7 @@ func (x *PlanAbandonRequest) String() string {
 func (*PlanAbandonRequest) ProtoMessage() {}
 
 func (x *PlanAbandonRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[12]
+	mi := &file_api_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -976,7 +1175,7 @@ func (x *PlanAbandonRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanAbandonRequest.ProtoReflect.Descriptor instead.
 func (*PlanAbandonRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PlanAbandonRequest) GetProject() string {
@@ -1003,7 +1202,7 @@ type PlanAbandonReply struct {
 
 func (x *PlanAbandonReply) Reset() {
 	*x = PlanAbandonReply{}
-	mi := &file_api_proto_msgTypes[13]
+	mi := &file_api_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1015,7 +1214,7 @@ func (x *PlanAbandonReply) String() string {
 func (*PlanAbandonReply) ProtoMessage() {}
 
 func (x *PlanAbandonReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[13]
+	mi := &file_api_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1028,7 +1227,7 @@ func (x *PlanAbandonReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlanAbandonReply.ProtoReflect.Descriptor instead.
 func (*PlanAbandonReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PlanAbandonReply) GetWorkflowId() string {
@@ -1048,7 +1247,7 @@ type ItemLogRequest struct {
 
 func (x *ItemLogRequest) Reset() {
 	*x = ItemLogRequest{}
-	mi := &file_api_proto_msgTypes[14]
+	mi := &file_api_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1060,7 +1259,7 @@ func (x *ItemLogRequest) String() string {
 func (*ItemLogRequest) ProtoMessage() {}
 
 func (x *ItemLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[14]
+	mi := &file_api_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1073,7 +1272,7 @@ func (x *ItemLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemLogRequest.ProtoReflect.Descriptor instead.
 func (*ItemLogRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ItemLogRequest) GetProject() string {
@@ -1100,7 +1299,7 @@ type ItemLogReply struct {
 
 func (x *ItemLogReply) Reset() {
 	*x = ItemLogReply{}
-	mi := &file_api_proto_msgTypes[15]
+	mi := &file_api_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1112,7 +1311,7 @@ func (x *ItemLogReply) String() string {
 func (*ItemLogReply) ProtoMessage() {}
 
 func (x *ItemLogReply) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[15]
+	mi := &file_api_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1125,7 +1324,7 @@ func (x *ItemLogReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemLogReply.ProtoReflect.Descriptor instead.
 func (*ItemLogReply) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ItemLogReply) GetProject() string {
@@ -1168,7 +1367,7 @@ type LogEntry struct {
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_api_proto_msgTypes[16]
+	mi := &file_api_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1379,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_msgTypes[16]
+	mi := &file_api_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1392,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_api_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *LogEntry) GetAtUnixNano() int64 {
@@ -1360,7 +1559,21 @@ const file_api_proto_rawDesc = "" +
 	"\acommand\x18\x03 \x01(\x0e2!.agentloop.api.v1.ItemCommandKindR\acommand\"o\n" +
 	"\x15ProjectCommandRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12<\n" +
-	"\acommand\x18\x02 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"X\n" +
+	"\acommand\x18\x02 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"0\n" +
+	"\x14ProjectReloadRequest\x12\x18\n" +
+	"\aproject\x18\x01 \x01(\tR\aproject\"q\n" +
+	"\x11ValidationProblem\x12\x1a\n" +
+	"\bseverity\x18\x01 \x01(\tR\bseverity\x12\x12\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
+	"\x04hint\x18\x04 \x01(\tR\x04hint\"\xde\x01\n" +
+	"\x12ProjectReloadReply\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x18\n" +
+	"\arefused\x18\x02 \x01(\bR\arefused\x12?\n" +
+	"\bproblems\x18\x03 \x03(\v2#.agentloop.api.v1.ValidationProblemR\bproblems\x12%\n" +
+	"\x0eserver_changes\x18\x04 \x03(\tR\rserverChanges\x12%\n" +
+	"\x0eworker_changes\x18\x05 \x03(\tR\rworkerChanges\"X\n" +
 	"\x18DeploymentCommandRequest\x12<\n" +
 	"\acommand\x18\x01 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"/\n" +
 	"\fCommandReply\x12\x1f\n" +
@@ -1410,7 +1623,7 @@ const file_api_proto_rawDesc = "" +
 	"\x10PauseCommandKind\x12\"\n" +
 	"\x1ePAUSE_COMMAND_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18PAUSE_COMMAND_KIND_PAUSE\x10\x01\x12\x1d\n" +
-	"\x19PAUSE_COMMAND_KIND_RESUME\x10\x022\xcd\x04\n" +
+	"\x19PAUSE_COMMAND_KIND_RESUME\x10\x022\xac\x05\n" +
 	"\tAgentLoop\x12E\n" +
 	"\x05Board\x12\x1e.agentloop.api.v1.BoardRequest\x1a\x1c.agentloop.api.v1.BoardReply\x12S\n" +
 	"\vItemCommand\x12$.agentloop.api.v1.ItemCommandRequest\x1a\x1e.agentloop.api.v1.CommandReply\x12Y\n" +
@@ -1418,7 +1631,8 @@ const file_api_proto_rawDesc = "" +
 	"\x11DeploymentCommand\x12*.agentloop.api.v1.DeploymentCommandRequest\x1a\x1e.agentloop.api.v1.CommandReply\x12K\n" +
 	"\aItemLog\x12 .agentloop.api.v1.ItemLogRequest\x1a\x1e.agentloop.api.v1.ItemLogReply\x12B\n" +
 	"\x04Mint\x12\x1d.agentloop.api.v1.MintRequest\x1a\x1b.agentloop.api.v1.MintReply\x12W\n" +
-	"\vPlanAbandon\x12$.agentloop.api.v1.PlanAbandonRequest\x1a\".agentloop.api.v1.PlanAbandonReplyB5Z3github.com/mayusuk/agent-loop/internal/api/v1;apiv1b\x06proto3"
+	"\vPlanAbandon\x12$.agentloop.api.v1.PlanAbandonRequest\x1a\".agentloop.api.v1.PlanAbandonReply\x12]\n" +
+	"\rProjectReload\x12&.agentloop.api.v1.ProjectReloadRequest\x1a$.agentloop.api.v1.ProjectReloadReplyB5Z3github.com/mayusuk/agent-loop/internal/api/v1;apiv1b\x06proto3"
 
 var (
 	file_api_proto_rawDescOnce sync.Once
@@ -1433,7 +1647,7 @@ func file_api_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_api_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_api_proto_goTypes = []any{
 	(ItemCommandKind)(0),             // 0: agentloop.api.v1.ItemCommandKind
 	(PauseCommandKind)(0),            // 1: agentloop.api.v1.PauseCommandKind
@@ -1445,15 +1659,18 @@ var file_api_proto_goTypes = []any{
 	(*BoardItem)(nil),                // 7: agentloop.api.v1.BoardItem
 	(*ItemCommandRequest)(nil),       // 8: agentloop.api.v1.ItemCommandRequest
 	(*ProjectCommandRequest)(nil),    // 9: agentloop.api.v1.ProjectCommandRequest
-	(*DeploymentCommandRequest)(nil), // 10: agentloop.api.v1.DeploymentCommandRequest
-	(*CommandReply)(nil),             // 11: agentloop.api.v1.CommandReply
-	(*MintRequest)(nil),              // 12: agentloop.api.v1.MintRequest
-	(*MintReply)(nil),                // 13: agentloop.api.v1.MintReply
-	(*PlanAbandonRequest)(nil),       // 14: agentloop.api.v1.PlanAbandonRequest
-	(*PlanAbandonReply)(nil),         // 15: agentloop.api.v1.PlanAbandonReply
-	(*ItemLogRequest)(nil),           // 16: agentloop.api.v1.ItemLogRequest
-	(*ItemLogReply)(nil),             // 17: agentloop.api.v1.ItemLogReply
-	(*LogEntry)(nil),                 // 18: agentloop.api.v1.LogEntry
+	(*ProjectReloadRequest)(nil),     // 10: agentloop.api.v1.ProjectReloadRequest
+	(*ValidationProblem)(nil),        // 11: agentloop.api.v1.ValidationProblem
+	(*ProjectReloadReply)(nil),       // 12: agentloop.api.v1.ProjectReloadReply
+	(*DeploymentCommandRequest)(nil), // 13: agentloop.api.v1.DeploymentCommandRequest
+	(*CommandReply)(nil),             // 14: agentloop.api.v1.CommandReply
+	(*MintRequest)(nil),              // 15: agentloop.api.v1.MintRequest
+	(*MintReply)(nil),                // 16: agentloop.api.v1.MintReply
+	(*PlanAbandonRequest)(nil),       // 17: agentloop.api.v1.PlanAbandonRequest
+	(*PlanAbandonReply)(nil),         // 18: agentloop.api.v1.PlanAbandonReply
+	(*ItemLogRequest)(nil),           // 19: agentloop.api.v1.ItemLogRequest
+	(*ItemLogReply)(nil),             // 20: agentloop.api.v1.ItemLogReply
+	(*LogEntry)(nil),                 // 21: agentloop.api.v1.LogEntry
 }
 var file_api_proto_depIdxs = []int32{
 	5,  // 0: agentloop.api.v1.BoardReply.projects:type_name -> agentloop.api.v1.ProjectBoard
@@ -1462,27 +1679,30 @@ var file_api_proto_depIdxs = []int32{
 	6,  // 3: agentloop.api.v1.ProjectBoard.plans:type_name -> agentloop.api.v1.BoardPlan
 	0,  // 4: agentloop.api.v1.ItemCommandRequest.command:type_name -> agentloop.api.v1.ItemCommandKind
 	1,  // 5: agentloop.api.v1.ProjectCommandRequest.command:type_name -> agentloop.api.v1.PauseCommandKind
-	1,  // 6: agentloop.api.v1.DeploymentCommandRequest.command:type_name -> agentloop.api.v1.PauseCommandKind
-	18, // 7: agentloop.api.v1.ItemLogReply.entries:type_name -> agentloop.api.v1.LogEntry
-	2,  // 8: agentloop.api.v1.AgentLoop.Board:input_type -> agentloop.api.v1.BoardRequest
-	8,  // 9: agentloop.api.v1.AgentLoop.ItemCommand:input_type -> agentloop.api.v1.ItemCommandRequest
-	9,  // 10: agentloop.api.v1.AgentLoop.ProjectCommand:input_type -> agentloop.api.v1.ProjectCommandRequest
-	10, // 11: agentloop.api.v1.AgentLoop.DeploymentCommand:input_type -> agentloop.api.v1.DeploymentCommandRequest
-	16, // 12: agentloop.api.v1.AgentLoop.ItemLog:input_type -> agentloop.api.v1.ItemLogRequest
-	12, // 13: agentloop.api.v1.AgentLoop.Mint:input_type -> agentloop.api.v1.MintRequest
-	14, // 14: agentloop.api.v1.AgentLoop.PlanAbandon:input_type -> agentloop.api.v1.PlanAbandonRequest
-	3,  // 15: agentloop.api.v1.AgentLoop.Board:output_type -> agentloop.api.v1.BoardReply
-	11, // 16: agentloop.api.v1.AgentLoop.ItemCommand:output_type -> agentloop.api.v1.CommandReply
-	11, // 17: agentloop.api.v1.AgentLoop.ProjectCommand:output_type -> agentloop.api.v1.CommandReply
-	11, // 18: agentloop.api.v1.AgentLoop.DeploymentCommand:output_type -> agentloop.api.v1.CommandReply
-	17, // 19: agentloop.api.v1.AgentLoop.ItemLog:output_type -> agentloop.api.v1.ItemLogReply
-	13, // 20: agentloop.api.v1.AgentLoop.Mint:output_type -> agentloop.api.v1.MintReply
-	15, // 21: agentloop.api.v1.AgentLoop.PlanAbandon:output_type -> agentloop.api.v1.PlanAbandonReply
-	15, // [15:22] is the sub-list for method output_type
-	8,  // [8:15] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	11, // 6: agentloop.api.v1.ProjectReloadReply.problems:type_name -> agentloop.api.v1.ValidationProblem
+	1,  // 7: agentloop.api.v1.DeploymentCommandRequest.command:type_name -> agentloop.api.v1.PauseCommandKind
+	21, // 8: agentloop.api.v1.ItemLogReply.entries:type_name -> agentloop.api.v1.LogEntry
+	2,  // 9: agentloop.api.v1.AgentLoop.Board:input_type -> agentloop.api.v1.BoardRequest
+	8,  // 10: agentloop.api.v1.AgentLoop.ItemCommand:input_type -> agentloop.api.v1.ItemCommandRequest
+	9,  // 11: agentloop.api.v1.AgentLoop.ProjectCommand:input_type -> agentloop.api.v1.ProjectCommandRequest
+	13, // 12: agentloop.api.v1.AgentLoop.DeploymentCommand:input_type -> agentloop.api.v1.DeploymentCommandRequest
+	19, // 13: agentloop.api.v1.AgentLoop.ItemLog:input_type -> agentloop.api.v1.ItemLogRequest
+	15, // 14: agentloop.api.v1.AgentLoop.Mint:input_type -> agentloop.api.v1.MintRequest
+	17, // 15: agentloop.api.v1.AgentLoop.PlanAbandon:input_type -> agentloop.api.v1.PlanAbandonRequest
+	10, // 16: agentloop.api.v1.AgentLoop.ProjectReload:input_type -> agentloop.api.v1.ProjectReloadRequest
+	3,  // 17: agentloop.api.v1.AgentLoop.Board:output_type -> agentloop.api.v1.BoardReply
+	14, // 18: agentloop.api.v1.AgentLoop.ItemCommand:output_type -> agentloop.api.v1.CommandReply
+	14, // 19: agentloop.api.v1.AgentLoop.ProjectCommand:output_type -> agentloop.api.v1.CommandReply
+	14, // 20: agentloop.api.v1.AgentLoop.DeploymentCommand:output_type -> agentloop.api.v1.CommandReply
+	20, // 21: agentloop.api.v1.AgentLoop.ItemLog:output_type -> agentloop.api.v1.ItemLogReply
+	16, // 22: agentloop.api.v1.AgentLoop.Mint:output_type -> agentloop.api.v1.MintReply
+	18, // 23: agentloop.api.v1.AgentLoop.PlanAbandon:output_type -> agentloop.api.v1.PlanAbandonReply
+	12, // 24: agentloop.api.v1.AgentLoop.ProjectReload:output_type -> agentloop.api.v1.ProjectReloadReply
+	17, // [17:25] is the sub-list for method output_type
+	9,  // [9:17] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_init() }
@@ -1496,7 +1716,7 @@ func file_api_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_rawDesc), len(file_api_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   17,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
