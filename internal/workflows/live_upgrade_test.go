@@ -1,13 +1,14 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -33,11 +34,13 @@ func setCurrentBuild(t *testing.T, c client.Client, build string) {
 // Temporal server (skipped unless AGENT_LOOP_LIVE=1). An item claimed on
 // build A is paused by the owner and waits for the resume signal. A's
 // workers stop and B's start and become current: the item, pinned to A,
-// gets no workflow task, so the owner's resume waits. Its history passes
-// the replay check on this code, it is moved to B with a pinned override
-// (what server start does, TECHNICAL-SPEC §6.3 "Upgrades"), and then B's
-// workers take its workflow tasks: the waiting resume reaches it, the
-// review runs, and it merges.
+// gets no workflow task, so the owner's resume waits. Server start's
+// listing finds it on A with its run, and server start's move on B
+// (MovePinned with the Temporal mover: replay check, pinned override,
+// recheck) moves it and logs the move in its log (TECHNICAL-SPEC §6.3
+// "Upgrades"). Then B's workers take its workflow tasks: the waiting
+// resume reaches it, the review runs, and it merges. A second start lists
+// it on B and does nothing.
 func TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild(t *testing.T) {
 	c := liveDevClient(t)
 	ctx := context.Background()
@@ -108,9 +111,6 @@ func TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b := desc.GetWorkflowExecutionInfo().GetVersioningInfo().GetDeploymentVersion().GetBuildId(); b != buildA {
-		t.Fatalf("the paused item is on build %q, want %s", b, buildA)
-	}
 	run := desc.GetWorkflowExecutionInfo().GetExecution().GetRunId()
 	// Not moved, it gets no workflow task: the owner's resume waits.
 	owner(core.CommandResume)
@@ -119,15 +119,39 @@ func TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild(t *testing.T) {
 		t.Fatalf("the item pinned to %s moved on with no worker of it: states %v", buildA, st)
 	}
 
-	h, err := FetchHistory(ctx, c, itemID, run)
-	if err != nil {
+	// Server start's listing finds the item on build A with its run.
+	listed := func(want string) PinnedWorkflow {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			pinned, failed, err := ListPinned(ctx, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range pinned {
+				if p.WorkflowID == itemID && p.BuildID == want {
+					return p
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the item isn't listed on build %s: pinned %+v, failed %+v", want, pinned, failed)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	if p := listed(buildA); p != (PinnedWorkflow{WorkflowID: itemID, Type: "ItemWorkflow", BuildID: buildA, RunID: run}) {
+		t.Fatalf("listed %+v, want the item's run on %s", p, buildA)
+	}
+
+	// Server start on B moves it, and logs the move in the item's log.
+	db := openMoveDB(t)
+	n := &recordingNotifier{}
+	var out, errOut bytes.Buffer
+	if err := MovePinned(ctx, TemporalMover{Client: c}, db, n, buildB, time.Now, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplayCheck(h, workflow.Execution{ID: itemID, RunID: run}); err != nil {
-		t.Fatalf("replay check: %v", err)
-	}
-	if err := MoveToBuild(ctx, c, itemID, run, buildB); err != nil {
-		t.Fatal(err)
+	if want := fmt.Sprintf("moved %s from %s to %s\n", itemID, buildA, buildB); out.String() != want || errOut.Len() != 0 || len(n.sent) != 0 {
+		t.Fatalf("server start: stdout %q (want %q), stderr %q, notifications %+v", out.String(), want, errOut.String(), n.sent)
 	}
 	desc, err = c.DescribeWorkflowExecution(ctx, itemID, run)
 	if err != nil {
@@ -135,6 +159,32 @@ func TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild(t *testing.T) {
 	}
 	if o := desc.GetWorkflowExecutionInfo().GetVersioningInfo().GetVersioningOverride(); o.GetPinned().GetVersion().GetBuildId() != buildB {
 		t.Fatalf("override %v, want pinned to %s", o, buildB)
+	}
+	if got := logLines(t, db, name, string(item)); len(got) != 1 || got[0] != fmt.Sprintf("build_moved: moved from build %s to %s", buildA, buildB) {
+		t.Fatalf("item log %q, want the move", got)
+	}
+	// The override is an event of its own, which the check after the move
+	// looks for (work plan #530 D8).
+	h, err := FetchHistory(ctx, c, itemID, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range h.Events {
+		found = found || e.GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_OPTIONS_UPDATED
+	}
+	if !found {
+		t.Fatal("the override added no WorkflowExecutionOptionsUpdated event")
+	}
+
+	// A second start lists it on B and leaves it.
+	listed(buildB)
+	out.Reset()
+	if err := MovePinned(ctx, TemporalMover{Client: c}, db, n, buildB, time.Now, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 || errOut.Len() != 0 || len(n.sent) != 0 || len(logLines(t, db, name, string(item))) != 1 {
+		t.Fatalf("second start: stdout %q, stderr %q, notifications %+v", out.String(), errOut.String(), n.sent)
 	}
 
 	deadline := time.Now().Add(2 * time.Minute)

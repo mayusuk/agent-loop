@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/mayusuk/agent-loop/internal/core"
 )
 
 // TestFR12AC5_RecordMoveLogsEachMoveOnce: a move or refused move is
@@ -54,5 +56,69 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 		if _, err := p.RecordMove(ctx, bad); err == nil {
 			t.Errorf("%+v: want an error", bad)
 		}
+	}
+}
+
+// TestFR12AC5_MoveIsADecisionInTheItemsLog: a move, and a refused move,
+// is a decision in the decision log of the item (or mint) it names, so
+// `agent-loop log` shows it (TECHNICAL-SPEC §6.3 "Upgrades": "logs a
+// decision", work plan #530 D1). The state is the item's last recorded
+// one and doesn't change. Its claim is 0, which no workflow uses, so the
+// workflow's own next decision number never collides with it, and the
+// item's board row isn't touched. A repeat of the same move writes no
+// second decision. A move that names no item writes only the move.
+func TestFR12AC5_MoveIsADecisionInTheItemsLog(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	record(t, p, decision(1, t0, core.StatePaused))
+	moved := Move{WorkflowID: "item/p/42", RunID: "r1", Project: "p", Item: "42", From: "0.4.0", To: "0.5.0", At: t0.Add(time.Minute), Outcome: MoveMoved}
+	refused := Move{WorkflowID: "item/p/42", RunID: "r1", Project: "p", Item: "42", From: "0.5.0", To: "0.6.0", At: t0.Add(2 * time.Minute), Outcome: MoveReplayFailed, Event: "history event X"}
+	for _, m := range []Move{moved, refused, refused} {
+		if _, err := p.RecordMove(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The workflow's own next decision, numbered 2, still records.
+	record(t, p, decision(2, t0.Add(3*time.Minute), core.StateMerging))
+	ds, err := p.Decisions(ctx, "p", "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type line struct {
+		claim, seq int
+		event      string
+		from, to   core.State
+		actions    []string
+	}
+	var got []line
+	for _, d := range ds {
+		got = append(got, line{d.Claim, d.Record.Seq, d.Record.Event, d.Record.From, d.Record.To, d.Record.Actions})
+	}
+	want := []line{
+		{1, 1, "stage_result", core.StateInReview, core.StatePaused, []string{"run_stage", "record_decision"}},
+		{0, 1, "build_moved", core.StatePaused, core.StatePaused, []string{"moved from build 0.4.0 to 0.5.0"}},
+		{0, 2, "build_move_refused", core.StatePaused, core.StatePaused, []string{"stays on build 0.5.0: history event X"}},
+		{1, 2, "stage_result", core.StateInReview, core.StateMerging, []string{"run_stage", "record_decision"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("log:\n got %+v\nwant %+v", got, want)
+	}
+	if b := board(t, p, t0.Add(time.Hour)); len(b) != 1 || b[0].State != core.StateMerging {
+		t.Fatalf("board %+v, want the workflow's own last state", b)
+	}
+
+	// A mint's move goes in its mint ID's log; a move with no item only
+	// in the move log.
+	if _, err := p.RecordMove(ctx, Move{WorkflowID: "mint/p", RunID: "r", Project: "p", Item: "mint-3", From: "0.4.0", To: "0.5.0", At: t0, Outcome: MoveMoved}); err != nil {
+		t.Fatal(err)
+	}
+	if ds, err := p.Decisions(ctx, "p", "mint-3"); err != nil || len(ds) != 1 || ds[0].WorkflowID != "mint/p" || ds[0].Record.Event != "build_moved" {
+		t.Fatalf("mint log %+v, %v", ds, err)
+	}
+	if _, err := p.RecordMove(ctx, Move{WorkflowID: "plan/p/k", RunID: "r", Project: "p", From: "0.4.0", To: "0.5.0", At: t0, Outcome: MoveMoved}); err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := p.Moves(ctx); len(ms) != 4 {
+		t.Fatalf("moves %+v, want 4", ms)
 	}
 }

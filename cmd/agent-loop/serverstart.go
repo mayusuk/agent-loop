@@ -158,7 +158,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		l.Close()
 		return fail(err)
 	}
-	if err := movePinned(ctx, temporalMover{api.TemporalWorkflows{Client: c}}, db, note, buildID, time.Now, stdout, stderr); err != nil {
+	if err := workflows.MovePinned(ctx, workflows.TemporalMover{Client: c}, db, note, buildID, time.Now, stdout, stderr); err != nil {
 		l.Close()
 		return fail(err)
 	}

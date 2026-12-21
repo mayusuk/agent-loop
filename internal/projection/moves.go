@@ -2,9 +2,13 @@ package projection
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/mayusuk/agent-loop/internal/core"
 )
 
 // MoveOutcome is what server start did with a workflow pinned to another
@@ -17,21 +21,39 @@ const (
 	MoveReplayFailed MoveOutcome = "replay_failed"
 )
 
+// The decision log events of a move and a refused move (work plan #530
+// D1).
+const (
+	EventBuildMoved       = "build_moved"
+	EventBuildMoveRefused = "build_move_refused"
+)
+
 // Move is one move of a workflow to the server's build, or one refused
 // because its history didn't replay (work plan #530 D1).
 type Move struct {
 	WorkflowID string
 	RunID      string
-	From, To   string // the workflow's build and the server's
-	At         time.Time
-	Outcome    MoveOutcome
-	Event      string // the diverging event of a refused move
+	// Project and Item name the decision log the move goes in: the item
+	// key of an item workflow, the mint ID of a mint or materialise
+	// workflow. With no item, only the move is recorded.
+	Project, Item string
+	From, To      string // the workflow's build and the server's
+	At            time.Time
+	Outcome       MoveOutcome
+	Event         string // the diverging event of a refused move
 }
 
 // RecordMove records m, and reports whether it is new: no move with the
 // same workflow, builds and outcome was recorded before. A repeat keeps
 // the first row, so a refusal is notified once per workflow, its build and
-// the server's build (work plan #530 D2).
+// the server's build (work plan #530 D2). A new move that names an item
+// is also a decision in that item's log, in the same transaction
+// (TECHNICAL-SPEC §6.3 "Upgrades", work plan #530 D1): event build_moved
+// or build_move_refused, the item's last recorded state as both states,
+// and what happened as its action. Its claim is 0, which no workflow uses
+// (claims and mint numbers start at 1), numbered after the workflow's
+// earlier claim-0 decisions, so it never takes a number the workflow
+// writes; the item's board row is left as the workflow wrote it.
 func (p *DB) RecordMove(ctx context.Context, m Move) (bool, error) {
 	switch {
 	case m.WorkflowID == "" || m.From == "" || m.To == "":
@@ -40,23 +62,75 @@ func (p *DB) RecordMove(ctx context.Context, m Move) (bool, error) {
 		return false, errors.New("projection: record move: no time")
 	case m.Outcome != MoveMoved && m.Outcome != MoveReplayFailed:
 		return false, fmt.Errorf("projection: record move: outcome %q", m.Outcome)
+	case m.Item != "" && m.Project == "":
+		return false, errors.New("projection: record move: an item with no project")
 	}
-	res, err := p.db.ExecContext(ctx, `INSERT INTO workflow_moves (workflow_id, run_id, from_build, to_build, at, outcome, event)
-		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workflow_id, from_build, to_build, outcome) DO NOTHING`,
-		m.WorkflowID, m.RunID, m.From, m.To, nanos(m.At), string(m.Outcome), m.Event)
+	fail := func(err error) (bool, error) { return false, fmt.Errorf("projection: record move: %w", err) }
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("projection: record move: %w", err)
+		return fail(err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO workflow_moves (workflow_id, run_id, project, item, from_build, to_build, at, outcome, event)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workflow_id, from_build, to_build, outcome) DO NOTHING`,
+		m.WorkflowID, m.RunID, m.Project, m.Item, m.From, m.To, nanos(m.At), string(m.Outcome), m.Event)
+	if err != nil {
+		return fail(err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("projection: record move: %w", err)
+		return fail(err)
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if m.Item != "" {
+		if err := moveDecision(ctx, tx, m); err != nil {
+			return fail(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return true, nil
+}
+
+// moveDecision writes m as a decision in its item's log (RecordMove).
+func moveDecision(ctx context.Context, tx *sql.Tx, m Move) error {
+	var state string
+	err := tx.QueryRowContext(ctx, `SELECT to_state FROM decisions WHERE project = ? AND item = ?
+		ORDER BY at DESC, claim DESC, seq DESC LIMIT 1`, m.Project, m.Item).Scan(&state)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var seq int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM decisions WHERE workflow_id = ? AND claim = 0`,
+		m.WorkflowID).Scan(&seq); err != nil {
+		return err
+	}
+	event, action := EventBuildMoved, fmt.Sprintf("moved from build %s to %s", m.From, m.To)
+	if m.Outcome == MoveReplayFailed {
+		event, action = EventBuildMoveRefused, fmt.Sprintf("stays on build %s: %s", m.From, m.Event)
+	}
+	basis, err := json.Marshal(toBasisJSON(core.Basis{}))
+	if err != nil {
+		return err
+	}
+	acts, err := json.Marshal([]string{action})
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO decisions
+		(workflow_id, claim, seq, project, item, at, event, from_state, to_state, rule,
+		 tracker_state, result_stage, result_run_id, result_outcome, actions)
+		VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', '', ?)`,
+		m.WorkflowID, seq, m.Project, m.Item, nanos(m.At), event, state, state, string(basis), string(acts))
+	return err
 }
 
 // Moves returns every recorded move, oldest first.
 func (p *DB) Moves(ctx context.Context) ([]Move, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT workflow_id, run_id, from_build, to_build, at, outcome, event
+	rows, err := p.db.QueryContext(ctx, `SELECT workflow_id, run_id, project, item, from_build, to_build, at, outcome, event
 		FROM workflow_moves ORDER BY at, workflow_id, to_build, outcome`)
 	if err != nil {
 		return nil, fmt.Errorf("projection: moves: %w", err)
@@ -67,7 +141,7 @@ func (p *DB) Moves(ctx context.Context) ([]Move, error) {
 		var m Move
 		var at int64
 		var outcome string
-		if err := rows.Scan(&m.WorkflowID, &m.RunID, &m.From, &m.To, &at, &outcome, &m.Event); err != nil {
+		if err := rows.Scan(&m.WorkflowID, &m.RunID, &m.Project, &m.Item, &m.From, &m.To, &at, &outcome, &m.Event); err != nil {
 			return nil, fmt.Errorf("projection: moves: %w", err)
 		}
 		m.At, m.Outcome = fromNanos(at), MoveOutcome(outcome)

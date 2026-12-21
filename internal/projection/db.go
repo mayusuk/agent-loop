@@ -97,12 +97,15 @@ var schema = []string{
 		build_id     TEXT   NOT NULL DEFAULT '{}',
 		unknown_build_seen BIGINT NOT NULL DEFAULT 0
 	)`,
-	// workflow_moves logs server start moving pinned workflows to its
-	// build, and the moves it refused (work plan #530 D1); added without a
-	// version change, like rulesets.
+	// workflow_moves holds each move of a pinned workflow to server
+	// start's build, and each refused move, once, so each is a decision
+	// once and a refusal is notified once (work plan #530 D1, D2); added
+	// without a version change, like rulesets.
 	`CREATE TABLE IF NOT EXISTS workflow_moves (
 		workflow_id TEXT   NOT NULL,
 		run_id      TEXT   NOT NULL,
+		project     TEXT   NOT NULL,
+		item        TEXT   NOT NULL,
 		from_build  TEXT   NOT NULL,
 		to_build    TEXT   NOT NULL,
 		at          BIGINT NOT NULL,
