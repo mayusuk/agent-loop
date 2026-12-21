@@ -160,8 +160,9 @@ const readRetryMaxWait = time.Minute
 // times while the answer is transient: a 5xx, a secondary rate limit, or
 // no answer at all (a connection error). Each wait doubles from ReadRetryStep, or is the Retry-After
 // wait when that is longer, capped at readRetryMaxWait. Writes and every
-// other error are not retried: the driver's writes have no idempotency
-// key (issue #444, work plan D1).
+// other error are not retried here: the driver's writes have no idempotency
+// key (issue #444, work plan D1). Contents writes, which are conditional on
+// a blob SHA, are retried by writeContents (#509 D2).
 func (d *Driver) callRepoRead(as ports.Actor, repo, method, path string, in, out any) error {
 	if method != http.MethodGet {
 		return d.callRepoOnce(as, repo, method, path, in, out)
@@ -417,33 +418,13 @@ func (d *Driver) Push(as ports.Actor, branch string) (ports.Commit, error) {
 	if branch == d.base() {
 		file = BaseFile
 	}
-	var cur struct {
-		SHA     string `json:"sha"`
-		Content string `json:"content"`
-	}
-	content := ""
-	in := map[string]any{"branch": branch}
-	if err := d.callRepo(as, repo, "GET", "/contents/"+file+"?ref="+url.QueryEscape(branch), nil, &cur); err == nil {
-		raw, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
-		content = string(raw)
-		in["sha"] = cur.SHA
-	}
 	d.pushes++
 	// The new line goes first: once an earlier case has merged the file into
 	// the base, a branch's own change must still touch line 1, where the
-	// cases anchor their findings (#339 D9).
-	content = fmt.Sprintf("push %d by %s\n", d.pushes, as.Login) + content
-	in["message"] = "conformance push"
-	in["content"] = base64.StdEncoding.EncodeToString([]byte(content))
-	var out struct {
-		Commit struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
-	}
-	if err := d.callRepo(as, repo, "PUT", "/contents/"+file, in, &out); err != nil {
-		return "", err
-	}
-	return ports.Commit(out.Commit.SHA), nil
+	// cases anchor their findings (#339 D9). The push is numbered once, so
+	// a retried write adds the same line.
+	line := fmt.Sprintf("push %d by %s\n", d.pushes, as.Login)
+	return d.writeContents(as, repo, branch, file, "conformance push", func(old string) string { return line + old })
 }
 
 // PushFiles commits each of files to branch through the contents API, one
@@ -466,25 +447,91 @@ func (d *Driver) PushFiles(as ports.Actor, branch string, files map[string]strin
 	sort.Strings(paths)
 	var last ports.Commit
 	for _, p := range paths {
-		in := map[string]any{"branch": branch, "message": "conformance push " + p,
-			"content": base64.StdEncoding.EncodeToString([]byte(files[p]))}
+		content := files[p]
+		c, err := d.writeContents(as, d.Repo, branch, p, "conformance push "+p, func(string) string { return content })
+		if err != nil {
+			return "", err
+		}
+		last = c
+	}
+	return last, nil
+}
+
+// contentsWriteTries bounds the tries of one contents write (#509 D1).
+const contentsWriteTries = 4
+
+// writeContents writes path on branch of repo through the contents API,
+// with the content build makes from the file's current content ("" when
+// there is none), and returns the commit. Right after a push GitHub can
+// still serve the file's old blob, so the PUT is refused with 409 "does
+// not match", and the contents API answers a 5xx now and then: either is
+// tried again, up to contentsWriteTries times with the read retry's
+// waits, reading the file afresh first. A PUT carries the blob SHA it
+// replaces, so a repeat of a write that landed is refused, not applied;
+// and when a later read of the file holds what a PUT that got a 5xx or no
+// answer sent, that write landed and the branch tip is returned without
+// writing again, even if a stale read and a 409 came in between (#509
+// D2, D3); a PUT that would not change the file is never taken as landed.
+// Any other error is returned at once.
+func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message string, build func(old string) string) (ports.Commit, error) {
+	step := d.ReadRetryStep
+	if step <= 0 {
+		step = time.Second
+	}
+	sleep := d.sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	var err error
+	lost := map[string]bool{} // what PUTs that got a 5xx or no answer sent
+	for i := 0; i < contentsWriteTries; i++ {
+		if i > 0 {
+			sleep(min(step<<(i-1), readRetryMaxWait))
+		}
 		var cur struct {
-			SHA string `json:"sha"`
+			SHA     string `json:"sha"`
+			Content string `json:"content"`
 		}
-		if err := d.call(as, "GET", "/contents/"+p+"?ref="+url.QueryEscape(branch), nil, &cur); err == nil && cur.SHA != "" {
+		old := ""
+		in := map[string]any{"branch": branch, "message": message}
+		if rerr := d.callRepo(as, repo, "GET", "/contents/"+path+"?ref="+url.QueryEscape(branch), nil, &cur); rerr == nil && cur.SHA != "" {
+			raw, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
+			old = string(raw)
 			in["sha"] = cur.SHA
+			if lost[old] {
+				tip, terr := d.tipIn(as, repo, branch)
+				return ports.Commit(tip), terr
+			}
 		}
+		sent := build(old)
+		in["content"] = base64.StdEncoding.EncodeToString([]byte(sent))
 		var out struct {
 			Commit struct {
 				SHA string `json:"sha"`
 			} `json:"commit"`
 		}
-		if err := d.call(as, "PUT", "/contents/"+p, in, &out); err != nil {
+		err = d.callRepo(as, repo, "PUT", "/contents/"+path, in, &out)
+		if err == nil {
+			return ports.Commit(out.Commit.SHA), nil
+		}
+		var ce *callError
+		if !errors.As(err, &ce) {
 			return "", err
 		}
-		last = ports.Commit(out.Commit.SHA)
+		stale := ce.status == http.StatusConflict && bytes.Contains(ce.body, []byte("does not match"))
+		unanswered := ce.noAnswer || ce.status >= 500
+		// A write of the content the file already held can't be told
+		// from one that did not land, so it is not taken as landed: it is
+		// written again, at worst as a second commit with no change (#509
+		// D2, review R4).
+		if unanswered && sent != old {
+			lost[sent] = true
+		}
+		if !stale && !unanswered {
+			return "", err
+		}
 	}
-	return last, nil
+	return "", fmt.Errorf("%w (after %d tries)", err, contentsWriteTries)
 }
 
 // MergeBaseInto merges the base tip into branch.
