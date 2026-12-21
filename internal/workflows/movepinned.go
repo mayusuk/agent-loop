@@ -229,7 +229,7 @@ const warnPrefix = "agent-loop server start: warning: "
 // this build's code, and prints each move (TECHNICAL-SPEC §6.3
 // "Upgrades"). One that doesn't replay stays on its build: it is printed
 // with the event that diverged and the owner's options, and the owner is
-// notified once per workflow, its build and this one (work plan #530 D2,
+// notified once per workflow run, its build and this one (work plan #530 D2,
 // D4). Each move and refusal is a decision in the item's or mint's log
 // (D1). A workflow that changed on its old build between the check and the
 // override is checked again, moved back if it no longer replays, and
@@ -369,7 +369,7 @@ func refuseMove(ctx context.Context, w PinnedWorkflow, ck Checked, re *ReplayErr
 	}
 	note := ports.Notification{
 		Project: project, Item: ports.ItemRef(item), Reason: "build_replay_failed", Message: msg,
-		Key: ports.IdemKey(fmt.Sprintf("%s#move:%s:%s", w.WorkflowID, w.BuildID, build)),
+		Key: ports.IdemKey(fmt.Sprintf("%s#move:%s:%s:%s", w.WorkflowID, w.RunID, w.BuildID, build)),
 	}
 	if err := n.Notify(ctx, note); err != nil {
 		fmt.Fprintf(stderr, warnPrefix+"notifying the owner about %s: %v\n", w.WorkflowID, err)

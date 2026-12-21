@@ -49,9 +49,10 @@ type Move struct {
 }
 
 // RecordMove records m, and reports whether it is new: no move with the
-// same workflow, builds and outcome was recorded before. A repeat keeps
-// the first row, so a refusal is notified once per workflow, its build and
-// the server's build (work plan #530 D2). A new move that names an item
+// same workflow run, builds and outcome was recorded before. A repeat
+// keeps the first row, so a refusal is notified once per workflow run, its
+// build and the server's build (work plan #530 D2), and each run has its
+// own record for RefusedFrom (D8). A new move that names an item
 // is also a decision in that item's log, in the same transaction
 // (TECHNICAL-SPEC §6.3 "Upgrades", work plan #530 D1): event build_moved
 // or build_move_refused, the item's last recorded state as both states,
@@ -77,7 +78,7 @@ func (p *DB) RecordMove(ctx context.Context, m Move) (bool, error) {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO workflow_moves (workflow_id, run_id, project, item, from_build, to_build, at, outcome, event)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workflow_id, from_build, to_build, outcome) DO NOTHING`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workflow_id, run_id, from_build, to_build, outcome) DO NOTHING`,
 		m.WorkflowID, m.RunID, m.Project, m.Item, m.From, m.To, nanos(m.At), string(m.Outcome), m.Event)
 	if err != nil {
 		return fail(err)

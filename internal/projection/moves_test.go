@@ -11,8 +11,8 @@ import (
 
 // TestFR12AC5_RecordMoveLogsEachMoveOnce: a move or refused move is
 // recorded with its run, builds, time and diverging event. Recording the
-// same workflow, builds and outcome again reports it isn't new and keeps
-// the first row; another server build or outcome is a new row (work plan
+// same run, builds and outcome again reports it isn't new and keeps the
+// first row; another run, server build or outcome is a new row (work plan
 // #530 D1, D2).
 func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	p := openTest(t)
@@ -30,9 +30,16 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 		t.Fatal("first refusal: want new")
 	}
 	again := failed
-	again.RunID, again.At, again.Event = "r2", t0.Add(time.Hour), "history event Y"
+	again.At, again.Event = t0.Add(time.Hour), "history event Y"
 	if record(again) {
-		t.Fatal("same workflow, builds and outcome: want not new")
+		t.Fatal("same run, builds and outcome: want not new")
+	}
+	// Another run of the workflow ID (continue-as-new, or a new claim or
+	// mint) is a refusal of its own (work plan #530 D2, review R8).
+	otherRun := failed
+	otherRun.RunID, otherRun.At = "r2", t0.Add(3*time.Minute)
+	if !record(otherRun) {
+		t.Fatal("another run, same builds and outcome: want new")
 	}
 	next := failed
 	next.To, next.At = "0.5.1", t0.Add(2*time.Minute)
@@ -48,7 +55,7 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Move{failed, moved, next}
+	want := []Move{failed, moved, next, otherRun}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("moves:\n got %+v\nwant %+v", got, want)
 	}

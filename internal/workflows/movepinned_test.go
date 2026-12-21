@@ -584,3 +584,53 @@ func TestFR12AC5_ListPinnedKeepsDescribeFailuresApart(t *testing.T) {
 		t.Fatal("list error: want an error")
 	}
 }
+
+// TestFR12AC5_EachRunIsRefusedOnItsOwn: a later run of the same workflow
+// ID (a continue-as-new run, or a new claim or mint) refused for the same
+// builds is a refusal of its own: printed, logged and notified once. When
+// its move back fails, the next start finds that run's refusal and moves
+// it back (work plan #530 D2, D8, review R8).
+func TestFR12AC5_EachRunIsRefusedOnItsOwn(t *testing.T) {
+	db := openMoveDB(t)
+	ctx := context.Background()
+	run := func(id string) PinnedWorkflow {
+		return PinnedWorkflow{WorkflowID: "item/p/7", Type: "ItemWorkflow", BuildID: "0.4.0", RunID: id}
+	}
+	n := &recordingNotifier{}
+	var out, errOut bytes.Buffer
+	// The first run is refused at the check.
+	m1 := &fakeMover{pinned: []PinnedWorkflow{run("r1")}, checkErrs: map[string]error{"item/p/7": &ReplayError{Event: "e1"}}}
+	if err := MovePinned(ctx, m1, db, n, "0.5.0", func() time.Time { return moveNow }, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	// The second run is moved, fails its recheck, and can't be moved back.
+	m2 := &fakeMover{
+		pinned:   []PinnedWorkflow{run("r2")},
+		recheck:  map[string]error{"item/p/7": &ReplayError{Event: "e2"}},
+		moveErrs: map[string]error{"item/p/7->0.4.0": errors.New("override denied")},
+	}
+	if err := MovePinned(ctx, m2, db, n, "0.5.0", func() time.Time { return moveNow.Add(time.Hour) }, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.sent) != 2 || n.sent[0].Key == n.sent[1].Key || !strings.Contains(n.sent[1].Message, "still pinned to 0.5.0") {
+		t.Fatalf("notifications %+v, want one per run with keys of their own", n.sent)
+	}
+	want := []string{
+		"build_move_refused: stays on build 0.4.0: e1",
+		"build_move_refused: still pinned to build 0.5.0, which can't replay it, until it is moved back to 0.4.0: e2",
+	}
+	if got := logLines(t, db, "p", "7"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("log of 7: %q, want %q", got, want)
+	}
+	// The next start lists the second run on 0.5.0 and moves it back.
+	on5 := run("r2")
+	on5.BuildID = "0.5.0"
+	m3 := &fakeMover{pinned: []PinnedWorkflow{on5}}
+	out.Reset()
+	if err := MovePinned(ctx, m3, db, n, "0.5.0", func() time.Time { return moveNow.Add(2 * time.Hour) }, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(m3.moved, []string{"item/p/7@r2->0.4.0"}) || !strings.HasPrefix(out.String(), "moved item/p/7 back from 0.5.0 to 0.4.0") || len(n.sent) != 2 {
+		t.Fatalf("third start: moved %v, stdout %q, notifications %d", m3.moved, out.String(), len(n.sent))
+	}
+}

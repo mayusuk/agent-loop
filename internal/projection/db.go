@@ -112,7 +112,7 @@ var schema = []string{
 		at          BIGINT NOT NULL,
 		outcome     TEXT   NOT NULL,
 		event       TEXT   NOT NULL,
-		PRIMARY KEY (workflow_id, from_build, to_build, outcome)
+		PRIMARY KEY (workflow_id, run_id, from_build, to_build, outcome)
 	)`,
 	// plans has one row per mint (work plan #158 D6); added without a
 	// version change, like rulesets.
