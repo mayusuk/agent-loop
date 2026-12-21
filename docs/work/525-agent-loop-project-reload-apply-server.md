@@ -50,6 +50,8 @@
 - **D6** [gap] TECHNICAL-SPEC §11: reloads are serialised in the server, and the CLI waits up to 2 minutes for the answer (other calls wait 30 s), since validation calls the tracker and code host.
 - **D7** [gap] TECHNICAL-SPEC §14, #392: a reload keeps the live test clock offset the server started with; it is not a profile setting.
 - **D8** [gap] RELEASING.md: the changelog entry goes under `## 0.5.0 (unreleased)`, which the release task renames to `## 0.5.0`.
+- **D9** [gap] TECHNICAL-SPEC §6.4, §10 (review R2): each stage run is recorded with the stage's capabilities from its item's (or mint's) own settings, the set its queue is named from, in a new nullable `stage_runs.caps` column (JSON; an empty set is `[]`). The board judges a queued run's capable-host wait against that set, so an item started before a reload or restart keeps its own set and one started after uses the new one. A run recorded without it (NULL, by a build before 0.5.0) is judged against the project's current set. The column is additive: `Open` adds it to an older table and the schema version stays 1, as #529 D3 does for `hosts`. Why: the board reads the projection and querying each item workflow per board call is costly; the workflow already has the settings when it records the run, and an activity input change needs no `GetVersion`.
+- **D10** [gap] TECHNICAL-SPEC §11 (review R1): a reload's serialisation (D6) uses its own lock, held across validation and the signal; the running config and the board's capability sets are guarded by a separate read-write lock taken only for the board's read and the reload's final swap, so the board answers during a reload, with the set in effect before it.
 
 ## Verification
 
@@ -67,3 +69,4 @@
 - CLI `agent-loop project reload [--config <path>] <project>` with a 2-minute wait; help usage updated; GETTING-STARTED "Changing the profile" and a CHANGELOG `0.5.0 (unreleased)` entry.
 - Tests: `internal/api/reload_test.go` (fake reloader and workflows: applied, refused, errors, board caps, gateway), `cmd/agent-loop/reload_test.go` (real profile files through the reloader and the API; the CLI over a socket; `workerChanges`).
 - Deviation: none from the approach. `--dry-run` is left to #532 as planned. No follow-up issues filed.
+- Review round 1 (PR #557): R2 (spec) fixed — the board judges each queued run against the capabilities recorded with it from its item's own settings (D9), after a reload and after a restart, for items and the mint; R1 (bug) fixed — the board no longer waits on a reload's validation (D10); R3 (tests) added serialisation and board-responsiveness tests; R4 (docs) changelog wording. No pushbacks.

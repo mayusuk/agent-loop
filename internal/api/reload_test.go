@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,25 +174,212 @@ func TestFR12AC5_ReloadErrors(t *testing.T) {
 	}
 }
 
-// FR-14 AC2, TECHNICAL-SPEC §6.4, §11: the board's capability set follows
-// a reload. A review waiting for agent,x stops waiting once a reload drops
-// x, and an agent host is healthy.
-func TestFR14AC2_BoardCapabilitiesFollowAReload(t *testing.T) {
-	s, db := hostsService(t)
-	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
-	if err := db.StartRun(context.Background(), projection.StageRun{RunID: "r42", Project: "p", Item: "42", Stage: contract.StageReview, Attempt: 1, Started: hostsNow.Add(-time.Minute)}); err != nil {
+// startReview records item's queued review run, with caps as the item's
+// own settings recorded them (nil: a run recorded without them).
+func startReview(t *testing.T, db *projection.DB, id, item string, caps []string) {
+	t.Helper()
+	r := projection.StageRun{RunID: id, Project: "p", Item: item, Stage: contract.StageReview, Attempt: 1, Started: hostsNow.Add(-time.Minute), Caps: caps}
+	if err := db.StartRun(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
-	if got := boardRow(t, s, "42").GetWaitReason(); got != "capable_host agent,x" {
-		t.Fatalf("before the reload: wait %q", got)
+}
+
+// TestFR14AC2_BoardJudgesEachItemByItsOwnCapabilities: after a reload drops
+// x from review, item 42, whose review started before it with agent,x in
+// its own settings, still waits for an agent,x host, while item 7's
+// review, started after it with agent, doesn't wait on an agent host
+// (TECHNICAL-SPEC §6.4, #523 D-b, work plan #525 D9). A run recorded
+// without its capabilities, by a build before 0.5.0, is judged against
+// the project's current set.
+func TestFR14AC2_BoardJudgesEachItemByItsOwnCapabilities(t *testing.T) {
+	s, db := hostsService(t)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	if err := db.RecordDecision(context.Background(), projection.Decision{
+		WorkflowID: "item/p/9", Claim: 1,
+		Record: core.DecisionRecord{Seq: 1, At: hostsNow.Add(-time.Hour), Event: "started", To: core.StateInReview},
+		Item:   projection.ItemRow{Project: "p", Item: "9", State: core.StateInReview, RoundsAllowed: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startReview(t, db, "r42", "42", []string{"x", "agent"})
+	startReview(t, db, "r9", "9", nil)
+	for it, want := range map[string]string{"42": "capable_host agent,x", "9": "capable_host agent,x"} {
+		if got := boardRow(t, s, it).GetWaitReason(); got != want {
+			t.Fatalf("before the reload: item %s waits %q, want %q", it, got, want)
+		}
 	}
 	s.Workflows = &configWorkflows{}
 	s.Reloader = &fakeReloader{results: []Reload{{Config: reloadConfig(2, []string{"agent"})}}}
 	if _, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"}); err != nil {
 		t.Fatal(err)
 	}
+	startReview(t, db, "r7", "7", []string{"agent"})
+	for it, want := range map[string]string{
+		"42": "capable_host agent,x", // started before: its own set
+		"7":  "",                     // started after: the new set
+		"9":  "",                     // not recorded: the project's set
+	} {
+		if got := boardRow(t, s, it).GetWaitReason(); got != want {
+			t.Errorf("after a reload to agent only: item %s waits %q, want %q", it, got, want)
+		}
+	}
+}
+
+// TestFR14AC2_BoardKeepsAnItemsCapabilitiesAcrossARestart: a server
+// restarted with a profile whose review needs only agent still shows item
+// 42's review, recorded with agent,x before the restart, waiting for an
+// agent,x host; an empty recorded set waits for an agent host only
+// (TECHNICAL-SPEC §6.4, work plan #525 D9).
+func TestFR14AC2_BoardKeepsAnItemsCapabilitiesAcrossARestart(t *testing.T) {
+	s, db := hostsService(t)
+	s.StageCaps["p"][contract.StageReview] = []string{"agent"} // the restarted server's set
+	startReview(t, db, "r42", "42", []string{"x", "agent"})
+	startReview(t, db, "r7", "7", []string{})
+	for it, want := range map[string]string{"42": "capable_host agent,x", "7": "capable_host agent"} {
+		if got := boardRow(t, s, it).GetWaitReason(); got != want {
+			t.Errorf("no host: item %s waits %q, want %q", it, got, want)
+		}
+	}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	for it, want := range map[string]string{"42": "capable_host agent,x", "7": ""} {
+		if got := boardRow(t, s, it).GetWaitReason(); got != want {
+			t.Errorf("an agent host: item %s waits %q, want %q", it, got, want)
+		}
+	}
+}
+
+// TestFR14AC2_MintWaitUsesTheMintsOwnCapabilities: the mint row judges the
+// mint's queued run against the capabilities recorded with it, not the
+// project's set a reload or restart changed; a run recorded without them
+// falls back to the project's set (TECHNICAL-SPEC §6.4, work plan #525
+// D9).
+func TestFR14AC2_MintWaitUsesTheMintsOwnCapabilities(t *testing.T) {
+	_, db, reason := mintBoardService(t, []string{"agent"}, false)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	if err := db.StartRun(context.Background(), projection.StageRun{RunID: "m1", Project: "p", Item: "mint-1", Stage: contract.StageMint,
+		Attempt: 1, Started: hostsNow.Add(-time.Minute), Caps: []string{"agent", "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(); got != "capable_host agent,x" {
+		t.Errorf("mint recorded with agent,x, project now agent: reason %q", got)
+	}
+	_, db2, reason2 := mintBoardService(t, []string{"agent", "x"}, false)
+	upsertHost(t, db2, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	startMintRun(t, db2, "m1", "p", "mint-1", -time.Minute)
+	if got := reason2(); got != "capable_host agent,x" {
+		t.Errorf("mint recorded without capabilities, project agent,x: reason %q", got)
+	}
+}
+
+// blockingReloader is a reloader each call of which waits on release; it
+// records which calls are inside Reload at once.
+type blockingReloader struct {
+	mu      sync.Mutex
+	entered chan int
+	release chan struct{}
+	configs []workflows.ProjectConfig
+	calls   int
+	inside  int
+	overlap bool
+}
+
+func (b *blockingReloader) Reload(context.Context, string) (Reload, error) {
+	b.mu.Lock()
+	n := b.calls
+	b.calls++
+	b.inside++
+	if b.inside > 1 {
+		b.overlap = true
+	}
+	b.mu.Unlock()
+	b.entered <- n
+	<-b.release
+	b.mu.Lock()
+	b.inside--
+	b.mu.Unlock()
+	return Reload{Config: b.configs[n]}, nil
+}
+
+// TestFR12AC5_ReloadsAreSerialised: two reloads at once run one after the
+// other (work plan #525 D6). B's Reload isn't entered until A has sent its
+// signal, the signals arrive in order, and B's server changes count from
+// A's config, not the start's.
+func TestFR12AC5_ReloadsAreSerialised(t *testing.T) {
+	wf := &configWorkflows{}
+	rl := &blockingReloader{entered: make(chan int, 2), release: make(chan struct{}),
+		configs: []workflows.ProjectConfig{reloadConfig(3, nil), reloadConfig(4, nil)}}
+	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": reloadConfig(2, nil)}}
+	type result struct {
+		rep *apiv1.ProjectReloadReply
+		err error
+	}
+	results := make(chan result, 2)
+	reload := func() {
+		r, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
+		results <- result{r, err}
+	}
+	go reload()
+	if n := <-rl.entered; n != 0 {
+		t.Fatalf("first call %d", n)
+	}
+	go reload()
+	select {
+	case n := <-rl.entered:
+		t.Fatalf("reload %d entered while the first was validating", n)
+	case <-time.After(100 * time.Millisecond):
+	}
+	rl.release <- struct{}{}
+	a := <-results
+	if <-rl.entered != 1 {
+		t.Fatal("second reload didn't start")
+	}
+	rl.release <- struct{}{}
+	b := <-results
+	for _, r := range []result{a, b} {
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if !slices.Equal(r.rep.GetServerChanges(), []string{"wip"}) {
+			t.Errorf("server changes %q, want [wip]", r.rep.GetServerChanges())
+		}
+	}
+	if rl.overlap || len(wf.sent) != 2 || wf.sent[0].Config.Pick.WIP != 3 || wf.sent[1].Config.Pick.WIP != 4 || s.Running["p"].Pick.WIP != 4 {
+		t.Fatalf("overlap %v, signals %+v, running %+v: want A (3) then B (4)", rl.overlap, wf.sent, s.Running["p"])
+	}
+}
+
+// TestFR12AC5_BoardAnswersDuringAReload: while a reload validates (which
+// can take minutes, D6), the board answers at once with the capability set
+// in effect before the reload, and the reload's set after it (review R1).
+func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
+	s, db := hostsService(t)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	startReview(t, db, "r42", "42", nil)
+	rl := &blockingReloader{entered: make(chan int, 1), release: make(chan struct{}),
+		configs: []workflows.ProjectConfig{reloadConfig(2, []string{"agent"})}}
+	s.Workflows, s.Reloader = &configWorkflows{}, rl
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
+		done <- err
+	}()
+	<-rl.entered
+	board := make(chan string, 1)
+	go func() { board <- boardRow(t, s, "42").GetWaitReason() }()
+	select {
+	case got := <-board:
+		if got != "capable_host agent,x" {
+			t.Errorf("during the reload: wait %q, want the set before it", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the board blocked while a reload validated")
+	}
+	rl.release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	if got := boardRow(t, s, "42").GetWaitReason(); got != "" {
-		t.Fatalf("after a reload to agent only: wait %q, want none", got)
+		t.Errorf("after the reload: wait %q, want none", got)
 	}
 }
 

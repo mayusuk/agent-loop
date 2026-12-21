@@ -590,6 +590,10 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 // stopped.
 func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest) (core.Event, StageReport, bool) {
 	cctx := coreOpts(ctx)
+	// The run is recorded with the capabilities its queue is named from,
+	// the item's own (TECHNICAL-SPEC §6.4, work plan #525 D9). An
+	// activity's input isn't replayed, so this needs no version.
+	run.Caps = append([]string{}, s.StageCaps[run.Stage]...)
 	logErr := func(err error) {
 		if err != nil {
 			workflow.GetLogger(ctx).Error("activity failed", "error", err)

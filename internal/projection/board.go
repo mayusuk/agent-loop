@@ -24,6 +24,11 @@ type BoardRow struct {
 	// ended, while no worker has started it (no host recorded): the stage
 	// waits on its capability queue (work plan #162 D3). Empty otherwise.
 	QueuedStage contract.Stage
+	// QueuedCaps are the queued run's capabilities from the item's own
+	// settings, when QueuedCapsRecorded; a run recorded without them
+	// leaves the board to the project's set (work plan #525 D9).
+	QueuedCaps         []string
+	QueuedCapsRecorded bool
 }
 
 // Board returns the items of a project, or of every project when project
@@ -39,7 +44,10 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 		entered_at, next_action, wait_reason,
 		COALESCE((SELECT CASE WHEN r.host = '' THEN r.stage ELSE '' END FROM stage_runs r
 			WHERE r.project = items.project AND r.item = items.item AND r.ended_at = 0
-			ORDER BY r.started_at DESC LIMIT 1), ''), workflow_id FROM items
+			ORDER BY r.started_at DESC LIMIT 1), ''),
+		(SELECT CASE WHEN r.host = '' THEN r.caps END FROM stage_runs r
+			WHERE r.project = items.project AND r.item = items.item AND r.ended_at = 0
+			ORDER BY r.started_at DESC LIMIT 1), workflow_id FROM items
 		WHERE (? = '' OR project = ?) AND state NOT IN (?, ?) AND released = 0
 		ORDER BY project, entered_at, item`,
 		project, project, string(core.StateMerged), string(core.StateClosed))
@@ -54,9 +62,14 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 			state   string
 			entered int64
 			queued  string
+			caps    sql.NullString
 		)
 		if err := rows.Scan(&r.Project, &r.Item, &state, &r.Round, &r.RoundsAllowed, &r.Blocking,
-			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued, &r.WorkflowID); err != nil {
+			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued, &caps, &r.WorkflowID); err != nil {
+			return nil, fmt.Errorf("projection: board: %w", err)
+		}
+		var err error
+		if r.QueuedCaps, r.QueuedCapsRecorded, err = readCaps(caps); err != nil {
 			return nil, fmt.Errorf("projection: board: %w", err)
 		}
 		r.State = core.State(state)
@@ -136,21 +149,36 @@ func (p *DB) FindOnBoard(ctx context.Context, project, item string) ([]BoardItem
 	return out, nil
 }
 
+// RunQueue is a run's place on its capability queue: whether it waits
+// there, and the capabilities recorded with it (work plan #525 D9).
+type RunQueue struct {
+	Queued       bool
+	Caps         []string
+	CapsRecorded bool
+}
+
 // RunQueued reports whether the run runID in project has started without
 // ending and no worker has taken it (no host recorded): it waits on its
 // capability queue. The board names the running mint's admitted run, so a
 // run a terminated earlier mint left unended is ignored (issue #262 D1,
-// #254 D2).
-func (p *DB) RunQueued(ctx context.Context, project, runID string) (bool, error) {
-	var ended int64
-	var host string
-	err := p.db.QueryRowContext(ctx, `SELECT ended_at, host FROM stage_runs
-		WHERE project = ? AND run_id = ?`, project, runID).Scan(&ended, &host)
+// #254 D2). The run's recorded capabilities come with it.
+func (p *DB) RunQueued(ctx context.Context, project, runID string) (RunQueue, error) {
+	var (
+		ended int64
+		host  string
+		caps  sql.NullString
+	)
+	err := p.db.QueryRowContext(ctx, `SELECT ended_at, host, caps FROM stage_runs
+		WHERE project = ? AND run_id = ?`, project, runID).Scan(&ended, &host, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return RunQueue{}, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("projection: run queued: %w", err)
+		return RunQueue{}, fmt.Errorf("projection: run queued: %w", err)
 	}
-	return ended == 0 && host == "", nil
+	q := RunQueue{Queued: ended == 0 && host == ""}
+	if q.Caps, q.CapsRecorded, err = readCaps(caps); err != nil {
+		return RunQueue{}, fmt.Errorf("projection: run queued: %w", err)
+	}
+	return q, nil
 }

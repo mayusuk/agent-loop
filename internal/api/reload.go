@@ -34,18 +34,26 @@ type Problem struct {
 	Code, Message, Hint string
 }
 
-// reloads holds the state reloads change: each project's config as last
-// sent, and the board's capability sets. mu also serialises reloads (work
-// plan #525 D6).
+// reloads holds the locks for the state reloads change. serial is held
+// for a whole reload, validation and signal included, so reloads run one
+// after the other (work plan #525 D6). mu guards only Running and
+// StageCaps, for the board's read and the reload's swap, so the board
+// never waits on a reload's validation (review R1).
 type reloads struct {
-	mu sync.Mutex
+	serial sync.Mutex
+	mu     sync.RWMutex
 }
 
-// stageCaps is the project's stage capabilities for the board, under the
-// lock a reload takes.
-func (s *Service) stageCaps(project string, st contract.Stage) []string {
-	s.reload.mu.Lock()
-	defer s.reload.mu.Unlock()
+// runCaps are the capabilities the board judges a queued run's wait
+// against: those recorded with the run, from its item's own settings, or
+// the project's current set for a run recorded without them, by a build
+// before 0.5.0 (TECHNICAL-SPEC §6.4, work plan #525 D9).
+func (s *Service) runCaps(project string, st contract.Stage, caps []string, recorded bool) []string {
+	if recorded {
+		return caps
+	}
+	s.reload.mu.RLock()
+	defer s.reload.mu.RUnlock()
 	return s.StageCaps[project][st]
 }
 
@@ -63,8 +71,8 @@ func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadReq
 	if s.Reloader == nil {
 		return nil, status.Error(codes.Unimplemented, "this server can't reload a project")
 	}
-	s.reload.mu.Lock()
-	defer s.reload.mu.Unlock()
+	s.reload.serial.Lock()
+	defer s.reload.serial.Unlock()
 	r, err := s.Reloader.Reload(ctx, p)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "reload %s: %v", p, err)
@@ -87,6 +95,8 @@ func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadReq
 		return nil, err
 	}
 	out.WorkflowId = id
+	s.reload.mu.Lock()
+	defer s.reload.mu.Unlock()
 	out.ServerChanges = workflows.ConfigChanges(s.Running[p], r.Config)
 	if s.Running == nil {
 		s.Running = map[string]workflows.ProjectConfig{}

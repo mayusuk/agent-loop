@@ -29,6 +29,13 @@ type StageRun struct {
 	// without one, for example "timed_out" or "crashed".
 	Result  string
 	LogPath string // the redacted log
+	// Caps are the stage's required capabilities in the item's own
+	// settings, which the run's capability queue is named from, so the
+	// board judges its capable-host wait against them (TECHNICAL-SPEC
+	// §6.4, work plan #525 D9). Nil is not recorded, as by a build before
+	// 0.5.0; a stage that needs none records an empty set, so the field
+	// has no omitempty.
+	Caps []string
 }
 
 // StartRun records a run's start. A retry with the same run ID changes
@@ -54,15 +61,35 @@ func (r StageRun) validate() error {
 func insertRun(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, r StageRun) error {
+	var caps any // NULL: not recorded
+	if r.Caps != nil {
+		b, err := json.Marshal(r.Caps)
+		if err != nil {
+			return fmt.Errorf("projection: start run: %w", err)
+		}
+		caps = string(b)
+	}
 	_, err := db.ExecContext(ctx, `INSERT INTO stage_runs
-		(run_id, project, item, stage, kind, attempt, host, started_at, ended_at, result, log_path)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
+		(run_id, project, item, stage, kind, attempt, host, started_at, ended_at, result, log_path, caps)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
 		ON CONFLICT (run_id) DO NOTHING`,
-		r.RunID, r.Project, r.Item, string(r.Stage), r.Kind, r.Attempt, r.Host, nanos(r.Started), r.LogPath)
+		r.RunID, r.Project, r.Item, string(r.Stage), r.Kind, r.Attempt, r.Host, nanos(r.Started), r.LogPath, caps)
 	if err != nil {
 		return fmt.Errorf("projection: start run: %w", err)
 	}
 	return nil
+}
+
+// readCaps reads a run's recorded capabilities: NULL is not recorded.
+func readCaps(caps sql.NullString) ([]string, bool, error) {
+	if !caps.Valid {
+		return nil, false, nil
+	}
+	out := []string{}
+	if err := json.Unmarshal([]byte(caps.String), &out); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 // SetRunHost records the host running a started run (FR-11 AC1, work

@@ -50,7 +50,7 @@ type Projection interface {
 	FindOnBoard(ctx context.Context, project, item string) ([]projection.BoardItem, error)
 	ItemLog(ctx context.Context, project, item string) ([]projection.LogEntry, error)
 	Hosts(ctx context.Context) ([]projection.Host, error)
-	RunQueued(ctx context.Context, project, runID string) (bool, error)
+	RunQueued(ctx context.Context, project, runID string) (projection.RunQueue, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -78,7 +78,8 @@ type Service struct {
 	// nil refuses reloads. Running is each project's config as the server
 	// last sent it, at start or by a reload, which a reload's server
 	// changes are counted from (work plan #525 D4). A reload replaces it
-	// and the project's StageCaps.
+	// and the project's StageCaps; once the Service serves, read and
+	// write both only under the reload state's lock.
 	Reloader Reloader
 	Running  map[string]workflows.ProjectConfig
 	reload   reloads
@@ -142,11 +143,11 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 			pb.Plans = boardPlans(v.State)
 			if m := v.State.Minting; m != nil && m.StageRunID != "" && !v.State.SlotWaiting("", true) {
 				// The mint run waits for a capable host (FR-14 AC2, issue #254).
-				queued, err := s.Projection.RunQueued(ctx, p, m.StageRunID)
+				q, err := s.Projection.RunQueued(ctx, p, m.StageRunID)
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "board: %v", err)
 				}
-				if caps := s.stageCaps(p, contract.StageMint); queued && !capableHost(hosts, caps, now) {
+				if caps := s.runCaps(p, contract.StageMint, q.Caps, q.CapsRecorded); q.Queued && !capableHost(hosts, caps, now) {
 					pb.Plans[0].Reason = CapableHostWait(caps)
 				}
 			}
@@ -166,7 +167,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				// work plan #161 D7).
 				r.WaitReason = workflows.SlotWait
 			} else if r.QueuedStage != "" {
-				if caps := s.stageCaps(p, r.QueuedStage); !capableHost(hosts, caps, now) {
+				if caps := s.runCaps(p, r.QueuedStage, r.QueuedCaps, r.QueuedCapsRecorded); !capableHost(hosts, caps, now) {
 					r.WaitReason = CapableHostWait(caps)
 				}
 			}
