@@ -1028,6 +1028,7 @@ func TestI351_TheScenarioCheckRefusesEachWrongValue(t *testing.T) {
 		{"max rounds", Variant{Scripted: true}, func(p *profile.Profile) { p.MaxRounds = 4 }, "max_rounds"},
 		{"resume rounds", Variant{Scripted: true}, func(p *profile.Profile) { p.ResumeRounds = 2 }, "resume_rounds"},
 		{"threshold", Variant{Scripted: true}, func(p *profile.Profile) { p.BlockingThreshold = 3 }, "blocking_threshold"},
+		{"address threshold", Variant{Scripted: true}, func(p *profile.Profile) { p.AddressThreshold = 4 }, "address_threshold"},
 		{"daily limit 99", Variant{Scripted: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 99 }, "at least 100"},
 		{"step 9 limit 5", Variant{Scripted: true, Step9: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 5 }, "step 9 needs"},
 		{"step 9 limit 1000", Variant{Scripted: true, Step9: true}, func(p *profile.Profile) { p.Limits.DailyAgentRuns = 1000 }, "step 9 needs"},
