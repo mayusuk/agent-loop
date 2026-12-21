@@ -16,6 +16,7 @@ import (
 
 	"github.com/mayusuk/agent-loop/internal/api"
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
+	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 )
 
@@ -51,6 +52,14 @@ func loadDeployment(path string) (*profile.Deployment, error) {
 
 // withClient dials the server named by the deployment config and calls fn.
 func withClient(cfgPath string, stderr io.Writer, name string, fn func(ctx context.Context, c apiv1.AgentLoopClient) error) int {
+	return withClientTimeout(cfgPath, stderr, name, callTimeout, fn)
+}
+
+// reloadTimeout is how long project reload waits: the server validates the
+// profile, which calls the tracker and code host (work plan #525 D6).
+const reloadTimeout = 2 * time.Minute
+
+func withClientTimeout(cfgPath string, stderr io.Writer, name string, timeout time.Duration, fn func(ctx context.Context, c apiv1.AgentLoopClient) error) int {
 	dep, err := loadDeployment(cfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-loop %s: %v\n", name, err)
@@ -62,7 +71,7 @@ func withClient(cfgPath string, stderr io.Writer, name string, fn func(ctx conte
 		return 1
 	}
 	defer closer.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := fn(ctx, c); err != nil {
 		msg := err.Error()
@@ -248,12 +257,15 @@ var pauseKinds = map[string]apiv1.PauseCommandKind{
 }
 
 func runProject(args []string, stdout, stderr io.Writer) int {
-	const usage = "project validate|pause|resume [--config <path>] <project>"
+	const usage = "project validate|pause|resume|reload [--config <path>] <project>"
 	if len(args) == 0 {
 		return usageErr(stderr, usage)
 	}
-	if args[0] == "validate" {
+	switch args[0] {
+	case "validate":
 		return runValidate(args[1:], stdout, stderr)
+	case "reload":
+		return runProjectReload(args[1:], stdout, stderr)
 	}
 	kind, ok := pauseKinds[args[0]]
 	fs, cfg := newFlags("project "+args[0], stderr)
@@ -266,6 +278,46 @@ func runProject(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		fmt.Fprintf(stdout, "Sent %s to %s\n", args[0], r.GetWorkflowId())
+		return nil
+	})
+}
+
+// runProjectReload is `agent-loop project reload <project>` (FR-12 AC5,
+// TECHNICAL-SPEC §11, #525): the server reads the profile again, validates
+// it and applies its server settings. A profile with errors is refused: the
+// problems are printed as project validate prints them, and it exits 1
+// (work plan #525 D2, D5).
+func runProjectReload(args []string, stdout, stderr io.Writer) int {
+	fs, cfg := newFlags("project reload", stderr)
+	if fs.Parse(args) != nil || fs.NArg() != 1 {
+		return usageErr(stderr, "project reload [--config <path>] <project>")
+	}
+	project := fs.Arg(0)
+	return withClientTimeout(*cfg, stderr, "project reload", reloadTimeout, func(ctx context.Context, c apiv1.AgentLoopClient) error {
+		r, err := c.ProjectReload(ctx, &apiv1.ProjectReloadRequest{Project: project})
+		if err != nil {
+			return err
+		}
+		var probs []ports.Problem
+		for _, p := range r.GetProblems() {
+			probs = append(probs, ports.Problem{Severity: ports.Severity(p.GetSeverity()), Code: p.GetCode(), Message: p.GetMessage(), Hint: p.GetHint()})
+		}
+		if r.GetRefused() {
+			printProblems(stdout, project, probs)
+			return fmt.Errorf("%s's profile has errors; the running config is unchanged", project)
+		}
+		if len(probs) > 0 {
+			printProblems(stdout, project, probs)
+		}
+		fmt.Fprintf(stdout, "Reloaded %s\n", r.GetWorkflowId())
+		if ch := r.GetServerChanges(); len(ch) > 0 {
+			fmt.Fprintf(stdout, "Server settings applied: %s\n", strings.Join(ch, ", "))
+		} else {
+			fmt.Fprintln(stdout, "No server setting changed.")
+		}
+		if ch := r.GetWorkerChanges(); len(ch) > 0 {
+			fmt.Fprintf(stdout, "Worker settings changed since the server started (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
+		}
 		return nil
 	})
 }

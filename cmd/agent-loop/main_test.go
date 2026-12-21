@@ -17,7 +17,7 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 var plannedUsages = []string{
 	"board [project]",
 	"item pause|resume|abort <item>",
-	"project validate|pause|resume <project>",
+	"project validate|pause|resume|reload <project>",
 	"pause",
 	"resume",
 	"mint <project>",

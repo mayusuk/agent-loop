@@ -157,3 +157,85 @@ func TestFR12AC5_WorkerChangesNamesTheKeys(t *testing.T) {
 		t.Fatalf("worker changes\n got %v\nwant %v", got, want)
 	}
 }
+
+// serve serves the reload project's API on a socket in a short temp
+// directory and points its deployment config at it.
+func (rp *reloadProject) serve(t *testing.T) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "al")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "api.sock")
+	l, err := api.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := api.NewServer(rp.svc)
+	go srv.Serve(l)
+	t.Cleanup(srv.Stop)
+	rp.useServer(t, sock)
+}
+
+// FR-12 AC5, TECHNICAL-SPEC §11, work plan #525 D5: `project reload`
+// prints the server settings it applied and the worker settings that need
+// a worker restart, and exits 0; with nothing changed it says so.
+func TestFR12AC5_CLIProjectReloadPrintsTheChanges(t *testing.T) {
+	rp := newReloadProject(t, cleanProfile)
+	rp.serve(t)
+	code, out, errs := cli(t, "project", "reload", "--config", rp.cfg, "widgets")
+	if code != 0 || out != "Reloaded project/widgets\nNo server setting changed.\n" {
+		t.Fatalf("unchanged: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	rp.edit(t, "wip = 4\nmax_rounds = 5\n"+strings.Replace(cleanProfile, `"review"]`, `"review", "--skill", "r"]`, 1))
+	code, out, errs = cli(t, "project", "reload", "--config", rp.cfg, "widgets")
+	want := "Reloaded project/widgets\n" +
+		"Server settings applied: max_rounds, wip\n" +
+		"Worker settings changed since the server started (they apply when the workers restart): stages.review.command\n"
+	if code != 0 || out != want {
+		t.Fatalf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errs, out, want)
+	}
+	if got := rp.wf.take(); len(got) != 2 {
+		t.Fatalf("%d signals, want one per reload", len(got))
+	}
+}
+
+// FR-12 AC5, TECHNICAL-SPEC §11, work plan #525 D2, D5: a profile with
+// errors is refused: the problems are printed as project validate prints
+// them, the command exits 1, and the workflow gets no signal. A usage error
+// exits 2.
+func TestFR12AC5_CLIProjectReloadRefusesAnInvalidProfile(t *testing.T) {
+	rp := newReloadProject(t, cleanProfile)
+	rp.serve(t)
+	rp.edit(t, "wip = 99\n"+cleanProfile)
+	code, out, errs := cli(t, "project", "reload", "--config", rp.cfg, "widgets")
+	if code != 1 || !strings.Contains(out, "error   profile: ") || !strings.Contains(out, "widgets: 1 error(s)") ||
+		!strings.Contains(errs, "agent-loop project reload: widgets's profile has errors; the running config is unchanged") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if got := rp.wf.take(); len(got) != 0 {
+		t.Fatalf("a refused reload signalled %+v", got)
+	}
+	if code, _, _ := cli(t, "project", "reload", "--config", rp.cfg); code != 2 {
+		t.Fatalf("no project: exit %d, want 2", code)
+	}
+	if code, _, errs := cli(t, "project", "reload", "--config", rp.cfg, "nope"); code != 1 || !strings.Contains(errs, "isn't registered") {
+		t.Fatalf("unknown project: exit %d, stderr %q", code, errs)
+	}
+}
+
+// Work plan #525 D2: a warning doesn't refuse a reload; it is printed
+// before the changes.
+func TestFR12AC5_CLIProjectReloadPrintsWarnings(t *testing.T) {
+	rp := newReloadProject(t, cleanProfile)
+	rp.serve(t)
+	rp.edit(t, "gates = []\n"+cleanProfile)
+	code, out, errs := cli(t, "project", "reload", "--config", rp.cfg, "widgets")
+	if code != 0 || !strings.HasPrefix(out, "warning no_gates: ") || !strings.Contains(out, "widgets: 0 error(s), 1 warning(s)\nReloaded project/widgets\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if got := rp.wf.take(); len(got) != 1 {
+		t.Fatalf("%d signals, want the reload sent", len(got))
+	}
+}
