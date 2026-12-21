@@ -255,6 +255,53 @@ func TestFR8_FollowUpIsFiledOnceWithReferencesOnly(t *testing.T) {
 	}
 }
 
+// TestFR8AC1_FollowUpRowsLinkToTheFinding: a finding with a thread links
+// to its comment on the code host, a finding with no thread links to the
+// change, and the thread's code-host ID is never written (issue #498, work
+// plan D2, D3).
+func TestFR8AC1_FollowUpRowsLinkToTheFinding(t *testing.T) {
+	h := newHarness(t)
+	x := &texts{WorkTracker: h.a.Tracker}
+	h.a.Tracker = x
+	item := h.item()
+	ch := h.implemented(item)
+	ctx := context.Background()
+	post := ports.ReviewPost{Commit: ch.Head, Record: ports.Record{Type: ports.RecordReview, Data: json.RawMessage(`{}`)},
+		Findings: []ports.FindingPost{
+			{ID: "F1", Score: 2, Status: "open", Path: "main.go", Line: 1, Record: ports.Record{Type: ports.RecordFinding, Data: json.RawMessage(`{"id":"F1"}`)}},
+			{ID: "F2", Score: 1, Status: "open", Record: ports.Record{Type: ports.RecordFinding, Data: json.RawMessage(`{"id":"F2"}`)}},
+		}}
+	if _, err := h.a.Host.PostReview(ctx, ch.Ref, post, "review:1"); err != nil {
+		t.Fatal(err)
+	}
+	rrs, err := h.a.Host.ReviewRecords(ctx, ch.Ref)
+	if err != nil || len(rrs) != 1 || rrs[0].Threads["F1"] == "" {
+		t.Fatalf("review records %+v, %v", rrs, err)
+	}
+	thread := string(rrs[0].Threads["F1"])
+	h.f.SetGate(ch.Head, "ci", ports.GatePass)
+	h.a.Merge(ctx, core.Merge{Key: "m", Change: string(ch.Ref), Pinned: string(ch.Head)})
+	act := core.FileFollowUp{Key: "followup:" + string(ch.Ref), Item: string(item), Change: string(ch.Ref),
+		Rows: []core.FollowUpRow{
+			{ID: "F1", Score: 2, Status: contract.StatusOpen, Comment: thread},
+			{ID: "F2", Score: 1, Status: contract.StatusOpen},
+		}}
+	if _, err := h.a.FileFollowUp(ctx, FollowUpRequest{Action: act}); err != nil {
+		t.Fatal(err)
+	}
+	body := untrusted.Read(x.items[0].Body)
+	changeURL := "fake://pulls/" + string(ch.Ref)
+	if want := "| F1 | 2 | open | " + changeURL + "#thread-" + thread + " |"; !strings.Contains(body, want) {
+		t.Errorf("F1's row doesn't link to its thread's comment, want %q:\n%s", want, body)
+	}
+	if want := "| F2 | 1 | open | " + changeURL + " |"; !strings.Contains(body, want) {
+		t.Errorf("F2 has no thread, so its row links to the change, want %q:\n%s", want, body)
+	}
+	if strings.Contains(body, "(thread") {
+		t.Errorf("the body names a thread ID:\n%s", body)
+	}
+}
+
 func TestFR13AC6_ApproveCommitsWritesTheRecord(t *testing.T) {
 	h := newHarness(t)
 	item := h.item()
