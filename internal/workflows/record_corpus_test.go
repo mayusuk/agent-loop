@@ -296,20 +296,71 @@ func corpusMerging(s *corpusScene) {
 	item := s.w.item()
 	branch := "agent/" + string(item)
 	s.w.handle(contract.StageImplement, passing(branch))
-	// The review approves with a non-blocking finding, and the gate on the
-	// head is then pending again, so the merge check waits for it.
-	approve := reviewer(nil, []newF{{score: 2}})
-	s.w.handle(contract.StageReview, func(h *harness, in contract.Input, out string) string {
-		res := approve(h, in, out)
-		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePending); err != nil {
-			h.t.Errorf("gate: %v", err)
+	// The first review leaves a non-blocking finding (score 2). On 0.4.0's
+	// code it approves at once (D11 of work plan #531). From 0.5.0 the coder
+	// answers it while rounds remain (#564), and the next review clears it.
+	// Either way the gate on the head is then pending again, so the merge
+	// check waits for it.
+	pending := func(rev handler) handler {
+		return func(h *harness, in contract.Input, out string) string {
+			res := rev(h, in, out)
+			if err := h.f.SetGate(h.head(branch), "ci", ports.GatePending); err != nil {
+				h.t.Errorf("gate: %v", err)
+			}
+			return res
 		}
-		return res
-	})
+	}
+	s.w.handle(contract.StageReview, corpusNth(1, pending(reviewer(nil, []newF{{score: 2}})), pending(corpusClearing())))
+	s.w.handle(contract.StageAddress, corpusFixing(branch))
 	s.start(nil)
 	id := s.itemIn(item, core.StateMerging)
 	time.Sleep(3 * time.Second) // a merge check or two
 	s.save(id, "", "item_merging", string(core.StateMerging))
+}
+
+// corpusNth runs first for the first n calls and rest after. The corpus
+// helpers below are the recorder's own, built only from harness code that
+// release 0.4.0 has, so this file still builds in a worktree of v0.4.0
+// (PR #575 review R1); the live upgrade test's nth, clearing and fixing
+// first appear in 0.5.0.
+func corpusNth(n int, first, rest handler) handler {
+	var mu sync.Mutex
+	runs := 0
+	return func(h *harness, in contract.Input, out string) string {
+		mu.Lock()
+		runs++
+		k := runs
+		mu.Unlock()
+		if k <= n {
+			return first(h, in, out)
+		}
+		return rest(h, in, out)
+	}
+}
+
+// corpusClearing is a review that rules every finding addressed and adds
+// none.
+func corpusClearing() handler {
+	return func(h *harness, in contract.Input, out string) string {
+		rulings := map[string]contract.FindingStatus{}
+		for _, id := range in.Review.RuleFindings {
+			rulings[id] = contract.StatusAddressed
+		}
+		return reviewer(rulings, nil)(h, in, out)
+	}
+}
+
+// corpusFixing is an address run that answers every finding fixed with a
+// new commit on branch, whose gate passes.
+func corpusFixing(branch string) handler {
+	address := addresser(contract.ReplyFixed, "", branch)
+	return func(h *harness, in contract.Input, out string) string {
+		res := address(h, in, out)
+		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePass); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return res
+	}
 }
 
 func corpusRoundLimit(s *corpusScene) {
