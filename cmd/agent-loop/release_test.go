@@ -346,12 +346,25 @@ func TestIssue150_ReleaseNotesFencesFollowCommonMark(t *testing.T) {
 // releaseNotesIn runs the full release-notes mode in a fake repository root.
 func releaseNotesIn(t *testing.T, core string) (int, string) {
 	t.Helper()
+	code, out, _ := releaseNotesAt(t, "0.3.0", core, nil)
+	return code, out
+}
+
+// releaseNotesAt runs the full release-notes mode for version in a fake
+// repository root with core as CHANGELOG.md, plus files, and returns its
+// exit code, stdout and stderr.
+func releaseNotesAt(t *testing.T, version, core string, files map[string]string) (int, string, string) {
+	t.Helper()
 	root := t.TempDir()
-	for p, c := range map[string]string{
+	all := map[string]string{
 		"CHANGELOG.md":                           core,
-		"handlers/CHANGELOG.md":                  "## 0.3.0\n\nHandlers.\n",
-		"handlers/cmd/agent-loop-claude/main.go": "package main\n\nconst Release = \"0.3.0\"\n",
-	} {
+		"handlers/CHANGELOG.md":                  "## " + version + "\n\nHandlers.\n",
+		"handlers/cmd/agent-loop-claude/main.go": "package main\n\nconst Release = \"" + version + "\"\n",
+	}
+	for p, c := range files {
+		all[p] = c
+	}
+	for p, c := range all {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -360,18 +373,73 @@ func releaseNotesIn(t *testing.T, core string) (int, string) {
 		}
 	}
 	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "release-notes.sh"))
-	cmd := exec.Command("sh", script, "v0.3.0")
+	cmd := exec.Command("sh", script, "v"+version)
 	cmd.Dir = root
-	var out strings.Builder
+	var out, errOut strings.Builder
 	cmd.Stdout = &out
+	cmd.Stderr = &errOut
 	err := cmd.Run()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			return ee.ExitCode(), out.String()
+			return ee.ExitCode(), out.String(), errOut.String()
 		}
 		t.Fatal(err)
 	}
-	return 0, out.String()
+	return 0, out.String(), errOut.String()
+}
+
+// TestFR12AC5_ReleaseNeedsThePreviousReleaseCorpus: from 0.5.0 on, the
+// release fails before publishing when the previous release in CHANGELOG.md
+// has no history corpus (TECHNICAL-SPEC §14 "Upgrade compatibility", work
+// plan #531 D6); with it, the notes print. Releases before 0.5.0, and a
+// first release with no previous section, aren't checked.
+func TestFR12AC5_ReleaseNeedsThePreviousReleaseCorpus(t *testing.T) {
+	const changelog = "# Changelog\n\n## 0.6.0\n\nCore.\n\n## 0.5.1\n\nFix.\n\n## 0.5.0\n\nOld.\n"
+	corpus := func(v string) map[string]string {
+		return map[string]string{"internal/workflows/testdata/histories/" + v + "/corpus.json": "[]\n"}
+	}
+	code, out, errOut := releaseNotesAt(t, "0.6.0", changelog, nil)
+	if code != 1 || out != "" || !strings.Contains(errOut, "no history corpus for the previous release 0.5.1") {
+		t.Fatalf("without a corpus: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	// Another version's corpus doesn't count.
+	if code, _, errOut := releaseNotesAt(t, "0.6.0", changelog, corpus("0.5.0")); code != 1 || !strings.Contains(errOut, "0.5.1") {
+		t.Fatalf("with 0.5.0's corpus: code %d, stderr %q", code, errOut)
+	}
+	if code, out, errOut := releaseNotesAt(t, "0.6.0", changelog, corpus("0.5.1")); code != 0 || !strings.Contains(out, "Core.") {
+		t.Fatalf("with 0.5.1's corpus: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	// 0.5.1's previous is 0.5.0.
+	if code, _, errOut := releaseNotesAt(t, "0.5.1", changelog, corpus("0.5.1")); code != 1 || !strings.Contains(errOut, "previous release 0.5.0") {
+		t.Fatalf("0.5.1: code %d, stderr %q", code, errOut)
+	}
+	// A first release has nothing to carry.
+	if code, _, errOut := releaseNotesAt(t, "0.5.0", changelog, nil); code != 0 {
+		t.Fatalf("0.5.0 with no previous section: code %d, stderr %q", code, errOut)
+	}
+	// Before 0.5.0 there was no corpus to carry.
+	if code, _, errOut := releaseNotesAt(t, "0.4.0", "## 0.4.0\n\nCore.\n\n## 0.3.0\n\nOld.\n", nil); code != 0 {
+		t.Fatalf("0.4.0: code %d, stderr %q", code, errOut)
+	}
+	if code, _, errOut := releaseNotesAt(t, "1.0.0", "## 1.0.0\n\nCore.\n\n## 0.9.0\n\nOld.\n", nil); code != 1 || !strings.Contains(errOut, "0.9.0") {
+		t.Fatalf("1.0.0: code %d, stderr %q", code, errOut)
+	}
+}
+
+// TestFR12AC5_ThisReleaseCarriesThePreviousCorpus: the repository's own
+// CHANGELOG.md names a previous release whose corpus is committed.
+func TestFR12AC5_ThisReleaseCarriesThePreviousCorpus(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := regexp.MustCompile(`(?m)^## (\d+\.\d+\.\d+)`).FindAllStringSubmatch(string(b), 2)
+	if len(vs) < 2 {
+		t.Fatalf("CHANGELOG.md versions %v", vs)
+	}
+	if _, err := os.Stat(filepath.Join("..", "..", "internal", "workflows", "testdata", "histories", vs[1][1], "corpus.json")); err != nil {
+		t.Fatalf("no corpus for the previous release %s: %v", vs[1][1], err)
+	}
 }
 
 // TestT6_ReleaseNotesShowTheGateWaiver: a waiver appears under a "Release
