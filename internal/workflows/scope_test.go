@@ -1,10 +1,13 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,9 +43,9 @@ func (c *countingTracker) Changes(ctx context.Context, cur ports.Cursor) ([]port
 // foreignProjectRun runs a ProjectWorkflow for project wf on a worker that
 // serves only served, with a ready item, and returns the tracker's feed
 // reads and the error each Poll ended with.
-func foreignProjectRun(t *testing.T, wf string, served []string) (*wfHarness, *countingTracker, []error) {
+func foreignProjectRun(t *testing.T, wf string, served []string, logs io.Writer) (*wfHarness, *countingTracker, []error) {
 	t.Helper()
-	w := newWF(t)
+	w := newWFLogging(t, logs)
 	item := w.item()
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, approving())
@@ -80,7 +83,8 @@ func foreignProjectRun(t *testing.T, wf string, served []string) (*wfHarness, *c
 // and never reads that project's tracker or claims its items with the
 // stale workflow.
 func TestFR15AC3_WorkerRefusesForeignProjectActivity(t *testing.T) {
-	w, tr, polls := foreignProjectRun(t, "mdtoc-e2e", []string{"mayusuk-focus"})
+	var logs bytes.Buffer
+	w, tr, polls := foreignProjectRun(t, "mdtoc-e2e", []string{"mayusuk-focus"}, &logs)
 	if n := tr.changes.Load(); n != 0 {
 		t.Errorf("the worker read mayusuk-focus's change feed %d times for mdtoc-e2e's workflow", n)
 	}
@@ -93,12 +97,29 @@ func TestFR15AC3_WorkerRefusesForeignProjectActivity(t *testing.T) {
 	if claimed := w.rec.states(); len(claimed) != 0 {
 		t.Fatalf("the stale workflow moved items through %v", claimed)
 	}
+	// The worker logs the refusal at error level, with the project and the
+	// workflow (TECHNICAL-SPEC §6.1, work plan #477 D3, review R1).
+	var refused []string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, `msg="Refused another project's activity"`) {
+			refused = append(refused, l)
+		}
+	}
+	if len(refused) == 0 {
+		t.Fatalf("no refusal logged:\n%s", logs.String())
+	}
+	for _, want := range []string{"level=ERROR", "Project=mdtoc-e2e", "Served=mayusuk-focus", "WorkflowID=project/mdtoc-e2e", "ActivityType="} {
+		if !strings.Contains(refused[0], want) {
+			t.Errorf("refusal log %q doesn't have %q", refused[0], want)
+		}
+	}
 }
 
 // FR-15 AC3: the same workflow on a worker that serves its project runs as
 // before.
 func TestFR15AC3_WorkerRunsItsOwnProjectsActivities(t *testing.T) {
-	_, tr, polls := foreignProjectRun(t, "mdtoc-e2e", []string{"mdtoc-e2e"})
+	var logs bytes.Buffer
+	_, tr, polls := foreignProjectRun(t, "mdtoc-e2e", []string{"mdtoc-e2e"}, &logs)
 	if tr.changes.Load() == 0 {
 		t.Fatal("the worker didn't read the change feed for its own project")
 	}
@@ -107,13 +128,16 @@ func TestFR15AC3_WorkerRunsItsOwnProjectsActivities(t *testing.T) {
 			t.Fatalf("Poll failed: %v", err)
 		}
 	}
+	if strings.Contains(logs.String(), "Refused another project's activity") {
+		t.Fatal("the worker logged a refusal of its own project's activity")
+	}
 }
 
 // TECHNICAL-SPEC §6.1, work plan #477 D2: the project a workflow ID names.
 func TestFR15AC3_ProjectOfWorkflow(t *testing.T) {
 	for id, want := range map[string]string{
 		"project/mdtoc-e2e": "mdtoc-e2e", "item/p/3": "p", "mint/p": "p", "plan/p/plan-1": "p",
-		"deployment": "", "project/": "", "item/p": "", "plan//x": "", "mint/a/b": "", "other/p": "",
+		"deployment": "", "project/": "", "item/p": "", "plan//x": "", "mint/a/b": "a/b", "project/acme/web": "acme/web", "other/p": "",
 	} {
 		got, ok := ProjectOfWorkflow(id)
 		if got != want || ok != (want != "") {
