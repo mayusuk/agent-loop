@@ -3,7 +3,7 @@
 **Issue:** [#530](https://github.com/mayusuk/agent-loop/issues/530) (feature)
 **Branch:** `issue/530-move-pinned-workflows-to-the-current`
 **Base:** `origin/main @ dba91a4` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -52,8 +52,8 @@ When `agent-loop server start` comes up on build B, before it starts the project
 - **D3** [gap] TECHNICAL-SPEC §6.3: the "event that diverged" is the history event type and the replay command it met, as the SDK reports them (for example `history event ActivityTaskScheduled (activity Renamed), replay command ScheduleActivityTask (activity RecordDecision)`); for any other replay error, its first line. Why: the SDK's error carries no event ID.
 - **D4** [gap] TECHNICAL-SPEC §6.3, §11 `server start`: a move prints `moved <workflow> from <old> to <new>` on stdout. A refusal prints, also on stdout and on every start while it lasts, `can't move <workflow> from build <old> to <new>: its history doesn't replay on <new>: <event>. Run an agent-loop <old> worker until it ends, or abort it (agent-loop item abort <item>).` For a mint or plan workflow, which has no abort command, the sentence ends after "until it ends.". The notification carries the same text, with reason `build_replay_failed`, the workflow's project, and the item key for an item.
 - **D5** [gap] TECHNICAL-SPEC §6.3: a failure to list the pinned workflows stops `server start` (exit 1), so an upgrade never silently strands items; a failure to read, replay-check (other than a divergence) or move one workflow is printed as a warning on stderr (`agent-loop server start: warning: can't check|move <workflow> ...: <error>. It stays on build <old>; the next start tries again.`), that workflow is left on its build without a notification, and the next start tries again.
+- **D6** [gap] TECHNICAL-SPEC §6.3: the move runs after this build is made the deployment's current version and before the project workflows get their config signal. Why: a pinned override to B needs B's version to exist. Server start builds the deployment's notifier for this and doesn't print its warnings (desktop off outside macOS), since the worker already prints them.
 - **D7** [open] TECHNICAL-SPEC §14 tier 1: `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild` isn't in the release gate's tier 1 list; #531 adds `TestLiveTemporal_Upgrade` there and can take this one in or replace it.
-- **D6** [gap] TECHNICAL-SPEC §6.3: the move runs after this build is made the deployment's current version and before the project workflows get their config signal. Why: a pinned override to B needs B's version to exist.
 
 ## Verification
 
@@ -66,4 +66,8 @@ Standard checks. The live test runs with `AGENT_LOOP_LIVE=1 go test ./internal/w
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. `internal/workflows/upgrade.go` has `FetchHistory`, `ReplayCheck` (a `*ReplayError` naming the diverging event, D3) and `MoveToBuild` (pinned override). `api.PinnedWorkflow` carries its run ID. The projection logs moves and refusals in `workflow_moves` (D1). `cmd/agent-loop/upgrade.go` `movePinned` moves the workflows that replay, prints and records each move, refuses the others with the event and options and notifies once (D2, D4), and leaves a workflow it can't read or move for the next start (D5). `server start` runs it after making its build current and before the project workflows get their config (D6).
+
+Tests: `TestFR12AC5_ReplayCheck*`, `TestFR12AC5_DivergedEventNamesExtraAndMissingCommands`, `TestFR12AC5_FetchHistoryReadsTheWholeRun`, `TestFR12AC5_MoveToBuildSetsAPinnedOverride` (SDK mock client), `TestFR12AC5_RecordMoveLogsEachMoveOnce`, `TestFR12AC5_ServerStartMovesPinnedWorkflows` (moves, refusal, one notification, second start, auto-upgrade types, board's `build 0.4.0`), `TestFR12AC5_ServerStartLeavesAWorkflowItCantReachForTheNextStart`, `TestFR12AC5_RefusalNamesTheWorkflowsProject`, `TestFR12AC5_TemporalMoverReplaysTheRunItMoves`, and the live `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild`, which passed locally on a dev server (`AGENT_LOOP_LIVE=1`, 12 s).
+
+Deviations: none. Not covered by a unit test: the few lines in `runServerStart` that build the notifier and call `movePinned`, since `server start` needs a real Temporal server. No follow-up issues; the cross-version corpus and the tier 1 upgrade test are #531, and showing moves in `agent-loop log` is D1's open part.
