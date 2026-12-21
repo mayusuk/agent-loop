@@ -4,7 +4,7 @@
 **Branch:** `issue/533-docs-changelogs-and-the-0-5-0-release`
 **Base:** `origin/main @ fb23037` (checked before branching)
 **Plan:** [docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md](../plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md) (task T7, tracking #526)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -30,7 +30,7 @@ Release step 1 of `docs/RELEASING.md` for 0.5.0, and the docs: the `## 0.5.0` se
 - [x] 1. Changelogs and `Release` 0.5.0 (with the handlers README release line and the guide's base image, which tests tie to them).
 - [x] 2. GETTING-STARTED: contents, "Upgrading", "Changing the profile", "Removing a project".
 - [x] 3. handlers/README.md: agent flags and `check-args`.
-- [ ] 4. Outcome, verify, ship.
+- [x] 4. Outcome, verify, ship.
 
 ## Acceptance criteria
 
@@ -57,4 +57,8 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+- `CHANGELOG.md` `## 0.5.0` (renamed from `0.5.0 (unreleased)`): an intro with the upgrade note, and entries for #530 (#510), #529, #525, #532 (#480), #477, #479, #524, #564, #527, #528 and #523 (PR #537, with its folded spec follow-ups), #498, #531 (#511), #509 and #470. The raised-limit entry says only the profile's daily limits wake items (D2).
+- `handlers/CHANGELOG.md` `## 0.5.0`: agent flags and `check-args` (#479), the review prompt line (#564), contract 1.1, the upgrade note. `Release = "0.5.0"`, with the test that pins it and the README's version lines (D3).
+- GETTING-STARTED: a contents list; new §8 "Upgrading" (steps, the move on `server start`, the refusal and its options, the `build <id>` wait, `host check`, N-1 and each minor release); "Removing a project" (renamed) and "Changing the profile" linked; Troubleshooting is §9 with a row for the build wait; the base image example is `0.5.0` (D4, D5).
+- handlers/README.md "Agent flags": when `check-args` runs, per #479 D9's owner ruling (D6), and `stage_args_unchecked`.
+- Deviation: the issue's last two acceptance criteria (the 0.5.0 corpus and the `v0.5.0` release gate run) aren't in this PR (D1); the owner does them after it merges, so #533 stays open. No follow-up issues filed.
