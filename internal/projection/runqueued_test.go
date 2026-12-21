@@ -28,12 +28,12 @@ func TestFR14AC2_RunQueuedLooksAtTheNamedRun(t *testing.T) {
 	}
 	queued := func(project, id string, want bool, why string) {
 		t.Helper()
-		got, err := db.RunQueued(ctx, project, id)
+		q, err := db.RunQueued(ctx, project, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got != want {
-			t.Errorf("%s: queued %v, want %v", why, got, want)
+		if q.Queued != want {
+			t.Errorf("%s: queued %v, want %v", why, q.Queued, want)
 		}
 	}
 	queued("p", "m1", false, "no such run")

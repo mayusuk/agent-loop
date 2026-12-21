@@ -25,6 +25,10 @@ service AgentLoop {
   // PlanAbandon abandons a plan in materialise_escalated, or fails with
   // FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
   rpc PlanAbandon(PlanAbandonRequest) returns (PlanAbandonReply);
+  // ProjectReload reads the project's profile again, validates it and sends
+  // the server settings to the project's workflow (FR-12 AC5, TECHNICAL-SPEC
+  // §11, #525). A profile with errors is refused in the reply.
+  rpc ProjectReload(ProjectReloadRequest) returns (ProjectReloadReply);
 }
 
 message BoardRequest {
@@ -129,6 +133,36 @@ message ItemCommandRequest {
 message ProjectCommandRequest {
   string project = 1;
   PauseCommandKind command = 2;
+}
+
+message ProjectReloadRequest {
+  string project = 1;
+}
+
+// ValidationProblem is one problem project validate reports.
+message ValidationProblem {
+  // severity is "error" or "warning".
+  string severity = 1;
+  string code = 2;
+  string message = 3;
+  string hint = 4;
+}
+
+message ProjectReloadReply {
+  // workflow_id is the project workflow the config was signalled to; empty
+  // when the reload was refused.
+  string workflow_id = 1;
+  // refused: the profile has errors, so nothing was sent and the running
+  // config is unchanged (work plan #525 D2).
+  bool refused = 2;
+  // problems are the validation errors and warnings.
+  repeated ValidationProblem problems = 3;
+  // server_changes are the server settings that changed from the config
+  // the project ran with, as profile keys, sorted.
+  repeated string server_changes = 4;
+  // worker_changes are the worker settings that differ from the profile
+  // the server started with; they apply when the workers restart.
+  repeated string worker_changes = 5;
 }
 
 message DeploymentCommandRequest {

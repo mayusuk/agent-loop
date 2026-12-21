@@ -3,6 +3,18 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## 0.5.0 (unreleased)
+
+### Added
+
+- **`agent-loop project reload <project>`** (#525): applies the profile's server settings without
+  a server restart. The server reads `.agent-loop.toml` again and validates it as `project validate`
+  does; a profile with errors is refused, with the errors printed and exit 1, and the project keeps
+  its settings. It prints the server settings it applied and the worker settings that changed
+  since the server started, which apply when the workers restart. An item keeps the stage
+  capabilities it started with, so the board's capable-host wait judges each item against its own
+  set and only items started after the reload against the new one.
+
 ## 0.4.0
 
 A change isn't reviewed until its required checks pass, and a failed check goes back to the coder

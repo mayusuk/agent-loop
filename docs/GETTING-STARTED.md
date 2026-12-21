@@ -231,6 +231,22 @@ You don't have to do any of this. Each step is optional:
 | 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
 
+### Changing the profile
+
+The server and the workers read `.agent-loop.toml` when they start; nothing watches the file. After you edit it:
+
+- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities) apply with a server restart, or without one:
+
+  ```sh
+  agent-loop project reload <project>
+  ```
+
+  The server reads the profile again and checks it as `agent-loop project validate` does. A profile with errors is refused: the errors are printed, the command exits 1, and the project keeps running with the settings it had. Otherwise it prints `Reloaded project/<project>` and the server settings it applied, or `No server setting changed.`
+
+- **Worker settings** (a stage's `command`, runner or image, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
+
+An item, mint or plan that is already running keeps the settings it started with until it ends; new ones get the new settings. For example, an item in its third review round keeps `max_rounds = 3` after you raise it to 5.
+
 ### Run stages in a container (v0.2)
 
 With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker
