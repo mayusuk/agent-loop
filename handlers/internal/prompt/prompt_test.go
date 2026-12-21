@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -689,6 +690,37 @@ func TestD7_ParseFlags(t *testing.T) {
 		_, err := ParseFlags(c.args)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// TestTS7_2_ParseFlagsAgentFlags: everything after the first "--" is
+// claude's agent flags, kept in order and checked against the allow list;
+// the handler flags before it parse as before (TECHNICAL-SPEC §7.2, work
+// plan #479 D2).
+func TestTS7_2_ParseFlagsAgentFlags(t *testing.T) {
+	f, err := ParseFlags([]string{"--skill", "work-issue", "--", "--model", "opus", "--effort=high"})
+	if err != nil || f.Skill != "work-issue" || !slices.Equal(f.Agent, []string{"--model", "opus", "--effort=high"}) {
+		t.Errorf("flags = %+v, %v", f, err)
+	}
+	f, err = ParseFlags([]string{"--"})
+	if err != nil || len(f.Agent) != 0 {
+		t.Errorf("a bare --: flags = %+v, %v; want no agent flags", f, err)
+	}
+	f, err = ParseFlags([]string{"--unsandboxed"})
+	if err != nil || f.Agent != nil {
+		t.Errorf("no --: flags = %+v, %v", f, err)
+	}
+	for args, want := range map[string][]string{
+		`claude flag "--settings" isn't allowed`:       {"--", "--settings", "x"},
+		`claude flag "--skill" isn't allowed`:          {"--", "--skill", "x"},
+		`unknown argument "--model"`:                   {"--model", "opus", "--"},
+		"claude flag --effort is given more than once": {"--", "--effort", "low", "--effort", "high"},
+		"--claude needs a path":                        {"--claude", "--", "--model", "opus"},
+		`claude flag "--" isn't allowed`:               {"--", "--model", "opus", "--", "x"},
+	} {
+		if _, err := ParseFlags(want); err == nil || !strings.Contains(err.Error(), args) {
+			t.Errorf("%q: err = %v, want %q", want, err, args)
 		}
 	}
 }

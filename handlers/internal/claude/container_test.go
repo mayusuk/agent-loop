@@ -107,14 +107,20 @@ func TestT8_SandboxMode(t *testing.T) {
 }
 
 func TestT8_ModeArgs(t *testing.T) {
-	got := strings.Join(Mode{Container: true}.Args("-go"), " ")
+	got := strings.Join(Mode{Container: true}.Args(nil, "-go"), " ")
 	if want := "-p --output-format json --dangerously-skip-permissions -- -go"; got != want {
 		t.Errorf("container args = %q, want %q", got, want)
 	}
-	if got := strings.Join(Mode{Settings: "/s.json"}.Args("go"), " "); got != strings.Join(Args("go", "/s.json"), " ") {
+	// The stage's agent flags come first in a container too (TECHNICAL-SPEC §7.2).
+	got = strings.Join(Mode{Container: true}.Args([]string{"--model=opus"}, "go"), " ")
+	if want := "--model=opus -p --output-format json --dangerously-skip-permissions -- go"; got != want {
+		t.Errorf("container args with agent flags = %q, want %q", got, want)
+	}
+	agent := []string{"--effort", "high"}
+	if got := strings.Join(Mode{Settings: "/s.json"}.Args(agent, "go"), " "); got != strings.Join(Args(agent, "go", "/s.json"), " ") {
 		t.Errorf("settings args = %q", got)
 	}
-	if got := strings.Join(Mode{}.Args("go"), " "); got != strings.Join(Args("go", ""), " ") {
+	if got := strings.Join(Mode{}.Args(nil, "go"), " "); got != strings.Join(Args(nil, "go", ""), " ") {
 		t.Errorf("unsandboxed args = %q", got)
 	}
 }

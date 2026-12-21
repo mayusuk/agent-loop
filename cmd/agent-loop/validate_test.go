@@ -93,6 +93,11 @@ func TestFR1AC2_ValidateNamesEachSeededProblem(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
+	// ["sh", "-c", "true"] isn't `<program> <stage> <args>`, so its
+	// arguments aren't checked (owner ruling on work plan #479 D9).
+	if strings.Contains(out, "stage_args_") {
+		t.Errorf("a command not of the form <program> <stage> <args> was checked:\n%s", out)
+	}
 	if strings.Count(out, "        fix: ") != 9 {
 		t.Errorf("every problem needs a fix line:\n%s", out)
 	}

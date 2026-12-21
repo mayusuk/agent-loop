@@ -145,9 +145,13 @@ func TestFR18AC3_StageMismatchThroughCLI(t *testing.T) {
 
 func TestStageArgumentsAreFailed(t *testing.T) {
 	cases := map[string][]string{
-		`implement: unknown argument "--model" (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`:      {"--model", "x"},
-		`implement: --skill is given more than once (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`: {"--skill", "a", "--skill", "b"},
-		`implement: --skill needs a skill name (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed])`:      {"--skill"},
+		`implement: unknown argument "--model" (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:      {"--model", "x"},
+		`implement: --skill is given more than once (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`: {"--skill", "a", "--skill", "b"},
+		`implement: --skill needs a skill name (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:      {"--skill"},
+		// A claude flag outside the allow list fails the run before claude
+		// starts, naming it (TECHNICAL-SPEC §7.2).
+		`implement: claude flag "--dangerously-skip-permissions" isn't allowed (allowed: --model, --fallback-model, --effort, --append-system-prompt) (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`: {"--", "--model", "opus", "--dangerously-skip-permissions"},
+		`implement: claude flag --model needs a value (write --model=<value> for a value that starts with -) (usage: implement [--skill <name>] [--claude <path>] [--deadline-margin <duration>] [--unsandboxed] [-- <claude flags>])`:                                          {"--", "--model", "--settings=x"},
 	}
 	for want, args := range cases {
 		e := env(t, "implement")
@@ -169,6 +173,8 @@ func TestD7_SkillFlagIsAccepted(t *testing.T) {
 		{"--skill", "work-issue"}, {"--skill=work-issue"},
 		{"--claude", "/x/claude"}, {"--claude=/x/claude", "--deadline-margin=30s"},
 		{"--deadline-margin", "1m", "--skill", "review-pr"},
+		// Allowed claude flags after "--" (TECHNICAL-SPEC §7.2).
+		{"--", "--model", "opus", "--effort=high"}, {"--skill", "review-pr", "--", "--append-system-prompt", "Be terse."},
 	} {
 		e := env(t, "address")
 		var stdout, stderr bytes.Buffer
@@ -223,6 +229,49 @@ func TestI3_5_InitHasNoSetup(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "no repository setup") || stdout.Len() != 0 {
 			t.Errorf("%q: stdout %q, stderr %q", args, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// TestI3_5_CheckArgsAcceptsWhatARunAccepts: check-args exits 0, printing
+// nothing, for arguments a stage run accepts, agent flags included
+// (INTEGRATION-SPEC §3.5, work plan #479 D4).
+func TestI3_5_CheckArgsAcceptsWhatARunAccepts(t *testing.T) {
+	for _, args := range [][]string{
+		{"implement"},
+		{"implement", "--", "--model", "opus", "--effort", "high"},
+		{"review", "--skill", "review-pr", "--", "--fallback-model=sonnet"},
+		{"address", "--deadline-margin", "1m", "--"},
+		{"mint", "--unsandboxed", "--", "--append-system-prompt", "Be terse."},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := realMain(append([]string{"check-args"}, args...), os.Getenv, &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("%q: exit %d, stdout %q, stderr %q", args, code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// TestI3_5_CheckArgsRefuses: check-args exits 1 with the reason on stderr
+// for a claude flag outside the allow list, a bad handler flag and a stage
+// it doesn't run, and 2 without a stage (INTEGRATION-SPEC §3.5,
+// TECHNICAL-SPEC §7.2, work plan #479 D4).
+func TestI3_5_CheckArgsRefuses(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"implement", "--", "--model", "opus", "--dangerously-skip-permissions"}, ExitRefused,
+			`agent-loop-claude check-args: implement: claude flag "--dangerously-skip-permissions" isn't allowed (allowed: --model, --fallback-model, --effort, --append-system-prompt) (usage: implement `},
+		{[]string{"review", "--model", "opus"}, ExitRefused, `agent-loop-claude check-args: review: unknown argument "--model"`},
+		{[]string{"address", "--skill", "a b"}, ExitRefused, `invalid skill name "a b"`},
+		{[]string{"merge", "--", "--model", "opus"}, ExitRefused, `agent-loop-claude check-args: "merge" isn't a stage this handler runs`},
+		{nil, ExitUsage, "usage: agent-loop-claude check-args <stage> [args...]"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := realMain(append([]string{"check-args"}, c.args...), os.Getenv, &stdout, &stderr)
+		if code != c.code || stdout.Len() != 0 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("%q: exit %d (want %d), stdout %q, stderr %q, want %q", c.args, code, c.code, stdout.String(), stderr.String(), c.want)
 		}
 	}
 }
