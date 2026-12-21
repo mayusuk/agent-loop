@@ -633,6 +633,28 @@ func TestFR6AC2_ManualReplyReviewFollowsTheTable(t *testing.T) {
 	}
 }
 
+// TestFR6AC2_OwnerPushReviewFollowsTheTable: an owner_push review (the
+// owner escalated, pushed and resumed) that leaves only a sub-threshold
+// finding goes to the coder in findings mode while the allowance lasts, and
+// the review after that run is counted round 2; with the allowance used up,
+// it merges (D2, D50).
+func TestFR6AC2_OwnerPushReviewFollowsTheTable(t *testing.T) {
+	ownerPush := func(p Policy) *harness {
+		h := inReview(t, p).reviewed(nil)
+		h.owner(MarkerNeedsOwner, true).state(StateEscalated)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}).state(StateEscalated)
+		return h.owner(MarkerNeedsOwner, false).reviewKind(contract.KindOwnerPush)
+	}
+	h := ownerPush(Policy{MaxRounds: 3})
+	h.reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
+	h.addressed("h3").reviewKind(contract.KindRound)
+	if r := h.runStage().Review.Round; r != 2 {
+		t.Fatalf("round = %d, want 2", r)
+	}
+
+	ownerPush(Policy{MaxRounds: 1}).reviewed([]Finding{open2}).state(StateMerging)
+}
+
 // TestFR10AC2_Rule5SubThresholdFindingWithAllowanceLeft: after a wait, a
 // latest review that left only a sub-threshold finding goes to the coder
 // while the allowance lasts, and to merge once it is used up (TECHNICAL-SPEC
