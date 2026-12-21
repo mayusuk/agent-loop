@@ -30,9 +30,9 @@ Each release now leaves a corpus of workflow histories, recorded with its own co
 
 ## Steps
 
-- [ ] 1. Recorder and its build check (`go vet -tags recordhistories` in a test).
-- [ ] 2. `scripts/record-histories.sh`, and the 0.4.0 corpus recorded with it.
-- [ ] 3. Corpus replay test, and the machine-details check over the corpus.
+- [x] 1. Recorder and its build check (`go vet -tags recordhistories` in a test).
+- [x] 2. `scripts/record-histories.sh`, and the 0.4.0 corpus recorded with it.
+- [x] 3. Corpus replay test, and the machine-details check over the corpus.
 - [ ] 4. Release-notes corpus check with tests, and docs/RELEASING.md.
 - [ ] 5. `TestLiveTemporal_Upgrade` with the old-build worker.
 - [ ] 6. Tier 1 list and `release-gate.yml` tags.
@@ -48,6 +48,10 @@ Each release now leaves a corpus of workflow histories, recorded with its own co
 
 - **D1** [gap] TECHNICAL-SPEC §14 "History corpus": each corpus directory has a `corpus.json` manifest listing each history's file, workflow ID and state, and the replay runs each under its workflow ID. Why: some histories (slot tokens) name their workflow ID, and the manifest makes the states each corpus covers visible.
 - **D2** [gap] TECHNICAL-SPEC §14 "History corpus": N-1 is the second `## X.Y.Z` heading of `CHANGELOG.md` (the first is the version in development). The replay test replays every corpus whose version is at least N-1 and fails when N-1's is missing. Why: the code's own version is the top section, and the changelog is already the release's source of the version.
+
+- **D3** [gap] TECHNICAL-SPEC §14 "History corpus": the recorder is `TestFR12AC5_RecordHistoryCorpus`, run with `AGENT_LOOP_LIVE=1`, `AGENT_LOOP_CORPUS_VERSION=<version>` and an optional `AGENT_LOOP_CORPUS_DIR`; `scripts/record-histories.sh <tag>` records with the tag's code into `testdata/histories/<tag without v>/`, replacing that directory, and uses this checkout's recorder when the tag has none (0.4.0). Why: the spec names the script and the tag, not the interface.
+- **D4** [gap] TECHNICAL-SPEC §14 "History corpus": the corpus's waiting_limit history is a provider-limit wait (reason `provider_limit`); a daily-limit wait isn't recorded separately, since the item workflow code that waits is the same and the daily count lives in the projection. The project and deployment histories are a project holding a slot with a waiter and the deployment that granted it, and a project run that continued as new with an item open. A continue-as-new history is the first run, ended by continue-as-new (an item paused past its event limit). Why: the spec lists the states, not how to reach them.
+- **D5** [gap] TECHNICAL-SPEC §14 "History corpus": every corpus must hold a history for each listed state (the replay test checks `corpus.json`), so a recorder change can't drop one silently. Why: AC1 asks for every state.
 
 ## Verification
 

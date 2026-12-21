@@ -1,0 +1,82 @@
+[
+  {
+    "file": "deployment_slots.json",
+    "workflow_id": "deployment",
+    "state": "deployment with the slot granted"
+  },
+  {
+    "file": "item_addressing.json",
+    "workflow_id": "item/p/3",
+    "state": "addressing"
+  },
+  {
+    "file": "item_checking.json",
+    "workflow_id": "item/p/3",
+    "state": "checking"
+  },
+  {
+    "file": "item_continue_as_new.json",
+    "workflow_id": "item/p/3",
+    "state": "item run ended by continue-as-new"
+  },
+  {
+    "file": "item_escalated_gate_failed.json",
+    "workflow_id": "item/p/3",
+    "state": "escalated gate_failed"
+  },
+  {
+    "file": "item_escalated_round_limit.json",
+    "workflow_id": "item/p/3",
+    "state": "escalated round_limit"
+  },
+  {
+    "file": "item_implementing.json",
+    "workflow_id": "item/p/3",
+    "state": "implementing"
+  },
+  {
+    "file": "item_in_review.json",
+    "workflow_id": "item/p/3",
+    "state": "in_review"
+  },
+  {
+    "file": "item_merging.json",
+    "workflow_id": "item/p/3",
+    "state": "merging"
+  },
+  {
+    "file": "item_paused.json",
+    "workflow_id": "item/p/3",
+    "state": "paused"
+  },
+  {
+    "file": "item_waiting_limit.json",
+    "workflow_id": "item/p/3",
+    "state": "waiting_limit provider_limit"
+  },
+  {
+    "file": "item_waiting_slot.json",
+    "workflow_id": "item/p/4",
+    "state": "implementing waiting for a slot"
+  },
+  {
+    "file": "mint_in_progress.json",
+    "workflow_id": "mint/p",
+    "state": "minting"
+  },
+  {
+    "file": "plan_materialise_escalated.json",
+    "workflow_id": "plan/p/003-auth",
+    "state": "materialise_escalated"
+  },
+  {
+    "file": "project_continue_as_new.json",
+    "workflow_id": "project/p",
+    "state": "project run ended by continue-as-new, with an item open"
+  },
+  {
+    "file": "project_slots.json",
+    "workflow_id": "project/p",
+    "state": "project with a slot held and a waiter"
+  }
+]
