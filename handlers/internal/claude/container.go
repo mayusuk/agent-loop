@@ -36,19 +36,21 @@ type Mode struct {
 // Unsandboxed reports whether claude runs with no sandbox at all.
 func (m Mode) Unsandboxed() bool { return m.Settings == "" && !m.Container }
 
-// Args returns claude's arguments for one headless run in this mode.
-func (m Mode) Args(prompt string) []string {
+// Args returns claude's arguments for one headless run in this mode, with
+// the stage's agent flags first (TECHNICAL-SPEC §7.2).
+func (m Mode) Args(agent []string, prompt string) []string {
 	if m.Container {
-		return ContainerArgs(prompt)
+		return ContainerArgs(agent, prompt)
 	}
-	return Args(prompt, m.Settings)
+	return Args(agent, prompt, m.Settings)
 }
 
 // ContainerArgs returns claude's arguments for a run in the docker
 // runner's container: skip-permissions and no settings (TECHNICAL-SPEC
-// §7.2, work plan #206 D2). The prompt is last, after "--".
-func ContainerArgs(prompt string) []string {
-	return []string{"-p", "--output-format", "json", "--dangerously-skip-permissions", "--", prompt}
+// §7.2, work plan #206 D2). The stage's agent flags come first, and the
+// prompt is last, after "--".
+func ContainerArgs(agent []string, prompt string) []string {
+	return append(append([]string(nil), agent...), "-p", "--output-format", "json", "--dangerously-skip-permissions", "--", prompt)
 }
 
 // SandboxMode decides how claude runs from the run's environment (getenv)
