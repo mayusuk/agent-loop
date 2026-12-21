@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
@@ -184,9 +183,11 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 }
 
 // startServerWorkflows starts the deployment and project workflows, or
-// leaves the running ones be. The deployment gets [limits] agent_runs as a
-// signal with its start, which also reaches a deployment workflow that is
-// already running (work plan #161 D4).
+// signals the running ones. Each gets its settings as a signal with its
+// start, which also reaches a workflow that is already running: the
+// deployment its [limits] agent_runs (work plan #161 D4), the project the
+// profile's server settings as a config signal (TECHNICAL-SPEC §6.2
+// "Profile changes", #523 D-a).
 func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Deployment, name string, pcfg workflows.ProjectConfig) error {
 	_, err := c.SignalWithStartWorkflow(ctx, workflows.DeploymentID, workflows.SignalLimits,
 		workflows.LimitsSignal{AgentRuns: dep.Limits.AgentRuns},
@@ -195,10 +196,10 @@ func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Dep
 	if err != nil {
 		return err
 	}
-	_, err = c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID: workflows.ProjectID(name), TaskQueue: workflows.CoreQueue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-	}, "ProjectWorkflow", workflows.ProjectInput{Config: pcfg})
+	_, err = c.SignalWithStartWorkflow(ctx, workflows.ProjectID(name), workflows.SignalConfig,
+		workflows.ConfigSignal{Config: pcfg},
+		client.StartWorkflowOptions{ID: workflows.ProjectID(name), TaskQueue: workflows.CoreQueue},
+		"ProjectWorkflow", workflows.ProjectInput{Config: pcfg})
 	return err
 }
 

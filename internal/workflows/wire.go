@@ -42,6 +42,11 @@ const (
 	// AI provider limited, or the owner ending such a wait (v0.2 plan D13,
 	// work plan #178 D7).
 	SignalProviderWait = "provider_wait"
+	// SignalConfig is the project's server settings from the profile, sent
+	// on every server start (and by project reload): the project takes them
+	// for everything it starts from then on (TECHNICAL-SPEC §6.2 "Profile
+	// changes", #523).
+	SignalConfig = "config"
 
 	// UpdateMint is the owner's mint, an Update on the project: it starts
 	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
