@@ -1,7 +1,11 @@
 package workflows
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
+	"time"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -55,6 +59,7 @@ func (p *projectWF) applyConfig(c ProjectConfig) bool {
 		p.loc = core.DayLocation(loc, c.ClockOffset, workflow.Now(p.ctx))
 	}
 	p.cfg = c
+	p.tookConfig(workflow.Now(p.ctx))
 	log.Info("config applied", "changed", changed)
 	if c.AgentRuns != old.AgentRuns {
 		p.askSlot()
@@ -65,6 +70,27 @@ func (p *projectWF) applyConfig(c ProjectConfig) bool {
 		p.wakeWaiting(MustSignal(core.DailyLimitRaised{At: core.At{Time: workflow.Now(p.ctx)}}))
 	}
 	return true
+}
+
+// ConfigHash is the first 12 hex digits of the SHA-256 of the config's
+// JSON, as the server sends it (TECHNICAL-SPEC §10, work plan #532 D4).
+func ConfigHash(c ProjectConfig) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// tookConfig records the running config's hash, and at is when it was
+// taken, unless the project already runs with that config: a continue-as-
+// new, a restart or a config signal with the same settings keeps the time
+// (work plan #532 D4). It writes only the state, so it needs no version.
+func (p *projectWF) tookConfig(at time.Time) {
+	if h := ConfigHash(p.cfg); h != p.st.ConfigHash {
+		p.st.ConfigHash, p.st.ConfigApplied = h, at
+	}
 }
 
 // ConfigChanges names the profile keys whose values differ between two

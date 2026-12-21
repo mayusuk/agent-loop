@@ -131,6 +131,11 @@ func printBoard(w io.Writer, b *apiv1.BoardReply) {
 			waits = append(waits, planWait(pl))
 		}
 		head := "Project " + p.GetName()
+		if h := p.GetConfigHash(); h != "" {
+			// The config the project runs with (TECHNICAL-SPEC §10, work
+			// plan #532 D5).
+			head += " (config " + h + " applied " + p.GetConfigApplied() + ")"
+		}
 		if len(waits) > 0 {
 			head += ": " + strings.Join(waits, "; ")
 		}

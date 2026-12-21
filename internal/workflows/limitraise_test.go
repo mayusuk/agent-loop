@@ -136,9 +136,11 @@ func TestFR16AC4_LoweredLimitDoesntStopARunningStage(t *testing.T) {
 	lowered := w.cfg
 	lowered.DailyRuns = 1
 	impl := passing("agent/" + string(item))
+	var mid string
 	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
 		w.env.SignalWorkflow(SignalConfig, ConfigSignal{Config: lowered})
 		time.Sleep(200 * time.Millisecond) // the project takes it while the stage runs
+		mid = w.projectView(t).State.ConfigHash
 		return impl(h, in, out)
 	})
 	w.handle(contract.StageReview, approving())
@@ -150,5 +152,8 @@ func TestFR16AC4_LoweredLimitDoesntStopARunningStage(t *testing.T) {
 	}
 	if states := w.rec.states(); !slices.Equal(states, limitWaitThenMerge) {
 		t.Fatalf("states %v, want %v", states, limitWaitThenMerge)
+	}
+	if mid != ConfigHash(lowered) {
+		t.Fatalf("while implement ran the project ran config %q, want the lowered one %q", mid, ConfigHash(lowered))
 	}
 }

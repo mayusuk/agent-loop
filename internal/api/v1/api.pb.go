@@ -337,7 +337,13 @@ type ProjectBoard struct {
 	// plans are the project's planning waits (FR-11 AC1, FR-10 AC1, work
 	// plan #158 D8): a running mint, a mint in mint_escalated, and the open
 	// plan proposals.
-	Plans         []*BoardPlan `protobuf:"bytes,11,rep,name=plans,proto3" json:"plans,omitempty"`
+	Plans []*BoardPlan `protobuf:"bytes,11,rep,name=plans,proto3" json:"plans,omitempty"`
+	// config_hash names the config the project workflow runs with (12 hex
+	// digits of its SHA-256), and config_applied is when the workflow took
+	// it, RFC 3339 in UTC (TECHNICAL-SPEC §10, work plan #532 D4). Both are
+	// empty when the workflow couldn't be queried or hasn't recorded them.
+	ConfigHash    string `protobuf:"bytes,12,opt,name=config_hash,json=configHash,proto3" json:"config_hash,omitempty"`
+	ConfigApplied string `protobuf:"bytes,13,opt,name=config_applied,json=configApplied,proto3" json:"config_applied,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -447,6 +453,20 @@ func (x *ProjectBoard) GetPlans() []*BoardPlan {
 		return x.Plans
 	}
 	return nil
+}
+
+func (x *ProjectBoard) GetConfigHash() string {
+	if x != nil {
+		return x.ConfigHash
+	}
+	return ""
+}
+
+func (x *ProjectBoard) GetConfigApplied() string {
+	if x != nil {
+		return x.ConfigApplied
+	}
+	return ""
 }
 
 // BoardPlan is one planning wait on the board (work plan #158 D8).
@@ -762,8 +782,12 @@ func (x *ProjectCommandRequest) GetCommand() PauseCommandKind {
 }
 
 type ProjectReloadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Project       string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Project string                 `protobuf:"bytes,1,opt,name=project,proto3" json:"project,omitempty"`
+	// dry_run reads and validates the profile and answers with what a
+	// reload would change, without signalling the workflow (TECHNICAL-SPEC
+	// §11, work plan #532 D6).
+	DryRun        bool `protobuf:"varint,2,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -803,6 +827,13 @@ func (x *ProjectReloadRequest) GetProject() string {
 		return x.Project
 	}
 	return ""
+}
+
+func (x *ProjectReloadRequest) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
 }
 
 // ValidationProblem is one problem project validate reports.
@@ -1517,7 +1548,7 @@ const file_api_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\"\n" +
 	"\fcapabilities\x18\x02 \x03(\tR\fcapabilities\x12\x18\n" +
 	"\ahealthy\x18\x03 \x01(\bR\ahealthy\x121\n" +
-	"\x15last_seen_seconds_ago\x18\x04 \x01(\x03R\x12lastSeenSecondsAgo\"\xf7\x02\n" +
+	"\x15last_seen_seconds_ago\x18\x04 \x01(\x03R\x12lastSeenSecondsAgo\"\xbf\x03\n" +
 	"\fProjectBoard\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06paused\x18\x02 \x01(\bR\x06paused\x12.\n" +
@@ -1532,7 +1563,10 @@ const file_api_proto_rawDesc = "" +
 	"\vdaily_spend\x18\n" +
 	" \x01(\x01R\n" +
 	"dailySpend\x121\n" +
-	"\x05plans\x18\v \x03(\v2\x1b.agentloop.api.v1.BoardPlanR\x05plans\"\xaa\x01\n" +
+	"\x05plans\x18\v \x03(\v2\x1b.agentloop.api.v1.BoardPlanR\x05plans\x12\x1f\n" +
+	"\vconfig_hash\x18\f \x01(\tR\n" +
+	"configHash\x12%\n" +
+	"\x0econfig_applied\x18\r \x01(\tR\rconfigApplied\"\xaa\x01\n" +
 	"\tBoardPlan\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x17\n" +
 	"\amint_id\x18\x02 \x01(\tR\x06mintId\x12\x19\n" +
@@ -1559,9 +1593,10 @@ const file_api_proto_rawDesc = "" +
 	"\acommand\x18\x03 \x01(\x0e2!.agentloop.api.v1.ItemCommandKindR\acommand\"o\n" +
 	"\x15ProjectCommandRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\x12<\n" +
-	"\acommand\x18\x02 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"0\n" +
+	"\acommand\x18\x02 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"I\n" +
 	"\x14ProjectReloadRequest\x12\x18\n" +
-	"\aproject\x18\x01 \x01(\tR\aproject\"q\n" +
+	"\aproject\x18\x01 \x01(\tR\aproject\x12\x17\n" +
+	"\adry_run\x18\x02 \x01(\bR\x06dryRun\"q\n" +
 	"\x11ValidationProblem\x12\x1a\n" +
 	"\bseverity\x18\x01 \x01(\tR\bseverity\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +

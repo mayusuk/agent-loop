@@ -107,6 +107,12 @@ type ProjectState struct {
 	// HoldBypass are the items whose next agent stage the hold doesn't
 	// refuse, once (work plan #178 D7).
 	HoldBypass []string `json:",omitempty"`
+	// ConfigHash names the config the project runs with (ConfigHash), and
+	// ConfigApplied is when the project took it: at a start, or at a config
+	// signal that changed it (TECHNICAL-SPEC §10, work plan #532 D4). The
+	// board shows both.
+	ConfigHash    string    `json:",omitempty"`
+	ConfigApplied time.Time `json:",omitzero"`
 }
 
 // ConfigSignal is the config signal's payload: the whole ProjectConfig as
@@ -158,6 +164,7 @@ func (p *projectWF) coreCtx() workflow.Context {
 // project pause, and the admission of every stage start.
 func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	p := &projectWF{ctx: ctx, cfg: in.Config, childEnded: workflow.NewChannel(ctx)}
+	started := workflow.Now(ctx)
 	loc, err := location(in.Config.Timezone)
 	if err != nil {
 		return temporal.NewNonRetryableApplicationError("bad time zone", "config", err)
@@ -194,6 +201,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	if p.st.Waiting == nil {
 		p.st.Waiting = map[string]string{}
 	}
+	p.tookConfig(started)
 	if err := workflow.SetQueryHandler(ctx, QueryState, func() (ProjectView, error) {
 		return ProjectView{State: p.st, DailyLimitReached: p.limitReached(workflow.Now(ctx))}, nil
 	}); err != nil {
