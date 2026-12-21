@@ -178,6 +178,10 @@ func TestFR12AC5_ReplayPanicIsADivergence(t *testing.T) {
 	if want := "history event ActivityTaskScheduled (activity "; !strings.HasPrefix(ev, want) || !strings.Contains(ev, fmt.Sprintf("event %d,", id)) {
 		t.Fatalf("event %q, want the scheduled activity %d named", ev, id)
 	}
+	pos := fmt.Sprintf("[TMPRL1100] During replay, a matching Signal command was expected in history event position %d. However, the replayed code did not produce that.", id)
+	if ev := divergedEventIn(h, pos); !strings.HasPrefix(ev, "history event ActivityTaskScheduled (activity ") {
+		t.Fatalf("position: event %q, want the event at %d named", ev, id)
+	}
 	if err := replayRecovering(h, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}

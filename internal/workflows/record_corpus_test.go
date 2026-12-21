@@ -290,9 +290,9 @@ func corpusMerging(s *corpusScene) {
 	item := s.w.item()
 	branch := "agent/" + string(item)
 	s.w.handle(contract.StageImplement, passing(branch))
-	// The review approves, and the gate on the head is then pending again,
-	// so the merge check waits for it.
-	approve := approving()
+	// The review approves with a non-blocking finding, and the gate on the
+	// head is then pending again, so the merge check waits for it.
+	approve := reviewer(nil, []newF{{score: 2}})
 	s.w.handle(contract.StageReview, func(h *harness, in contract.Input, out string) string {
 		res := approve(h, in, out)
 		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePending); err != nil {

@@ -56,10 +56,11 @@ func replayRecovering(h *historypb.History, replay func() error) (err error) {
 	return replay()
 }
 
-var scheduledIDRe = regexp.MustCompile(`scheduleEventID: (\d+)`)
+var scheduledIDRe = regexp.MustCompile(`(?:scheduleEventID: |history event position )(\d+)`)
 
 // divergedEventIn is divergedEvent, naming an event the error gives only
-// by its ID by its type (and activity) from h.
+// by its ID (a scheduled event, or a position) by its type (and activity)
+// from h.
 func divergedEventIn(h *historypb.History, msg string) string {
 	ev := divergedEvent(msg)
 	if strings.HasPrefix(ev, "history event") || strings.HasPrefix(ev, "replay command") {
@@ -72,7 +73,7 @@ func divergedEventIn(h *historypb.History, msg string) string {
 				if a := e.GetActivityTaskScheduledEventAttributes(); a != nil {
 					name = " (activity " + a.GetActivityType().GetName() + ")"
 				}
-				return fmt.Sprintf("history event %s%s, event %s, which the replay doesn't schedule", e.GetEventType(), name, m[1])
+				return fmt.Sprintf("history event %s%s, event %s, which the replay doesn't produce", e.GetEventType(), name, m[1])
 			}
 		}
 	}
