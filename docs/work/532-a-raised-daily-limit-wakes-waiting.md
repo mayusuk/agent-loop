@@ -28,7 +28,7 @@ Closes #480.
 ## Steps
 
 - [x] 1. Recorder test for a project run whose config signal raises the daily limit while an item waits; record its pre-change history with the current code and add it to the replayed histories.
-- [ ] 2. Core event `DailyLimitRaised` and its item signal; core and wire tests.
+- [x] 2. Core event `DailyLimitRaised` and its item signal; core and wire tests.
 - [ ] 3. The project wakes daily-limit waiters on a raising config signal, behind `GetVersion`; testsuite tests (wakes; still reached; provider wait stays; lowered limit doesn't stop a running stage); record the post-change history.
 - [ ] 4. Config hash and applied time in the project state and query, the board reply and `agent-loop board`.
 - [ ] 5. `project reload --dry-run` in the API and the CLI.
@@ -43,7 +43,7 @@ Closes #480.
 
 ## Decisions
 
-None.
+- **D1** [gap] TECHNICAL-SPEC §6.5 "Raised daily limit", §8.1: the project wakes each waiting item with a new item event, `daily_limit_raised` (`core.DailyLimitRaised`), which the core handles exactly as `day_boundary`: a daily-limit wait goes to the next stage, a provider-limit wait stays, and in any other state it is ignored. Why: the spec says "in the same way the day boundary does"; a separate event keeps the decision log truthful about why the item woke (NFR-5 AC1) instead of logging a day boundary at, say, 15:00.
 
 ## Verification
 

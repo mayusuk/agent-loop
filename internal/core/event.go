@@ -209,6 +209,11 @@ type BlockRemoved struct{ At }
 // DayBoundary: the daily count was reset (FR-16 AC4).
 type DayBoundary struct{ At }
 
+// DailyLimitRaised: a config raised the daily limit past what the day has
+// used, so a daily-limit wait ends as at the day boundary (FR-16 AC4,
+// TECHNICAL-SPEC §6.5, work plan #532 D1).
+type DailyLimitRaised struct{ At }
+
 // ProjectResumed: the project or the deployment pause ended (FR-10 AC3,
 // AC8). A merging item gets a new merge time limit, because the gate held
 // its checks during the pause (work plan #12 D12).
@@ -229,6 +234,7 @@ func (Resumed) Name() string              { return "resumed" }
 func (DependencyClosed) Name() string     { return "dependency_closed" }
 func (BlockRemoved) Name() string         { return "block_removed" }
 func (DayBoundary) Name() string          { return "day_boundary" }
+func (DailyLimitRaised) Name() string     { return "daily_limit_raised" }
 func (TrustRefused) Name() string         { return "trust_refused" }
 func (ProjectResumed) Name() string       { return "project_resumed" }
 func (MergeChecked) Name() string         { return "merge_checked" }
