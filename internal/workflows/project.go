@@ -109,6 +109,12 @@ type ProjectState struct {
 	HoldBypass []string `json:",omitempty"`
 }
 
+// ConfigSignal is the config signal's payload: the whole ProjectConfig as
+// the server built it from the profile (work plan #524 D7).
+type ConfigSignal struct {
+	Config ProjectConfig
+}
+
 // ProjectInput starts a ProjectWorkflow; State is nil on the first start.
 type ProjectInput struct {
 	Config ProjectConfig
@@ -205,6 +211,10 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	granted := workflow.GetSignalChannel(ctx, SignalSlotGrant)
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
 	providerWait := workflow.GetSignalChannel(ctx, SignalProviderWait)
+	config := workflow.GetSignalChannel(ctx, SignalConfig)
+	// rearm sets the timers whose settings a config signal changed; it is
+	// set once the timers exist.
+	var rearm func(old ProjectConfig)
 	p.ready = true
 	handle := func(c workflow.ReceiveChannel, async bool) bool {
 		switch c {
@@ -296,10 +306,19 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				return false
 			}
 			p.workflowEnded(id)
+		case config:
+			var s ConfigSignal
+			if !recv(ctx, c, &s, async) {
+				return false
+			}
+			old := p.cfg
+			if p.configSignal(s) {
+				rearm(old)
+			}
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -308,6 +327,24 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	poll := workflow.NewTimer(tctx, pollEvery)
 	super := workflow.NewTimer(tctx, superEvery)
 	day := workflow.NewTimer(tctx, core.NextDayBoundary(workflow.Now(ctx), loc).Sub(workflow.Now(ctx)))
+	// A timer a config signal replaces is left to fire unheard, since the
+	// selector only waits on the current one; continue-as-new cancels it
+	// with the rest. A replaced timer starts a full interval from the
+	// signal (work plan #524 D3).
+	rearm = func(old ProjectConfig) {
+		now := workflow.Now(ctx)
+		if d := orDuration(p.cfg.PollInterval, DefaultPollInterval); d != pollEvery {
+			pollEvery = d
+			poll = workflow.NewTimer(tctx, pollEvery)
+		}
+		if d := orDuration(p.cfg.SupervisorInterval, DefaultSupervisorInterval); d != superEvery {
+			superEvery = d
+			super = workflow.NewTimer(tctx, superEvery)
+		}
+		if p.cfg.Timezone != old.Timezone || p.cfg.ClockOffset != old.ClockOffset {
+			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, p.loc).Sub(now))
+		}
+	}
 	if in.State == nil {
 		p.pass(false)
 	}
@@ -325,7 +362,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		sel.AddFuture(day, func(workflow.Future) {
 			p.dayBoundary()
 			now := workflow.Now(ctx)
-			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, loc).Sub(now))
+			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, p.loc).Sub(now))
 		})
 		sel.Select(ctx)
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
@@ -345,7 +382,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			}
 			cancelTimers()
 			st := p.st
-			return workflow.NewContinueAsNewError(ctx, ProjectWorkflow, ProjectInput{Config: in.Config, State: &st})
+			return workflow.NewContinueAsNewError(ctx, ProjectWorkflow, ProjectInput{Config: p.cfg, State: &st})
 		}
 	}
 }
