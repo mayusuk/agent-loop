@@ -126,6 +126,7 @@ type ItemSignal struct {
 	BlockRemoved         *core.BlockRemoved         `json:",omitempty"`
 	Resumed              *core.Resumed              `json:",omitempty"`
 	DayBoundary          *core.DayBoundary          `json:",omitempty"`
+	DailyLimitRaised     *core.DailyLimitRaised     `json:",omitempty"`
 	ProjectResumed       *core.ProjectResumed       `json:",omitempty"`
 }
 
@@ -160,6 +161,8 @@ func (s ItemSignal) Event() core.Event {
 		return *s.Resumed
 	case s.DayBoundary != nil:
 		return *s.DayBoundary
+	case s.DailyLimitRaised != nil:
+		return *s.DailyLimitRaised
 	case s.ProjectResumed != nil:
 		return *s.ProjectResumed
 	}
@@ -199,6 +202,8 @@ func Signal(e core.Event) (ItemSignal, error) {
 		s.Resumed = &e
 	case core.DayBoundary:
 		s.DayBoundary = &e
+	case core.DailyLimitRaised:
+		s.DailyLimitRaised = &e
 	case core.ProjectResumed:
 		s.ProjectResumed = &e
 	default:

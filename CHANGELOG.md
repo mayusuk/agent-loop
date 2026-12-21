@@ -14,6 +14,17 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   since the server started, which apply when the workers restart. An item keeps the stage
   capabilities it started with, so the board's capable-host wait judges each item against its own
   set and only items started after the reload against the new one.
+- **`project reload --dry-run`** (#532): checks the profile and lists the server and worker
+  settings a reload would change, without sending anything.
+- **The board shows the running config** (#532): each project line names the config the project
+  runs with, `config <hash> applied <time>`, so a profile edit that isn't applied yet is visible.
+
+### Fixed
+
+- **A raised daily limit wakes waiting items** (#532, #480): raising `limits.daily_agent_runs` or
+  `limits.daily_spend` past what the day has used, by a restart or `project reload`, lets the items
+  waiting for the daily limit continue at once instead of at 00:00. Lowering a limit never stops a
+  running stage.
 
 ### Changed
 

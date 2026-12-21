@@ -153,6 +153,12 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 			}
 			setPlanBuildWaits(pb.Plans, p, builds)
 			pb.DailyRuns, pb.Day = int64(v.State.Daily.Runs), v.State.Daily.Day
+			if v.State.ConfigHash != "" {
+				// The config it runs with (TECHNICAL-SPEC §10, work plan
+				// #532 D4).
+				pb.ConfigHash = v.State.ConfigHash
+				pb.ConfigApplied = v.State.ConfigApplied.UTC().Format(time.RFC3339)
+			}
 			if v.State.Spend.Day == v.State.Daily.Day {
 				pb.DailySpend = v.State.Spend.Amount
 			}

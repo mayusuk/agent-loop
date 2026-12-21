@@ -131,6 +131,11 @@ func printBoard(w io.Writer, b *apiv1.BoardReply) {
 			waits = append(waits, planWait(pl))
 		}
 		head := "Project " + p.GetName()
+		if h := p.GetConfigHash(); h != "" {
+			// The config the project runs with (TECHNICAL-SPEC §10, work
+			// plan #532 D5).
+			head += " (config " + h + " applied " + p.GetConfigApplied() + ")"
+		}
 		if len(waits) > 0 {
 			head += ": " + strings.Join(waits, "; ")
 		}
@@ -257,7 +262,7 @@ var pauseKinds = map[string]apiv1.PauseCommandKind{
 }
 
 func runProject(args []string, stdout, stderr io.Writer) int {
-	const usage = "project validate|pause|resume|reload|remove [--config <path>] <project>"
+	const usage = "project validate|pause|resume|reload [--dry-run]|remove [--config <path>] <project>"
 	if len(args) == 0 {
 		return usageErr(stderr, usage)
 	}
@@ -291,12 +296,13 @@ func runProject(args []string, stdout, stderr io.Writer) int {
 // (work plan #525 D2, D5).
 func runProjectReload(args []string, stdout, stderr io.Writer) int {
 	fs, cfg := newFlags("project reload", stderr)
+	dry := fs.Bool("dry-run", false, "list what a reload would change, and send nothing")
 	if fs.Parse(args) != nil || fs.NArg() != 1 {
-		return usageErr(stderr, "project reload [--config <path>] <project>")
+		return usageErr(stderr, "project reload [--dry-run] [--config <path>] <project>")
 	}
 	project := fs.Arg(0)
 	return withClientTimeout(*cfg, stderr, "project reload", reloadTimeout, func(ctx context.Context, c apiv1.AgentLoopClient) error {
-		r, err := c.ProjectReload(ctx, &apiv1.ProjectReloadRequest{Project: project})
+		r, err := c.ProjectReload(ctx, &apiv1.ProjectReloadRequest{Project: project, DryRun: *dry})
 		if err != nil {
 			return err
 		}
@@ -306,19 +312,31 @@ func runProjectReload(args []string, stdout, stderr io.Writer) int {
 		}
 		if r.GetRefused() {
 			printProblems(stdout, project, probs)
+			if *dry {
+				return fmt.Errorf("%s's profile has errors; a reload would be refused", project)
+			}
 			return fmt.Errorf("%s's profile has errors; the running config is unchanged", project)
 		}
 		if len(probs) > 0 {
 			printProblems(stdout, project, probs)
 		}
-		fmt.Fprintf(stdout, "Reloaded %s\n", r.GetWorkflowId())
-		if ch := r.GetServerChanges(); len(ch) > 0 {
-			fmt.Fprintf(stdout, "Server settings applied: %s\n", strings.Join(ch, ", "))
+		applied, none := "Server settings applied: %s\n", "No server setting changed."
+		if *dry {
+			// The same lists, as a preview (work plan #532 D6).
+			applied, none = "Server settings a reload would apply: %s\n", "No server setting would change."
 		} else {
-			fmt.Fprintln(stdout, "No server setting changed.")
+			fmt.Fprintf(stdout, "Reloaded %s\n", r.GetWorkflowId())
+		}
+		if ch := r.GetServerChanges(); len(ch) > 0 {
+			fmt.Fprintf(stdout, applied, strings.Join(ch, ", "))
+		} else {
+			fmt.Fprintln(stdout, none)
 		}
 		if ch := r.GetWorkerChanges(); len(ch) > 0 {
 			fmt.Fprintf(stdout, "Worker settings changed since the server started (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
+		}
+		if *dry {
+			fmt.Fprintf(stdout, "Dry run: nothing was sent to %s.\n", project)
 		}
 		return nil
 	})

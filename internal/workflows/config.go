@@ -1,7 +1,11 @@
 package workflows
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
+	"time"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -14,6 +18,13 @@ import (
 // config signal but no version marker was recorded by code that ignored
 // the signal, and ignores it again on replay.
 const configSignalVersion = "project-config-signal"
+
+// limitRaiseVersion guards the wake of a raised daily limit (TECHNICAL-SPEC
+// §6.5, work plan #532). It is asked only when a config would wake items,
+// so a run with no such config records no marker; a run recorded before
+// the change took the raise without waking anyone, and does so again on
+// replay.
+const limitRaiseVersion = "project-config-raises-daily-limit"
 
 // configSignal takes a config signal: it reports whether the run took it.
 // The version check is made at the first signal, not at the start of the
@@ -32,10 +43,12 @@ func (p *projectWF) configSignal(s ConfigSignal) bool {
 // their settings from it; running ones keep the settings they started
 // with. A config whose time zone doesn't load is refused whole (work plan
 // #524 D4). A raised agent-run limit gives waiting stages a slot at once
-// (D6).
+// (D6), and a raised daily limit wakes the items waiting for it (§6.5,
+// work plan #532).
 func (p *projectWF) applyConfig(c ProjectConfig) bool {
 	log := workflow.GetLogger(p.ctx)
 	old := p.cfg
+	wasReached := p.limitReached(workflow.Now(p.ctx))
 	changed := ConfigChanges(old, c)
 	if c.Timezone != old.Timezone || c.ClockOffset != old.ClockOffset {
 		loc, err := location(c.Timezone)
@@ -46,11 +59,38 @@ func (p *projectWF) applyConfig(c ProjectConfig) bool {
 		p.loc = core.DayLocation(loc, c.ClockOffset, workflow.Now(p.ctx))
 	}
 	p.cfg = c
+	p.tookConfig(workflow.Now(p.ctx))
 	log.Info("config applied", "changed", changed)
 	if c.AgentRuns != old.AgentRuns {
 		p.askSlot()
 	}
+	if (c.DailyRuns != old.DailyRuns || c.DailySpend != old.DailySpend) && wasReached &&
+		!p.limitReached(workflow.Now(p.ctx)) && len(p.st.Waiting) > 0 &&
+		workflow.GetVersion(p.ctx, limitRaiseVersion, workflow.DefaultVersion, 1) >= 1 {
+		p.wakeWaiting(MustSignal(core.DailyLimitRaised{At: core.At{Time: workflow.Now(p.ctx)}}))
+	}
 	return true
+}
+
+// ConfigHash is the first 12 hex digits of the SHA-256 of the config's
+// JSON, as the server sends it (TECHNICAL-SPEC §10, work plan #532 D4).
+func ConfigHash(c ProjectConfig) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// tookConfig records the running config's hash, and at is when it was
+// taken, unless the project already runs with that config: a continue-as-
+// new, a restart or a config signal with the same settings keeps the time
+// (work plan #532 D4). It writes only the state, so it needs no version.
+func (p *projectWF) tookConfig(at time.Time) {
+	if h := ConfigHash(p.cfg); h != p.st.ConfigHash {
+		p.st.ConfigHash, p.st.ConfigApplied = h, at
+	}
 }
 
 // ConfigChanges names the profile keys whose values differ between two

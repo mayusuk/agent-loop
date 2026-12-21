@@ -422,3 +422,38 @@ func TestFR12AC5_GatewayServesProjectReload(t *testing.T) {
 		t.Fatalf("status %d, body %s, signals %d", res.StatusCode, b, len(wf.sent))
 	}
 }
+
+// TestFR12AC5_ReloadDryRunSendsNothing: a dry run answers with the server
+// settings that differ from the running config and the worker settings
+// that differ from the start, and sends no signal and changes no running
+// config; a dry run of a profile with errors is refused the same way
+// (TECHNICAL-SPEC §11, work plan #532 D6).
+func TestFR12AC5_ReloadDryRunSendsNothing(t *testing.T) {
+	wf := &configWorkflows{}
+	start := reloadConfig(2, []string{"agent"})
+	rl := &fakeReloader{results: []Reload{
+		{Config: reloadConfig(3, []string{"agent", "x"}), WorkerChanges: []string{"stages.implement.command"}},
+		{Config: reloadConfig(3, nil), Problems: []Problem{{Error: true, Code: "profile", Message: "wip out of range"}}, WorkerChanges: []string{"types"}},
+	}}
+	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": start},
+		StageCaps: map[string]map[contract.Stage][]string{"p": start.Item.StageCaps}}
+	rep, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p", DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.GetRefused() || rep.GetWorkflowId() != "" ||
+		!slices.Equal(rep.GetServerChanges(), []string{"stages.review.capabilities", "wip"}) ||
+		!slices.Equal(rep.GetWorkerChanges(), []string{"stages.implement.command"}) {
+		t.Fatalf("dry run reply %v", rep)
+	}
+	rep, err = s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p", DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.GetRefused() || len(rep.GetServerChanges()) != 0 || len(rep.GetWorkerChanges()) != 0 {
+		t.Fatalf("refused dry run reply %v", rep)
+	}
+	if len(wf.sent) != 0 || !reflect.DeepEqual(s.Running["p"], start) || !slices.Equal(s.StageCaps["p"][contract.StageReview], []string{"agent"}) {
+		t.Fatalf("signals %+v, running %+v, caps %v: a dry run changes nothing", wf.sent, s.Running["p"], s.StageCaps["p"])
+	}
+}
