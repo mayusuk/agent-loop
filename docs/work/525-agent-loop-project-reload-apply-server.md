@@ -3,7 +3,7 @@
 **Issue:** [#525](https://github.com/mayusuk/agent-loop/issues/525) (feature)
 **Branch:** `issue/525-agent-loop-project-reload-apply-server`
 **Base:** `origin/main @ ab42b4a` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -31,7 +31,7 @@
 - [x] 2. `profileEffects` into production code with `workerChanges`; the server reloader and its wiring in `server start`. Tests on real profile files: a changed `wip` gives a config with the new WIP; a broken profile gives error problems; a stage `command` change is a worker change.
 - [x] 3. CLI `project reload` and the help line; CLI tests through the test server.
 - [x] 4. Docs: GETTING-STARTED and CHANGELOG.
-- [ ] 5. Outcome, decisions review, verify.
+- [x] 5. Outcome, decisions review, verify.
 
 ## Acceptance criteria
 
@@ -43,7 +43,7 @@
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §11 `project reload`: the server re-reads the profile at the path the deployment config registered when the server started; the deployment config itself is not re-read. Why: a reload applies profile settings; deployment settings (`[limits]`, the projects) are the server's own and change on restart.
-- **D2** [gap] TECHNICAL-SPEC §11: a refusal is an answer, not an RPC error: `ProjectReloadReply.refused` with the problems, so the CLI prints them as `project validate` does. Warnings don't refuse; they are printed with a successful reload too.
+- **D2** [gap] TECHNICAL-SPEC §11: a refusal is an answer, not an RPC error: `ProjectReloadReply.refused` with the problems, so the CLI prints them as `project validate` does. Warnings don't refuse; they are printed, as `project validate` prints them, before the changes of a successful reload. A refused reply lists no changes, since nothing was applied.
 - **D3** [gap] TECHNICAL-SPEC §11, §6.2: the reload sends the `config` signal even when no server setting changed, and says so. A plain signal is used, not signal-with-start: a project workflow that isn't running is refused (`FailedPrecondition`) and the running config is kept. Why: the server starts the project workflow; a reload only updates a running one.
 - **D4** [gap] TECHNICAL-SPEC §11: the server changes are `workflows.ConfigChanges` between the config the server last sent (at start or the last reload) and the new one. The worker changes name the `worker` and `both` keys that differ from the profile the server started with, with the stage or connector name filled in (`stages.implement.command`, `connectors.buildkite.hint`); other map and list keys are named as §13 names them (`markers`, `identities`, `egress`).
 - **D5** [gap] TECHNICAL-SPEC §11: the CLI output is `Reloaded <workflow id>`, then `Server settings applied: <keys>` or `No server setting changed.`, then, when there are any, `Worker settings changed since the server started (they apply when the workers restart): <keys>`. A refusal prints the problems, then `agent-loop project reload: <project>'s profile has errors; the running config is unchanged`, and exits 1.
@@ -62,4 +62,8 @@
 
 ## Outcome
 
-_Filled in before shipping._
+- New `ProjectReload` RPC (proto regenerated) served on the socket and the gateway; `api.Service` takes a `Reloader` and the running config, serialises reloads, refuses on validation errors without signalling, sends the `config` signal otherwise, and updates the running config and the board's capability set (`internal/api/reload.go`).
+- The server's reloader (`cmd/agent-loop/reload.go`) re-reads and validates the profile with `validateProject` and builds the config with the start's live clock offset. `profileEffects` moved from the #524 test into `cmd/agent-loop/profileeffect.go`, with `workerChanges` for the worker list; #532's `--dry-run` can reuse both.
+- CLI `agent-loop project reload [--config <path>] <project>` with a 2-minute wait; help usage updated; GETTING-STARTED "Changing the profile" and a CHANGELOG `0.5.0 (unreleased)` entry.
+- Tests: `internal/api/reload_test.go` (fake reloader and workflows: applied, refused, errors, board caps, gateway), `cmd/agent-loop/reload_test.go` (real profile files through the reloader and the API; the CLI over a socket; `workerChanges`).
+- Deviation: none from the approach. `--dry-run` is left to #532 as planned. No follow-up issues filed.
