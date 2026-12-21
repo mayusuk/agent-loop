@@ -3,6 +3,36 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## 0.5.0
+
+Released with agent-loop 0.5.0 (release plan `docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md`, #526).
+Upgrade through each minor release, with agent-loop: each release takes over the work of the
+release before it (see agent-loop's `CHANGELOG.md`).
+
+Contract versions: 1.1
+
+### Added
+
+- Agent flags (#479): everything after `--` in a stage's command goes to `claude`, in order,
+  before the handler's own arguments and the prompt, under the local and docker runners alike:
+  `command = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]`.
+  Only `--model`, `--fallback-model`, `--effort` and `--append-system-prompt` are allowed, each
+  with a value (`--flag value` or `--flag=value`) and at most once. Any other argument after `--`
+  fails the run before `claude` starts, naming it, so a profile edit can't weaken the sandbox. The
+  run log records the flags used.
+- `agent-loop-claude check-args <stage> [args...]` (#479, INTEGRATION-SPEC §3.5): parses a stage's
+  arguments as its run would and exits 1 with the reason on stderr for arguments the run would
+  refuse, including a bad handler flag. `agent-loop project validate` runs it before any run, for
+  a stage whose command is `agent-loop-claude <stage>` followed by more arguments, and reports a
+  refusal as `stage_args_refused`.
+
+### Changed
+
+- The built-in review prompt says open findings go back to the coder while review rounds remain,
+  at every score by default, so the reviewer scores by how much a problem matters (#564).
+- `version` reports 0.5.0. The contract stays 1.1: `check-args` is a hook, not part of the stage
+  contract.
+
 ## 0.4.0
 
 Released with agent-loop 0.4.0 (gates-before-review plan, `docs/plans/2026-12-17-gates-before-review-and-coder-gate-fixes.md`).

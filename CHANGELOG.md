@@ -3,10 +3,32 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
-## 0.5.0 (unreleased)
+## 0.5.0
+
+You can upgrade agent-loop and change a project's profile without touching Temporal (the release
+plan in `docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md`, #526). After an upgrade,
+`agent-loop server start` moves the work the previous release left running to the new version;
+a profile change applies on a restart or with `agent-loop project reload`, and the board shows
+the config each project runs with. It ships with `agent-loop-claude` 0.5.0.
+
+**Upgrade through each minor release** (0.4.x to 0.5.0, then 0.5.x to 0.6.0): each release takes
+over the work of the release before it, and upgrades that skip a release aren't supported. See
+"Upgrading" in `docs/GETTING-STARTED.md`.
 
 ### Added
 
+- **Upgrades move running work to the new version** (#530, #510): when `agent-loop server start`
+  comes up on a new version, it checks each running item, mint and plan that an earlier version
+  left pinned to its own build, by replaying its history on the new code, and moves the ones that
+  replay to the new version, printing `moved <workflow> from <old> to <new>` and logging it in the
+  item's (or mint's) `agent-loop log`. One that doesn't replay stays on its version: the server
+  prints it with the event that diverged and what to do (run a worker of the old version until it
+  ends, or `agent-loop item abort <item>`), and notifies you once. Starting again moves nothing
+  twice.
+- **The `build <id>` wait** (#529): each worker records its version with its heartbeat. An item,
+  mint or plan pinned to a version no healthy worker runs shows `build <id>` (for example
+  `build 0.4.0`) on the board instead of any other wait. `agent-loop host check` lists the same
+  workflows and exits 1 when there are any; it works without the server.
 - **`agent-loop project reload <project>`** (#525): applies the profile's server settings without
   a server restart. The server reads `.agent-loop.toml` again and validates it as `project validate`
   does; a profile with errors is refused, with the errors printed and exit 1, and the project keeps
@@ -18,16 +40,28 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   settings a reload would change, without sending anything.
 - **The board shows the running config** (#532): each project line names the config the project
   runs with, `config <hash> applied <time>`, so a profile edit that isn't applied yet is visible.
-
-### Fixed
-
-- **A raised daily limit wakes waiting items** (#532, #480): raising `limits.daily_agent_runs` or
-  `limits.daily_spend` past what the day has used, by a restart or `project reload`, lets the items
-  waiting for the daily limit continue at once instead of at 00:00. Lowering a limit never stops a
-  running stage.
+- **`agent-loop project remove <project>`** (#477): stops a project's workflows (the project, its
+  items, its mint and its plans), frees the agent-run slots it held and removes
+  `[projects.<project>]` from `deployment.toml`, after asking (`--yes` doesn't ask). It doesn't
+  change the project's issues, pull requests or branches. Restart the server and every worker
+  afterwards.
+- **Agent flags per stage** (#479): a stage can choose its agent's model, effort, fallback model or
+  an appended system prompt in its own command, after `--`:
+  `command = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]`.
+  `agent-loop-claude` allows only `--model`, `--fallback-model`, `--effort` and
+  `--append-system-prompt`, and refuses any other flag before `claude` starts. `project validate`
+  (and `init`) asks the handler first with its new `check-args` hook (INTEGRATION-SPEC §3.5) and
+  reports a refused argument as the error `stage_args_refused`. It checks a stage only when its
+  command is `<program> <stage>` followed by more arguments, and not a docker stage. See
+  `handlers/CHANGELOG.md`.
 
 ### Changed
 
+- **A server restart applies the profile's server settings** (#524): `server start` sends each
+  running project its freshly loaded config, so WIP, rounds, limits, intervals, the time zone and
+  each stage's time limit, attempts and capabilities change on a restart, not only for a new
+  project. Items, mints and plans already running keep the settings they started with; new ones get
+  the new settings.
 - **The coder answers every finding while review rounds remain** (#564, PRODUCT-SPEC D50). A
   review that leaves only findings below `blocking_threshold` no longer merges at once with a
   follow-up: while the item has round allowance left, an address run answers every finding at or
@@ -37,6 +71,43 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   follow-up. Items take more rounds and file far fewer follow-ups. Set `address_threshold` equal to
   `blocking_threshold` for the old behaviour; it applies on `agent-loop project reload`. Items
   already running when the server is upgraded keep the old rule. `agent-loop-claude`'s review prompt says so.
+- **A worker only runs its own project's work** (#477): every activity carries its project, and a
+  worker refuses another project's activity and logs `Refused another project's activity`.
+  `server start` refuses to start while a project that `deployment.toml` no longer registers still
+  has a running project workflow, and names `agent-loop project remove <project>` to stop it. Before,
+  such a workflow ran with the new project's tracker and code host.
+- **Specs** (#527, #528, #523, PR #537): the specs record the 0.5.0 decisions (PRODUCT-SPEC FR-12
+  AC5, FR-15 AC3 and D49; TECHNICAL-SPEC §6.3 "Upgrades", §6.4 "Build wait", §7.2 "Agent flags",
+  §13's "Takes effect" column and §14 "Upgrade compatibility"; INTEGRATION-SPEC §3.5 "Argument
+  check"), #523's rulings on when a profile change takes effect, this release's spec follow-ups
+  #534 and #536, and the open spec follow-ups from earlier releases: #349, #384, #396, #405, #490,
+  #492, #494, #496, #499, #501, #503, #505 and #507.
+
+### Fixed
+
+- **A raised daily limit wakes waiting items** (#532, #480): raising `limits.daily_agent_runs` or
+  `limits.daily_spend` in the profile past what the day has used, by a restart or `project reload`,
+  lets the items waiting for the daily limit continue at once instead of at 00:00. Items waiting
+  for a provider limit stay. Lowering a limit never stops a running stage. Only the profile's
+  daily limits do this: `project reload` doesn't read the deployment config, whose `[limits]`
+  holds only `agent_runs` and applies when the server restarts.
+- **Follow-up rows link to the finding** (#498): each row of a follow-up issue links to the
+  finding's comment on the pull request, or to the pull request for a finding with no thread,
+  instead of the pull request followed by the thread's raw node ID (`PRRT_...`). The code host port
+  returns each finding's link (`ReviewRecord.Links`, conformance case C26).
+
+### Release and tests
+
+- **Every release takes over the previous one's work** (#531, #511): each release records the
+  workflow histories of every state its items, mints, plans and projects can stop in, under
+  `internal/workflows/testdata/histories/<version>/` (`scripts/record-histories.sh <tag>`,
+  `docs/RELEASING.md` step 5), starting with 0.4.0. CI replays the previous release's histories on
+  the current code, and the release fails when they're missing. The release gate's tier 1 runs
+  `TestLiveTemporal_Upgrade`, which builds the previous release from its tag, stops work in those
+  states, upgrades and drives every item to merge or escalation.
+- The live test driver retries a GitHub contents write that gets a 409 "does not match" or a 5xx
+  after a push, without writing twice (#509).
+- The `init` hook tests no longer fail when `agent-loop-claude` is installed on `PATH` (#470).
 
 ## 0.4.0
 
