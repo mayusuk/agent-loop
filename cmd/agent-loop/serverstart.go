@@ -149,7 +149,9 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	svc := &api.Service{Workflows: api.TemporalWorkflows{Client: c}, Projection: db, Projects: []string{name}, StageCaps: boardStageCaps(pcfg)}
+	svc := &api.Service{Workflows: api.TemporalWorkflows{Client: c}, Projection: db, Projects: []string{name}, StageCaps: boardStageCaps(pcfg),
+		Reloader: &serverReloader{name: name, dep: dep, start: prof, clockOffset: clockOffset},
+		Running:  map[string]workflows.ProjectConfig{name: pcfg}}
 	g := api.NewServer(svc)
 	errs := make(chan error, 2)
 	go func() { errs <- g.Serve(l) }()

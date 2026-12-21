@@ -28,7 +28,7 @@
 ## Steps
 
 - [x] 1. Proto and `api.Service.ProjectReload` with the `Reloader` interface, the running config and a locked `StageCaps`; gateway entry. API tests with a fake reloader and fake workflows: a `wip` change is signalled and reported; an invalid profile is refused with no signal; worker-only changes are reported; the board's capability set follows the reload; an unregistered project and a project whose workflow isn't running are refused.
-- [ ] 2. `profileEffects` into production code with `workerChanges`; the server reloader and its wiring in `server start`. Tests on real profile files: a changed `wip` gives a config with the new WIP; a broken profile gives error problems; a stage `command` change is a worker change.
+- [x] 2. `profileEffects` into production code with `workerChanges`; the server reloader and its wiring in `server start`. Tests on real profile files: a changed `wip` gives a config with the new WIP; a broken profile gives error problems; a stage `command` change is a worker change.
 - [ ] 3. CLI `project reload` and the help line; CLI tests through the test server.
 - [ ] 4. Docs: GETTING-STARTED and CHANGELOG.
 - [ ] 5. Outcome, decisions review, verify.
