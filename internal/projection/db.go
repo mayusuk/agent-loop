@@ -97,6 +97,19 @@ var schema = []string{
 		build_id     TEXT   NOT NULL DEFAULT '{}',
 		unknown_build_seen BIGINT NOT NULL DEFAULT 0
 	)`,
+	// workflow_moves logs server start moving pinned workflows to its
+	// build, and the moves it refused (work plan #530 D1); added without a
+	// version change, like rulesets.
+	`CREATE TABLE IF NOT EXISTS workflow_moves (
+		workflow_id TEXT   NOT NULL,
+		run_id      TEXT   NOT NULL,
+		from_build  TEXT   NOT NULL,
+		to_build    TEXT   NOT NULL,
+		at          BIGINT NOT NULL,
+		outcome     TEXT   NOT NULL,
+		event       TEXT   NOT NULL,
+		PRIMARY KEY (workflow_id, from_build, to_build, outcome)
+	)`,
 	// plans has one row per mint (work plan #158 D6); added without a
 	// version change, like rulesets.
 	`CREATE TABLE IF NOT EXISTS plans (

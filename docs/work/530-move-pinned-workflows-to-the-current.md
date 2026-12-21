@@ -32,7 +32,7 @@ When `agent-loop server start` comes up on build B, before it starts the project
 ## Steps
 
 - [x] 1. `ReplayCheck`, `ReplayError`, `FetchHistory`, `MoveToBuild` in `internal/workflows/upgrade.go`, with a replay test on a recorded history and on a changed copy. Tests first.
-- [ ] 2. `PinnedWorkflow.RunID`; projection `workflow_moves` and `RecordMove`. Tests first.
+- [x] 2. `PinnedWorkflow.RunID`; projection `workflow_moves` and `RecordMove`. Tests first.
 - [ ] 3. `movePinned` in `cmd/agent-loop/upgrade.go`: moves, refusals, output, records, once-only notification, idempotent second start, auto-upgrade types never moved. Tests first with fakes.
 - [ ] 4. `server start` runs it before the project workflows start.
 - [ ] 5. Live dev-server test `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild`.

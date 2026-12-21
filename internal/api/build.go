@@ -23,6 +23,9 @@ type PinnedWorkflow struct {
 	WorkflowID string
 	Type       string // ItemWorkflow, MintWorkflow or MaterialiseWorkflow
 	BuildID    string
+	// RunID is the run that was described, so a move reads, replays and
+	// overrides that run (work plan #530).
+	RunID string
 }
 
 // pinnedQuery lists the running workflows that are registered as pinned
@@ -57,7 +60,7 @@ func (t TemporalWorkflows) Pinned(ctx context.Context) ([]PinnedWorkflow, error)
 				continue
 			}
 			if build, ok := pinnedBuild(info.GetVersioningInfo()); ok {
-				out = append(out, PinnedWorkflow{WorkflowID: id, Type: e.GetType().GetName(), BuildID: build})
+				out = append(out, PinnedWorkflow{WorkflowID: id, Type: e.GetType().GetName(), BuildID: build, RunID: e.GetExecution().GetRunId()})
 			}
 		}
 		if token = resp.GetNextPageToken(); len(token) == 0 {
