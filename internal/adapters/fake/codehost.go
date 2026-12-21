@@ -118,7 +118,7 @@ func (f *Fake) hostEvent(ref ports.ChangeRef, d ports.ChangeEventDetail) {
 func (f *Fake) view(c *change) ports.Change {
 	v := ports.Change{
 		Ref:      c.ref,
-		URL:      "fake://pulls/" + string(c.ref),
+		URL:      f.changeURL(c.ref),
 		Item:     c.item,
 		Branch:   c.branch,
 		Base:     f.cfg.BaseBranch,
@@ -345,15 +345,23 @@ func (h *Host) ReviewRecords(ctx context.Context, ref ports.ChangeRef) ([]ports.
 		}
 		rec := *r.rec
 		rec.Author, rec.Ref, rec.At = r.author, ports.CommentRef(r.id), r.at
-		threads := map[ports.FindingID]ports.ThreadRef{}
+		threads, links := map[ports.FindingID]ports.ThreadRef{}, map[ports.FindingID]string{}
 		for id, t := range r.findings {
 			if t != "" {
-				threads[id] = t
+				threads[id], links[id] = t, f.threadURL(c.ref, t)
 			}
 		}
-		out = append(out, ports.ReviewRecord{Ref: ports.ReviewRef(r.id), Author: r.author, SubmittedAt: r.at, Record: rec, Threads: threads})
+		out = append(out, ports.ReviewRecord{Ref: ports.ReviewRef(r.id), Author: r.author, SubmittedAt: r.at, Record: rec, Threads: threads, Links: links})
 	}
 	return out, nil
+}
+
+// changeURL is the link to a change.
+func (f *Fake) changeURL(ch ports.ChangeRef) string { return "fake://pulls/" + string(ch) }
+
+// threadURL is the link to a thread's first comment (#498 D5).
+func (f *Fake) threadURL(ch ports.ChangeRef, t ports.ThreadRef) string {
+	return f.changeURL(ch) + "#thread-" + string(t)
 }
 
 // PostReview posts a review as the reviewer identity, with one thread for

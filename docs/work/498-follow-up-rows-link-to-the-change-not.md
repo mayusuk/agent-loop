@@ -29,7 +29,7 @@ A follow-up's rows (FR-8 AC1) link every finding to the top of the change and th
 ## Steps
 
 - [x] 1. Failing test: `TestFR8AC1_FollowUpRowsLinkToTheFinding` (adapter test: a threaded finding links to its comment, a finding with no thread links to the change, no thread ref in the body) fails on the current code.
-- [ ] 2. Port field `ReviewRecord.Links`; GitHub and fake adapters fill it; conformance case C26 with its row in the suite's table.
+- [x] 2. Port field `ReviewRecord.Links`; GitHub and fake adapters fill it; conformance case C26 with its row in the suite's table.
 - [ ] 3. `FileFollowUp` links rows from `ReviewRecords`; step 1's test passes; the scenario 11.1 step 2 test checks the row has no thread ref.
 - [ ] 4. Outcome, Decisions, `wf.py verify --plan`.
 
