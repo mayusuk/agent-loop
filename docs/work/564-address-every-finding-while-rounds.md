@@ -25,7 +25,7 @@ While the item has round allowance left, the coder addresses every unresolved re
 ## Steps
 
 - [x] Spec changes (PRODUCT-SPEC, TECHNICAL-SPEC).
-- [ ] Core change and tests.
+- [x] Core change and tests.
 - [ ] Reviewer prompt note and goldens.
 - [ ] Full local checks.
 
@@ -37,7 +37,12 @@ While the item has round allowance left, the coder addresses every unresolved re
 
 ## Decisions
 
-None yet.
+- **D1** [gap] FR-6 AC2: "round allowance left" means another counted round could start (`rounds used < round allowance`), the same test FR-6 AC8 uses to refuse a round. Why: the issue's table says "allowance left" without defining it, and this reading keeps one test for both the review table and the round refusal.
+- **D2** [gap] FR-6 AC2, AC6: an uncounted review (`base_update`, `manual_reply`, `owner_push`) follows the same table. With allowance left, any unresolved finding starts an address run in `findings` mode, so the review after it is a counted `round`; with it used up, sub-threshold findings merge. Why: the issue suggests this, and a findings run is what answers findings.
+- **D3** [gap] TECHNICAL-SPEC §8.2 rule 5: after a wait, a latest review that left any unresolved finding while allowance is left starts an address run; a blocking finding still does so whatever the allowance (unchanged), and sub-threshold findings with the allowance used up fall through to merge (rule 6). Why: rule 5 must agree with the FR-6 AC2 table, or a wait would merge findings the coder never saw.
+- **D4** [gap] INTEGRATION-SPEC §4.2: no contract or run-facts change. `answer_findings` already lists every unresolved finding, and the address prompt answers every finding listed. The decision record's `blocking_findings` basis stays as it is: a decision to address sub-threshold findings shows an empty list there, and its rule names D50. Why: the facts the coder needs already reach it; a new basis field would only change the decision log's shape.
+- **D5** [gap] FR-7 AC2: the merge-time guard (a blocking finding on the reviewed head goes to address) is unchanged, and sub-threshold findings at the merge check never send the item back. Why: the item reaches merging with sub-threshold findings only once the allowance is used up.
+- **D6** [gap] Reviewer prompt: step 6 now says findings under the threshold are addressed now and filed as a follow-up only if still open after the last round. Why: the issue asks for it; the threshold in the run facts is unchanged.
 
 ## Verification
 

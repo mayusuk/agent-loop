@@ -48,6 +48,11 @@ func (d *decision) chooseNext(roundLimitResume bool) (plan, string) {
 	case len(s.Blocking(d.p)) > 0:
 		return plan{stage: contract.StageAddress, mode: contract.ModeFindings},
 			"TECHNICAL-SPEC §8.2 rule 5: latest review left a blocking finding"
+	case len(s.UnresolvedFindings()) > 0 && s.RoundsUsed < s.Allowance(d.p):
+		// Every finding is answered while the allowance lasts (FR-6 AC2,
+		// D50); once it is used up, sub-threshold findings merge (rule 6).
+		return plan{stage: contract.StageAddress, mode: contract.ModeFindings},
+			"TECHNICAL-SPEC §8.2 rule 5: latest review left an unresolved finding, round allowance left (D50)"
 	}
 	return plan{stage: StageMerge}, "TECHNICAL-SPEC §8.2 rule 6: merge"
 }

@@ -48,9 +48,12 @@ func TestFR3AC3_AdoptedChangeRebuildsRoundsFromRecords(t *testing.T) {
 }
 
 func TestFR3AC3_AdoptedChangeWithCleanReviewMerges(t *testing.T) {
-	h := newHarness(t, Policy{}).start(&Change{Ref: "57", Head: "h1"},
-		ReviewRecord{Commit: "h1", Kind: contract.KindRound, Findings: []Finding{open2}})
-	h.state(StateMerging)
+	newHarness(t, Policy{}).start(&Change{Ref: "57", Head: "h1"},
+		ReviewRecord{Commit: "h1", Kind: contract.KindRound, Findings: []Finding{fixed4}}).state(StateMerging)
+	// A sub-threshold finding merges only once the allowance is used up
+	// (FR-6 AC2, D50).
+	newHarness(t, Policy{MaxRounds: 1}).start(&Change{Ref: "57", Head: "h1"},
+		ReviewRecord{Commit: "h1", Kind: contract.KindRound, Findings: []Finding{open2}}).state(StateMerging)
 }
 
 func TestFR18AC1_FailedRetriesSameStageWithNextAttempt(t *testing.T) {
@@ -183,8 +186,9 @@ func TestFR18AC1_BlockedExits(t *testing.T) {
 	h.escalation(ReasonDependencyNotDone)
 }
 
-func TestFR6AC2_ReviewWithNoBlockingFindingMerges(t *testing.T) {
-	h := inReview(t, Policy{}).reviewed([]Finding{open2, fixed4}).state(StateMerging)
+func TestFR6AC2_ReviewWithNoUnresolvedFindingMerges(t *testing.T) {
+	withdrawn := f("F3", 2, contract.StatusWithdrawn)
+	h := inReview(t, Policy{}).reviewed([]Finding{fixed4, withdrawn}).state(StateMerging)
 	var cm *CheckMerge
 	for _, a := range h.acts {
 		if c, ok := a.(CheckMerge); ok {
@@ -196,11 +200,69 @@ func TestFR6AC2_ReviewWithNoBlockingFindingMerges(t *testing.T) {
 	}
 }
 
+// TestFR6AC2_ReviewTable covers each row of the FR-6 AC2 table (D50) after
+// a counted round.
+func TestFR6AC2_ReviewTable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxRounds int
+		fs        []Finding
+		want      State
+	}{
+		{"none, allowance left: merge", 3, nil, StateMerging},
+		{"none, allowance used up: merge", 1, []Finding{fixed4}, StateMerging},
+		{"blocking, allowance left: address", 3, []Finding{open4, open2}, StateAddressing},
+		{"only below threshold, allowance left: address", 3, []Finding{open2}, StateAddressing},
+		{"blocking, allowance used up: escalate", 1, []Finding{open2, open5}, StateEscalated},
+		{"only below threshold, allowance used up: merge", 1, []Finding{open2}, StateMerging},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := inReview(t, Policy{MaxRounds: tc.maxRounds}).reviewed(tc.fs).state(tc.want)
+			switch tc.want {
+			case StateAddressing:
+				h.addressMode(contract.ModeFindings)
+			case StateEscalated:
+				h.escalation(ReasonRoundLimit)
+			case StateMerging:
+				if hasAction[FileFollowUp](h.acts) {
+					t.Fatal("the follow-up is filed at the merge, not the review")
+				}
+			}
+		})
+	}
+}
+
+func TestFR6AC2_SubThresholdFindingsAreAnsweredEveryRoundThenMergeWithAFollowUp(t *testing.T) {
+	h := inReview(t, Policy{MaxRounds: 3}).reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
+	// The address run is told about the score-2 finding.
+	if a := h.runStage().Address; !slices.Equal(a.AnswerFindings, []string{"F2"}) {
+		t.Fatalf("address input = %+v", a)
+	}
+	h.addressed("h2").reviewKind(contract.KindRound).reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
+	h.addressed("h3").reviewKind(contract.KindRound)
+	if h.runStage().Review.Round != 3 {
+		t.Fatalf("review = %+v", h.runStage().Review)
+	}
+	h.reviewed([]Finding{open2}).state(StateMerging)
+	h.check(MergeChecked{Head: "h3", ContainsBase: true}).mergeResult(MergeMerged).state(StateMerged)
+	var fu *FileFollowUp
+	for _, a := range h.acts {
+		if x, ok := a.(FileFollowUp); ok {
+			fu = &x
+		}
+	}
+	if fu == nil || len(fu.Rows) != 1 || fu.Rows[0].ID != "F2" {
+		t.Fatalf("follow-up = %+v", fu)
+	}
+}
+
 func TestFR6AC2_ThresholdFromPolicy(t *testing.T) {
-	inReview(t, Policy{BlockingThreshold: 2}).reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
-	inReview(t, Policy{BlockingThreshold: 5}).reviewed([]Finding{open4}).state(StateMerging)
+	// The threshold decides only once the allowance is used up (D50).
+	inReview(t, Policy{MaxRounds: 1, BlockingThreshold: 2}).reviewed([]Finding{open2}).escalation(ReasonRoundLimit)
+	inReview(t, Policy{MaxRounds: 1, BlockingThreshold: 5}).reviewed([]Finding{open4}).state(StateMerging)
+	inReview(t, Policy{BlockingThreshold: 5}).reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
 	partial := f("F1", 4, contract.StatusPartiallyAddressed)
-	inReview(t, Policy{}).reviewed([]Finding{partial}).addressMode(contract.ModeFindings)
+	inReview(t, Policy{MaxRounds: 1}).reviewed([]Finding{partial}).escalation(ReasonRoundLimit)
 	withdrawn := f("F1", 5, contract.StatusWithdrawn)
 	inReview(t, Policy{}).reviewed([]Finding{withdrawn}).state(StateMerging)
 }
@@ -530,4 +592,74 @@ func TestFR10AC2_Rule3_DefaultsToManualReplyWhenNoKindIsWaiting(t *testing.T) {
 	h.s.PendingRulings, h.s.NextKind = []string{"MC-1"}, ""
 	h.do(Resumed{At: h.at()}).reviewKind(contract.KindManualReply)
 	wantRule(t, h, "3")
+}
+
+// TestFR6AC2_UncountedReviewFollowsTheTable: a base-update review that
+// leaves only a sub-threshold finding goes to the coder while the allowance
+// lasts, and the review after that run is a counted round (FR-6 AC6, D50).
+func TestFR6AC2_UncountedReviewFollowsTheTable(t *testing.T) {
+	h := merging(t, Policy{})
+	h.check(MergeChecked{Head: "h1", ContainsBase: false})
+	h.do(BaseUpdated{At: h.at(), Head: "h2"}).reviewKind(contract.KindBaseUpdate)
+	h.reviewed([]Finding{open2}).addressMode(contract.ModeFindings)
+	h.addressed("h3").reviewKind(contract.KindRound)
+	if h.runStage().Review.Round != 2 {
+		t.Fatalf("review = %+v", h.runStage().Review)
+	}
+
+	// With the allowance used up, it merges instead.
+	h = merging(t, Policy{MaxRounds: 1})
+	h.check(MergeChecked{Head: "h1", ContainsBase: false})
+	h.do(BaseUpdated{At: h.at(), Head: "h2"}).reviewKind(contract.KindBaseUpdate)
+	h.reviewed([]Finding{open2}).state(StateMerging)
+}
+
+// TestFR6AC2_ManualReplyReviewFollowsTheTable: a manual-reply review that
+// leaves a sub-threshold finding sends it to the coder while the allowance
+// lasts, in findings mode (D50).
+func TestFR6AC2_ManualReplyReviewFollowsTheTable(t *testing.T) {
+	for _, tc := range []struct {
+		maxRounds int
+		want      State
+	}{{3, StateAddressing}, {1, StateMerging}} {
+		h := inReview(t, Policy{MaxRounds: tc.maxRounds}).reviewed(nil)
+		h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
+		h.startAddress(contract.ModeManual)
+		h.addressed("h1").reviewKind(contract.KindManualReply)
+		h.reviewed([]Finding{open2}, ManualRuling{Comment: "MC-1", Ruling: contract.RulingAddressed}).state(tc.want)
+		if tc.want == StateAddressing {
+			h.addressMode(contract.ModeFindings)
+		}
+	}
+}
+
+// TestFR10AC2_Rule5SubThresholdFindingWithAllowanceLeft: after a wait, a
+// latest review that left only a sub-threshold finding goes to the coder
+// while the allowance lasts, and to merge once it is used up (TECHNICAL-SPEC
+// §8.2 rule 5, D50).
+func TestFR10AC2_Rule5SubThresholdFindingWithAllowanceLeft(t *testing.T) {
+	wait := func(h *harness) *harness {
+		h.s.State, h.s.Run = StateEscalated, nil
+		h.s.Escalation = &Escalation{Reason: ReasonNeedsOwner}
+		return h.do(Resumed{At: h.at()})
+	}
+	wait(inReview(t, Policy{}).reviewed([]Finding{open2})).addressMode(contract.ModeFindings)
+	wait(inReview(t, Policy{MaxRounds: 1}).reviewed([]Finding{open2})).state(StateMerging)
+}
+
+// TestFR10AC5_RoundLimitResumeThenSubThresholdFollowsTheTable: after a
+// round-limit resume, the added round's review follows the FR-6 AC2 table
+// with the new allowance (D50).
+func TestFR10AC5_RoundLimitResumeThenSubThresholdFollowsTheTable(t *testing.T) {
+	// One added round: the review after it uses the allowance up, so a
+	// score-2 finding left then merges.
+	h := inReview(t, Policy{MaxRounds: 1}).reviewed([]Finding{open4})
+	h.escalation(ReasonRoundLimit)
+	h.do(Resumed{At: h.at()}).addressMode(contract.ModeFindings)
+	h.addressed("h2").reviewKind(contract.KindRound).reviewed([]Finding{fixed4, open2}).state(StateMerging)
+
+	// Two added rounds: the score-2 finding goes to the coder once more.
+	h = inReview(t, Policy{MaxRounds: 1, ResumeRounds: 2}).reviewed([]Finding{open4})
+	h.do(Resumed{At: h.at()}).addressMode(contract.ModeFindings)
+	h.addressed("h2").reviewKind(contract.KindRound).reviewed([]Finding{fixed4, open2}).addressMode(contract.ModeFindings)
 }
