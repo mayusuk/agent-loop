@@ -4,7 +4,7 @@
 **Branch:** `issue/498-follow-up-rows-link-to-the-change-not`
 **Base:** `origin/main @ dba91a4` (checked before branching)
 **Plan:** [docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md](../plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md) (release 0.5.0, tracking #526)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -31,7 +31,7 @@ A follow-up's rows (FR-8 AC1) link every finding to the top of the change and th
 - [x] 1. Failing test: `TestFR8AC1_FollowUpRowsLinkToTheFinding` (adapter test: a threaded finding links to its comment, a finding with no thread links to the change, no thread ref in the body) fails on the current code.
 - [x] 2. Port field `ReviewRecord.Links`; GitHub and fake adapters fill it; conformance case C26 with its row in the suite's table.
 - [x] 3. `FileFollowUp` links rows from `ReviewRecords`; step 1's test passes; the scenario 11.1 step 2 test checks the row has no thread ref.
-- [ ] 4. Outcome, Decisions, `wf.py verify --plan`.
+- [x] 4. Outcome, Decisions, `wf.py verify --plan`.
 
 ## Acceptance criteria
 
@@ -47,6 +47,7 @@ A follow-up's rows (FR-8 AC1) link every finding to the top of the change and th
 - **D3** [gap] FR-8 AC1: `FileFollowUp` reads the links from `ReviewRecords` when it files the follow-up, rather than storing them in the item's state. A finding the host gives no link for links to the change. Why: keeps core state and workflow history unchanged; the activity already reads the host.
 - **D4** [gap] INTEGRATION-SPEC §11: new conformance case C26: `ReviewRecords` gives a threaded finding a link that is not the change URL or the thread ref, and a finding with no path no link. Why: the issue asks for a conformance case when the port changes.
 - **D5** [gap] Fake adapter: a finding thread's link is `fake://pulls/<change>#thread-<thread ref>`. Why: the fake needs a distinct, stable URL to test against; it mirrors `fake://pulls/<change>`.
+- **D6** [open] INTEGRATION-SPEC §11 needs a C26 row (D4), and TECHNICAL-SPEC §14's live tier 2 row still says `TestLiveConformance` runs "C1 to C24" although the suite now has C1 to C26. C26 runs in the live tier against real GitHub, where the link is the comment's `url` from GraphQL.
 
 ## Verification
 
@@ -58,4 +59,8 @@ Standard checks. The GitHub adapter is covered through the conformance suite on 
 
 ## Outcome
 
-_Filled in before shipping._
+- `ports.ReviewRecord` has `Links map[FindingID]string`; the GitHub adapter fills it with each finding thread's first comment `url` (already read with the threads), the fake with `fake://pulls/<change>#thread-<T>`.
+- `Activities.FileFollowUp` reads `ReviewRecords` for the change and links each row by finding ID; a finding with no link links to the change. The `(thread <id>)` text is gone.
+- Tests: `TestFR8AC1_FollowUpRowsLinkToTheFinding` (failed before the fix with `fake://pulls/5 (thread T7)`), conformance C26 on the fake and the `githubtest` stub, a GitHub link assertion in `TestPostReviewPlacement`, and scenario 11.1 step 2 now checks the row links to the thread.
+- Deviations: none from the approach. `core.FollowUpRow.Comment` is kept (only its doc comment changed) so the activity's input keeps its shape.
+- Follow-ups: none filed; the spec rows (D4, D6) go in the spec follow-up issue.
