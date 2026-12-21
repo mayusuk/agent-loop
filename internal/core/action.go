@@ -92,7 +92,7 @@ type FollowUpRow struct {
 	ID      string
 	Score   int
 	Status  contract.FindingStatus
-	Comment string // code-host comment ID, for the link
+	Comment string // the finding's thread on the code host; the follow-up links by finding ID (#498 D3)
 }
 
 // ApproveCommits writes an approved_commits record: the owner approved these
