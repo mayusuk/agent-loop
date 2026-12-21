@@ -160,7 +160,7 @@ message ValidationProblem {
 
 message ProjectReloadReply {
   // workflow_id is the project workflow the config was signalled to; empty
-  // when the reload was refused.
+  // when the reload was refused or was a dry run.
   string workflow_id = 1;
   // refused: the profile has errors, so nothing was sent and the running
   // config is unchanged (work plan #525 D2).

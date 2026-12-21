@@ -31,7 +31,7 @@ Closes #480.
 - [x] 2. Core event `DailyLimitRaised` and its item signal; core and wire tests.
 - [x] 3. The project wakes daily-limit waiters on a raising config signal, behind `GetVersion`; testsuite tests (wakes; still reached; provider wait stays; lowered limit doesn't stop a running stage); record the post-change history.
 - [x] 4. Config hash and applied time in the project state and query, the board reply and `agent-loop board`.
-- [ ] 5. `project reload --dry-run` in the API and the CLI.
+- [x] 5. `project reload --dry-run` in the API and the CLI.
 - [ ] 6. Docs and changelog.
 
 ## Acceptance criteria
@@ -48,6 +48,7 @@ Closes #480.
 - **D3** [gap] TECHNICAL-SPEC §6.5, §14: the wake is behind `workflow.GetVersion("project-config-raises-daily-limit")`, asked only when a config would wake items, so other runs record no marker. Replay histories: `project_limit_raise_pre_change.json` (recorded before the change: the raise wakes nobody) and `project_limit_raise.json` (the item wakes and merges), by `TestFR16AC4_RecordLimitRaiseHistory`.
 - **D4** [ambiguity] TECHNICAL-SPEC §10: the hash is over the `ProjectConfig`'s JSON (`encoding/json`, the encoding the server sends it in), computed in the workflow (`workflows.ConfigHash`). "When the workflow took it" is read as when it took a config that differs from the one it ran with: the first start, or a config signal with other settings. A `server start` or `project reload` that sends the same config, and continue-as-new, keep the time; a refused config (bad time zone) changes neither. `ProjectState` carries `ConfigHash` and `ConfigApplied`; a run started from a state that lacks them (an older build's) records its own start time. Why: the time then says how long the current settings have applied, and an unchanged restart doesn't look like a change. Setting them writes only workflow state, so it needs no `GetVersion`.
 - **D5** [gap] TECHNICAL-SPEC §10: on `agent-loop board` the project line reads `Project <name> (config <hash> applied <RFC 3339 UTC>): <waits>`; a project whose state can't be read, or that recorded no hash, shows no config part. The board reply carries `config_hash` and `config_applied` (RFC 3339 UTC string, empty when unknown).
+- **D6** [gap] TECHNICAL-SPEC §11 `project reload --dry-run`: the dry run is `ProjectReloadRequest.dry_run`. The server reads and validates the profile as a reload does and answers with the same lists: the server settings counted from the config the server last sent (at start or by a reload, #525 D4), not from the workflow's query, and the worker settings counted from the profile the server started with. It sends no signal, changes no running config or capability set, and returns no workflow ID. It is serialised with reloads (#525 D6). A profile with errors is refused as a reload is: the problems are printed and the command exits 1 with `<project>'s profile has errors; a reload would be refused`. Otherwise it prints `Server settings a reload would apply: <keys>` or `No server setting would change.`, the worker line as a reload prints it, then `Dry run: nothing was sent to <project>.`
 
 ## Verification
 

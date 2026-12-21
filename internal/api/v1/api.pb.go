@@ -909,7 +909,7 @@ func (x *ValidationProblem) GetHint() string {
 type ProjectReloadReply struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// workflow_id is the project workflow the config was signalled to; empty
-	// when the reload was refused.
+	// when the reload was refused or was a dry run.
 	WorkflowId string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
 	// refused: the profile has errors, so nothing was sent and the running
 	// config is unchanged (work plan #525 D2).

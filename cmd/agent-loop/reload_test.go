@@ -201,6 +201,40 @@ func TestFR12AC5_CLIProjectReloadPrintsTheChanges(t *testing.T) {
 	}
 }
 
+// TECHNICAL-SPEC §11, work plan #532 D6: project reload --dry-run prints
+// the server and worker settings that differ from the running config, says
+// nothing was sent, and sends no signal; a later reload still applies them.
+// A dry run of a profile with errors prints them and exits 1.
+func TestFR12AC5_CLIProjectReloadDryRunSendsNothing(t *testing.T) {
+	rp := newReloadProject(t, cleanProfile)
+	rp.serve(t)
+	code, out, errs := cli(t, "project", "reload", "--dry-run", "--config", rp.cfg, "widgets")
+	if want := "No server setting would change.\nDry run: nothing was sent to widgets.\n"; code != 0 || out != want {
+		t.Fatalf("unchanged: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	rp.edit(t, "wip = 4\nmax_rounds = 5\n"+strings.Replace(cleanProfile, `"review"]`, `"review", "--skill", "r"]`, 1))
+	code, out, errs = cli(t, "project", "reload", "--dry-run", "--config", rp.cfg, "widgets")
+	want := "Server settings a reload would apply: max_rounds, wip\n" +
+		"Worker settings changed since the server started (they apply when the workers restart): stages.review.command\n" +
+		"Dry run: nothing was sent to widgets.\n"
+	if code != 0 || out != want {
+		t.Fatalf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errs, out, want)
+	}
+	if got := rp.wf.take(); len(got) != 0 {
+		t.Fatalf("a dry run signalled %+v", got)
+	}
+	code, out, _ = cli(t, "project", "reload", "--config", rp.cfg, "widgets")
+	if code != 0 || !strings.Contains(out, "Server settings applied: max_rounds, wip\n") {
+		t.Fatalf("the reload after the dry run: exit %d\n%s", code, out)
+	}
+	rp.edit(t, "wip = 99\n"+cleanProfile)
+	code, out, errs = cli(t, "project", "reload", "--dry-run", "--config", rp.cfg, "widgets")
+	if code != 1 || !strings.Contains(out, "error   profile: ") ||
+		!strings.Contains(errs, "agent-loop project reload: widgets's profile has errors; a reload would be refused") {
+		t.Fatalf("errors: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
 // FR-12 AC5, TECHNICAL-SPEC §11, work plan #525 D2, D5: a profile with
 // errors is refused: the problems are printed as project validate prints
 // them, the command exits 1, and the workflow gets no signal. A usage error
