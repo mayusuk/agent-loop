@@ -3,7 +3,7 @@
 **Issue:** [#532](https://github.com/mayusuk/agent-loop/issues/532) (feature)
 **Branch:** `issue/532-a-raised-daily-limit-wakes-waiting`
 **Base:** `origin/main @ 00d6dbb` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -49,6 +49,7 @@ Closes #480.
 - **D4** [ambiguity] TECHNICAL-SPEC §10: the hash is over the `ProjectConfig`'s JSON (`encoding/json`, the encoding the server sends it in), computed in the workflow (`workflows.ConfigHash`). "When the workflow took it" is read as when it took a config that differs from the one it ran with: the first start, or a config signal with other settings. A `server start` or `project reload` that sends the same config, and continue-as-new, keep the time; a refused config (bad time zone) changes neither. `ProjectState` carries `ConfigHash` and `ConfigApplied`; a run started from a state that lacks them (an older build's) records its own start time. Why: the time then says how long the current settings have applied, and an unchanged restart doesn't look like a change. Setting them writes only workflow state, so it needs no `GetVersion`.
 - **D5** [gap] TECHNICAL-SPEC §10: on `agent-loop board` the project line reads `Project <name> (config <hash> applied <RFC 3339 UTC>): <waits>`; a project whose state can't be read, or that recorded no hash, shows no config part. The board reply carries `config_hash` and `config_applied` (RFC 3339 UTC string, empty when unknown).
 - **D6** [gap] TECHNICAL-SPEC §11 `project reload --dry-run`: the dry run is `ProjectReloadRequest.dry_run`. The server reads and validates the profile as a reload does and answers with the same lists: the server settings counted from the config the server last sent (at start or by a reload, #525 D4), not from the workflow's query, and the worker settings counted from the profile the server started with. It sends no signal, changes no running config or capability set, and returns no workflow ID. It is serialised with reloads (#525 D6). A profile with errors is refused as a reload is: the problems are printed and the command exits 1 with `<project>'s profile has errors; a reload would be refused`. Otherwise it prints `Server settings a reload would apply: <keys>` or `No server setting would change.`, the worker line as a reload prints it, then `Dry run: nothing was sent to <project>.`
+- **D7** [open] #532 acceptance criterion 4, TECHNICAL-SPEC §14: the 0.4.0 history corpus is #531's and isn't on main, so this work replays every history on main (including the two new ones) and leaves replaying the 0.4.0 corpus against this code to #531. The 0.4.0 project histories have no config signal, so the new guard is never asked on them; the hash fields are state only.
 
 ## Verification
 
@@ -61,4 +62,8 @@ Closes #480.
 
 ## Outcome
 
-_Filled in before shipping._
+- `ProjectWorkflow` wakes the items waiting for the daily limit when a config signal changes a daily limit so that it is no longer reached, behind `GetVersion("project-config-raises-daily-limit")`; the items get the new core event `daily_limit_raised`, handled as `day_boundary` (D1 to D3). `dayBoundary` and the raise share `wakeWaiting`. Two replay histories recorded (before and after the change).
+- `ProjectState` carries `ConfigHash` and `ConfigApplied` (D4); the board reply carries them and `agent-loop board` prints them on the project line (D5).
+- `project reload --dry-run` (`ProjectReloadRequest.dry_run`) reuses the reload's validation and reply lists, and sends nothing (D6).
+- Docs: GETTING-STARTED (daily limit, "Changing the profile"); CHANGELOG 0.5.0.
+- Deviation: the `dry_run` proto field was added in step 4's regeneration and used in step 5. The 0.4.0 corpus isn't on main yet (D7); #531 covers it. No follow-up issues filed. The PR closes #480 (plan D13) along with #532.
