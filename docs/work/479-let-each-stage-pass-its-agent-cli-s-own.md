@@ -71,8 +71,10 @@ Standard checks. Handler tests use the fake `claude` and check the exact argumen
 
 ## Outcome
 
-Done as planned. `agent-loop-claude` passes allowed `claude` flags after `--` (`claude/agent.go` holds the allow list, `prompt.ParseFlags` splits at `--`, `Args`/`ContainerArgs`/`Mode.Args` put them first, the stage logs them), has a `check-args` subcommand that runs the stage's own argument parse, and `project validate` (so `init` step 8) runs it for each non-docker stage whose program was found, reporting `stage_args_refused` or the warning `stage_args_unchecked`. `runHook` now keeps the check form's stderr apart. The init hook tests filter step 8's `check-args` calls out of the setup-hook call lists and check them separately.
+Done as planned. `agent-loop-claude` passes allowed `claude` flags after `--` (`claude/agent.go` holds the allow list, `prompt.ParseFlags` splits at `--`, `Args`/`ContainerArgs`/`Mode.Args` put them first, the stage logs them), has a `check-args` subcommand that runs the stage's own argument parse, and `project validate` (so `init` step 8) runs it for each non-docker stage whose program was found, reporting `stage_args_refused` or the warning `stage_args_unchecked`. `runHookForm` adds a check form that captures stderr alone, for check-args. The init hook tests filter step 8's `check-args` calls out of the setup-hook call lists and check them separately.
 
 Deviations: none from the approach. Left to 0.5.0 plan T7 (#533): both changelogs and `Release = "0.5.0"`.
 
 Follow-ups: D9 went to the owner, who ruled "check only extra args"; validate now checks only `<program> <stage> <args...>` commands, and the spec follow-up asks for INTEGRATION-SPEC §3.5 to say so.
+
+Review round 1 (PR #549): R1 (init --check's combined output lost its write order once `runHook` split the streams) led to a change: the check form shares one writer again, and check-args uses its own form (`hookCheckStderr`) that captures stderr alone. No pushbacks.
