@@ -26,7 +26,7 @@ While the item has round allowance left, the coder addresses every unresolved re
 
 - [x] Spec changes (PRODUCT-SPEC, TECHNICAL-SPEC).
 - [x] Core change and tests.
-- [ ] Reviewer prompt note and goldens.
+- [x] Reviewer prompt note and goldens.
 - [ ] Full local checks.
 
 ## Acceptance criteria

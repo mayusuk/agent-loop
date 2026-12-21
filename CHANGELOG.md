@@ -15,6 +15,15 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   capabilities it started with, so the board's capable-host wait judges each item against its own
   set and only items started after the reload against the new one.
 
+### Changed
+
+- **The coder answers every finding while review rounds remain** (#564, PRODUCT-SPEC D50). A
+  review that leaves only findings below `blocking_threshold` no longer merges at once with a
+  follow-up: while the item has round allowance left, an address run answers them and a counted
+  round follows. Once the allowance is used up, a finding at or above the threshold escalates, as
+  before, and findings only below it merge and file the follow-up. Items take more rounds and file
+  far fewer follow-ups.
+
 ## 0.4.0
 
 A change isn't reviewed until its required checks pass, and a failed check goes back to the coder
