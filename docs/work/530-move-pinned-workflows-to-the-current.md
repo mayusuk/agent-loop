@@ -3,7 +3,7 @@
 **Issue:** [#530](https://github.com/mayusuk/agent-loop/issues/530) (feature)
 **Branch:** `issue/530-move-pinned-workflows-to-the-current`
 **Base:** `origin/main @ dba91a4` (checked before branching)
-**Status:** In review (round 1 addressed)
+**Status:** Done
 
 ## Summary
 
