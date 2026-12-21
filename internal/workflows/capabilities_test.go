@@ -12,6 +12,7 @@ import (
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/projection"
 )
 
 // TestFR14AC2_StageRunsOnItsCapabilityQueue: each stage's RunStage is
@@ -47,6 +48,52 @@ func TestFR14AC2_StageRunsOnItsCapabilityQueue(t *testing.T) {
 	want := []run{{"cap:agent", 1}, {"cap:agent+x", 1}}
 	if !slices.Equal(runs, want) {
 		t.Fatalf("RunStage calls %+v, want %+v", runs, want)
+	}
+}
+
+// TestFR14AC2_StageRunRecordsItsCapabilities: each stage run's start is
+// recorded with the capabilities in the item's own settings, the ones its
+// queue is named from, so the board judges its wait against them after a
+// reload or restart changes the project's (TECHNICAL-SPEC §6.4, work plan
+// #525 D9). A stage that needs none records an empty set, not "unknown".
+func TestFR14AC2_StageRunRecordsItsCapabilities(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	w.cfg.Item.StageCaps = map[contract.Stage][]string{contract.StageReview: {"x", "agent"}}
+
+	var mu sync.Mutex
+	got := map[contract.Stage][]string{}
+	w.env.SetOnActivityStartedListener(func(info *activity.Info, ctx context.Context, args converter.EncodedValues) {
+		var run projection.StageRun
+		switch info.ActivityType.Name {
+		case "RunStarted":
+			if err := args.Get(&run); err != nil {
+				t.Error(err)
+			}
+		case "RunStartedWithDecision":
+			var req RunStartRequest
+			if err := args.Get(&req); err != nil {
+				t.Error(err)
+			}
+			run = req.Run
+		default:
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got[run.Stage] = run.Caps
+	})
+	w.runProject()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if c, ok := got[contract.StageImplement]; !ok || c == nil || len(c) != 0 {
+		t.Errorf("implement run caps %#v, want an empty set", c)
+	}
+	if c := got[contract.StageReview]; !slices.Equal(c, []string{"x", "agent"}) {
+		t.Errorf("review run caps %q, want x,agent", c)
 	}
 }
 

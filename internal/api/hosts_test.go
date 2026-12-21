@@ -306,8 +306,8 @@ func TestFR14AC2_MintWaitDefaultCaps(t *testing.T) {
 
 type failingQueued struct{ Projection }
 
-func (failingQueued) RunQueued(context.Context, string, string) (bool, error) {
-	return false, errors.New("boom")
+func (failingQueued) RunQueued(context.Context, string, string) (projection.RunQueue, error) {
+	return projection.RunQueue{}, errors.New("boom")
 }
 
 // TestFR14AC2_BoardMintQueuedErrorIsInternal: a projection error reading

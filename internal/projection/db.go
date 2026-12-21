@@ -69,7 +69,8 @@ var schema = []string{
 		started_at BIGINT NOT NULL,
 		ended_at   BIGINT NOT NULL,
 		result     TEXT   NOT NULL,
-		log_path   TEXT   NOT NULL
+		log_path   TEXT   NOT NULL,
+		caps       TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS stage_runs_by_item ON stage_runs (project, item, started_at)`,
 	`CREATE INDEX IF NOT EXISTS stage_runs_by_day ON stage_runs (project, started_at)`,
@@ -192,6 +193,9 @@ func (p *DB) migrate(ctx context.Context) error {
 	if err := addHostsBuildColumns(ctx, tx); err != nil {
 		return err
 	}
+	if err := addColumn(ctx, tx, "stage_runs", "caps", "TEXT"); err != nil {
+		return err
+	}
 	var v int
 	switch err := tx.QueryRowContext(ctx, `SELECT version FROM schema_version`).Scan(&v); {
 	case errors.Is(err, sql.ErrNoRows):
@@ -215,16 +219,26 @@ func addHostsBuildColumns(ctx context.Context, tx *sql.Tx) error {
 		{"build_id", `TEXT NOT NULL DEFAULT '{}'`},
 		{"unknown_build_seen", `BIGINT NOT NULL DEFAULT 0`},
 	} {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = ?`, c.name).Scan(&n); err != nil {
-			return fmt.Errorf("projection: schema: %w", err)
+		if err := addColumn(ctx, tx, "hosts", c.name, c.def); err != nil {
+			return err
 		}
-		if n > 0 {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE hosts ADD COLUMN `+c.name+` `+c.def); err != nil {
-			return fmt.Errorf("projection: schema: %w", err)
-		}
+	}
+	return nil
+}
+
+// addColumn adds a column to a table written before it existed; a table
+// that has it is left alone. The columns are additive, so the schema
+// version stays the same (work plan #529 D3, #525 D9: stage_runs.caps).
+func addColumn(ctx context.Context, tx *sql.Tx, table, name, def string) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('`+table+`') WHERE name = ?`, name).Scan(&n); err != nil {
+		return fmt.Errorf("projection: schema: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+name+` `+def); err != nil {
+		return fmt.Errorf("projection: schema: %w", err)
 	}
 	return nil
 }
