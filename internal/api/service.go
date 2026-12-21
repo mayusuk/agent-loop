@@ -38,6 +38,9 @@ type Workflows interface {
 	// PlanAbandon sends the owner's abandon Update to the plan's workflow
 	// (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(ctx context.Context, project, plan string) (workflows.PlanAbandonReply, error)
+	// Pinned lists the open item, mint and materialise workflows with the
+	// build each is pinned to, for the build wait (TECHNICAL-SPEC §6.4).
+	Pinned(ctx context.Context) ([]PinnedWorkflow, error)
 }
 
 // Projection is the read model the API reads; *projection.DB implements
@@ -66,6 +69,9 @@ type Service struct {
 	// its profile, for the capable-host wait (FR-14 AC2). A stage that
 	// isn't listed needs the default, agent.
 	StageCaps map[string]map[contract.Stage][]string
+	// BuildID is the server's build (its release version). A workflow
+	// pinned to it never shows the build wait (work plan #529 D1).
+	BuildID string
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Reloader reads a project's profile again for ProjectReload (#525);
@@ -89,8 +95,9 @@ func (s *Service) now() time.Time {
 
 // Board lists every claimed item of each project, with the project's and
 // deployment's waits that have no label: a pause and the daily limit
-// (FR-11 AC1), and a stage waiting for a capable host. It also lists the
-// hosts with their capabilities and health (FR-11 AC4).
+// (FR-11 AC1), a stage waiting for a capable host, and a workflow waiting
+// for a worker of its build. It also lists the hosts with their
+// capabilities and health (FR-11 AC4).
 func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.BoardReply, error) {
 	projects := slices.Clone(s.Projects)
 	slices.Sort(projects)
@@ -118,6 +125,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 		}
 		out.Hosts = append(out.Hosts, &apiv1.BoardHost{Name: h.Name, Capabilities: h.Capabilities, Healthy: h.Healthy(now), LastSeenSecondsAgo: ago})
 	}
+	builds := s.buildWaits(ctx, hosts, now)
 	for _, p := range projects {
 		pb := &apiv1.ProjectBoard{Name: p}
 		v, err := s.Workflows.QueryProject(ctx, p)
@@ -142,6 +150,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 					pb.Plans[0].Reason = CapableHostWait(caps)
 				}
 			}
+			setPlanBuildWaits(pb.Plans, p, builds)
 			pb.DailyRuns, pb.Day = int64(v.State.Daily.Runs), v.State.Daily.Day
 			if v.State.Spend.Day == v.State.Daily.Day {
 				pb.DailySpend = v.State.Spend.Amount
@@ -161,6 +170,11 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 					r.WaitReason = CapableHostWait(caps)
 				}
 			}
+			if b, ok := builds[r.WorkflowID]; ok {
+				// It waits for a worker of its build, which replaces
+				// every other wait (TECHNICAL-SPEC §6.4 "Build wait").
+				r.WaitReason = BuildWait(b)
+			}
 			pb.Items = append(pb.Items, &apiv1.BoardItem{
 				Item: r.Item, State: string(r.State), Round: int64(r.Round), RoundsAllowed: int64(r.RoundsAllowed),
 				Blocking: int64(r.Blocking), Host: r.Host, TimeInStateSeconds: int64(r.TimeInState / time.Second),
@@ -170,6 +184,42 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 		out.Projects = append(out.Projects, pb)
 	}
 	return out, nil
+}
+
+// buildWaits are the builds that the workflows pinned to a build no
+// healthy host runs wait for, by workflow ID (TECHNICAL-SPEC §6.4). When
+// Temporal can't list them, the board shows no build waits (work plan #529
+// D5).
+func (s *Service) buildWaits(ctx context.Context, hosts []projection.Host, now time.Time) map[string]string {
+	pinned, err := s.Workflows.Pinned(ctx)
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, w := range Stranded(pinned, hosts, s.BuildID, now) {
+		out[w.WorkflowID] = w.BuildID
+	}
+	return out
+}
+
+// setPlanBuildWaits puts the build wait on the minting row, for the
+// project's mint workflow, and on each plan row whose materialise workflow
+// waits (work plan #529 D6).
+func setPlanBuildWaits(plans []*apiv1.BoardPlan, project string, builds map[string]string) {
+	for _, bp := range plans {
+		var id string
+		switch {
+		case bp.State == string(core.StateMinting):
+			id = workflows.MintWorkflowID(project)
+		case bp.PlanKey != "":
+			id = workflows.PlanWorkflowID(project, bp.PlanKey)
+		default:
+			continue
+		}
+		if b, ok := builds[id]; ok {
+			bp.Reason = BuildWait(b)
+		}
+	}
 }
 
 // boardPlans are the project's planning waits (FR-11 AC1, FR-10 AC1, work

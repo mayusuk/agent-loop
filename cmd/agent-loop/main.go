@@ -36,7 +36,7 @@ var commands = []command{
 	{name: "pause", usage: "pause", summary: "Pause the whole deployment", run: runDeploymentCommand("pause")},
 	{name: "resume", usage: "resume", summary: "Resume the whole deployment", run: runDeploymentCommand("resume")},
 	{name: "log", usage: "log <item>", summary: "Show an item's stage runs, logs and decisions (FR-11 AC2)", run: runLog},
-	{name: "host", usage: "host check", summary: "Check that this host can run stages (v0.3, FR-14 AC4)"},
+	{name: "host", usage: "host check", summary: "List work pinned to an agent-loop version no healthy worker runs; the host bootstrap check follows (v0.3, FR-14 AC4)", run: runHostCheck},
 	{name: "mint", usage: "mint <project>", summary: "Propose new work from the source of truth (FR-9)", run: runMint},
 	{name: "plan", usage: "plan validate <dir>|abandon <plan>", summary: "Check a plan's task list (FR-17 AC6), or abandon a plan in materialise_escalated (FR-17 AC9)", run: runPlan},
 	{name: "secrets", usage: "secrets set <NAME>", summary: "Store an agent's provider credential, read from stdin, in the secrets backend (TECHNICAL-SPEC §7.3)", run: runSecrets},

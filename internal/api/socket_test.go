@@ -92,7 +92,16 @@ func TestListenRefusesLiveSocketAndReplacesStaleOne(t *testing.T) {
 	}
 }
 
-type stubWorkflows struct{ signals []string }
+type stubWorkflows struct {
+	signals []string
+	// pinned and pinnedErr answer Pinned (work plan #529).
+	pinned    []PinnedWorkflow
+	pinnedErr error
+}
+
+func (s *stubWorkflows) Pinned(context.Context) ([]PinnedWorkflow, error) {
+	return s.pinned, s.pinnedErr
+}
 
 func (s *stubWorkflows) Signal(_ context.Context, id, name string, _ any) error {
 	s.signals = append(s.signals, id+" "+name)
