@@ -168,7 +168,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 ### Waits that aren't problems
 
 - **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once.
-- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own.
+- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and reload the profile (see "Changing the profile"), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
 Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
@@ -242,6 +242,10 @@ The server and the workers read `.agent-loop.toml` when they start; nothing watc
   ```
 
   The server reads the profile again and checks it as `agent-loop project validate` does. A profile with errors is refused: the errors are printed, the command exits 1, and the project keeps running with the settings it had. Otherwise it prints `Reloaded project/<project>` and the server settings it applied, or `No server setting changed.`
+
+  To see what a reload would change first, add `--dry-run`: it checks the profile the same way and prints the server and worker settings that differ, and sends nothing.
+
+  `agent-loop board` shows the config each project runs with on its project line, as `config <hash> applied <time>`: the hash changes when a restart or reload applies different settings, and the time is when it did.
 
 - **Worker settings** (a stage's `command`, runner or image, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
 

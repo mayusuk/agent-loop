@@ -32,7 +32,7 @@ Closes #480.
 - [x] 3. The project wakes daily-limit waiters on a raising config signal, behind `GetVersion`; testsuite tests (wakes; still reached; provider wait stays; lowered limit doesn't stop a running stage); record the post-change history.
 - [x] 4. Config hash and applied time in the project state and query, the board reply and `agent-loop board`.
 - [x] 5. `project reload --dry-run` in the API and the CLI.
-- [ ] 6. Docs and changelog.
+- [x] 6. Docs and changelog.
 
 ## Acceptance criteria
 
