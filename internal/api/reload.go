@@ -62,7 +62,8 @@ func (s *Service) runCaps(project string, st contract.Stage, caps []string, reco
 // with the config signal (FR-12 AC5, TECHNICAL-SPEC §6.2, §11, #523 D-c).
 // A refusal is in the reply, not an error, so its problems can be printed
 // (work plan #525 D2). The workflow must be running: a reload doesn't start
-// it (D3).
+// it (D3). A dry run answers the same, counted from the running config,
+// and sends and changes nothing (work plan #532 D6).
 func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadRequest) (*apiv1.ProjectReloadReply, error) {
 	p := req.GetProject()
 	if err := s.known(p); err != nil {
@@ -88,6 +89,12 @@ func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadReq
 	}
 	if out.Refused {
 		out.WorkerChanges = nil
+		return out, nil
+	}
+	if req.GetDryRun() {
+		s.reload.mu.RLock()
+		defer s.reload.mu.RUnlock()
+		out.ServerChanges = workflows.ConfigChanges(s.Running[p], r.Config)
 		return out, nil
 	}
 	id := workflows.ProjectID(p)

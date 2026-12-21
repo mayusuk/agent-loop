@@ -275,6 +275,27 @@ func TestFR11AC1_BoardShowsColumnsAndUnlabelledWaits(t *testing.T) {
 	}
 }
 
+// FR-11 AC1, TECHNICAL-SPEC §10: the project line names the config the
+// project runs with and when it was applied, before its waits; a project
+// whose workflow recorded none shows no config (work plan #532 D5).
+func TestFR11AC1_BoardShowsTheRunningConfig(t *testing.T) {
+	cfg, wf, _ := testServer(t, "p", "q")
+	wf.projects["p"] = workflows.ProjectView{DailyLimitReached: true, State: workflows.ProjectState{
+		ConfigHash: "0123456789ab", ConfigApplied: time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC),
+	}}
+	wf.projects["q"] = workflows.ProjectView{}
+	code, out, errs := cli(t, "board", "--config", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if want := "Project p (config 0123456789ab applied 2026-12-20T10:30:00Z): daily limit reached\n"; !strings.Contains(out, want) {
+		t.Errorf("board lacks %q:\n%s", want, out)
+	}
+	if !strings.Contains(out, "Project q\n") {
+		t.Errorf("project q shows a config:\n%s", out)
+	}
+}
+
 // FR-11 AC2: agent-loop log shows an item's runs and decisions in time
 // order.
 func TestFR11AC2_LogShowsRunsAndDecisions(t *testing.T) {

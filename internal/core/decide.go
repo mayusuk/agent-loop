@@ -115,7 +115,7 @@ func (d *decision) dispatch(e Event) {
 		d.baseRefused()
 	case DependencyClosed:
 		d.dependencyClosed(e)
-	case DayBoundary:
+	case DayBoundary, DailyLimitRaised:
 		d.dayBoundary()
 	case TrustRefused:
 		d.trustRefused(e)
@@ -299,8 +299,9 @@ func (d *decision) blockRemoved() {
 	}
 }
 
-// dayBoundary wakes a daily-limit wait; a provider-limit wait ends only at
-// its retry_at (FR-16 AC4, v0.2 plan D13).
+// dayBoundary wakes a daily-limit wait, at the day boundary or when a
+// config raises the limit; a provider-limit wait ends only at its retry_at
+// (FR-16 AC4, v0.2 plan D13, work plan #532 D1).
 func (d *decision) dayBoundary() {
 	if d.s.State != StateWaitingLimit || d.providerWaiting() {
 		return

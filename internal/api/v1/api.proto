@@ -80,6 +80,12 @@ message ProjectBoard {
   // plan #158 D8): a running mint, a mint in mint_escalated, and the open
   // plan proposals.
   repeated BoardPlan plans = 11;
+  // config_hash names the config the project workflow runs with (12 hex
+  // digits of its SHA-256), and config_applied is when the workflow took
+  // it, RFC 3339 in UTC (TECHNICAL-SPEC §10, work plan #532 D4). Both are
+  // empty when the workflow couldn't be queried or hasn't recorded them.
+  string config_hash = 12;
+  string config_applied = 13;
 }
 
 // BoardPlan is one planning wait on the board (work plan #158 D8).
@@ -137,6 +143,10 @@ message ProjectCommandRequest {
 
 message ProjectReloadRequest {
   string project = 1;
+  // dry_run reads and validates the profile and answers with what a
+  // reload would change, without signalling the workflow (TECHNICAL-SPEC
+  // §11, work plan #532 D6).
+  bool dry_run = 2;
 }
 
 // ValidationProblem is one problem project validate reports.
@@ -150,7 +160,7 @@ message ValidationProblem {
 
 message ProjectReloadReply {
   // workflow_id is the project workflow the config was signalled to; empty
-  // when the reload was refused.
+  // when the reload was refused or was a dry run.
   string workflow_id = 1;
   // refused: the profile has errors, so nothing was sent and the running
   // config is unchanged (work plan #525 D2).
