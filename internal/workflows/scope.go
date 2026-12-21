@@ -131,7 +131,9 @@ func (i *scopeInbound) ExecuteWorkflow(ctx workflow.Context, in *interceptor.Exe
 	return i.Next.ExecuteWorkflow(ctx, in)
 }
 
-// scopeOutbound sets the project header on every activity. Replay matches
+// scopeOutbound sets the project header on every activity. Local
+// activities aren't scoped: they run in the workflow's own process, the
+// server, never on a worker (work plan #477 D1), and none is used. Replay matches
 // an activity's command by its ID and type, not its header, so histories
 // recorded without the header still replay (work plan #477 Context).
 type scopeOutbound struct {
@@ -140,26 +142,17 @@ type scopeOutbound struct {
 }
 
 func (o *scopeOutbound) setHeader(ctx workflow.Context) {
-	if o.in.project == "" {
-		return
-	}
 	h := interceptor.WorkflowHeader(ctx)
-	if h == nil {
+	if o.in.project == "" || h == nil {
 		return
 	}
-	if p, err := converter.GetDefaultDataConverter().ToPayload(o.in.project); err == nil {
-		h[ProjectHeader] = p
-	}
+	p, _ := converter.GetDefaultDataConverter().ToPayload(o.in.project) // a string always encodes
+	h[ProjectHeader] = p
 }
 
 func (o *scopeOutbound) ExecuteActivity(ctx workflow.Context, activityType string, args ...any) workflow.Future {
 	o.setHeader(ctx)
 	return o.Next.ExecuteActivity(ctx, activityType, args...)
-}
-
-func (o *scopeOutbound) ExecuteLocalActivity(ctx workflow.Context, activityType string, args ...any) workflow.Future {
-	o.setHeader(ctx)
-	return o.Next.ExecuteLocalActivity(ctx, activityType, args...)
 }
 
 // scopeActivity refuses an activity of a project the worker doesn't serve.

@@ -186,6 +186,10 @@ func TestFR15AC3_HeaderNamesTheInputsProject(t *testing.T) {
 	}{
 		{ProjectInput{Config: ProjectConfig{Name: "a"}}, "a"},
 		{&ItemInput{Settings: ItemSettings{Project: "b"}}, "b"},
+		{&ProjectInput{Config: ProjectConfig{Name: "a2"}}, "a2"},
+		{ItemInput{Settings: ItemSettings{Project: "b2"}}, "b2"},
+		{&MintInput{Settings: ItemSettings{Project: "c2"}}, "c2"},
+		{&MaterialiseInput{Settings: ItemSettings{Project: "d2"}}, "d2"},
 		{MintInput{Settings: ItemSettings{Project: "c"}}, "c"},
 		{MaterialiseInput{Settings: ItemSettings{Project: "d"}}, "d"},
 		{DeploymentState{}, ""},
@@ -290,5 +294,58 @@ func TestFR15AC3_ScopedHistoryCarriesTheProject(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("the history schedules no activity")
+	}
+}
+
+// Work plan #477 D1, D2: the activity side reads the header the workflow
+// side set, and prefers it to the workflow ID; a worker built without
+// ServeOnly (the server's, and the replayer) refuses nothing.
+func TestFR15AC3_HeaderReachesTheWorker(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		opts    worker.Options
+		project string
+		refused bool
+	}{
+		{"header names a served project, the ID another", ServeOnly(worker.Options{}, []string{"new"}), "new", false},
+		{"header names another project, the ID a served one", ServeOnly(worker.Options{}, []string{"old"}), "new", true},
+		{"unscoped worker", worker.Options{Interceptors: ScopeInterceptors()}, "old", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var s testsuite.WorkflowTestSuite
+			env := s.NewTestWorkflowEnvironment()
+			ran := false
+			env.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ ItemInput) error { return probeWorkflow(ctx) }, workflow.RegisterOptions{Name: "Item"})
+			env.RegisterActivityWithOptions(func(context.Context) error { ran = true; return nil }, activity.RegisterOptions{Name: "Probe"})
+			env.SetWorkerOptions(c.opts)
+			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "item/old/3"})
+			env.ExecuteWorkflow("Item", ItemInput{Settings: ItemSettings{Project: c.project}})
+			err := env.GetWorkflowError()
+			var app *temporal.ApplicationError
+			if refused := errors.As(err, &app) && app.Type() == ForeignProjectError; refused != c.refused || ran == c.refused {
+				t.Fatalf("error %v, ran %v, want refused %v", err, ran, c.refused)
+			}
+		})
+	}
+}
+
+// ServeOnly keeps the other options and leaves one project scope, the
+// served one, in place of WorkerOptions' own.
+func TestFR15AC3_ServeOnlyReplacesTheScope(t *testing.T) {
+	opts := ServeOnly(WorkerOptions("b1"), []string{"x"})
+	if opts.DeploymentOptions.Version.BuildID != "b1" {
+		t.Errorf("options lost: %+v", opts.DeploymentOptions)
+	}
+	var scopes []*projectScope
+	for _, i := range opts.Interceptors {
+		if p, ok := i.(*projectScope); ok {
+			scopes = append(scopes, p)
+		}
+	}
+	if len(scopes) != 1 || len(scopes[0].served) != 1 || scopes[0].served[0] != "x" {
+		t.Fatalf("scopes %+v", scopes)
+	}
+	if len(WorkerOptions("b1").Interceptors) != 1 {
+		t.Fatal("ServeOnly changed WorkerOptions' interceptors")
 	}
 }

@@ -252,6 +252,9 @@ func TestFR15AC3_UnregisterProjectOtherForms(t *testing.T) {
 		{"quoted", "[projects.'a.b']\nprofile = \"" + prof + "\"\n\n[projects.c]\nprofile = \"" + prof + "\"\n", true},
 		{"comment after header", "[projects.web] # mine\nprofile = \"" + prof + "\"\n", true},
 		{"dotted key", "projects.web.profile = \"" + prof + "\"\n", false},
+		// A multi-line string with a line that looks like a table: the
+		// edit would break the file, so it isn't made.
+		{"broken by the edit", "[projects.web]\nprofile = \"" + prof + "\"\nnote = \"\"\"\n[x]\n\"\"\"\n", false},
 	} {
 		if err := os.WriteFile(cfg, []byte(c.text), 0o600); err != nil {
 			t.Fatal(err)
@@ -370,5 +373,41 @@ func TestFR15AC3_ServerStartNamesACommandThatFindsTheWorkflows(t *testing.T) {
 	}
 	if want := []string{"project/acme/web", "item/acme/web/3", "mint/acme/web", "plan/acme/web/plan-1"}; !slices.Equal(e.f.terminated, want) {
 		t.Fatalf("terminated %v, want %v", e.f.terminated, want)
+	}
+}
+
+// server start's check: a failed listing stops the start, and without a
+// config file the message names the deployment config.
+func TestFR15AC3_ServerStartCheckFailures(t *testing.T) {
+	f := &fakeTemporal{listErr: serviceerror.NewUnavailable("down")}
+	if err := checkNoStrayProjects(context.Background(), f, profile.DefaultDeployment()); err == nil || !strings.Contains(err.Error(), "listing the running workflows") {
+		t.Fatalf("listing failure: %v", err)
+	}
+	f = &fakeTemporal{running: []string{"project/old"}}
+	if err := checkNoStrayProjects(context.Background(), f, profile.DefaultDeployment()); err == nil || !strings.Contains(err.Error(), "registered in the deployment config") {
+		t.Fatalf("no config file: %v", err)
+	}
+}
+
+// project remove changes nothing when the config doesn't load, or when it
+// can't write the check's file beside the config.
+func TestFR15AC3_ProjectRemoveConfigFailures(t *testing.T) {
+	e := newRemoveEnv(t, "project/mdtoc-e2e")
+	bad := filepath.Join(t.TempDir(), "bad.toml")
+	if err := os.WriteFile(bad, []byte("[temporal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"project", "remove", "--config", bad, "--yes", "mdtoc-e2e"}, &out, &errb); code != 1 || len(e.f.terminated) != 0 {
+		t.Fatalf("bad config: exit %d, terminated %v: %s", code, e.f.terminated, errb.String())
+	}
+	dir := filepath.Dir(e.cfg)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	code, _, errs := e.run(t, "", "--yes", "mdtoc-e2e")
+	if code != 1 || len(e.f.terminated) != 0 || errs == "" {
+		t.Fatalf("read-only config directory: exit %d, terminated %v: %s", code, e.f.terminated, errs)
 	}
 }
