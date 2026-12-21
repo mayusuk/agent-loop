@@ -30,6 +30,11 @@ const resumeReadsHeadVersion = "resume-reads-head"
 // starting reviews without a gate read, so its history replays.
 const gatesBeforeReviewVersion = "gates-before-review"
 
+// addressThresholdVersion guards address_threshold (product spec FR-6 AC2,
+// D50, work plan #564 D7): an item workflow that started before it goes to
+// the coder only for blocking findings, as it did, so its history replays.
+const addressThresholdVersion = "address-threshold"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -160,6 +165,12 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		return err
 	}
 	w.in.Settings.Policy.NoGateCheck = workflow.GetVersion(ctx, gatesBeforeReviewVersion, workflow.DefaultVersion, 1) < 1
+	if workflow.GetVersion(ctx, addressThresholdVersion, workflow.DefaultVersion, 1) < 1 {
+		w.in.Settings.Policy.AddressThreshold = w.in.Settings.Policy.BlockingThreshold
+		if w.in.Settings.Policy.AddressThreshold == 0 {
+			w.in.Settings.Policy.AddressThreshold = core.DefaultBlockingThreshold
+		}
+	}
 	signals := workflow.GetSignalChannel(ctx, SignalEvent)
 	admissions := workflow.GetSignalChannel(ctx, SignalAdmission)
 	workflow.Go(ctx, func(ctx workflow.Context) {

@@ -420,6 +420,19 @@ func TestFR6AC11_GateFixesFollowTheAddressContract(t *testing.T) {
 	}
 }
 
+// TestFR6AC2_AddressThresholdReachesTheItemPolicy: projectConfig copies the
+// profile's address_threshold and blocking_threshold into the item policy,
+// so the owner's setting decides the review table (D50, work plan #564 D8).
+func TestFR6AC2_AddressThresholdReachesTheItemPolicy(t *testing.T) {
+	for _, c := range []struct{ address, blocking int }{{1, 4}, {2, 4}, {4, 4}, {3, 5}} {
+		p := &profile.Profile{AddressThreshold: c.address, BlockingThreshold: c.blocking, Stages: map[string]profile.Stage{}}
+		pol := projectConfig("w", p).Item.Policy
+		if pol.AddressThreshold != c.address || pol.BlockingThreshold != c.blocking {
+			t.Errorf("profile %d/%d: policy AddressThreshold %d, BlockingThreshold %d", c.address, c.blocking, pol.AddressThreshold, pol.BlockingThreshold)
+		}
+	}
+}
+
 // TestT7_3_ConnectorsReachTheWorker: the worker config carries the
 // profile's connectors in name order (TECHNICAL-SPEC §7.3).
 func TestT7_3_ConnectorsReachTheWorker(t *testing.T) {

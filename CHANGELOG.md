@@ -26,6 +26,18 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   waiting for the daily limit continue at once instead of at 00:00. Lowering a limit never stops a
   running stage.
 
+### Changed
+
+- **The coder answers every finding while review rounds remain** (#564, PRODUCT-SPEC D50). A
+  review that leaves only findings below `blocking_threshold` no longer merges at once with a
+  follow-up: while the item has round allowance left, an address run answers every finding at or
+  above the new profile setting `address_threshold` (default 1, from 1 to `blocking_threshold`) and
+  a counted round follows. Once the allowance is used up, a finding at or above
+  `blocking_threshold` escalates, as before, and findings only below it merge and file the
+  follow-up. Items take more rounds and file far fewer follow-ups. Set `address_threshold` equal to
+  `blocking_threshold` for the old behaviour; it applies on `agent-loop project reload`. Items
+  already running when the server is upgraded keep the old rule. `agent-loop-claude`'s review prompt says so.
+
 ## 0.4.0
 
 A change isn't reviewed until its required checks pass, and a failed check goes back to the coder

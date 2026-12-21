@@ -56,8 +56,11 @@ const (
 	DefaultWIP               = 2
 	DefaultMaxRounds         = 3
 	DefaultBlockingThreshold = 4
-	DefaultResumeRounds      = 1
-	DefaultMaxBaseUpdates    = 3
+	// DefaultAddressThreshold is address_threshold: findings at or above
+	// it go to the coder while round allowance is left (FR-6 AC2, D50).
+	DefaultAddressThreshold = 1
+	DefaultResumeRounds     = 1
+	DefaultMaxBaseUpdates   = 3
 	// DefaultMaxGateFixes is max_gate_fixes (product spec FR-6 AC11).
 	DefaultMaxGateFixes   = 2
 	DefaultMergeMethod    = "squash"
@@ -133,6 +136,7 @@ type Profile struct {
 	WIP               int
 	MaxRounds         int
 	BlockingThreshold int
+	AddressThreshold  int
 	ResumeRounds      int
 	MaxBaseUpdates    int
 	MaxGateFixes      int
@@ -277,6 +281,7 @@ type rawProfile struct {
 	WIP               *int                    `toml:"wip"`
 	MaxRounds         *int                    `toml:"max_rounds"`
 	BlockingThreshold *int                    `toml:"blocking_threshold"`
+	AddressThreshold  *int                    `toml:"address_threshold"`
 	ResumeRounds      *int                    `toml:"resume_rounds"`
 	MaxBaseUpdates    *int                    `toml:"max_base_updates"`
 	MaxGateFixes      *int                    `toml:"max_gate_fixes"`
@@ -417,6 +422,7 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 		WIP:               num(r.WIP, DefaultWIP),
 		MaxRounds:         num(r.MaxRounds, DefaultMaxRounds),
 		BlockingThreshold: num(r.BlockingThreshold, DefaultBlockingThreshold),
+		AddressThreshold:  num(r.AddressThreshold, DefaultAddressThreshold),
 		ResumeRounds:      num(r.ResumeRounds, DefaultResumeRounds),
 		MaxBaseUpdates:    num(r.MaxBaseUpdates, DefaultMaxBaseUpdates),
 		MaxGateFixes:      num(r.MaxGateFixes, DefaultMaxGateFixes),
@@ -432,6 +438,9 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 	}
 
 	p.Priority = priority(r.Priority, p.Types, ps)
+	if p.AddressThreshold > p.BlockingThreshold {
+		ps.add("address_threshold", fmt.Sprintf("%d is more than blocking_threshold (%d): a finding that would escalate must also go to the coder (FR-6 AC2)", p.AddressThreshold, p.BlockingThreshold))
+	}
 	if !slices.Contains(p.Types, p.FollowUp.Type) {
 		if r.FollowUp.Type == nil {
 			ps.add("follow_up.type", fmt.Sprintf("the default type %q is not in types; set follow_up.type to one of %s", p.FollowUp.Type, list(p.Types)))

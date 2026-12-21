@@ -251,6 +251,8 @@ The server and the workers read `.agent-loop.toml` when they start; nothing watc
 
 An item, mint or plan that is already running keeps the settings it started with until it ends; new ones get the new settings. For example, an item in its third review round keeps `max_rounds = 3` after you raise it to 5.
 
+Which review findings go back to the coder is a server setting too. While an item has rounds left (`max_rounds`), every unresolved finding at or above `address_threshold` (default 1, so every finding) gets an address run. Findings only below it merge, and the loop files them as one `follow-up` issue. Once the rounds are used up, a finding at or above `blocking_threshold` (default 4) escalates and the others merge with a follow-up. Set `address_threshold` equal to `blocking_threshold` for the behaviour before v0.5.0, when only blocking findings went back to the coder.
+
 ### Run stages in a container (v0.2)
 
 With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker

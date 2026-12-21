@@ -344,7 +344,7 @@ Whenever an item leaves `blocked`, `escalated`, `paused` or `waiting_limit`, the
 2. The item has no change: implement.
 3. An address run replied to manual review comments and no review has ruled on those replies yet: a review of kind `manual_reply` (FR-4 AC8, FR-6 AC6), through `checking` (§8.4).
 4. The change's head has no review yet: a review, through `checking` (§8.4). Its kind follows FR-6 AC6.
-5. The latest review left a blocking finding: an address run.
+5. The latest review left a blocking finding, or left an unresolved finding at or above `address_threshold` while round allowance is left (PRODUCT-SPEC FR-6 AC2, D50): an address run. A blocking finding with the allowance used up still goes to the address run, whose counted review the first check below then refuses. Other unresolved findings fall through to rule 6, which merges and files them as a follow-up.
 6. Otherwise: merge, which checks §8.1 from the top.
 
 The chosen stage then passes two checks, in this order:
@@ -518,6 +518,7 @@ owners   = [{ login = "mayur-github-login", id = 1234567 }]   # matched by id (I
 | `wip` | `2` | 1 to 20 | FR-2 AC3 | server |
 | `max_rounds` | `3` | 1 to 10 | FR-6 AC1 | server |
 | `blocking_threshold` | `4` | 1 to 5 | §5, FR-6 AC2 | server |
+| `address_threshold` | `1` | 1 to `blocking_threshold` | §5, FR-6 AC2, D50 | server |
 | `resume_rounds` | `1` | 1 to 5 | FR-10 AC5 | server |
 | `max_base_updates` | `3` | 1 to 10 | FR-6 AC7 | server |
 | `max_gate_fixes` | `2` | 1 to 10. Counted per item since its last owner resume (§8.4) | FR-6 AC11 | server |

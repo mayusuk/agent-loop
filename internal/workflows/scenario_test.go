@@ -97,7 +97,9 @@ func TestScenario11_1_Step1_ManualCommentsHoldTheMerge(t *testing.T) {
 }
 
 // Step 2: B's round-1 score-4 finding is addressed and round 2 leaves a
-// score-2 finding. A merged first, so B's head lacks the base tip: the
+// score-2 finding. Round allowance is left, so it is addressed too (FR-6
+// AC2, D50): the coder explains it and round 3, the last, keeps it open.
+// A merged first, so B's head lacks the base tip: the
 // worker merges the base with no agent run (D41), a base-update review
 // (no round) follows, and B merges. A not-ready follow-up lists the
 // score-2 finding by ID, score, status and link only.
@@ -110,12 +112,19 @@ func TestScenario11_1_Step2_BaseUpdateAndFollowUp(t *testing.T) {
 	s.on(a, contract.StageReview, s.clean())
 	s.on(b, contract.StageImplement, s.impl())
 	s.on(b, contract.StageReview, s.rev(review{add: []newF{{score: 4}}, before: func(contract.Input) { s.release(a) }}))
-	s.on(b, contract.StageAddress, s.addr(address{push: true, finding: func(string) contract.ReplyKind { return contract.ReplyFixed }}))
+	s.on(b, contract.StageAddress,
+		s.addr(address{push: true, finding: func(string) contract.ReplyKind { return contract.ReplyFixed }}),
+		s.addr(address{during: func(in contract.Input) {
+			if !slices.Equal(in.Address.AnswerFindings, []string{"F2"}) {
+				t.Errorf("B's second address run answers %v, want the score-2 finding F2", in.Address.AnswerFindings)
+			}
+		}}))
 	s.on(b, contract.StageReview,
 		s.rev(review{findings: map[string]contract.FindingStatus{"F1": contract.StatusAddressed}, add: []newF{{score: 2}}}),
+		s.rev(review{}),
 		s.rev(review{before: func(in contract.Input) {
 			if in.Review.Kind != contract.KindBaseUpdate {
-				t.Errorf("B's third review is %s, want base_update", in.Review.Kind)
+				t.Errorf("B's fourth review is %s, want base_update", in.Review.Kind)
 			}
 		}}))
 	var ref ports.ChangeRef
@@ -132,15 +141,16 @@ func TestScenario11_1_Step2_BaseUpdateAndFollowUp(t *testing.T) {
 	if !slices.Contains(s.itemStates(b), core.StateMerged) {
 		t.Fatalf("B states %v", s.itemStates(b))
 	}
-	if got := s.reviewKinds(ref); !slices.Equal(got, []string{"round/1", "round/2", "base_update"}) {
+	if got := s.reviewKinds(ref); !slices.Equal(got, []string{"round/1", "round/2", "round/3", "base_update"}) {
 		t.Fatalf("B's reviews %v", got)
 	}
 	// The base update is one merge commit by the worker, with no handler.
-	if got := s.stagesOf(b); !slices.Equal(got, []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageReview, contract.StageReview}) {
+	if got := s.stagesOf(b); !slices.Equal(got, []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageReview,
+		contract.StageAddress, contract.StageReview, contract.StageReview}) {
 		t.Fatalf("B's stages %v: the base update must run no handler", got)
 	}
 	rec := s.reviews(ref)
-	merge, beforeBase := ports.Commit(rec[2].Commit), ports.Commit(rec[1].Commit)
+	merge, beforeBase := ports.Commit(rec[3].Commit), ports.Commit(rec[2].Commit)
 	if ps, err := s.f.Parents(merge); err != nil || len(ps) != 2 || ps[0] != beforeBase {
 		t.Fatalf("base-update head %s has parents %v (%v), want %s and the base tip", merge, ps, err, beforeBase)
 	}

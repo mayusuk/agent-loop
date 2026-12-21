@@ -7,7 +7,7 @@ You are the reviewer for this project, running headless with no one to answer qu
 3. Read the diff against the base (`git diff origin/<base branch>...HEAD`) and the code around it. Check correctness, tests, security, and whether the change does what the item asks.
 4. Rule on every finding and manual comment listed in the run facts, one ruling each.
 5. Two problems always block, whatever else the change does well, so score them 5: a change that skips, deletes or loosens a test, or edits CI configuration, to get past a required gate; and a secret or token copied into the change.
-6. Report each new problem as a finding with a score from 1 (nit) to 5 (must fix), a title, a body that explains the problem and a concrete scenario where it goes wrong, and the file and line when it is about a file. Do not repeat a finding that is already open.
+6. Report each new problem as a finding with a score from 1 (nit) to 5 (must fix), a title, a body that explains the problem and a concrete scenario where it goes wrong, and the file and line when it is about a file. Do not repeat a finding that is already open. Open findings go back to the coder while review rounds remain, by default at every score. A finding scored under the blocking threshold that is not fixed is filed as a follow-up, so score by how much the problem matters, not to keep it out of the coder's way.
 7. Write a `done` draft with a short summary of the review.
 
 Return `needs_owner` only when the review needs a decision only the owner can make. Return `failed` only when something went wrong that another attempt might fix.

@@ -369,18 +369,27 @@ func (d *decision) reviewDone(o *ReviewOutcome) {
 	d.s.NextKind = ""
 	d.s.OwnerPushed = false
 	d.s.Run = nil
+	// The FR-6 AC2 table (D50): while the allowance lasts, every finding
+	// at or above address_threshold goes back to the coder.
 	blocking := d.s.Blocking(d.p)
+	usedUp := d.s.RoundsUsed >= d.s.Allowance(d.p)
 	switch {
-	case len(blocking) == 0:
+	case len(d.s.UnresolvedFindings()) == 0:
 		d.enterMerging()
-		d.rule = "FR-6 AC2 no blocking finding: merge"
-	case d.s.RoundsUsed >= d.s.Allowance(d.p):
+		d.rule = "FR-6 AC2 no unresolved finding: merge"
+	case len(blocking) > 0 && usedUp:
 		d.escalate(Escalation{Reason: ReasonRoundLimit, Stage: contract.StageReview, AfterBlockingRound: true,
 			FindingIDs: blocking, CommentIDs: d.s.UnclearedManual()},
 			"FR-6 AC3 blocking finding with the round allowance used up (FR-6 AC9)")
-	default:
+	case usedUp:
+		d.enterMerging()
+		d.rule = "FR-6 AC2 only findings below blocking_threshold, round allowance used up: merge with a follow-up (FR-8 AC1)"
+	case len(blocking) > 0 || len(d.s.Addressable(d.p)) > 0:
 		d.startAddress(contract.ModeFindings)
-		d.rule = "FR-6 AC2 blocking finding: address"
+		d.rule = "FR-6 AC2 finding at or above address_threshold with round allowance left: address (D50)"
+	default:
+		d.enterMerging()
+		d.rule = "FR-6 AC2 only findings below address_threshold: merge with a follow-up (FR-8 AC1)"
 	}
 }
 

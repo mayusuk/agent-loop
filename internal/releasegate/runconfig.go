@@ -108,6 +108,8 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		// base branch, a daily limit of 20 and values that may have been edited.
 		prof["gates"] = []string{CIStatus}
 		prof["wip"], prof["max_rounds"], prof["resume_rounds"], prof["blocking_threshold"] = int64(2), int64(3), int64(1), int64(4)
+		// Step 2 needs the score-2 finding answered while rounds remain (#564 D50).
+		prof["address_threshold"] = int64(1)
 		// The loop always has a daily limit (default 20, FR-16 AC3), so steps 1
 		// to 8 get the largest one; step 9 lowers it below.
 		limits, _ := prof["limits"].(map[string]any)
@@ -641,8 +643,8 @@ func CheckScenarioProfile(prof *profile.Profile, v Variant, handler, socket stri
 	if len(prof.Gates) != 1 || prof.Gates[0] != CIStatus {
 		return fmt.Errorf("the profile has gates %v; the scenario needs exactly [%q]", prof.Gates, CIStatus)
 	}
-	if prof.WIP != 2 || prof.MaxRounds != 3 || prof.ResumeRounds != 1 || prof.BlockingThreshold != 4 {
-		return fmt.Errorf("wip %d, max_rounds %d, resume_rounds %d, blocking_threshold %d; the scenario needs 2, 3, 1, 4", prof.WIP, prof.MaxRounds, prof.ResumeRounds, prof.BlockingThreshold)
+	if prof.WIP != 2 || prof.MaxRounds != 3 || prof.ResumeRounds != 1 || prof.BlockingThreshold != 4 || prof.AddressThreshold != 1 {
+		return fmt.Errorf("wip %d, max_rounds %d, resume_rounds %d, blocking_threshold %d, address_threshold %d; the scenario needs 2, 3, 1, 4, 1", prof.WIP, prof.MaxRounds, prof.ResumeRounds, prof.BlockingThreshold, prof.AddressThreshold)
 	}
 	switch n := prof.Limits.DailyAgentRuns; {
 	case v.Step9 && n != Step9Limit:

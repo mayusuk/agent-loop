@@ -1089,7 +1089,9 @@ func (lv *live) step1(t *testing.T) {
 }
 
 // Step 2: B's round-1 score-4 finding is addressed and round 2 leaves a
-// score-2 finding. A merged first, so B's head lacks the base tip: the
+// score-2 finding. Round allowance is left, so it is addressed too (FR-6
+// AC2, D50): the coder explains it and round 3, the last, keeps it open.
+// A merged first, so B's head lacks the base tip: the
 // worker merges the base with no agent run (D41), a base-update review
 // (no round) follows, and B merges. A not-ready follow-up lists the
 // score-2 finding by ID, score, status and link only.
@@ -1101,12 +1103,19 @@ func (lv *live) step2(t *testing.T) {
 	lv.on(a, contract.StageReview, lv.clean())
 	lv.on(b, contract.StageImplement, lv.impl())
 	lv.on(b, contract.StageReview, lv.rev(review{add: []int{4}, before: func(contract.Input) { lv.release(a) }}))
-	lv.on(b, contract.StageAddress, lv.addr(address{push: true, finding: func(string) contract.ReplyKind { return contract.ReplyFixed }}))
+	lv.on(b, contract.StageAddress,
+		lv.addr(address{push: true, finding: func(string) contract.ReplyKind { return contract.ReplyFixed }}),
+		lv.addr(address{during: func(in contract.Input) {
+			if !slices.Equal(in.Address.AnswerFindings, []string{"F2"}) {
+				lv.problem("step 2: B's second address run answers %v, want the score-2 finding F2", in.Address.AnswerFindings)
+			}
+		}}))
 	lv.on(b, contract.StageReview,
 		lv.rev(review{findings: map[string]contract.FindingStatus{"F1": contract.StatusAddressed}, add: []int{2}}),
+		lv.rev(review{}),
 		lv.rev(review{before: func(in contract.Input) {
 			if in.Review.Kind != contract.KindBaseUpdate {
-				lv.problem("step 2: B's third review is %s, want base_update", in.Review.Kind)
+				lv.problem("step 2: B's fourth review is %s, want base_update", in.Review.Kind)
 			}
 		}}))
 	lv.await(t, "A merged", func() bool { return lv.merged(a) })
@@ -1114,10 +1123,11 @@ func (lv *live) step2(t *testing.T) {
 	lv.release(b)
 	lv.await(t, "B merged", func() bool { return lv.merged(b) })
 
-	if got := lv.reviewKinds(t, ch.Ref); !slices.Equal(got, []string{"round/1", "round/2", "base_update"}) {
+	if got := lv.reviewKinds(t, ch.Ref); !slices.Equal(got, []string{"round/1", "round/2", "round/3", "base_update"}) {
 		t.Fatalf("B's reviews %v", got)
 	}
-	if got := lv.stagesOf(b); !slices.Equal(got, []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageReview, contract.StageReview}) {
+	if got := lv.stagesOf(b); !slices.Equal(got, []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress, contract.StageReview,
+		contract.StageAddress, contract.StageReview, contract.StageReview}) {
 		t.Fatalf("B's stages %v: the base update must run no handler", got)
 	}
 	rec := lv.reviews(t, ch.Ref)
@@ -1126,9 +1136,9 @@ func (lv *live) step2(t *testing.T) {
 			SHA string `json:"sha"`
 		} `json:"parents"`
 	}
-	lv.get(t, "/commits/"+rec[2].Commit, &commit)
-	if len(commit.Parents) != 2 || commit.Parents[0].SHA != rec[1].Commit {
-		t.Fatalf("base-update head %s has parents %v, want %s and the base tip", rec[2].Commit, commit.Parents, rec[1].Commit)
+	lv.get(t, "/commits/"+rec[3].Commit, &commit)
+	if len(commit.Parents) != 2 || commit.Parents[0].SHA != rec[2].Commit {
+		t.Fatalf("base-update head %s has parents %v, want %s and the base tip", rec[3].Commit, commit.Parents, rec[2].Commit)
 	}
 	fus := lv.records(t, b, ports.RecordFollowUp)
 	if len(fus) != 1 {

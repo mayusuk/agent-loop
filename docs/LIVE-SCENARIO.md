@@ -163,7 +163,7 @@ The live run takes every §11.1 step, with the same scripts as the fake run (wor
 Setup:
 
 1. Use the sandbox from tier 2. Its `main` requires the status check named by the profile's gate (for example `ci`). Remove any workflow that reports it.
-2. Run `agent-loop init` on it and keep the default labels, `wip`, `max_rounds`, `resume_rounds` and `blocking_threshold` (2, 3, 1, 4). Make sure no other ready issue is open.
+2. Run `agent-loop init` on it and keep the default labels, `wip`, `max_rounds`, `resume_rounds`, `blocking_threshold` and `address_threshold` (2, 3, 1, 4, 1). Make sure no other ready issue is open.
 3. Point every stage at the scripted handler, with paths short enough for a Unix socket (under about 100 characters). The test builds `scripthandler` at the first path and listens on the second:
 
    ```toml
@@ -189,7 +189,7 @@ Setup:
 | `AGENT_LOOP_LIVE_SERVER_LOG` | The server's log file, if you redirect it, so the credential check reads it too |
 | `AGENT_LOOP_LIVE_LOG_DIR` | Where the test's worker logs (`worker-*.log`) go. The gate sets it to the run's directory, which it keeps the logs of. Unset, they go to a temporary directory the test removes |
 
-The test checks the loaded profile before it starts, with `releasegate.CheckScenarioProfile`, the function the gate also runs on the profile it writes, so the two can't drift: every stage runs the scripted handler with `local-unsandboxed`; the one gate is `ci`; `wip`, `max_rounds`, `resume_rounds` and `blocking_threshold` are 2, 3, 1 and 4; the daily limit is as above (4 for step 9); and `[stages.review] capabilities` equal the run's as a set, order and duplicates ignored, where a run with none needs the default `["agent"]` (TECHNICAL-SPEC §6.4) (#351 D2, #357 D1).
+The test checks the loaded profile before it starts, with `releasegate.CheckScenarioProfile`, the function the gate also runs on the profile it writes, so the two can't drift: every stage runs the scripted handler with `local-unsandboxed`; the one gate is `ci`; `wip`, `max_rounds`, `resume_rounds`, `blocking_threshold` and `address_threshold` are 2, 3, 1, 4 and 1; the daily limit is as above (4 for step 9); and `[stages.review] capabilities` equal the run's as a set, order and duplicates ignored, where a run with none needs the default `["agent"]` (TECHNICAL-SPEC §6.4) (#351 D2, #357 D1).
 
 ```sh
 AGENT_LOOP_LIVE=1 go test -count=1 -timeout 12h -run 'TestScenario11_1_Live$' -v ./cmd/agent-loop/

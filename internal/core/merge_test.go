@@ -189,8 +189,18 @@ func TestFR6AC7_BaseUpdateAtMergeEscalatesAtTheLimit(t *testing.T) {
 	h.escalation(ReasonBaseUpdateLimit)
 }
 
+// mergingWithLeftover is merging on a clean review whose state then holds
+// fs, as when a sub-threshold finding merged after the last round and the
+// profile's threshold was lowered since.
+func mergingWithLeftover(t *testing.T, p Policy, fs ...Finding) *harness {
+	t.Helper()
+	h := merging(t, p)
+	h.s.Findings = fs
+	return h
+}
+
 func TestFR7AC2_BlockingFindingAtTheCheckIsAddressed(t *testing.T) {
-	h := merging(t, Policy{}, open2)
+	h := mergingWithLeftover(t, Policy{}, open2)
 	h.p.BlockingThreshold = 2 // the profile's threshold was lowered
 	h.check(clean()).addressMode(contract.ModeFindings)
 }
@@ -228,7 +238,7 @@ func TestFR7AC2_BlockingFindingSitsBetweenCauses2And3(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := merging(t, Policy{}, open2)
+			h := mergingWithLeftover(t, Policy{}, open2)
 			h.p.BlockingThreshold = 2
 			c := later(h)
 			tc.edit(&c)
@@ -389,7 +399,8 @@ func TestFR8AC1_FollowUpListsOnlyReferences(t *testing.T) {
 	partial := Finding{ID: "F4", Score: 3, Status: contract.StatusPartiallyAddressed, Comment: "c-4"}
 	withComment := Finding{ID: "F2", Score: 2, Status: contract.StatusOpen, Comment: "c-2"}
 	withdrawn := f("F5", 1, contract.StatusWithdrawn)
-	h := merging(t, Policy{}, withComment, fixed4, partial, withdrawn)
+	// Only after the last round do sub-threshold findings merge (FR-6 AC2, D50).
+	h := merging(t, Policy{MaxRounds: 1}, withComment, fixed4, partial, withdrawn)
 	h.check(clean()).mergeResult(MergeMerged).state(StateMerged)
 	var fu *FileFollowUp
 	for _, a := range h.acts {
@@ -425,7 +436,7 @@ func TestFR8AC3_FollowUpKeyIsPerChange(t *testing.T) {
 	// The key names only the change, so a retried decision or a later claim
 	// never files a second one (INTEGRATION-SPEC §6.6).
 	for range 2 {
-		h := merging(t, Policy{}, open2)
+		h := merging(t, Policy{MaxRounds: 1}, open2)
 		h.check(clean()).mergeResult(MergeMerged)
 		for _, a := range h.acts {
 			if fu, ok := a.(FileFollowUp); ok && fu.Key != "followup:57" {
