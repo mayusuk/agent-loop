@@ -198,10 +198,19 @@ profile-wide default: each stage's command carries its own flags.
 
 `agent-loop project validate` (and so `agent-loop init`) checks each stage's arguments before any
 run with `agent-loop-claude check-args <stage> <args...>`, which parses them as the run would and
-exits 1 with the reason on stderr for one it would refuse (agent-loop INTEGRATION-SPEC §3.5). A
-refusal is the error `stage_args_refused`. Only a command with arguments after its stage name is
-checked. Stages with `runner = "docker"` aren't checked there, because their program is in the
-image; the run still refuses a bad flag.
+exits 1 with the reason on stderr for one it would refuse (agent-loop INTEGRATION-SPEC §3.5). It
+checks the handler's own flags too, such as a `--skill` name or a `--deadline-margin` that isn't a
+duration. A refusal is the error `stage_args_refused`; a check that can't start or runs past its
+time limit is only the warning `stage_args_unchecked`.
+
+`check-args` runs only for a stage that passes arguments after the handler's own subcommand: its
+command is `<program> <stage> <args...>`, where `<stage>` is that stage's own name. So
+`["agent-loop-claude", "implement", "--", "--model", "opus"]` is checked (as
+`agent-loop-claude check-args implement -- --model opus`), and
+`["agent-loop-claude", "implement"]` is not, nor is a program of your own such as
+`["sh", "-c", "..."]` or `["python3", "handler.py"]`, which isn't asked about a subcommand it may
+not have. Stages with `runner = "docker"` aren't checked either, because their program is in the
+image. In every case the run itself still refuses a flag outside the allow list.
 
 ## Prompts
 

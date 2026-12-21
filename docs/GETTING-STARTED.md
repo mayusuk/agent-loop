@@ -6,6 +6,21 @@ agent-loop runs your project's development loop with coding agents. It picks iss
 
 This guide takes a GitHub repository to its first merged pull request in about 30 minutes, without writing any code.
 
+## Contents
+
+- [1. What you need](#1-what-you-need)
+- [2. Install](#2-install)
+- [3. Set up your project](#3-set-up-your-project)
+- [4. See what it would do](#4-see-what-it-would-do)
+- [5. Start the loop](#5-start-the-loop)
+- [6. When it needs you](#6-when-it-needs-you)
+  - [Removing a project](#removing-a-project)
+- [6a. Plan the next milestone](#6a-plan-the-next-milestone-v02)
+- [7. Make it yours](#7-make-it-yours)
+  - [Changing the profile](#changing-the-profile)
+- [8. Upgrading](#8-upgrading)
+- [9. Troubleshooting](#9-troubleshooting)
+
 ## 1. What you need
 
 - macOS or Linux.
@@ -32,7 +47,7 @@ brew install mayusuk/tap/agent-loop-claude
 agent-loop-claude version        # checks that your shell finds it
 ```
 
-`brew upgrade` upgrades both. Instead of Homebrew, you can build both from a checkout of this repository with Go 1.25 or later: run `go install ./cmd/agent-loop ./handlers/cmd/agent-loop-claude` in it (then `agent-loop sign` on macOS), and make sure `$(go env GOPATH)/bin` is on your `PATH`, so `agent-loop-claude` is found. Then:
+`brew upgrade` upgrades both; see [Upgrading](#8-upgrading) for what to do around it. Instead of Homebrew, you can build both from a checkout of this repository with Go 1.25 or later: run `go install ./cmd/agent-loop ./handlers/cmd/agent-loop-claude` in it (then `agent-loop sign` on macOS), and make sure `$(go env GOPATH)/bin` is on your `PATH`, so `agent-loop-claude` is found. Then:
 
 ```bash
 agent-loop server init           # writes ~/.config/agent-loop/deployment.toml and starts Temporal in Docker
@@ -168,12 +183,12 @@ You can also leave review comments on the pull request yourself. Each one blocks
 ### Waits that aren't problems
 
 - **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once.
-- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and reload the profile (see "Changing the profile"), they continue at once. Lowering a limit never stops a stage that is already running.
+- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
 Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
 
-### Remove a project
+### Removing a project
 
 To stop running a project, remove it with agent-loop rather than by editing `deployment.toml`:
 
@@ -398,7 +413,57 @@ package's settings on GitHub, "Change visibility"); until then the `FROM` line a
 without registry credentials. The workflow doesn't change visibility. A fork that publishes its
 own image does the same.
 
-## 8. Troubleshooting
+## 8. Upgrading
+
+You can upgrade with items in flight: each release takes over the work that the release before it
+left running. **Upgrade through each minor release** in turn (0.4.x to 0.5.0, then 0.5.x to
+0.6.0). An upgrade that skips a release isn't supported, because a release only takes over the
+work of the one before it. Read the release's section of `CHANGELOG.md` first.
+
+1. Stop `agent-loop server start` and every worker (Ctrl-C in their terminals).
+2. Upgrade both programs, and on macOS sign the new build (see "Keychain trust" in §2):
+
+   ```bash
+   brew upgrade mayusuk/tap/agent-loop mayusuk/tap/agent-loop-claude
+   agent-loop sign
+   agent-loop version
+   ```
+
+3. Start the server, then the workers, as in §5. Restarting also applies any profile edits (see
+   "Changing the profile" in §7).
+
+Each item, mint and plan stays on the version that started it until something moves it. When the
+server starts on a new version (from 0.5.0), it checks every one that an earlier version left
+running, by replaying its recorded progress on the new code, and moves those that replay to the
+new version. It prints each move, and `agent-loop log <issue>` records it:
+
+```text
+moved item/my-project/42 from 0.4.0 to 0.5.0
+```
+
+One the new version can't take over stays on its old version. The server prints it on every start,
+with the step that didn't replay and what to do, and notifies you once:
+
+```text
+can't move item/my-project/42 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: <event>. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 42).
+```
+
+Such an item waits on the board as `build 0.4.0`, in place of any other wait, because only a
+worker of that version can run it. Either run a worker of the old version until the item ends
+(the server and the other items keep running on the new one), or abort it with
+`agent-loop item abort <issue>`. A mint or plan can't be aborted: run the old worker until it ends.
+To list everything waiting for a version no healthy worker runs, without the server:
+
+```bash
+agent-loop host check   # exits 1 while anything waits for an old build
+```
+
+A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
+`build` waits.
+
+Running a second `server start` moves nothing twice and notifies nothing again.
+
+## 9. Troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -408,5 +473,6 @@ own image does the same.
 | Stuck in `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
-| `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Remove a project") |
+| `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |
+| An item waits with `build <id>` on the board, or `server start` says it can't move a workflow | The item is pinned to an older version that no worker runs, and the new version can't take it over. Run a worker of that version until it ends, or abort the item (§8, "Upgrading") |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |
