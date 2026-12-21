@@ -385,6 +385,21 @@ func TestFR12AC5_ConfigChangesCoversEveryField(t *testing.T) {
 	}
 }
 
+// TestFR12AC5_ConfigChangesNamesAddressThreshold: a reload that changes
+// only address_threshold names exactly that key, so `project reload` lists
+// it (work plan #564 D8).
+func TestFR12AC5_ConfigChangesNamesAddressThreshold(t *testing.T) {
+	a := ProjectConfig{Name: "p", Item: ItemSettings{Project: "p", Policy: core.Policy{BlockingThreshold: 4, AddressThreshold: 1}}}
+	b := copyConfig(t, a)
+	b.Item.Policy.AddressThreshold = 4
+	if got, want := ConfigChanges(a, b), []string{"address_threshold"}; !slices.Equal(got, want) {
+		t.Fatalf("changes %v, want %v", got, want)
+	}
+	if got := ConfigChanges(a, copyConfig(t, a)); len(got) != 0 {
+		t.Fatalf("an unchanged address_threshold names %v", got)
+	}
+}
+
 // FR-9 AC1, FR-12 AC5, TECHNICAL-SPEC §6.2, §13, #523 D-b: a mint started
 // after a config signal takes the new config. The project starts with mint
 // disabled, so the owner's mint is refused with minter_disabled; a config
