@@ -261,7 +261,7 @@ worker polls the stage's queue, so a docker stage waits like any other stage tha
 capability if no worker has it. The stage's command is looked up in the image, not on your machine.
 
 agent-loop publishes a base image for each release, `ghcr.io/mayusuk/agent-loop-base:<version>`
-(for example `0.4.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
+(for example `0.5.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
 It has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`, and runs as the
 non-root user `agent` in `/workspace`. It holds no credentials: agent-loop hands a run its
 credentials when it starts the container. `agent-loop-claude` is there so the default stage
@@ -272,7 +272,7 @@ Your project extends it with its own toolchain. Add a Dockerfile, for example
 rather than installing Debian's older `golang-go`:
 
 ```dockerfile
-FROM ghcr.io/mayusuk/agent-loop-base:0.4.0
+FROM ghcr.io/mayusuk/agent-loop-base:0.5.0
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 USER agent

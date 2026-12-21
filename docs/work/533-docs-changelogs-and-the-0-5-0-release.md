@@ -27,7 +27,7 @@ Release step 1 of `docs/RELEASING.md` for 0.5.0, and the docs: the `## 0.5.0` se
 
 ## Steps
 
-- [ ] 1. Changelogs and `Release` 0.5.0 (with the handlers README release line and the guide's base image, which tests tie to them).
+- [x] 1. Changelogs and `Release` 0.5.0 (with the handlers README release line and the guide's base image, which tests tie to them).
 - [ ] 2. GETTING-STARTED: contents, "Upgrading", "Changing the profile", "Removing a project".
 - [ ] 3. handlers/README.md: agent flags and `check-args`.
 - [ ] 4. Outcome, verify, ship.
