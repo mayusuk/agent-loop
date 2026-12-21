@@ -364,17 +364,37 @@ func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
 		done <- err
 	}()
 	<-rl.entered
-	board := make(chan string, 1)
-	go func() { board <- boardRow(t, s, "42").GetWaitReason() }()
+	// The board runs in its own goroutine, so it reports its answer and
+	// error here instead of failing there (review R5).
+	type answer struct {
+		rep *apiv1.BoardReply
+		err error
+	}
+	board := make(chan answer, 1)
+	go func() {
+		rep, err := s.Board(context.Background(), &apiv1.BoardRequest{})
+		board <- answer{rep, err}
+	}()
+	var a answer
 	select {
-	case got := <-board:
-		if got != "capable_host agent,x" {
-			t.Errorf("during the reload: wait %q, want the set before it", got)
-		}
+	case a = <-board:
 	case <-time.After(5 * time.Second):
+		rl.release <- struct{}{} // let the reload end before failing
 		t.Fatal("the board blocked while a reload validated")
 	}
 	rl.release <- struct{}{}
+	if a.err != nil {
+		t.Fatalf("board during the reload: %v", a.err)
+	}
+	got := ""
+	for _, it := range a.rep.GetProjects()[0].GetItems() {
+		if it.GetItem() == "42" {
+			got = it.GetWaitReason()
+		}
+	}
+	if got != "capable_host agent,x" {
+		t.Errorf("during the reload: wait %q, want the set before it", got)
+	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

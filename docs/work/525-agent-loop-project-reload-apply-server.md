@@ -70,3 +70,4 @@
 - Tests: `internal/api/reload_test.go` (fake reloader and workflows: applied, refused, errors, board caps, gateway), `cmd/agent-loop/reload_test.go` (real profile files through the reloader and the API; the CLI over a socket; `workerChanges`).
 - Deviation: none from the approach. `--dry-run` is left to #532 as planned. No follow-up issues filed.
 - Review round 1 (PR #557): R2 (spec) fixed — the board judges each queued run against the capabilities recorded with it from its item's own settings (D9), after a reload and after a restart, for items and the mint; R1 (bug) fixed — the board no longer waits on a reload's validation (D10); R3 (tests) added serialisation and board-responsiveness tests; R4 (docs) changelog wording. No pushbacks.
+- Review round 2 (PR #557): R1–R4 verified; R5 (tests) fixed — `TestFR12AC5_BoardAnswersDuringAReload` reads the board's answer and error in the test goroutine and releases the reload before failing. No pushbacks.
