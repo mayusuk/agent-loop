@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,15 +29,19 @@ import (
 // CHANGELOG.md's second version) and runs it, as that release's server
 // would, on a Temporal dev server with worker versioning, while this
 // process runs the activities on the fake adapters (work plan #531 D7).
-// The old build stops items in in_review, paused, escalated (needs-owner)
-// and checking, and a mint in progress; in a second project, a plan in
-// materialise_escalated. Then the old build stops and this build's
-// workers start and become current, and server start's move
-// (MovePinned with the Temporal mover) moves every pinned workflow. The
-// owner resumes, removes needs-owner, pauses and aborts, and abandons the
-// plan, and the held agent runs finish: every item merges, escalates or ends, the
-// mint finishes and the plan ends. A workflow that gets no workflow task
-// (left on the stopped build) fails the test, naming it; with
+// In four projects (D13) the old build stops items in every corpus state
+// (implementing, checking, in_review, addressing, merging, paused,
+// blocked, escalated for needs_owner, round_limit and gate_failed,
+// waiting_limit, waiting for a slot, and continuing as new), a mint in
+// progress and a plan in materialise_escalated. Then the old build stops
+// and this build's workers start and become current, and server start's
+// move (MovePinned with the Temporal mover) moves every pinned workflow.
+// The owner resumes, removes needs-owner, fixes a gate, closes a
+// dependency, pauses and aborts, and abandons the plan, and the held agent
+// runs finish: the first item released on an unchanged base merges, every
+// other item merges or escalates on its base updates, the mint finishes
+// and the plan ends. A workflow that gets no workflow task (left on the
+// stopped build) fails the test, naming it; with
 // AGENT_LOOP_UPGRADE_NO_MOVE=1 the move is skipped, to show that.
 func TestLiveTemporal_Upgrade(t *testing.T) {
 	c, addr, ns := liveDevServer(t)
@@ -47,6 +52,12 @@ func TestLiveTemporal_Upgrade(t *testing.T) {
 	})
 	t.Run("plan", func(t *testing.T) {
 		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradePlan)
+	})
+	t.Run("escalations", func(t *testing.T) {
+		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradeEscalations)
+	})
+	t.Run("slots", func(t *testing.T) {
+		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradeSlots)
 	})
 }
 
@@ -108,6 +119,8 @@ type upgrade struct {
 	expectMoved        []string // workflow IDs the move must move
 	waits              []func() // checked after the move, in order
 	items              *itemsAndMint
+	esc                *escalations
+	slots              *slotsCase
 	gates              []*gate
 }
 
@@ -121,6 +134,8 @@ type upgradeCase struct {
 
 var upgradeItemsAndMint = upgradeCase{before: itemsAndMintBefore, after: itemsAndMintAfter, mint: true}
 var upgradePlan = upgradeCase{before: planBefore, after: planAfter, mint: true}
+var upgradeEscalations = upgradeCase{before: escalationsBefore, after: escalationsAfter}
+var upgradeSlots = upgradeCase{before: slotsBefore, after: slotsAfter}
 
 // runUpgrade runs one upgrade case.
 func runUpgrade(t *testing.T, c client.Client, env upgradeEnv, uc upgradeCase) {
@@ -137,6 +152,7 @@ func runUpgrade(t *testing.T, c client.Client, env upgradeEnv, uc upgradeCase) {
 	w.cfg.Name, w.cfg.Item.Project = name, name
 	w.cfg.PollInterval, w.cfg.Item.PollInterval = time.Second, time.Second
 	w.cfg.SupervisorInterval = 10 * time.Minute
+	w.cfg.DailyRuns = 200 // never the daily limit
 	u := &upgrade{t: t, ctx: ctx, c: c, w: w, name: name, pid: ProjectID(name),
 		oldBuild: env.prev + "-" + name, newBuild: "current-" + name}
 	t.Cleanup(func() {
@@ -423,7 +439,7 @@ func (u *upgrade) settles(item ports.ItemRef) func() {
 	before := u.decisionsOf(item)
 	return func() {
 		u.t.Helper()
-		u.until(fmt.Sprintf("item %s merges or escalates after the upgrade", item), 3*time.Minute, func() bool {
+		u.until(fmt.Sprintf("item %s merges or escalates after the upgrade", item), 4*time.Minute, func() bool {
 			if it, err := u.w.f.Tracker().Item(u.ctx, item); err == nil && it.CloseReason == ports.CloseCompleted {
 				return true
 			}
@@ -488,46 +504,152 @@ func byItem(hs map[ports.ItemRef]handler) handler {
 	}
 }
 
+// clearing is a review that rules every earlier finding addressed and
+// finds nothing new.
+func clearing() handler {
+	return func(h *harness, in contract.Input, out string) string {
+		rulings := map[string]contract.FindingStatus{}
+		for _, id := range in.Review.RuleFindings {
+			rulings[id] = contract.StatusAddressed
+		}
+		return reviewer(rulings, nil)(h, in, out)
+	}
+}
+
+// fixing is an address run that answers every finding fixed with a new
+// commit, whose required gate then passes.
+func fixing(branch string) handler {
+	address := addresser(contract.ReplyFixed, "", branch)
+	return func(h *harness, in contract.Input, out string) string {
+		res := address(h, in, out)
+		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePass); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return res
+	}
+}
+
+// nth runs first for a handler's first n runs, then rest.
+func nth(n int, first, rest handler) handler {
+	var mu sync.Mutex
+	runs := 0
+	return func(h *harness, in contract.Input, out string) string {
+		mu.Lock()
+		runs++
+		k := runs
+		mu.Unlock()
+		if k <= n {
+			return first(h, in, out)
+		}
+		return rest(h, in, out)
+	}
+}
+
+// escalation is the item's escalation reason, from its workflow.
+func (u *upgrade) escalation(item ports.ItemRef) string {
+	var v ItemView
+	if q, err := u.c.QueryWorkflow(u.ctx, u.itemID(item), "", QueryState); err == nil && q.Get(&v) == nil && v.State.Escalation != nil {
+		return v.State.Escalation.Reason
+	}
+	return ""
+}
+
+// merges waits, after the move, for the item to merge (review R2: an item
+// on an unchanged base must reach merge on the new build).
+func (u *upgrade) merges(item ports.ItemRef) func() {
+	return func() {
+		u.t.Helper()
+		u.until(fmt.Sprintf("item %s merges after the upgrade", item), 3*time.Minute, func() bool {
+			it, err := u.w.f.Tracker().Item(u.ctx, item)
+			return err == nil && it.CloseReason == ports.CloseCompleted
+		})
+	}
+}
+
+// settled checks, at the end, that an item that settled by escalating did
+// so on its base updates, the one escalation this harness can't avoid
+// (work plan #531 D13).
+func (u *upgrade) settled(items ...ports.ItemRef) func() {
+	return func() {
+		u.t.Helper()
+		for _, item := range items {
+			if it, err := u.w.f.Tracker().Item(u.ctx, item); err == nil && it.CloseReason == ports.CloseCompleted {
+				continue
+			}
+			if r := u.escalation(item); r != core.ReasonBaseUpdateLimit {
+				u.t.Errorf("item %s escalated with %q after the upgrade, want a merge or %s; %s", item, r, core.ReasonBaseUpdateLimit, u.stalled())
+			}
+		}
+	}
+}
+
 // The first project: on the old build, item A waits for its review
-// (in_review), B is paused, C is escalated for the owner, D waits for its
-// gate (checking), and a mint runs.
+// (in_review), B is paused, C is escalated for the owner (needs_owner), D
+// waits for its gate (checking), E's implement runs (implementing), F's
+// address runs (addressing), G waits for its gate after an approving
+// review (merging), H is blocked on an open dependency, and a mint runs.
+// After the move A, released first on an unchanged base, must merge; the
+// others merge, or escalate on their base updates once A has merged.
 type itemsAndMint struct {
-	a, b, cc, d          ports.ItemRef
-	review, implB, mintG *gate
+	a, b, cc, d, e, f, g, h, dep       ports.ItemRef
+	review, implB, implE, addrF, mintG *gate
 }
 
 func itemsAndMintBefore(u *upgrade) {
 	w := u.w
-	s := &itemsAndMint{a: w.item(), b: w.item(), cc: w.item(), d: w.item(), review: u.newGate(), implB: u.newGate(), mintG: u.newGate()}
+	s := &itemsAndMint{a: w.item(), b: w.item(), cc: w.item(), d: w.item(), e: w.item(), f: w.item(), g: w.item(), h: w.item(),
+		review: u.newGate(), implB: u.newGate(), implE: u.newGate(), addrF: u.newGate(), mintG: u.newGate()}
+	// H's dependency: an item nobody marked ready, so it stays open.
+	dep, err := w.f.NewItem(fake.Owner, "dependency", "body", ports.MarkerTypeFeature)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	s.dep = dep
 	u.items = s
-	w.cfg.Pick.WIP = 4
-	w.cfg.AgentRuns = 8
-	asked := false
-	var mu sync.Mutex
-	implC := passing("agent/" + string(s.cc))
+	w.cfg.Pick.WIP = 8
+	w.cfg.AgentRuns = 16
+	branch := func(it ports.ItemRef) string { return "agent/" + string(it) }
+	needsOwnerOnce := nth(1, func(h *harness, in contract.Input, out string) string {
+		write(h.t, out, "q.md", "Which API?")
+		return resultJSON(in, "needs_owner", map[string]any{"question_file": "q.md"})
+	}, passing(branch(s.cc)))
+	blockedOnce := nth(1, func(h *harness, in contract.Input, out string) string {
+		return resultJSON(in, "blocked", map[string]any{"reason_file": write(h.t, out, "why.md", "needs the other item"), "dependency": string(dep)})
+	}, passing(branch(s.h)))
+	// G's review approves, and its gate is then pending again, so the
+	// merge check waits for it.
+	approveG := func(h *harness, in contract.Input, out string) string {
+		res := approving()(h, in, out)
+		if err := h.f.SetGate(h.head(branch(s.g)), "ci", ports.GatePending); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return res
+	}
 	w.handle(contract.StageImplement, byItem(map[ports.ItemRef]handler{
-		s.a: passing("agent/" + string(s.a)),
-		s.b: s.implB.hold(passing("agent/" + string(s.b))),
-		s.cc: func(h *harness, in contract.Input, out string) string {
-			mu.Lock()
-			first := !asked
-			asked = true
-			mu.Unlock()
-			if first {
-				write(h.t, out, "q.md", "Which API?")
-				return resultJSON(in, "needs_owner", map[string]any{"question_file": "q.md"})
-			}
-			return implC(h, in, out)
-		},
-		s.d: implementer("agent/" + string(s.d)),
+		s.a:  passing(branch(s.a)),
+		s.b:  s.implB.hold(passing(branch(s.b))),
+		s.cc: needsOwnerOnce,
+		s.d:  implementer(branch(s.d)),
+		s.e:  s.implE.hold(passing(branch(s.e))),
+		s.f:  passing(branch(s.f)),
+		s.g:  passing(branch(s.g)),
+		s.h:  blockedOnce,
 	}))
 	w.handle(contract.StageReview, byItem(map[ports.ItemRef]handler{
 		s.a:  s.review.hold(approving()),
 		s.b:  approving(),
 		s.cc: approving(),
+		s.e:  approving(),
+		s.f:  nth(1, reviewer(nil, []newF{{score: 4}}), clearing()),
+		s.g:  nth(1, approveG, approving()),
+		s.h:  approving(),
+	}))
+	w.handle(contract.StageAddress, byItem(map[ports.ItemRef]handler{
+		s.f: s.addrF.hold(fixing(branch(s.f))),
 	}))
 	w.handle(contract.StageMint, s.mintG.hold(minter("004-next", validPlan("plans/004-next", "004-next"))))
 	u.startProject(nil)
+	u.expectMoved = []string{u.itemID(s.a), u.itemID(s.b), u.itemID(s.cc), u.itemID(s.d), u.itemID(s.e), u.itemID(s.f), u.itemID(s.g), u.itemID(s.h)}
 
 	u.wait(s.implB, "B's implement")
 	u.owner(s.b, core.CommandPause)
@@ -537,6 +659,12 @@ func itemsAndMintBefore(u *upgrade) {
 	u.in(s.a, core.StateInReview)
 	u.in(s.cc, core.StateEscalated)
 	u.in(s.d, core.StateChecking)
+	u.wait(s.implE, "E's implement")
+	u.in(s.e, core.StateImplementing)
+	u.wait(s.addrF, "F's address")
+	u.in(s.f, core.StateAddressing)
+	u.in(s.g, core.StateMerging)
+	u.in(s.h, core.StateBlocked)
 
 	h, err := u.c.UpdateWorkflow(u.ctx, client.UpdateWorkflowOptions{WorkflowID: u.pid, UpdateName: UpdateMint, WaitForStage: client.WorkflowUpdateStageCompleted})
 	if err != nil {
@@ -547,21 +675,33 @@ func itemsAndMintBefore(u *upgrade) {
 		u.t.Fatalf("mint = %+v, %v", reply, err)
 	}
 	u.wait(s.mintG, "the mint")
-	u.expectMoved = []string{u.itemID(s.a), u.itemID(s.b), u.itemID(s.cc), u.itemID(s.d), MintWorkflowID(u.name)}
+	u.expectMoved = append(u.expectMoved, MintWorkflowID(u.name))
 }
 
 func itemsAndMintAfter(u *upgrade) {
 	s := u.items
-	settleA, settleB, settleC := u.settles(s.a), u.settles(s.b), u.settles(s.cc)
+	settleB, settleC, settleE, settleF, settleG, settleH := u.settles(s.b), u.settles(s.cc), u.settles(s.e), u.settles(s.f), u.settles(s.g), u.settles(s.h)
 	s.review.open()
-	u.owner(s.b, core.CommandResume)
-	if err := u.w.f.SetMarker(fake.Owner, s.cc, ports.MarkerNeedsOwner, false); err != nil {
-		u.t.Fatal(err)
-	}
-	u.owner(s.d, core.CommandPause)
-	s.mintG.open()
 	u.waits = append(u.waits,
-		settleA, settleB, settleC,
+		u.merges(s.a),
+		func() {
+			u.owner(s.b, core.CommandResume)
+			if err := u.w.f.SetMarker(fake.Owner, s.cc, ports.MarkerNeedsOwner, false); err != nil {
+				u.t.Fatal(err)
+			}
+			u.owner(s.d, core.CommandPause)
+			s.implE.open()
+			s.addrF.open()
+			if err := u.w.f.SetGate(u.w.head("agent/"+string(s.g)), "ci", ports.GatePass); err != nil {
+				u.t.Fatal(err)
+			}
+			if err := u.w.f.CloseItem(fake.Owner, s.dep, ports.CloseCompleted); err != nil {
+				u.t.Fatal(err)
+			}
+			s.mintG.open()
+		},
+		settleB, settleC, settleE, settleF, settleG, settleH,
+		u.settled(s.b, s.cc, s.e, s.f, s.g, s.h),
 		func() {
 			u.in(s.d, core.StatePaused)
 			u.owner(s.d, core.CommandAbort)
@@ -569,6 +709,167 @@ func itemsAndMintAfter(u *upgrade) {
 		},
 		u.ends(MintWorkflowID(u.name)),
 	)
+}
+
+// The third project: escalations and waits under a tighter policy, with
+// items continuing as new every few decisions. On the old build R is
+// escalated at the round limit, X escalated on a failed gate, and W waits
+// for its provider's limit to end. After the move the owner resumes R and
+// fixes X's gate and resumes it, W's wait ends; each merges, or escalates
+// on its base updates, and R's workflow continues as new on the new build.
+type escalations struct {
+	r, x, w ports.ItemRef
+	runR    string
+	moved   atomic.Bool // R's reviews find a blocking issue until the move
+}
+
+func escalationsBefore(u *upgrade) {
+	w := u.w
+	s := &escalations{r: w.item(), x: w.item(), w: w.item()}
+	implW := u.newGate()
+	u.esc = s
+	w.cfg.Pick.WIP = 3
+	w.cfg.AgentRuns = 6
+	w.cfg.Item.Policy.MaxRounds = 1
+	w.cfg.Item.Policy.NoGateFixes = true
+	w.cfg.Item.EventLimit = 4
+	branch := func(it ports.ItemRef) string { return "agent/" + string(it) }
+	w.handle(contract.StageImplement, byItem(map[ports.ItemRef]handler{
+		s.r: passing(branch(s.r)),
+		s.x: failingCI(branch(s.x)),
+		// W's implement waits until R and X are escalated, since its
+		// provider's limit holds the project's agent runs; the limit ends
+		// two and a half minutes on, after the move.
+		s.w: implW.hold(limitedThen(1, 150*time.Second, "claude:w", passing(branch(s.w)))),
+	}))
+	w.handle(contract.StageReview, byItem(map[ports.ItemRef]handler{
+		s.r: func(h *harness, in contract.Input, out string) string {
+			if s.moved.Load() {
+				return clearing()(h, in, out)
+			}
+			return reviewer(nil, []newF{{score: 4}})(h, in, out)
+		},
+		s.x: approving(),
+		s.w: approving(),
+	}))
+	w.handle(contract.StageAddress, byItem(map[ports.ItemRef]handler{
+		s.r: fixing(branch(s.r)),
+	}))
+	u.startProject(nil)
+	u.expectMoved = []string{u.itemID(s.r), u.itemID(s.x), u.itemID(s.w)}
+	u.in(s.r, core.StateEscalated)
+	u.in(s.x, core.StateEscalated)
+	implW.open()
+	u.in(s.w, core.StateWaitingLimit)
+	if r := u.escalation(s.r); r != core.ReasonRoundLimit {
+		u.t.Fatalf("R escalated with %q, want %s", r, core.ReasonRoundLimit)
+	}
+	if r := u.escalation(s.x); r != core.ReasonGateFailed {
+		u.t.Fatalf("X escalated with %q, want %s", r, core.ReasonGateFailed)
+	}
+	if u.lastState(s.w) != core.StateWaitingLimit {
+		u.t.Fatal("W's provider wait ended before the upgrade")
+	}
+}
+
+func escalationsAfter(u *upgrade) {
+	s := u.esc
+	s.runR = u.runOf(u.itemID(s.r))
+	s.moved.Store(true)
+	settleR, settleX, settleW := u.settles(s.r), u.settles(s.x), u.settles(s.w)
+	if err := u.w.f.SetMarker(fake.Owner, s.r, ports.MarkerNeedsOwner, false); err != nil {
+		u.t.Fatal(err)
+	}
+	if err := u.w.f.SetGate(u.w.head("agent/"+string(s.x)), "ci", ports.GatePass); err != nil {
+		u.t.Fatal(err)
+	}
+	if err := u.w.f.SetMarker(fake.Owner, s.x, ports.MarkerNeedsOwner, false); err != nil {
+		u.t.Fatal(err)
+	}
+	u.waits = append(u.waits, settleR, settleX, settleW, u.settled(s.r, s.x, s.w), u.anyMerged(s.r, s.x, s.w),
+		func() {
+			if run := u.runOf(u.itemID(s.r)); run == s.runR {
+				u.t.Errorf("R's workflow didn't continue as new on the new build (run %s)", run)
+			}
+		})
+}
+
+// The fourth project: agent-run slots through the deployment workflow. On
+// the old build, with one slot, S's implement holds it and T waits for a
+// slot. After the move S's run ends, T gets the slot, and both merge or
+// escalate on their base updates.
+type slotsCase struct {
+	s, t ports.ItemRef
+	impl *gate
+}
+
+func slotsBefore(u *upgrade) {
+	w := u.w
+	sc := &slotsCase{s: w.item(), t: w.item(), impl: u.newGate()}
+	u.slots = sc
+	w.cfg.Pick.WIP = 2
+	w.cfg.AgentRuns = 1
+	if _, err := u.c.SignalWithStartWorkflow(u.ctx, DeploymentID, SignalLimits, LimitsSignal{AgentRuns: 1},
+		client.StartWorkflowOptions{ID: DeploymentID, TaskQueue: CoreQueue}, DeploymentWorkflow, DeploymentState{}); err != nil {
+		u.t.Fatal(err)
+	}
+	u.t.Cleanup(func() { u.c.TerminateWorkflow(context.Background(), DeploymentID, "", "live test done") })
+	var mu sync.Mutex
+	var holder ports.ItemRef
+	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		it := ports.ItemRef(in.Item.Ref)
+		mu.Lock()
+		held := holder == ""
+		if held {
+			holder = it
+		}
+		mu.Unlock()
+		if held {
+			sc.impl.once.Do(func() { close(sc.impl.started) })
+			<-sc.impl.release
+		}
+		return passing("agent/"+string(it))(h, in, out)
+	})
+	w.handle(contract.StageReview, approving())
+	u.startProject(nil)
+	u.expectMoved = []string{u.itemID(sc.s), u.itemID(sc.t)}
+	u.wait(sc.impl, "the first implement")
+	u.until("the other item waits for a slot", 2*time.Minute, func() bool {
+		var v ProjectView
+		if q, err := u.c.QueryWorkflow(u.ctx, u.pid, "", QueryState); err == nil && q.Get(&v) == nil {
+			return len(v.State.Slots.Held) == 1 && len(v.State.Slots.Waiting) == 1 && v.State.Slots.Waiting[0].Told
+		}
+		return false
+	})
+}
+
+func slotsAfter(u *upgrade) {
+	sc := u.slots
+	settleS, settleT := u.settles(sc.s), u.settles(sc.t)
+	sc.impl.open()
+	u.waits = append(u.waits, settleS, settleT, u.settled(sc.s, sc.t), u.anyMerged(sc.s, sc.t))
+}
+
+// anyMerged fails unless at least one of the items merged.
+func (u *upgrade) anyMerged(items ...ports.ItemRef) func() {
+	return func() {
+		u.t.Helper()
+		for _, item := range items {
+			if it, err := u.w.f.Tracker().Item(u.ctx, item); err == nil && it.CloseReason == ports.CloseCompleted {
+				return
+			}
+		}
+		u.t.Errorf("none of %v merged after the upgrade; %s", items, u.stalled())
+	}
+}
+
+// runOf is a workflow's current run ID, or "".
+func (u *upgrade) runOf(id string) string {
+	d, err := u.c.DescribeWorkflowExecution(u.ctx, id, "")
+	if err != nil {
+		return ""
+	}
+	return d.GetWorkflowExecutionInfo().GetExecution().GetRunId()
 }
 
 // The second project: a plan whose proposal someone else merged waits in
