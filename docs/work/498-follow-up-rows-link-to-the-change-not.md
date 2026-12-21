@@ -64,3 +64,4 @@ Standard checks. The GitHub adapter is covered through the conformance suite on 
 - Tests: `TestFR8AC1_FollowUpRowsLinkToTheFinding` (failed before the fix with `fake://pulls/5 (thread T7)`), conformance C26 on the fake and the `githubtest` stub, a GitHub link assertion in `TestPostReviewPlacement`, and scenario 11.1 step 2 now checks the row links to the thread.
 - Deviations: none from the approach. `core.FollowUpRow.Comment` is kept (only its doc comment changed) so the activity's input keeps its shape.
 - Follow-ups: none filed; the spec rows (D4, D6) go in the spec follow-up issue.
+- Review round 1: R1 (a threaded finding with no host link falls back to the change URL) and R2 (a failing `ReviewRecords` files nothing, and the retry files one follow-up) both led to new tests in `internal/workflows/adapter_test.go`; no code change was needed and nothing was pushed back.
