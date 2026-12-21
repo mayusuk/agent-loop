@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,5 +153,32 @@ func TestFR12AC5_MoveToBuildSetsAPinnedOverride(t *testing.T) {
 	c.On("UpdateWorkflowExecutionOptions", mock.Anything, mock.Anything).Return(client.WorkflowExecutionOptions{}, errors.New("denied")).Once()
 	if err := MoveToBuild(context.Background(), c, "item/p/42", "run1", "0.5.0"); err == nil {
 		t.Fatal("want the override's error")
+	}
+}
+
+// TestFR12AC5_ReplayPanicIsADivergence: the SDK's replayer panics on some
+// divergences; the replay check turns the panic into its error, naming the
+// event by its ID from the history, so server start refuses the move
+// rather than crashing (work plan #531 D10).
+func TestFR12AC5_ReplayPanicIsADivergence(t *testing.T) {
+	h := loadHistory(t, "item_claim_to_merge.json")
+	var id int64
+	for _, e := range h.Events {
+		if e.GetActivityTaskScheduledEventAttributes() != nil {
+			id = e.GetEventId()
+			break
+		}
+	}
+	msg := fmt.Sprintf("[TMPRL1100] lookup failed for scheduledEventID to activityID: scheduleEventID: %d, activityID: %d", id, id)
+	err := replayRecovering(h, func() error { panic(msg) })
+	if err == nil || !strings.Contains(err.Error(), msg) {
+		t.Fatalf("err %v, want the panic's message", err)
+	}
+	ev := divergedEventIn(h, err.Error())
+	if want := "history event ActivityTaskScheduled (activity "; !strings.HasPrefix(ev, want) || !strings.Contains(ev, fmt.Sprintf("event %d,", id)) {
+		t.Fatalf("event %q, want the scheduled activity %d named", ev, id)
+	}
+	if err := replayRecovering(h, func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }

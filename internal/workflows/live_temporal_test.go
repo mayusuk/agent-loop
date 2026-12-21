@@ -53,6 +53,14 @@ func TestLiveTemporal_DevServer(t *testing.T) {
 // AGENT_LOOP_TEMPORAL_ADDRESS. Both are closed when the test ends.
 func liveDevClient(t *testing.T) client.Client {
 	t.Helper()
+	c, _, _ := liveDevServer(t)
+	return c
+}
+
+// liveDevServer is liveDevClient with the server's address and namespace,
+// for another process to dial.
+func liveDevServer(t *testing.T) (c client.Client, addr, namespace string) {
+	t.Helper()
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
 		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
 	}
@@ -66,14 +74,14 @@ func liveDevClient(t *testing.T) client.Client {
 			t.Fatal(err)
 		}
 		t.Cleanup(c.Close)
-		return c
+		return c, addr, ns
 	}
 	srv, err := testsuite.StartDevServer(context.Background(), testsuite.DevServerOptions{ExtraArgs: versioningArgs, Stdout: io.Discard, Stderr: io.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { srv.Stop() })
-	return srv.Client()
+	return srv.Client(), srv.FrontendHostPort(), "default"
 }
 
 // TestLiveTemporal_ComposeStack brings up the Compose stack that `agent-loop
@@ -198,10 +206,20 @@ func liveWorkers(t *testing.T, c client.Client, a *Activities, build string) fun
 // core queue's also runs the workflows.
 func liveWorkersOn(t *testing.T, c client.Client, a *Activities, build string, queues ...string) func() {
 	t.Helper()
+	return liveWorkersWith(t, c, a, build, true, queues...)
+}
+
+// liveWorkersWith is liveWorkersOn, with the workflows left out of the
+// core queue's worker unless workflows is set.
+func liveWorkersWith(t *testing.T, c client.Client, a *Activities, build string, workflows bool, queues ...string) func() {
+	t.Helper()
 	var ws []worker.Worker
 	for _, q := range queues {
-		wk := worker.New(c, q, WorkerOptions(build))
-		if q == CoreQueue {
+		opts := WorkerOptions(build)
+		// An activity-only worker polls no workflow tasks of its build.
+		opts.DisableWorkflowWorker = !workflows
+		wk := worker.New(c, q, opts)
+		if q == CoreQueue && workflows {
 			RegisterWorkflows(wk)
 		}
 		RegisterActivities(wk, a)

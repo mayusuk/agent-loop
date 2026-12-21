@@ -100,12 +100,17 @@ func readCorpus(t *testing.T, version string) []corpusFile {
 // runs workflows (with the project scope), under its workflow ID. A
 // divergence is named by its history file and event.
 func replayCorpusFile(version string, f corpusFile) error {
+	return replayCorpusFileIn(corpusRoot, version, f)
+}
+
+// replayCorpusFileIn is replayCorpusFile for the corpora under root.
+func replayCorpusFileIn(root, version string, f corpusFile) error {
 	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{Interceptors: ScopeInterceptors()})
 	if err != nil {
 		return err
 	}
 	RegisterWorkflows(r)
-	fh, err := os.Open(filepath.Join(corpusRoot, version, f.File))
+	fh, err := os.Open(filepath.Join(root, version, f.File))
 	if err != nil {
 		return err
 	}
@@ -114,8 +119,11 @@ func replayCorpusFile(version string, f corpusFile) error {
 	if err != nil {
 		return fmt.Errorf("%s/%s: %w", version, f.File, err)
 	}
-	if err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: f.WorkflowID}}); err != nil {
-		return fmt.Errorf("%s/%s (%s, %s) doesn't replay on this code: %s\n%w", version, f.File, f.WorkflowID, f.State, divergedEvent(err.Error()), err)
+	err = replayRecovering(h, func() error {
+		return r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: f.WorkflowID}})
+	})
+	if err != nil {
+		return fmt.Errorf("%s/%s (%s, %s) doesn't replay on this code: %s\n%w", version, f.File, f.WorkflowID, f.State, divergedEventIn(h, err.Error()), err)
 	}
 	return nil
 }
@@ -202,5 +210,51 @@ func TestFR12AC5_RecorderBuilds(t *testing.T) {
 	out, err := exec.Command("go", "vet", "-tags", "recordhistories,upgradeworker", ".").CombinedOutput()
 	if err != nil {
 		t.Fatalf("go vet -tags recordhistories,upgradeworker: %v\n%s", err, out)
+	}
+}
+
+// TestFR12AC5_CorpusDivergenceNamesTheHistoryAndEvent: a corpus history the
+// current code doesn't replay the same way (here, a history whose first
+// scheduled activity this code doesn't schedule, as when a change loses
+// its workflow.GetVersion guard) fails naming the corpus file, the
+// workflow and the event that diverged.
+func TestFR12AC5_CorpusDivergenceNamesTheHistoryAndEvent(t *testing.T) {
+	prev := previousRelease(t)
+	f := corpusFile{File: "item_in_review.json", WorkflowID: "item/p/3", State: "in_review"}
+	for _, e := range readCorpus(t, prev) {
+		if e.File == f.File {
+			f = e
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(corpusRoot, prev, f.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first scheduled activity becomes one this code never schedules.
+	re := regexp.MustCompile(`("activityType":\s*\{\s*"name":\s*")([A-Za-z]+)(")`)
+	loc := re.FindSubmatchIndex(b)
+	if loc == nil {
+		t.Fatal("no scheduled activity in the history")
+	}
+	tampered := string(b[:loc[4]]) + "RenamedInThisRelease" + string(b[loc[5]:])
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, prev), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, prev, f.File), []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = replayCorpusFileIn(root, prev, f)
+	if err == nil {
+		t.Fatal("a diverging history replayed")
+	}
+	msg := err.Error()
+	for _, want := range []string{prev + "/" + f.File, f.WorkflowID, "history event ActivityTaskScheduled (activity RenamedInThisRelease)"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q doesn't name %q", msg, want)
+		}
+	}
+	if err := replayCorpusFile(prev, f); err != nil {
+		t.Fatalf("the untouched history: %v", err)
 	}
 }
