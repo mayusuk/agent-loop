@@ -7,33 +7,62 @@ import (
 	"testing"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
-// startClient records the workflow starts server start makes.
+// startClient records the workflow starts server start makes. It models
+// Temporal for a workflow that keeps running between server starts: a
+// start of a running workflow with the USE_EXISTING conflict policy drops
+// its input, and a signal-with-start of a running workflow delivers only
+// the signal. running is the project config the running project workflow
+// has: its start input, then each config signal it received.
 type startClient struct {
 	client.Client
 	signalled []string // "<workflow> <signal> <workflow type>"
 	limits    workflows.LimitsSignal
 	started   []string // "<workflow> <workflow type>"
 	project   workflows.ProjectInput
+	running   map[string]workflows.ProjectConfig
+}
+
+func (c *startClient) run(id string, in workflows.ProjectInput) {
+	if c.running == nil {
+		c.running = map[string]workflows.ProjectConfig{}
+	}
+	c.started = append(c.started, id+" ProjectWorkflow")
+	c.project = in
+	c.running[id] = in.Config
 }
 
 func (c *startClient) SignalWithStartWorkflow(_ context.Context, id, signal string, arg any, opts client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
 	c.signalled = append(c.signalled, id+" "+signal+" "+wf.(string))
-	c.limits = arg.(workflows.LimitsSignal)
 	if opts.ID != id || opts.TaskQueue != workflows.CoreQueue {
 		panic("unexpected start options")
+	}
+	switch a := arg.(type) {
+	case workflows.LimitsSignal:
+		c.limits = a
+	case workflows.ConfigSignal:
+		if _, ok := c.running[id]; !ok {
+			c.run(id, args[0].(workflows.ProjectInput))
+		}
+		c.running[id] = a.Config
 	}
 	return nil, nil
 }
 
 func (c *startClient) ExecuteWorkflow(_ context.Context, opts client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
-	c.started = append(c.started, opts.ID+" "+wf.(string))
-	c.project = args[0].(workflows.ProjectInput)
+	if _, ok := c.running[opts.ID]; ok {
+		if opts.WorkflowIDConflictPolicy != enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING {
+			panic("start of a running workflow without USE_EXISTING")
+		}
+		return nil, nil
+	}
+	c.run(opts.ID, args[0].(workflows.ProjectInput))
 	return nil, nil
 }
 
@@ -72,7 +101,7 @@ func TestFR16AC2_ServerStartSendsTheDeploymentLimit(t *testing.T) {
 			if err := startServerWorkflows(context.Background(), &c, dep, name, projectConfig(name, prof)); err != nil {
 				t.Fatal(err)
 			}
-			if len(c.signalled) != 1 || c.signalled[0] != workflows.DeploymentID+" "+workflows.SignalLimits+" DeploymentWorkflow" || c.limits.AgentRuns != tc.want {
+			if len(c.signalled) == 0 || c.signalled[0] != workflows.DeploymentID+" "+workflows.SignalLimits+" DeploymentWorkflow" || c.limits.AgentRuns != tc.want {
 				t.Fatalf("signal-with-start %v with %+v, want the deployment's limits signal with %d", c.signalled, c.limits, tc.want)
 			}
 			if len(c.started) != 1 || c.started[0] != workflows.ProjectID("widgets")+" ProjectWorkflow" || c.project.State != nil || c.project.Config.AgentRuns != 1 {
@@ -116,5 +145,43 @@ func TestIssue392_TheClockOffsetIsInTheProjectInput(t *testing.T) {
 	}
 	if c.project.Config.ClockOffset != 90*time.Minute {
 		t.Fatalf("project input %+v", c.project.Config)
+	}
+}
+
+// FR-12 AC5 (profile changes), TECHNICAL-SPEC §6.2, #523 D-a, #524: a
+// second server start, after the owner changed the profile, sends the new
+// config to the project workflow that is still running from the first.
+func TestFR12AC5_ServerRestartSendsTheConfigToTheRunningProject(t *testing.T) {
+	path := writeDeployment(t, map[string]string{"widgets": testProfile})
+	dep, err := profile.LoadDeployment(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, prof, err := onlyProject(dep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c startClient
+	first := projectConfig(name, prof)
+	if err := startServerWorkflows(context.Background(), &c, dep, name, first); err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Pick.WIP = first.Pick.WIP + 1
+	second.Item.Policy.MaxRounds = first.Item.Policy.MaxRounds + 2
+	if err := startServerWorkflows(context.Background(), &c, dep, name, second); err != nil {
+		t.Fatal(err)
+	}
+	id := workflows.ProjectID("widgets")
+	if len(c.started) != 1 || c.project.State != nil || c.project.Config.Pick.WIP != first.Pick.WIP {
+		t.Fatalf("starts %v with %+v, want one start with the first config", c.started, c.project)
+	}
+	got := c.running[id]
+	if got.Pick.WIP != second.Pick.WIP || got.Item.Policy.MaxRounds != second.Item.Policy.MaxRounds {
+		t.Fatalf("the running project has wip %d, max_rounds %d; want the second start's %d and %d",
+			got.Pick.WIP, got.Item.Policy.MaxRounds, second.Pick.WIP, second.Item.Policy.MaxRounds)
+	}
+	if want := id + " " + workflows.SignalConfig + " ProjectWorkflow"; c.signalled[len(c.signalled)-1] != want {
+		t.Fatalf("signals %v, want the last to be %q", c.signalled, want)
 	}
 }
