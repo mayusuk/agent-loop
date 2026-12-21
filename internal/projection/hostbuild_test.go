@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +72,15 @@ func TestFR11AC4_HostsRecordEachBuildUnderAName(t *testing.T) {
 	h = hostNamed(t, p, "mac")
 	if h.RunsBuild("0.5.0", later) || !h.RunsBuild("0.5.1", later) {
 		t.Fatalf("host %+v at %v: want only 0.5.1 running", h, later)
+	}
+	// The builds live in the hosts table's build ID column, as TECHNICAL-SPEC
+	// §6.4 and §10 say (work plan #529 D9, review R3).
+	var stored string
+	if err := p.db.QueryRow(`SELECT build_id FROM hosts WHERE name = 'mac'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored, `"0.5.0":`) || !strings.Contains(stored, `"0.5.1":`) {
+		t.Fatalf("hosts.build_id %q, want both builds", stored)
 	}
 	if err := p.UpsertHost(context.Background(), Host{Name: "box", BuildID: "0.4.0", LastSeen: now}); err != nil {
 		t.Fatal(err)
