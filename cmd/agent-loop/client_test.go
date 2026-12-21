@@ -40,6 +40,14 @@ type fakeWorkflows struct {
 	// listed has no running workflow. abandoned records the ones sent.
 	abandons  map[string]workflows.PlanAbandonReply
 	abandoned []string
+	// pinned answers Pinned (work plan #529).
+	pinned []api.PinnedWorkflow
+}
+
+func (f *fakeWorkflows) Pinned(context.Context) ([]api.PinnedWorkflow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pinned, nil
 }
 
 func (f *fakeWorkflows) PlanAbandon(_ context.Context, project, plan string) (workflows.PlanAbandonReply, error) {

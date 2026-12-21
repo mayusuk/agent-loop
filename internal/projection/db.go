@@ -93,7 +93,9 @@ var schema = []string{
 		name         TEXT   NOT NULL PRIMARY KEY,
 		capabilities TEXT   NOT NULL,
 		last_seen    BIGINT NOT NULL,
-		last_check   TEXT   NOT NULL
+		last_check   TEXT   NOT NULL,
+		build_id     TEXT   NOT NULL DEFAULT '{}',
+		unknown_build_seen BIGINT NOT NULL DEFAULT 0
 	)`,
 	// plans has one row per mint (work plan #158 D6); added without a
 	// version change, like rulesets.
@@ -171,6 +173,9 @@ func (p *DB) migrate(ctx context.Context) error {
 			return fmt.Errorf("projection: schema: %w", err)
 		}
 	}
+	if err := addHostsBuildColumns(ctx, tx); err != nil {
+		return err
+	}
 	var v int
 	switch err := tx.QueryRowContext(ctx, `SELECT version FROM schema_version`).Scan(&v); {
 	case errors.Is(err, sql.ErrNoRows):
@@ -183,6 +188,29 @@ func (p *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("projection: database schema version %d is newer than this build's %d", v, SchemaVersion)
 	}
 	return tx.Commit()
+}
+
+// addHostsBuildColumns adds hosts.build_id and hosts.unknown_build_seen to
+// a database written before 0.5.0, whose hosts table lacks them. The
+// columns are additive, so the schema version stays 1 and an older build
+// still opens and writes the database (work plan #529 D3).
+func addHostsBuildColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"build_id", `TEXT NOT NULL DEFAULT '{}'`},
+		{"unknown_build_seen", `BIGINT NOT NULL DEFAULT 0`},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = ?`, c.name).Scan(&n); err != nil {
+			return fmt.Errorf("projection: schema: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE hosts ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return fmt.Errorf("projection: schema: %w", err)
+		}
+	}
+	return nil
 }
 
 // nanos stores a time as Unix nanoseconds; the zero time is 0.

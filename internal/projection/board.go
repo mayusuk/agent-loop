@@ -14,6 +14,9 @@ import (
 // BoardRow is one item on the board (FR-11 AC1).
 type BoardRow struct {
 	ItemRow
+	// WorkflowID is the workflow that runs the item's claim, to match the
+	// row to the workflow's pinned build (TECHNICAL-SPEC §6.4 "Build wait").
+	WorkflowID string
 	// TimeInState is how long the item has been in State at the board's
 	// time, never negative.
 	TimeInState time.Duration
@@ -36,7 +39,7 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 		entered_at, next_action, wait_reason,
 		COALESCE((SELECT CASE WHEN r.host = '' THEN r.stage ELSE '' END FROM stage_runs r
 			WHERE r.project = items.project AND r.item = items.item AND r.ended_at = 0
-			ORDER BY r.started_at DESC LIMIT 1), '') FROM items
+			ORDER BY r.started_at DESC LIMIT 1), ''), workflow_id FROM items
 		WHERE (? = '' OR project = ?) AND state NOT IN (?, ?) AND released = 0
 		ORDER BY project, entered_at, item`,
 		project, project, string(core.StateMerged), string(core.StateClosed))
@@ -53,7 +56,7 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 			queued  string
 		)
 		if err := rows.Scan(&r.Project, &r.Item, &state, &r.Round, &r.RoundsAllowed, &r.Blocking,
-			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued); err != nil {
+			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued, &r.WorkflowID); err != nil {
 			return nil, fmt.Errorf("projection: board: %w", err)
 		}
 		r.State = core.State(state)
