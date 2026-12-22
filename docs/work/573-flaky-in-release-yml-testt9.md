@@ -19,7 +19,7 @@ The product: `Docker.tunnel` joins the two sides with OS pipes and copies nothin
 
 ## Approach
 
-`fakeTunnel` in `internal/runners/docker_test.go` writes to a `.tmp` name and renames it, so a file that exists is complete. The test's assertions are unchanged.
+`fakeTunnel` in `internal/runners/docker_test.go` writes to a `.tmp` name and renames it, so a file that exists is complete. The test still asserts the same things.
 
 ## Steps
 
@@ -36,7 +36,7 @@ None.
 
 ## Verification
 
-All with `go test -race`, on this test only. The first three rows are temporary edits, not committed.
+All with `go test -race`, on this test only. The rows with a pause, an unjoined tunnel or the old fake are temporary edits, not committed.
 
 | Case | Result |
 |---|---|
@@ -45,6 +45,8 @@ All with `go test -race`, on this test only. The first three rows are temporary 
 | New fake, `dial.Stdin` not joined to the listen side in `docker.go` | 10 of 10 fail, so the test still catches a broken tunnel |
 | Old fake, no pause, under load | 275 of 275 pass: the natural window is too small to hit here |
 | New fake, no pause, under load | 150 of 150 pass |
+| `TestT9_FakeTunnelRecordIsReplacedWhole`, new fake | 20 of 20 pass |
+| `TestT9_FakeTunnelRecordIsReplacedWhole`, old fake | 20 of 20 fail |
 
 ## Risks and open questions
 
@@ -52,4 +54,5 @@ The CI failure itself was not caught in the act. The cause is inferred from the 
 
 ## Outcome
 
-Done as in Approach. No committed regression test: it would need a sleep in the fake.
+Done as in Approach.
+Review round 1: R2 fixed: the assertion reports the read error, so a record that was never written no longer looks like an empty one. R3 fixed: `TestT9_FakeTunnelRecordIsReplacedWhole` checks without a sleep that the record is replaced, not written in place. This plan had wrongly said such a test would need a sleep.

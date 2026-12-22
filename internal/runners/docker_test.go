@@ -510,8 +510,8 @@ func TestT9_DockerRunNetworkAllowsOnlyTheAllowlist(t *testing.T) {
 		t.Errorf("no listen side in the handler: %v", f.calls())
 	}
 	for mode, want := range map[string]string{"dial": "from listen\n", "listen": "from dial\n"} {
-		if got, _ := os.ReadFile(filepath.Join(f.fake, "tunnel-"+mode)); string(got) != want {
-			t.Errorf("the %s side read %q, want %q", mode, got, want)
+		if got, err := os.ReadFile(filepath.Join(f.fake, "tunnel-"+mode)); err != nil || string(got) != want {
+			t.Errorf("the %s side read %q (error %v), want %q", mode, got, err, want)
 		}
 	}
 	var cfg struct {
@@ -531,6 +531,32 @@ func TestT9_DockerRunNetworkAllowsOnlyTheAllowlist(t *testing.T) {
 	}
 	if cfg.Port != EgressPort || !slices.Equal(cfg.Deny, LoopbackDomains) {
 		t.Errorf("config = %+v", cfg)
+	}
+}
+
+// The fake tunnel's record appears whole (#573): a file opened before the
+// fake replaces it keeps its old content, which writing in place would change.
+func TestT9_FakeTunnelRecordIsReplacedWhole(t *testing.T) {
+	f := newDockerFixture(t)
+	path := filepath.Join(f.fake, "tunnel-dial")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer before.Close()
+	cmd := exec.Command(f.self, "fake-docker", "exec", ContainerDir+"/tunnel.js", "dial")
+	cmd.Stdin = strings.NewReader("from listen\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fake docker: %v\n%s", err, out)
+	}
+	if got, err := io.ReadAll(before); err != nil || string(got) != "old" {
+		t.Errorf("the record was written in place: the open file reads %q (error %v), want %q", got, err, "old")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "from listen\n" {
+		t.Errorf("the record is %q (error %v), want %q", got, err, "from listen\n")
 	}
 }
 
