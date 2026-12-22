@@ -1,8 +1,8 @@
 # Getting started with agent-loop
 
-> This guide is for agent-loop v0.2, which runs one GitHub project on your Mac or Linux machine, with one or more workers. It follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
+> This guide is for agent-loop 0.5.0, which runs one GitHub project on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
 
-agent-loop runs your project's development loop with coding agents. It picks issues labelled `ready`, has one agent implement them and another review them, answers the review, and merges once the review is clean and your checks pass. When it needs you, it stops and asks.
+agent-loop runs your project's development loop with coding agents. It picks issues labelled `ready`, has one agent implement them, waits for your checks to pass, has another agent review the change, answers the review, and merges once nothing blocks it. When it needs you, it stops and asks.
 
 This guide takes a GitHub repository to its first merged pull request in about 30 minutes, without writing any code.
 
@@ -13,11 +13,14 @@ This guide takes a GitHub repository to its first merged pull request in about 3
 - [3. Set up your project](#3-set-up-your-project)
 - [4. See what it would do](#4-see-what-it-would-do)
 - [5. Start the loop](#5-start-the-loop)
+  - [Several workers](#several-workers)
 - [6. When it needs you](#6-when-it-needs-you)
   - [Removing a project](#removing-a-project)
 - [6a. Plan the next milestone](#6a-plan-the-next-milestone-v02)
 - [7. Make it yours](#7-make-it-yours)
+  - [Use your own handler](#use-your-own-handler)
   - [Changing the profile](#changing-the-profile)
+  - [Run stages in a container](#run-stages-in-a-container-v02)
 - [8. Upgrading](#8-upgrading)
 - [9. Troubleshooting](#9-troubleshooting)
 
@@ -28,7 +31,8 @@ This guide takes a GitHub repository to its first merged pull request in about 3
 - The [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). `agent-loop init` uses its token to set up the repository (or pass `--oauth-client-id` to log in with an OAuth App's device flow instead).
 - Docker, to run Temporal, the workflow engine agent-loop uses.
 - The [Claude Code](https://docs.anthropic.com/claude-code) CLI, logged in (`claude` works in your terminal). This is only needed for the starter handlers.
-- At least one required check on your default branch, for example your CI tests. agent-loop never merges past a failing check.
+- On Linux, the `bubblewrap` and `socat` packages, which Claude Code's sandbox needs (`sudo apt-get install bubblewrap socat` on Debian or Ubuntu). agent-loop runs the starter handlers in that sandbox, and a run fails if it can't start. Some Ubuntu versions also need an [AppArmor profile for bubblewrap](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap). macOS needs nothing extra.
+- At least one required check on your default branch, for example your CI tests, that runs whenever a pull request is pushed. agent-loop never merges past a failing check. Without a required check, merges wait only for the review.
 
 ## 2. Install
 
@@ -47,26 +51,30 @@ brew install mayusuk/tap/agent-loop-claude
 agent-loop-claude version        # checks that your shell finds it
 ```
 
-`brew upgrade` upgrades both; see [Upgrading](#8-upgrading) for what to do around it. Instead of Homebrew, you can build both from a checkout of this repository with Go 1.25 or later: run `go install ./cmd/agent-loop ./handlers/cmd/agent-loop-claude` in it (then `agent-loop sign` on macOS), and make sure `$(go env GOPATH)/bin` is on your `PATH`, so `agent-loop-claude` is found. Then:
+`brew upgrade` upgrades both; see [Upgrading](#8-upgrading) for what to do around it.
+
+### From source
+
+Instead of Homebrew, you can build both from a checkout, with Go 1.25 or later:
+
+```bash
+git clone https://github.com/mayusuk/agent-loop.git
+cd agent-loop
+go install ./cmd/agent-loop ./handlers/cmd/agent-loop-claude   # installs into $(go env GOPATH)/bin
+export PATH="$(go env GOPATH)/bin:$PATH"                       # add this line to ~/.zshrc or ~/.bashrc too
+agent-loop sign                                                # macOS: do this after every build
+agent-loop version                                             # checks that your shell finds it
+```
+
+### Start Temporal
+
+However you installed agent-loop, run this once, with Docker running:
 
 ```bash
 agent-loop server init           # writes ~/.config/agent-loop/deployment.toml and starts Temporal in Docker
 ```
 
-### From source
-
-Instead of Homebrew, you can build from a checkout. You need Go 1.25 or later.
-
-```bash
-git clone https://github.com/mayusuk/agent-loop.git
-cd agent-loop
-go install ./cmd/agent-loop                # installs into $(go env GOPATH)/bin
-export PATH="$(go env GOPATH)/bin:$PATH"   # add this line to ~/.zshrc or ~/.bashrc too
-agent-loop version                         # checks that your shell finds it
-agent-loop sign                            # macOS: do this after every build
-```
-
-Install the starter handlers with Homebrew or `go install`, as above. Then run `agent-loop server init`.
+Temporal's containers start again with Docker, so you don't repeat this after a restart. `server init` doesn't start agent-loop itself; that comes in [step 5](#5-start-the-loop).
 
 ### Keychain trust (macOS)
 
@@ -102,7 +110,7 @@ agent-loop init
 8. **Validate**: checks everything and lists anything left to fix.
 9. **Next steps**: tells you what to run next.
 
-**Upgrading an install made before this change.** The reviewer app now needs `contents: write` (GitHub counts an approval toward required approving reviews only from an app with write access). In GitHub, open the reviewer app's settings (Settings, Developer settings, GitHub Apps), set Contents to Read and write, save, then accept the installation's permission update on the repository. `project validate` reports the missing permission until you do. The reviewer still never pushes and is in no bypass list.
+**If your reviewer app has only `contents: read`** (apps created by early releases do), give it `contents: write` (GitHub counts an approval toward required approving reviews only from an app with write access). In GitHub, open the reviewer app's settings (Settings, Developer settings, GitHub Apps), set Contents to Read and write, save, then accept the installation's permission update on the repository. `project validate` reports the missing permission until you do. The reviewer still never pushes and is in no bypass list.
 
 **Letting the loop rerun CI jobs (optional).** When GitHub finds no runner for a required job, the loop can run it again itself. That needs one more permission on the loop app. `init` gives it to the apps it creates. For an app created earlier, open its settings (Settings, Developer settings, GitHub Apps, `<project>-loop`, Permissions & events), set **Repository permissions > Actions** to **Read and write**, save, then accept the permission update on the repository's installation. No restart is needed. Without it everything works as before, `project validate` shows a warning, and such an item comes to you with `gate_not_started`.
 
@@ -143,6 +151,16 @@ agent-loop server start                  # terminal 1
 agent-loop worker --capabilities agent   # terminal 2
 ```
 
+The loop runs only while the server and a worker do, so keep the machine awake.
+
+Pick a small, well-described issue, and give it the labels `ready` and `feature` (or `bug`). Don't start with one that changes `.github/workflows/`: the coder app isn't allowed to push there, so the issue would come back to you. Within about a minute it gets `in-progress`. Then watch:
+
+```bash
+agent-loop board
+```
+
+You'll see the item move from `implementing` to `checking`, where it waits for your required checks, and then to `in_review`. If the review has findings, it goes to `addressing` and back through `checking` to `in_review`. Then it's `merging`, and once it's merged it leaves the board and the issue closes. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
+
 ### Several workers
 
 You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`. A worker with a name that a healthy worker already uses, with other capabilities, is refused. The board's hosts section lists each worker, its capabilities and whether it's healthy (it has recorded itself within the last minute). In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3.
@@ -152,6 +170,7 @@ A stage runs only on a worker whose capabilities include all the stage's. By def
 ```toml
 [stages.review]
 command      = ["agent-loop-claude", "review"]
+contract     = "1.1"
 capabilities = ["x", "agent"]
 ```
 
@@ -159,17 +178,9 @@ Then start one worker with `--capabilities agent` and another with `--capabiliti
 
 Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
 
-Pick a small, well-described issue, and give it the labels `ready` and `feature` (or `bug`). Within a minute it gets `in-progress`. Then watch:
-
-```bash
-agent-loop board
-```
-
-You'll see the item move from `implementing` to `in_review`, possibly to `addressing` and back, then to `merging` and `merged`. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
-
 ## 6. When it needs you
 
-The loop never waits silently. When it can't decide something, it adds `needs-owner` to the issue, comments with what it needs, and sends you a desktop notification. Common reasons:
+The loop never waits silently. When it can't decide something, it adds `needs-owner` to the issue and comments with what it needs, mentioning you. On macOS you also get a desktop notification; on Linux, GitHub's own notification for the mention is the one you get. Common reasons:
 
 | Reason | What to do |
 |---|---|
@@ -182,12 +193,14 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 | The agent asked a question | Answer it in the issue, then remove `needs-owner` |
 | A commit came from outside the loop | Check the commit. Removing `needs-owner` approves it |
 
+To push to an item's branch yourself, do it while the item is stopped: while it has `needs-owner`, or after `agent-loop item pause <issue>`. Then remove the label or run `agent-loop item resume <issue>`, and your commits get a review of their own that uses no round. A push while the item is running is treated as the coder's.
+
 You can also leave review comments on the pull request yourself. Each one blocks the merge until it's answered and the reviewer accepts the answer, or until you resolve it.
 
 ### Waits that aren't problems
 
-- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
-- **The daily limit.** When `limits.daily_agent_runs` is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
+- **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
 Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
@@ -222,7 +235,7 @@ Without both settings the minter is off. A handler of your own works too (`specs
 agent-loop mint my-project
 ```
 
-This starts the mint and returns. You can run it while other items are escalated. The minter reads the source of truth and your existing plans, then opens a pull request that adds `plans/<plan-key>/plan.md` and `tasks.yaml` (the task list) with the label `plan-proposal`. Only one mint or open proposal at a time: running `mint` again is refused with the reason. The board shows the mint and each open plan in its plans section.
+This starts the mint and returns. You can run it while other items are escalated. The minter reads the source of truth and your existing plans, then opens a pull request that adds `plans/<plan-key>/plan.md` and `tasks.yaml` (the task list) with the label `plan-proposal`. Only one mint or open proposal at a time: running `mint` again is refused with the reason. The board shows the mint and each open plan on the project's line.
 
 Nothing is created until you act on the pull request:
 
@@ -247,8 +260,22 @@ You don't have to do any of this. Each step is optional:
 | 1. Your prompts | How the agents implement and review | Add `.agent-loop/prompts/implement.md` (or `review.md`, `address.md`) to your repository's default branch, or point a stage at a skill: `command = ["agent-loop-claude", "review", "--skill", "review-pr"]` |
 | 1. Your limits | Rounds, WIP, daily runs, merge method | Edit `.agent-loop.toml` (`specs/INTEGRATION-SPEC.md` §13) |
 | 1. Your model | The model, effort, fallback model or an appended system prompt, per stage | Add them after `--` in the stage's command: `command = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]`. Only `--model`, `--fallback-model`, `--effort` and `--append-system-prompt` are allowed; `agent-loop project validate` reports any other as `stage_args_refused` (handlers/README.md "Agent flags") |
-| 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5) |
+| 2. Your own agent | Any program, any language, any model | A command that reads `input.json` and writes `result.json` (`specs/INTEGRATION-SPEC.md` §3–§5). Run it in a container; see [Use your own handler](#use-your-own-handler) |
 | 3. Another tracker | Jira, Linear, GitLab | A Go adapter in agent-loop that passes the conformance suite (`specs/INTEGRATION-SPEC.md` §8, §11) |
+
+### Use your own handler
+
+The default runner, `local`, runs a handler only inside Claude Code's sandbox, and the only handler that sandbox covers is `agent-loop-claude`. `agent-loop project validate` reports any other program as `handler_not_sandboxed`, and the worker refuses to run it. So give your own handler its own isolation:
+
+```toml
+[stages.review]
+command  = ["my-reviewer"]
+contract = "1.1"
+runner   = "docker"
+image    = "my-agents:1"
+```
+
+The command is looked up in the image; [Run stages in a container](#run-stages-in-a-container-v02) has the details. `runner = "local-unsandboxed"` runs it straight on your machine instead, with your full user access: it can read your files, reach any network address and open agent-loop's local API socket. `project validate` warns about that every time.
 
 ### Changing the profile
 
@@ -319,6 +346,38 @@ run however many stages use docker:
 - `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
   it. Run `docker pull <image>` to fetch it ahead of time.
 
+What a docker run needs and refuses:
+
+- The image must have `sh` and `node` on its `PATH` (the base image does). agent-loop runs its
+  own entry script and egress proxy in it, so the image's `ENTRYPOINT` and `CMD` are ignored.
+- The worker must not run as root: a docker run as uid 0 is refused.
+- An `env`, pass-on or cache value that contains a newline is refused; the local runner
+  accepts it.
+- The run fails if its egress proxy doesn't start within 15 seconds. The handler exits with
+  code 125 ("the run's credential helper or egress tunnel didn't start") if git's credential
+  helper or the egress tunnel isn't ready within 30 seconds.
+- The handler's container has no network (`--network none`): no route anywhere, no DNS, and
+  nothing on your machine or in Docker Desktop's VM is reachable from it. Its only way out
+  is `HTTPS_PROXY` / `HTTP_PROXY` (`http://127.0.0.1:3128`), a tunnel to the run's egress
+  proxy, which lets through only the allowlist's hosts. git, npm and Claude Code use these
+  variables; a tool that ignores them has no network. Any Docker version works.
+- A host whose name resolves to a loopback, private or link-local address is refused, so a
+  server on your own network can't be used from a docker stage. Pulling a missing image
+  counts against the stage's time limit.
+- If the worker crashes mid-run, its containers stay behind. Each is labelled with the run
+  (`dev.agent-loop.run`), the worker's name (`dev.agent-loop.worker`) and the ID of the worker
+  process (`dev.agent-loop.instance`). A running worker process holds a lock on a file named
+  after its ID in `~/.local/state/agent-loop/instances` (or under `$XDG_STATE_HOME`). When a
+  worker starts, and every 5 minutes, it removes the containers of its own name whose process
+  is gone, and those of its own process whose run isn't running. Two workers may share a name:
+  each sweeps only what a dead process left, never the other's live containers.
+
+For maintainers: GHCR creates a package private on its first publish. After the first release
+that publishes the base image, the repository owner makes `agent-loop-base` public once (the
+package's settings on GitHub, "Change visibility"); until then the `FROM` line above fails to pull
+without registry credentials. The workflow doesn't change visibility. A fork that publishes its
+own image does the same.
+
 ### Give a stage its agent's API key or subscription token
 
 A handler needs its agent's own credential, for example `ANTHROPIC_API_KEY` for
@@ -355,32 +414,6 @@ environment (`docker inspect` doesn't show it) or the worker's own. It is masked
 its name (`agent_secret_missing`), never its value. This works with both the local and the docker
 runner.
 
-What a docker run needs and refuses:
-
-- The image must have `sh` and `node` on its `PATH` (the base image does). agent-loop runs its
-  own entry script and egress proxy in it, so the image's `ENTRYPOINT` and `CMD` are ignored.
-- The worker must not run as root: a docker run as uid 0 is refused.
-- An `env`, pass-on or cache value that contains a newline is refused; the local runner
-  accepts it.
-- The run fails if its egress proxy doesn't start within 15 seconds. The handler exits with
-  code 125 ("the run's credential helper or egress tunnel didn't start") if git's credential
-  helper or the egress tunnel isn't ready within 30 seconds.
-- The handler's container has no network (`--network none`): no route anywhere, no DNS, and
-  nothing on your machine or in Docker Desktop's VM is reachable from it. Its only way out
-  is `HTTPS_PROXY` / `HTTP_PROXY` (`http://127.0.0.1:3128`), a tunnel to the run's egress
-  proxy, which lets through only the allowlist's hosts. git, npm and Claude Code use these
-  variables; a tool that ignores them has no network. Any Docker version works.
-- A host whose name resolves to a loopback, private or link-local address is refused, so a
-  server on your own network can't be used from a docker stage. Pulling a missing image
-  counts against the stage's time limit.
-- If the worker crashes mid-run, its containers stay behind. Each is labelled with the run
-  (`dev.agent-loop.run`), the worker's name (`dev.agent-loop.worker`) and the ID of the worker
-  process (`dev.agent-loop.instance`). A running worker process holds a lock on a file named
-  after its ID in `~/.local/state/agent-loop/instances` (or under `$XDG_STATE_HOME`). When a
-  worker starts, and every 5 minutes, it removes the containers of its own name whose process
-  is gone, and those of its own process whose run isn't running. Two workers may share a name:
-  each sweeps only what a dead process left, never the other's live containers.
-
 ### Let the coder read another build system
 
 When a required gate fails before a review, agent-loop sends the change back to the coder to fix
@@ -410,12 +443,6 @@ Secret names follow the rules for `agent_secrets` above, and `egress` takes doma
 `egress.allow`, but no loopback or local host. A failed gate from a build system with no
 connector still goes to the coder with its link; if it can't read the failure there, it hands
 the item back to you (`needs_owner`).
-
-For maintainers: GHCR creates a package private on its first publish. After the first release
-that publishes the base image, the repository owner makes `agent-loop-base` public once (the
-package's settings on GitHub, "Change visibility"); until then the `FROM` line above fails to pull
-without registry credentials. The workflow doesn't change visibility. A fork that publishes its
-own image does the same.
 
 ## 8. Upgrading
 
@@ -474,7 +501,9 @@ Running a second `server start` moves nothing twice and notifies nothing again.
 | Nothing gets picked | Run `agent-loop run --dry-run <project>`: it gives the rule that excludes each issue |
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
 | A stage keeps failing | `agent-loop log <issue>` shows each run's log and result |
-| Stuck in `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
+| `project validate` reports `handler_not_sandboxed` | The stage uses your own handler with the default `local` runner. Run it in a container ("Use your own handler" in §7) |
+| Every agent run fails on Linux | Claude Code's sandbox can't start. Install `bubblewrap` and `socat` (§1), and read the run's log, which `agent-loop log <issue>` names |
+| Stuck in `checking` or `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
 | `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |

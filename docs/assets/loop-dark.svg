@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 350" role="img" aria-labelledby="t d">
+  <title id="t">The agent-loop line</title>
+  <desc id="d">A transit map. The main line runs from ready through implement, checks and review to merge. A loop runs from review down through address and back to checks. A dashed branch leads to you, for when the loop needs a decision.</desc>
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+    .name { font: 700 46px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: -1.5px; }
+    .tag { font-size: 21px; fill: #9198a1; }
+    .st { font-size: 20px; font-weight: 600; text-anchor: middle; }
+    .main, .loop, .you { fill: none; stroke-linecap: round; }
+    .main { stroke: #35b8aa; stroke-width: 10; }
+    .loop { stroke: #f0814f; stroke-width: 10; }
+    .you { stroke: #7d8590; stroke-width: 5; stroke-dasharray: 1 11; }
+    .stop { fill: #0d1117; stroke: #e6edf3; stroke-width: 4; }
+    .train { fill: #e6edf3; }
+    @media (prefers-reduced-motion: reduce) { .train { display: none; } }
+  </style>
+  <text class="name" x="38" y="62">agent-loop</text>
+  <text class="tag" x="40" y="98">Label an issue. Come back to a merged pull request.</text>
+
+  <path class="you" d="M660 245H800"/>
+  <path class="loop" d="M610 195a50 50 0 0 1 0 100H380a50 50 0 0 1 0-100"/>
+  <path class="main" d="M70 195H800"/>
+
+  <circle class="stop" cx="70" cy="195" r="11"/>
+  <circle class="stop" cx="225" cy="195" r="11"/>
+  <circle class="stop" cx="400" cy="195" r="11"/>
+  <circle class="stop" cx="590" cy="195" r="11"/>
+  <circle class="stop" cx="800" cy="195" r="14"/>
+  <circle class="stop" cx="495" cy="295" r="11"/>
+  <circle class="stop" cx="800" cy="245" r="8"/>
+
+  <text class="st" x="70" y="168">ready</text>
+  <text class="st" x="225" y="168">implement</text>
+  <text class="st" x="400" y="168">checks</text>
+  <text class="st" x="590" y="168">review</text>
+  <text class="st" x="800" y="168">merge</text>
+  <text class="st" x="495" y="334">address</text>
+  <text class="st" x="800" y="282">you</text>
+
+  <circle class="train" r="7" cx="0" cy="0" opacity="0">
+    <animateMotion dur="11s" repeatCount="indefinite" path="M70 195H610a50 50 0 0 1 0 100H380a50 50 0 0 1 0-100H800"/>
+    <animate attributeName="opacity" dur="11s" repeatCount="indefinite" values="0;1;1;0" keyTimes="0;0.03;0.97;1"/>
+  </circle>
+</svg>
