@@ -404,7 +404,8 @@ step_actions() {
   printf '{"reviewers":[{"type":"User","id":%s}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' "$oid" |
     gh api -X PUT "repos/$repo/environments/release-gate" --input - >/dev/null
   # Not piped into grep -q: under pipefail, gh's SIGPIPE would read as "no policy".
-  policies=$(gh api "repos/$repo/environments/release-gate/deployment-branch-policies" --jq '.branch_policies[].name' 2>/dev/null) || policies=
+  policies=$(gh api "repos/$repo/environments/release-gate/deployment-branch-policies" --jq '.branch_policies[].name') ||
+    die "can't read the release-gate environment's branch policies"
   grep -qx main <<<"$policies" ||
     gh api -X POST "repos/$repo/environments/release-gate/deployment-branch-policies" -f name=main -f type=branch >/dev/null
   has_claude || die "no Claude credential is stored yet: run '$0 claude' first"

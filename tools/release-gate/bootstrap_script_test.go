@@ -393,7 +393,12 @@ case "$*" in
 "repo view"*) echo me/agent-loop ;;
 "api user"*) echo 77 ;;
 "api -X PUT"*) cat >/dev/null ;;
-"api repos/"*deployment-branch-policies*) echo main; [ -z "${FAKE_GH_POLICIES:-}" ] || seq 1 "$FAKE_GH_POLICIES" ;;
+"api repos/"*deployment-branch-policies*)
+  case "${FAKE_GH_POLICIES:-}" in
+  fail) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+  none) ;;
+  *) echo main; seq 1 "${FAKE_GH_POLICIES:-0}" ;;
+  esac ;;
 "auth token") echo ghp_ownertoken ;;
 "secret set"*) cat > "` + bin + `/secret.$3" ;;
 "secret delete"*)
@@ -626,5 +631,31 @@ func TestI585_ActionsStepFindsTheMainPolicyInALongList(t *testing.T) {
 	}
 	if strings.Contains(string(calls), "api -X POST") {
 		t.Errorf("the main policy exists and was created again:\n%s", calls)
+	}
+}
+
+// Only a list that was read and has no main policy leads to creating one.
+func TestI585_ActionsStepCreatesTheMainPolicyOnlyWhenItIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		policies string
+		wantErr  bool
+		posts    int
+	}{{"none", false, 1}, {"fail", true, 0}} {
+		bin, log := fakeActionsGH(t)
+		snippet := "FAKE_GH_POLICIES=" + tc.policies + "; export FAKE_GH_POLICIES\n" + storeAll + "printf t | put_secret claude_code_oauth_token\nstep_actions"
+		out, err := runStep(t, t.TempDir(), bin, snippet, "y\n")
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%s: err %v\n%s", tc.policies, err, out)
+		}
+		if tc.wantErr && (!strings.Contains(out, "HTTP 502") || !strings.Contains(out, "can't read")) {
+			t.Errorf("%s: the failed read isn't reported:\n%s", tc.policies, out)
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(calls), "api -X POST"); n != tc.posts {
+			t.Errorf("%s: %d policies created, want %d:\n%s", tc.policies, n, tc.posts, calls)
+		}
 	}
 }
