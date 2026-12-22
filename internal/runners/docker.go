@@ -135,6 +135,12 @@ type Docker struct {
 // docker CLI to end before it kills the CLI itself.
 const killWait = supervisorMargin + 10*time.Second
 
+// pipeWait is how long after a docker CLI ends or is stopped the runner
+// waits for its output to close. A `docker` that is a wrapper script leaves
+// the real CLI holding it when the script is killed, and a hung one would
+// otherwise hold up SIGKILL and the removal.
+const pipeWait = time.Second
+
 // ProxyStartLimit is how long a run's egress proxy has to listen before
 // the run fails (work plan #164 D12).
 const ProxyStartLimit = 15 * time.Second
@@ -321,7 +327,10 @@ func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (s
 	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	cmd.WaitDelay = pipeWait
+	// ErrWaitDelay: the call itself succeeded, but something it started
+	// still holds its output.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("runner: docker %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
@@ -637,6 +646,7 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	cmd := exec.Command(c[0], slices.Concat(c[1:], []string{"start", "--attach", p.name})...)
 	cmd.Env = dockerEnv()
 	cmd.Stdout, cmd.Stderr = log, log
+	cmd.WaitDelay = pipeWait
 
 	out := ports.RunOutcome{ResultPath: s.ResultPath, Started: time.Now()}
 	if err := cmd.Start(); err != nil {
@@ -721,6 +731,7 @@ func (d *Docker) relay(ctx context.Context, name string, answers *credAnswers, l
 	cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive", name, "node", ContainerDir + "/relay.js", containerSock})...)
 	cmd.Env = dockerEnv()
 	cmd.Stderr = log
+	cmd.WaitDelay = pipeWait
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return
@@ -783,6 +794,7 @@ func (d *Docker) tunnel(ctx context.Context, p runPaths, log io.Writer) {
 		cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive"}, args)...)
 		cmd.Env = dockerEnv()
 		cmd.Stderr = log
+		cmd.WaitDelay = pipeWait
 		return cmd
 	}
 	port := strconv.Itoa(EgressPort)

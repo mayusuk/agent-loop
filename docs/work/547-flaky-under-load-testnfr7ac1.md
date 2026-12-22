@@ -29,6 +29,8 @@ The docker runner's never-exits test bounded the whole of `Run` at 5 s, but most
 
 - `Docker` and `Local` get an unexported `after` hook for the limit and stop timers (nil is `time.After`). The tests record each wait, still in real time, and hold the limit until the handler is ready. They assert the exact waits (limit, grace, ...), that TERM then KILL then rm happen in order, and that nothing is left.
 - `Docker.stop` starts the grace when it asks for SIGTERM, runs that call beside the timer, and gives SIGKILL its own one-minute context.
+- Every docker CLI call gets a 1 s `WaitDelay` (`pipeWait`), so a `docker` that is a wrapper script around a hung CLI can't hold up SIGKILL or the removal. A call that succeeded stays a success when something it started still holds its output.
+- A late stop is caught by a race, not a clock: once the limit is over, SIGKILL and the removal must be done before a 5 s sleep and ten launches of the fake docker, which a busy machine slows down too.
 - `docker_test.go` stays small: #573 is worked separately.
 
 ## Steps
@@ -42,19 +44,30 @@ The docker runner's never-exits test bounded the whole of `Run` at 5 s, but most
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC §6.5: the docker runner's grace runs from the moment it asks for `docker kill -s TERM`, not from when that call returns, and a TERM call still running at the end of the grace is stopped before `docker kill`. Why: a slow or hung daemon call must not extend a run past its limit plus the grace; the local runner already counts this way. A handler whose SIGTERM is delivered late gets less of the grace.
+- **D1** [ambiguity] TECHNICAL-SPEC §6.5: "`docker kill -s TERM`, then `docker kill` after the grace (…, as the local runner)" is read as: the docker runner's grace runs from the moment it asks for `docker kill -s TERM`, not from when that call returns, and a TERM call still running at the end of the grace is stopped before `docker kill`. Why: a slow or hung daemon call must not extend a run past its limit plus the grace; the local runner already counts this way. A handler whose SIGTERM is delivered late gets less of the grace.
 
 ## Verification
 
 - New tests with every fake docker call delayed by 1 s: pass (`Run` takes about 11 s).
 - New tests on the old `stop`: `term call never returns` fails with "no docker kill after the grace" after 74 s.
 
+- Temporary changes to `docker.go`, each caught by the test's own assertion:
+
+  | Change | Failing cases |
+  |---|---|
+  | TERM runs synchronously with its own 20 s context | both hung-TERM cases |
+  | `endTerm` sleeps 20 s before it cancels TERM | all four |
+  | no `WaitDelay` in `Docker.docker` | wrapped hung TERM |
+  | no `WaitDelay` on the attached, relay and tunnel calls | wrapped hung TERM |
+
 ## Risks and open questions
 
-- The unit tests no longer bound the total time of `Run`. A wait added outside the `after` hook wouldn't be caught by them; the live test keeps a one-minute bound against real Docker.
+- The race allows a stop about 5 s plus ten launches late, and doesn't cover the time before the limit starts. The live test keeps a one-minute bound against real Docker.
 
 ## Outcome
 
 Done as planned. `TestDockerRunStoppedWhenCancelled` got a one-minute grace, since the grace can now end a slow SIGTERM call.
 
 Not changed: two other wall-clock bounds in `local_test.go` (3 s for a process left behind, 6 s in the `setsid` test) have the same weakness, but neither has been seen to fail.
+
+Review round 1: R1 (late SIGKILL not caught) and R2 (no `WaitDelay`) led to changes; D1 is now a reading of §6.5, not a gap. R3 is the CI merge condition and needs no change.
