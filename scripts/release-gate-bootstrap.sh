@@ -394,7 +394,7 @@ step_verify() {
 step_actions() {
   say "Step 7 (optional): run the gate in GitHub Actions"
   need_conf
-  local repo oid name akey val
+  local repo oid name akey val policies
   repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
   note "This sets up, on $repo: the 'release-gate' environment (deployments from main only, you as the"
   note "required reviewer), its secrets, and the three AGENT_LOOP_GATE_* repository variables."
@@ -403,7 +403,10 @@ step_actions() {
   oid=$(gh api user --jq .id)
   printf '{"reviewers":[{"type":"User","id":%s}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' "$oid" |
     gh api -X PUT "repos/$repo/environments/release-gate" --input - >/dev/null
-  gh api "repos/$repo/environments/release-gate/deployment-branch-policies" --jq '.branch_policies[].name' 2>/dev/null | grep -qx main ||
+  # Not piped into grep -q: under pipefail, gh's SIGPIPE would read as "no policy".
+  policies=$(gh api "repos/$repo/environments/release-gate/deployment-branch-policies" --jq '.branch_policies[].name') ||
+    die "can't read the release-gate environment's branch policies"
+  grep -qx main <<<"$policies" ||
     gh api -X POST "repos/$repo/environments/release-gate/deployment-branch-policies" -f name=main -f type=branch >/dev/null
   has_claude || die "no Claude credential is stored yet: run '$0 claude' first"
   for name in github-app/coder/app_id github-app/coder/private_key github-app/reviewer/app_id github-app/reviewer/private_key \
