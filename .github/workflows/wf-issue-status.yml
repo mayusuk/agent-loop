@@ -40,18 +40,23 @@ jobs:
           PR_URL=$(jq -r .html_url <<<"$pr")
           HEAD_REF=$(jq -r .head.ref <<<"$pr")
           echo "merged: $PR_URL"
-          # Read the body together with its last edit: only what it said at the merge counts.
+          # The issues are the ones GitHub itself links to the PR as closing: it reads the
+          # keywords, and leaves out pull requests, code and hidden comments. That list
+          # follows later edits of the body, so only an unedited body counts.
           text=$(gh api graphql -f id="$(jq -r .node_id <<<"$pr")" \
-            -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { body lastEditedAt mergedAt } } }')
+            -f query='query($id: ID!) { node(id: $id) { ... on PullRequest { body lastEditedAt mergedAt
+              closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } } } }')
           if jq -e '.data.node | .lastEditedAt != null and .lastEditedAt > .mergedAt' <<<"$text" >/dev/null; then
             echo "the description of $PR_URL was edited after the merge; update its issues by hand" >&2
             exit 1
           fi
-          PR_BODY=$(jq -r .data.node.body <<<"$text")
-          # Closing keywords decide. Without any, it is the branch's issue, unless the
-          # body mentions that issue: then it said something other than "closes".
-          numbers=$(printf '%s\n' "$PR_BODY" | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+' | sort -un || true)
-          if [ -z "$numbers" ]; then
+          linked=$(jq -r '.data.node.closingIssuesReferences.nodes[] | "\(.repository.nameWithOwner) \(.number)"' <<<"$text")
+          # An issue in another repository is not this workflow's to change.
+          numbers=$(awk -v repo="$GH_REPO" '$1 == repo { print $2 }' <<<"$linked")
+          # Without any closing issue it is the branch's issue, unless the body mentions
+          # that issue: then it said something other than "closes".
+          if [ -z "$linked" ]; then
+            PR_BODY=$(jq -r .data.node.body <<<"$text")
             n=$(printf '%s\n' "$HEAD_REF" | sed -nE 's#^issue/([0-9]+)-.*#\1#p')
             if [ -n "$n" ] && grep -qE "(#|/issues/)$n\b" <<<"$PR_BODY"; then
               echo "#$n left as it is: the pull request mentions it without closing it"
@@ -60,8 +65,9 @@ jobs:
             fi
           fi
           for n in $numbers; do
-            state=$(gh issue view "$n" --json state --jq .state 2>/dev/null || echo MISSING)
-            [ "$state" = MISSING ] && { echo "#$n not found"; continue; }
+            # gh issue view also answers for a pull request, which a branch name can give.
+            state=$(gh issue view "$n" --json state,url --jq 'select(.url | test("/pull/[0-9]+$") | not) | .state' 2>/dev/null) || state=
+            [ -n "$state" ] || { echo "#$n is not an issue"; continue; }
             gh issue edit "$n" --add-label status:done --remove-label status:ready,status:in-progress,status:in-review,status:blocked || true
             if [ "$state" = OPEN ]; then
               gh issue close "$n" --comment "Merged in $PR_URL."

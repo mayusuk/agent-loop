@@ -130,8 +130,9 @@ func TestIssue576_IssueStatusRunsOnlyMainsCode(t *testing.T) {
 }
 
 // fakeGH answers the workflow's gh calls from files in $FAKE and logs each
-// call. pulls.<n> is the answer to the nth lookup of the commit's PRs and text
-// the one to the query for the PR's body; a missing file fails, as an API error
+// call. pulls.<n> is the answer to the nth lookup of the commit's PRs, text the
+// one to the query for the PR's body and closing issues, and issue.<n> what
+// gh issue view finds under that number; a missing file fails, as an API error
 // does.
 const fakeGH = `#!/bin/bash
 printf '%s\n' "$*" >>"$FAKE/log"
@@ -140,12 +141,13 @@ case "$1 $2" in
 "api "*)
   n=$(($(cat "$FAKE/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE/n"
   cat "$FAKE/pulls.$n" ;;
-"issue view") cat "$FAKE/issue.$3" 2>/dev/null ;;
+"issue view") jq -r "$7" "$FAKE/issue.$3" 2>/dev/null ;;
 esac
 `
 
 // runIssueStatus runs the workflow's script for a push of commit "abc" with
-// the given lookup answers, PR text and issue states. It returns the gh calls
+// the given lookup answers, PR text and issue states; "PR" is an open pull
+// request, which gh issue view also answers for. It returns the gh calls
 // that write, the output, and whether the script succeeded.
 func runIssueStatus(t *testing.T, pulls []string, text string, issues map[string]string) (writes []string, out string, ok bool) {
 	t.Helper()
@@ -175,7 +177,11 @@ func runIssueStatus(t *testing.T, pulls []string, text string, issues map[string
 		write("text", text, 0o644)
 	}
 	for n, state := range issues {
-		write("issue."+n, state+"\n", 0o644)
+		kind := "issues"
+		if state == "PR" {
+			state, kind = "OPEN", "pull"
+		}
+		write("issue."+n, `{"state":"`+state+`","url":"https://github.com/o/r/`+kind+`/`+n+`"}`, 0o644)
 	}
 	cmd := exec.Command("bash", "-e", "-c", job.Steps[0].Run)
 	cmd.Dir = dir
@@ -203,9 +209,19 @@ func mergedPR(head string) string {
 }
 
 // prText is the GraphQL answer for that PR; editedAt "" means never edited.
-func prText(t *testing.T, body, editedAt string) string {
+// closing are the issues GitHub links to it, as "5" or "other/repo#5".
+func prText(t *testing.T, body, editedAt string, closing ...string) string {
 	t.Helper()
-	node := map[string]any{"body": body, "mergedAt": mergedAt, "lastEditedAt": nil}
+	nodes := []any{}
+	for _, c := range closing {
+		repo, n, found := strings.Cut(c, "#")
+		if !found {
+			repo, n = "o/r", c
+		}
+		nodes = append(nodes, map[string]any{"number": json.Number(n), "repository": map[string]any{"nameWithOwner": repo}})
+	}
+	node := map[string]any{"body": body, "mergedAt": mergedAt, "lastEditedAt": nil,
+		"closingIssuesReferences": map[string]any{"nodes": nodes}}
 	if editedAt != "" {
 		node["lastEditedAt"] = editedAt
 	}
@@ -224,32 +240,45 @@ func closeIssue(n string) string {
 	return "issue close " + n + " --comment Merged in https://x/pull/9."
 }
 
+// TestIssue576_IssueStatusMarksTheMergedPRsIssuesDone: closing is GitHub's own
+// reading of each body, checked against real pull requests (#584).
 func TestIssue576_IssueStatusMarksTheMergedPRsIssuesDone(t *testing.T) {
-	open := map[string]string{"5": "OPEN", "6": "OPEN", "7": "CLOSED", "55": "OPEN"}
+	issues := map[string]string{"5": "OPEN", "6": "OPEN", "7": "CLOSED", "8": "PR", "55": "OPEN"}
 	five := []string{editIssue("5"), closeIssue("5")}
+	six := []string{editIssue("6"), closeIssue("6")}
 	cases := []struct {
 		name, body, head string
+		closing          []string
 		lookups          []string // before the one that finds the PR
 		want             []string
 	}{
-		{"each keyword once", "Closes #5\nfixes #6, closes #5, see #55", "b", nil, append(slices.Clone(five), editIssue("6"), closeIssue("6"))},
-		{"keywords win over the branch", "Closes #5", "issue/6-x", nil, five},
-		{"a keyword wins over a mention", "Part of #5. Closes #5", "issue/5-x", nil, five},
-		{"an issue GitHub already closed is only labelled", "Resolves #7", "b", nil, []string{editIssue("7")}},
-		{"no body: the branch's issue", "", "issue/5-x", nil, five},
-		{"a body without the issue: the branch's issue", "Like #55 and #6", "issue/5-x", nil, five},
-		{"part of the branch's issue", "Part of #5", "issue/5-x", nil, nil},
-		{"any other mention of the branch's issue", "Step 1 of https://github.com/o/r/issues/5.", "issue/5-x", nil, nil},
-		{"no keyword and no issue branch", "Like #5", "b", nil, nil},
-		{"an unknown issue is skipped", "Closes #99, closes #5", "b", nil, five},
-		{"shell text in the PR is data", "$(gh issue close 6) `gh issue close 6` \"; gh issue close 6; closes #5", "issue/$(gh issue close 6)-x", nil, five},
-		{"the PR is linked late", "Closes #5", "b", []string{"[]", "[]"}, five},
-		{"a lookup error is retried", "Closes #5", "b", []string{""}, five},
+		{"every issue it closes", "Closes #5\nfixes #6, see #55", "b", []string{"5", "6"}, nil, slices.Concat(five, six)},
+		{"closing issues win over the branch", "Closes #5", "issue/6-x", []string{"5"}, nil, five},
+		{"a keyword wins over a mention", "Part of #5. Closes #5", "issue/5-x", []string{"5"}, nil, five},
+		{"an issue GitHub already closed is only labelled", "Resolves #7", "b", []string{"7"}, nil, []string{editIssue("7")}},
+		{"R5: a pull request after a keyword", "Closes #5. Option B: close #8 unmerged", "b", []string{"5"}, nil, five},
+		{"R5: a pull request in the branch name", "", "issue/8-x", nil, nil, nil},
+		{"R6: a keyword in a hidden comment", "<!-- closes #6 -->", "b", nil, nil, nil},
+		{"R6: a keyword in code", "Example: `fixes #6`", "issue/5-x", nil, nil, five},
+		{"R6: a keyword in a fenced block", "```\nfixes #6\n```", "issue/5-x", nil, nil, five},
+		{"R7: a colon after the keyword", "Closes: #5", "issue/5-x", []string{"5"}, nil, five},
+		{"R7: the repository before the number", "Closes o/r#5", "issue/5-x", []string{"5"}, nil, five},
+		{"another repository's issue is left alone", "Closes other/repo#6", "issue/5-x", []string{"other/repo#6"}, nil, nil},
+		{"another repository's issue beside its own", "Closes other/repo#6, closes #5", "b", []string{"other/repo#6", "5"}, nil, five},
+		{"no body: the branch's issue", "", "issue/5-x", nil, nil, five},
+		{"a body without the issue: the branch's issue", "Like #55 and #6", "issue/5-x", nil, nil, five},
+		{"part of the branch's issue", "Part of #5", "issue/5-x", nil, nil, nil},
+		{"any other mention of the branch's issue", "Step 1 of https://github.com/o/r/issues/5.", "issue/5-x", nil, nil, nil},
+		{"no closing issue and no issue branch", "Like #5", "b", nil, nil, nil},
+		{"an unknown issue is skipped", "", "issue/99-x", nil, nil, nil},
+		{"shell text in the PR is data", "$(gh issue close 6) `gh issue close 6` \"; gh issue close 6; ", "issue/5-$(gh issue close 6)", nil, nil, five},
+		{"the PR is linked late", "Closes #5", "b", []string{"5"}, []string{"[]", "[]"}, five},
+		{"a lookup error is retried", "Closes #5", "b", []string{"5"}, []string{""}, five},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pulls := append(slices.Clone(tc.lookups), "["+mergedPR(tc.head)+"]")
-			got, out, ok := runIssueStatus(t, pulls, prText(t, tc.body, ""), open)
+			got, out, ok := runIssueStatus(t, pulls, prText(t, tc.body, "", tc.closing...), issues)
 			if !ok || !slices.Equal(got, tc.want) {
 				t.Errorf("ok %v, writes %q, want %q\n%s", ok, got, tc.want, out)
 			}
@@ -258,14 +287,15 @@ func TestIssue576_IssueStatusMarksTheMergedPRsIssuesDone(t *testing.T) {
 }
 
 // TestIssue576_IssueStatusIgnoresALaterEdit: a PR's author can still edit the
-// body after the merge, so an edited one changes no issue and fails the run.
+// body after the merge, and GitHub's list of closing issues follows the edit, so
+// an edited one changes no issue and fails the run.
 func TestIssue576_IssueStatusIgnoresALaterEdit(t *testing.T) {
 	for editedAt, want := range map[string]bool{
 		"2026-12-22T02:31:52Z": true,
 		mergedAt:               true,
 		"2026-12-22T02:31:54Z": false,
 	} {
-		got, out, ok := runIssueStatus(t, []string{"[" + mergedPR("b") + "]"}, prText(t, "Closes #5", editedAt), map[string]string{"5": "OPEN"})
+		got, out, ok := runIssueStatus(t, []string{"[" + mergedPR("b") + "]"}, prText(t, "Closes #5", editedAt, "5"), map[string]string{"5": "OPEN"})
 		if ok != want || (len(got) != 0) != want {
 			t.Errorf("edited at %s: ok %v, writes %q, want done: %v\n%s", editedAt, ok, got, want, out)
 		}
@@ -284,7 +314,7 @@ func TestIssue576_IssueStatusIgnoresOtherPushes(t *testing.T) {
 		"another commit": "[" + strings.Replace(pr, `"abc"`, `"def"`, 1) + "]",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, out, ok := runIssueStatus(t, []string{list, list, list, list}, prText(t, "Closes #5", ""), map[string]string{"5": "OPEN"})
+			got, out, ok := runIssueStatus(t, []string{list, list, list, list}, prText(t, "Closes #5", "", "5"), map[string]string{"5": "OPEN"})
 			if !ok || len(got) != 0 {
 				t.Errorf("ok %v, writes %q, want none\n%s", ok, got, out)
 			}
