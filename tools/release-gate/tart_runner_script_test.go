@@ -535,6 +535,26 @@ func TestI585_RunReportsAFailedListAsSuch(t *testing.T) {
 	}
 }
 
+// On a full disk bash can't make the temporary file a here-string needs, and the
+// check once took that for a missing template. Here no process may write to a
+// file; the list is longer than a pipe holds because newer bash versions put a
+// short here-string in a pipe.
+func TestI600_RunFindsTheTemplateWhenNoFileCanBeWritten(t *testing.T) {
+	e := newTartEnv(t)
+	e.file("no-writes", "trap '' XFSZ\nulimit -f 0\n")
+	e.env = []string{"BASH_ENV=" + filepath.Join(e.home, "no-writes")}
+	e.stopLoopAtSleep()
+	e.stub("tart", `if [ "$1" = list ]; then echo gh-runner-template; seq -f 'another-vm-%g' 1 30000; fi`+"\n")
+	out, err := e.try("run", "mayusuk/Focus")
+	if err != nil || !strings.Contains(out, "runner loop for mayusuk/Focus ") {
+		t.Fatalf("err %v, want the loop to start:\n%s", err, out)
+	}
+	// Proves that writes were denied.
+	if calls := e.calls(); calls != "" {
+		t.Errorf("a stub could still write to a file:\n%s", calls)
+	}
+}
+
 // A running loop may clone the template at any time during setup.
 func TestI582_SetupReplacesTheTemplateOnlyWhenItIsBuilt(t *testing.T) {
 	const swap = "tart delete gh-runner-template\n"

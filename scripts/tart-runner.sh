@@ -131,9 +131,10 @@ cmd_run() {
   trap 'log "stopping"; stop_and_delete "$vm"; exit 0' TERM INT
 
   # Not piped into grep -q: that stops at the match, and under pipefail tart's
-  # SIGPIPE would then read as "no template".
+  # SIGPIPE would then read as "no template". Not a here-string either: that needs
+  # a temporary file, so a full disk would read the same way.
   vms=$(tart list --quiet) || die "tart list failed"
-  grep -qxF -- "$TEMPLATE" <<<"$vms" || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
+  [[ $'\n'"$vms"$'\n' == *$'\n'"$TEMPLATE"$'\n'* ]] || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
   log "runner loop for $repo (vm $vm, labels self-hosted,macOS,ARM64,$LABELS)"
 
   while true; do
