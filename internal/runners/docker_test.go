@@ -102,6 +102,9 @@ func fakeDocker(args []string) int {
 		if len(args) > 2 && args[1] == "--signal" && args[2] == "TERM" {
 			sig = syscall.SIGTERM
 		}
+		if sig == syscall.SIGTERM && exists("term-hangs") {
+			time.Sleep(time.Hour) // a daemon that doesn't answer
+		}
 		if pid > 0 {
 			syscall.Kill(pid, sig)
 		}
@@ -212,10 +215,12 @@ func fakeStart(dir, name string) int {
 	case "hang":
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM)
+		os.WriteFile(filepath.Join(dir, "start.ready"), nil, 0o600)
 		<-ch
 		return 143
 	case "ignore-term":
 		signal.Ignore(syscall.SIGTERM)
+		os.WriteFile(filepath.Join(dir, "start.ready"), nil, 0o600)
 		time.Sleep(time.Hour)
 	}
 	return 0
@@ -593,13 +598,39 @@ func TestDockerRelayAnswersOnlyTheRepositorysHost(t *testing.T) {
 	}
 }
 
+// TestNFR7AC1_DockerHandlerThatNeverExitsIsKilledAndRemoved checks what the
+// runner waits for and the order of its docker calls, not how long Run took:
+// most of that is launching the docker CLI some ten times, which has no
+// bound on a busy machine (#547).
 func TestNFR7AC1_DockerHandlerThatNeverExitsIsKilledAndRemoved(t *testing.T) {
-	for _, mode := range []string{"hang", "ignore-term"} {
-		t.Run(mode, func(t *testing.T) {
+	const short, long = 300 * time.Millisecond, time.Minute
+	for _, tc := range []struct {
+		name, mode string
+		termHangs  bool
+		grace      time.Duration
+		waits      []time.Duration // after the time limit
+		killed     bool            // SIGKILL was needed
+	}{
+		{name: "hang", mode: "hang", grace: long, waits: []time.Duration{long}},
+		{name: "ignore-term", mode: "ignore-term", grace: short, waits: []time.Duration{short, killWait}, killed: true},
+		{name: "term call never returns", mode: "hang", termHangs: true, grace: short, waits: []time.Duration{short, killWait}, killed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newDockerFixture(t)
-			f.mode(mode)
+			f.mode(tc.mode)
+			if tc.termHangs {
+				os.WriteFile(filepath.Join(f.fake, "term-hangs"), nil, 0o600)
+			}
 			f.spec.TimeLimit = time.Second
-			start := time.Now()
+			f.d.KillGrace = tc.grace
+			w := &waits{ready: []func() bool{func() bool {
+				_, err := os.Stat(filepath.Join(f.fake, "start.ready"))
+				return err == nil
+			}, func() bool {
+				b, _ := os.ReadFile(filepath.Join(f.fake, "calls.jsonl"))
+				return bytes.Contains(b, []byte(`["kill","--signal","TERM"`))
+			}}}
+			f.d.after = w.after
 			out, err := f.d.Run(context.Background(), f.spec)
 			if err != nil {
 				t.Fatal(err)
@@ -607,18 +638,21 @@ func TestNFR7AC1_DockerHandlerThatNeverExitsIsKilledAndRemoved(t *testing.T) {
 			if !out.TimedOut || out.ExitCode != -1 {
 				t.Errorf("outcome = %+v, want TimedOut and exit code -1", out)
 			}
-			if took := time.Since(start); took > 5*time.Second {
-				t.Errorf("Run took %v for a 1s limit", took)
+			if want := append([]time.Duration{f.spec.TimeLimit}, tc.waits...); !slices.Equal(w.got(), want) {
+				t.Errorf("the runner waited for %v, want %v", w.got(), want)
 			}
 			term := f.index("kill", "--signal", "TERM", fakeContainer)
 			if term < 0 {
 				t.Fatalf("no docker kill --signal TERM: %v", f.calls())
 			}
 			kill := f.index("kill", fakeContainer)
-			if mode == "ignore-term" && kill < term {
+			if tc.killed && kill < term {
 				t.Errorf("no docker kill after the grace")
 			}
-			if f.lastIndex("rm", "--force", fakeContainer, fakeContainer+"-egress") < term {
+			if !tc.killed && kill >= 0 {
+				t.Errorf("docker kill for a handler that ended on SIGTERM")
+			}
+			if f.lastIndex("rm", "--force", fakeContainer, fakeContainer+"-egress") < max(term, kill) {
 				t.Errorf("the container wasn't removed after it was killed")
 			}
 		})
@@ -628,6 +662,7 @@ func TestNFR7AC1_DockerHandlerThatNeverExitsIsKilledAndRemoved(t *testing.T) {
 func TestDockerRunStoppedWhenCancelled(t *testing.T) {
 	f := newDockerFixture(t)
 	f.mode("hang")
+	f.d.KillGrace = time.Minute // the fake ends on SIGTERM, however slowly it is sent
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { // cancel once the container runs

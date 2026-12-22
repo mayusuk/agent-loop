@@ -137,6 +137,9 @@ type Local struct {
 	Logger *slog.Logger
 	// Getenv reads the worker's environment. Nil means os.LookupEnv.
 	Getenv func(string) (string, bool)
+	// after starts the timers of a run's time limit and of its stop. Nil
+	// means time.After. Tests use it to see what the runner waits for.
+	after func(time.Duration) <-chan time.Time
 }
 
 // NewLocal returns a local runner whose sandbox denies the reads of
@@ -557,18 +560,16 @@ func (l *Local) start(ctx context.Context, s ports.RunSpec, env []string, log io
 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	limit := time.NewTimer(s.TimeLimit)
-	defer limit.Stop()
 
 	var werr, ctxErr error
 	select {
 	case werr = <-done:
-	case <-limit.C:
+	case <-startTimer(l.after, s.TimeLimit):
 		out.TimedOut = true
-		werr = stopGroup(pgid, grace+supervisorMargin, done)
+		werr = stopGroup(pgid, startTimer(l.after, grace+supervisorMargin), done)
 	case <-ctx.Done():
 		ctxErr = ctx.Err()
-		werr = stopGroup(pgid, grace+supervisorMargin, done)
+		werr = stopGroup(pgid, startTimer(l.after, grace+supervisorMargin), done)
 	}
 	// Whatever the handler left running in its group goes with it.
 	syscall.Kill(-pgid, syscall.SIGKILL)
@@ -584,16 +585,22 @@ func (l *Local) start(ctx context.Context, s ports.RunSpec, env []string, log io
 	return out, nil
 }
 
-// stopGroup sends SIGTERM to the process group, then SIGKILL after wait
-// if the supervisor hasn't ended by then, and returns its wait error.
-func stopGroup(pgid int, wait time.Duration, done <-chan error) error {
+// startTimer starts a timer with after, or with time.After when it is nil.
+func startTimer(after func(time.Duration) <-chan time.Time, d time.Duration) <-chan time.Time {
+	if after == nil {
+		after = time.After
+	}
+	return after(d)
+}
+
+// stopGroup sends SIGTERM to the process group, then SIGKILL when giveUp
+// fires if the supervisor hasn't ended by then, and returns its wait error.
+func stopGroup(pgid int, giveUp <-chan time.Time, done <-chan error) error {
 	syscall.Kill(-pgid, syscall.SIGTERM)
-	t := time.NewTimer(wait)
-	defer t.Stop()
 	select {
 	case err := <-done:
 		return err
-	case <-t.C:
+	case <-giveUp:
 	}
 	syscall.Kill(-pgid, syscall.SIGKILL)
 	return <-done

@@ -3,7 +3,7 @@
 **Issue:** [#547](https://github.com/mayusuk/agent-loop/issues/547) (bug)
 **Branch:** `issue/547-flaky-under-load-testnfr7ac1`
 **Base:** `origin/main @ 9213da7` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -33,7 +33,7 @@ The docker runner's never-exits test bounded the whole of `Run` at 5 s, but most
 
 ## Steps
 
-- [ ] Tests that fail because of the runner fault and don't depend on machine speed, with the runner fix.
+- [x] Tests that fail because of the runner fault and don't depend on machine speed, with the runner fix.
 
 ## Acceptance criteria
 
@@ -55,4 +55,6 @@ The docker runner's never-exits test bounded the whole of `Run` at 5 s, but most
 
 ## Outcome
 
-_To be filled in._
+Done as planned. `TestDockerRunStoppedWhenCancelled` got a one-minute grace, since the grace can now end a slow SIGTERM call.
+
+Not changed: two other wall-clock bounds in `local_test.go` (3 s for a process left behind, 6 s in the `setsid` test) have the same weakness, but neither has been seen to fail.

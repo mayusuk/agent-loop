@@ -126,7 +126,14 @@ type Docker struct {
 	// proxyWait is how long the egress proxy has to start. Zero means
 	// ProxyStartLimit. Tests shorten it.
 	proxyWait time.Duration
+	// after starts the timers of a run's time limit and of its stop. Nil
+	// means time.After. Tests use it to see what the runner waits for.
+	after func(time.Duration) <-chan time.Time
 }
+
+// killWait is how long after SIGKILL the runner waits for the attached
+// docker CLI to end before it kills the CLI itself.
+const killWait = supervisorMargin + 10*time.Second
 
 // ProxyStartLimit is how long a run's egress proxy has to listen before
 // the run fails (work plan #164 D12).
@@ -651,12 +658,10 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	}()
 	defer func() { stopRelay(); relayDone.Wait() }()
 
-	limit := time.NewTimer(s.TimeLimit)
-	defer limit.Stop()
 	var werr, ctxErr error
 	select {
 	case werr = <-done:
-	case <-limit.C:
+	case <-startTimer(d.after, s.TimeLimit):
 		out.TimedOut = true
 		werr = d.stop(p.name, grace, cmd, done)
 	case <-ctx.Done():
@@ -675,23 +680,31 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 }
 
 // stop sends the container SIGTERM, then SIGKILL after grace, and returns
-// the attached CLI's wait error.
+// the attached CLI's wait error. The grace runs from the moment SIGTERM is
+// asked for, and SIGKILL has its own time limit, so a `docker kill` that is
+// slow or never returns can't put SIGKILL off (work plan #547 D1).
 func (d *Docker) stop(name string, grace time.Duration, cmd *exec.Cmd, done <-chan error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), grace+time.Minute)
-	defer cancel()
-	d.docker(ctx, nil, "kill", "--signal", "TERM", name)
-	t := time.NewTimer(grace)
-	defer t.Stop()
+	termCtx, cancelTerm := context.WithCancel(context.Background())
+	termed := make(chan struct{})
+	go func() {
+		defer close(termed)
+		d.docker(termCtx, nil, "kill", "--signal", "TERM", name)
+	}()
+	endTerm := func() { cancelTerm(); <-termed }
 	select {
 	case err := <-done:
+		endTerm()
 		return err
-	case <-t.C:
+	case <-startTimer(d.after, grace):
 	}
-	d.docker(ctx, nil, "kill", name)
+	endTerm()
+	killCtx, cancelKill := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelKill()
+	d.docker(killCtx, nil, "kill", name)
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(supervisorMargin + 10*time.Second):
+	case <-startTimer(d.after, killWait):
 		cmd.Process.Kill()
 		return <-done
 	}

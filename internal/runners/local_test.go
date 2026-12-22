@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -206,6 +207,42 @@ func newLocal() *Local {
 	return &Local{DenyRead: DeniedReads(nil, "/home/owner"), KillGrace: 500 * time.Millisecond}
 }
 
+// waits is a runner's after hook: it records every wait the runner starts
+// and runs it in real time. Wait i also holds until ready[i], if there is
+// one, so a slow machine can't put the time limit before the handler's setup
+// or the end of the grace before the SIGTERM.
+type waits struct {
+	ready []func() bool
+	mu    sync.Mutex
+	ds    []time.Duration
+}
+
+func (w *waits) after(d time.Duration) <-chan time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ds = append(w.ds, d)
+	timer := time.After(d)
+	if len(w.ds) > len(w.ready) {
+		return timer
+	}
+	ready := w.ready[len(w.ds)-1]
+	c := make(chan time.Time, 1)
+	go func() {
+		now := <-timer
+		for i := 0; i < 6000 && !ready(); i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		c <- now
+	}()
+	return c
+}
+
+func (w *waits) got() []time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.ds)
+}
+
 func readPids(t *testing.T, path string, n int) []int {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -245,16 +282,23 @@ func TestNFR7AC1_HandlerThatNeverExitsIsStoppedWithItsChildren(t *testing.T) {
 			pidfile := filepath.Join(f.dir, "pids")
 			f.spec.Command = f.cmd(mode, pidfile)
 			f.spec.TimeLimit = time.Second
-			start := time.Now()
-			out, err := newLocal().Run(context.Background(), f.spec)
+			l := newLocal()
+			w := &waits{ready: []func() bool{func() bool {
+				b, _ := os.ReadFile(pidfile)
+				return len(strings.Fields(string(b))) == 2
+			}}}
+			l.after = w.after
+			out, err := l.Run(context.Background(), f.spec)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !out.TimedOut {
 				t.Errorf("TimedOut = false")
 			}
-			if took := time.Since(start); took > 4*time.Second {
-				t.Errorf("Run took %v for a 1s limit and 0.5s grace", took)
+			// What it waits for, not how long Run took: that depends on
+			// how fast the machine starts processes (#547).
+			if want := []time.Duration{f.spec.TimeLimit, l.KillGrace + supervisorMargin}; !slices.Equal(w.got(), want) {
+				t.Errorf("the runner waited for %v, want %v", w.got(), want)
 			}
 			for _, pid := range readPids(t, pidfile, 2) {
 				if !gone(pid) {
