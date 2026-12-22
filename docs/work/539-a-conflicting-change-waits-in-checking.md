@@ -46,8 +46,8 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 - **D3** [ambiguity] INTEGRATION-SPEC §8.3: on GitHub only `mergeable: false` together with `mergeable_state: dirty` is `yes`; any other `false` is `unknown`.
 - **D4** [gap] TECHNICAL-SPEC §8.4 rule 5: the conflict is read only when no gate failed. Why: rules 2 to 4 win over rule 5, so the read would change nothing.
 - **D5** [ambiguity] TECHNICAL-SPEC §8.4, FR-6 AC10: a head whose gates all pass starts its review even if it conflicts (rule 1); `merging` handles the conflict later (§8.1 cause 3).
-- **D6** [ambiguity] FR-6 AC6: a base update from `checking` returns there with the kept review and no `base_update` review follows. The kept review gets no `resolved_paths`. Why: the owed review hasn't happened and covers the merge commit; the contract gives `resolved_paths` only to `base_update` reviews.
-- **D7** [gap] FR-6 AC7: the update is counted when it starts (merging's are counted by their review, which doesn't exist here). It is uncounted when the head moved before the merge, or when the daily limit, a provider limit or a hold stopped the address run on its first start. Why: the update starts again after each of these, and would be counted twice.
+- **D6** [ambiguity] FR-6 AC6: a base update from `checking` returns there with the kept review and no `base_update` review follows. A kept review of another kind than `base_update` gets no `resolved_paths` (D16 covers a kept `base_update`). Why: the owed review hasn't happened and covers the merge commit; the contract gives `resolved_paths` only to `base_update` reviews.
+- **D7** [gap] FR-6 AC7: one rule for both entry points: every base update that ran counts once against the limit. One from `checking` counts when it starts; one from `merging` counts by its `base_update` review, and also while that review is owed (review R2). The decision log's `base_updates` shows this count. An update from `checking` is uncounted when the head moved before the merge, or when the daily limit, a provider limit, a hold or the trust check (review R4) stopped the address run on its first start. Why: the update starts again after each of these, and would be counted twice. The owed one is derived from the state, so items in flight need no migration.
 - **D8** [gap] TECHNICAL-SPEC §10: that count lives only in the workflow state. A new claim, or a workflow rebuilt from the tracker, counts only `base_update` reviews. Why: no record is posted for these updates, and the limit still bounds each claim.
 - **D9** [gap] TECHNICAL-SPEC §8.4: when the update pushed nothing (the head already contained the base tip, or it moved first), the item waits a poll interval and keeps its old deadline. In the first case the update stays counted. Why: GitHub's answer can be out of date for a moment; an immediate re-read could use up the limit in seconds, and an uncounted one with a new deadline could go on for ever.
 - **D10** [ambiguity] TECHNICAL-SPEC §8.4 "Stages": a `base_update_limit` escalation from `checking` has stage `review`, as the issue says and as every escalation from `checking` does. From `merging` it stays `address`.
@@ -55,7 +55,9 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 - **D12** [gap] INTEGRATION-SPEC §11: the new conformance case is C27, because C25 and C26 are taken in the suite.
 - **D13** [gap] TECHNICAL-SPEC §14: the live step is the second item of `TestScenario_GateFix_Live` (tier 3's `gate fix` run). It reports the gate as a commit status, as every scripted live run does, and also checks that the conflicting head got no check run.
 - **D14** [open] TECHNICAL-SPEC §14, docs/LIVE-SCENARIO.md: the sandbox repository has no `pull_request` workflow, so the live step can't yet prove that GitHub withholds one. Adding one needs a credential allowed to write workflows. The evidence so far is mayusuk/Focus#94 and mayusuk/Focus#155.
-- **D15** [open] INTEGRATION-SPEC §11: C26 still has no row in the table (#498 D6).
+- **D15** [gap] INTEGRATION-SPEC §11: C26 was in the suite with no row in the table (#498 D6). The row is added here.
+- **D16** [gap] INTEGRATION-SPEC §5.2: a `base_update` review gets the resolved paths of every base merge since the latest reviewed commit, not only of the commit it reviews (review R5). Before, a second base update, or a gate fix on top of a merge, lost the first merge's paths. If a force push removed the latest reviewed commit from the clone, only the reviewed commit's own merge is listed.
+- **D17** [gap] FR-10 AC8, TECHNICAL-SPEC §8.4: a project resume while a base update from `checking` runs gives the kept wait a new time limit, as in `checking` (review R3).
 
 ## Verification
 
@@ -68,3 +70,5 @@ None.
 ## Outcome
 
 Done as planned. The live step was written and compiles, but was not run. `wf.py start` reported the base as failing: timing limits in `internal/runners` were missed while the Mac was under load. The package passed alone on the same commit, so work went on.
+
+Review round 1 (R1 to R7): R2 to R7 led to changes, none was pushed back. R1 is CI, which the coordinating session handles. Tests were added for Focus items 141 and 145 (a conflict after a gate fix push, and after a round's address run). D14 stays open for the owner.

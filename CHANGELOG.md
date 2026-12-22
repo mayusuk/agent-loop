@@ -17,6 +17,9 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   escalates with `base_update_limit`. A pull request that is only behind its base, with no conflict,
   behaves as before. Items already waiting when you upgrade are picked up at their next poll. The
   code host port gets `Conflicts` (conformance case C27).
+- **A `base_update` review is told about every base merge since the last review** (#539): when the base
+  was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the
+  reviewed commit's own merge.
 
 ## 0.5.0
 
