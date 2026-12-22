@@ -116,17 +116,10 @@ func specEffects(t *testing.T) map[string]effect {
 }
 
 // FR-12 AC5, TECHNICAL-SPEC §13: each field's class matches the "Takes
-// effect" column for the keys it holds; where it can't, the table says why.
+// effect" column for the keys it holds.
 func TestFR12AC5_ProfileEffectsMatchTheSpec(t *testing.T) {
 	spec := specEffects(t)
 	for f, e := range profileEffects {
-		want := e.class
-		if e.spec != effNone {
-			if e.why == "" {
-				t.Errorf("%s: a class that differs from §13 needs a reason", f)
-			}
-			want = e.spec
-		}
 		if e.class == effNone {
 			if len(e.keys) != 0 {
 				t.Errorf("%s is not a setting but names keys %v", f, e.keys)
@@ -147,16 +140,21 @@ func TestFR12AC5_ProfileEffectsMatchTheSpec(t *testing.T) {
 				t.Errorf("%s: §13 has no key %s", f, k)
 				continue
 			}
-			if got != want {
-				t.Errorf("%s (%s): class %q, §13 says %q", f, k, want, got)
+			if got != e.class {
+				t.Errorf("%s (%s): class %q, §13 says %q", f, k, e.class, got)
 			}
 		}
 	}
-	// The paragraph names the mint command, the reason Stages.Command is
-	// both.
+	// The paragraph names what the server reads of Stages.Command and
+	// Stages.Contract, the reason they are both.
 	b, _ := os.ReadFile("../../specs/TECHNICAL-SPEC.md")
-	if !strings.Contains(string(b), "adding or removing the mint stage is a server change too") {
-		t.Error("§13 no longer says the mint stage's command is a server change; revisit Stages.Command")
+	for _, s := range []string{
+		"adding or removing the mint stage is a server change too",
+		"`stages.address.contract` decides whether items get gate fixes",
+	} {
+		if !strings.Contains(string(b), s) {
+			t.Errorf("§13 no longer says %q; revisit Stages.Command and Stages.Contract", s)
+		}
 	}
 }
 

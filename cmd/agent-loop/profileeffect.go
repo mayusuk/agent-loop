@@ -27,13 +27,10 @@ const (
 )
 
 // fieldEffect is a profile.Profile leaf field's class and the §13 keys it
-// holds. spec is the class §13 gives those keys when it differs from
-// class, and why is the reason they differ.
+// holds.
 type fieldEffect struct {
 	class effect
 	keys  []string
-	spec  effect
-	why   string
 }
 
 func eff(c effect, keys ...string) fieldEffect { return fieldEffect{class: c, keys: keys} }
@@ -72,10 +69,10 @@ var profileEffects = map[string]fieldEffect{
 	"Location":             eff(effNone),
 	"Intervals.Supervisor": eff(effServer, "intervals.supervisor"),
 	"Intervals.Poll":       eff(effServer, "intervals.poll"),
-	"Stages.Command": {class: effBoth, keys: []string{"stages.<stage>.command"}, spec: effWorker,
-		why: "§13: whether a stages.mint.command exists is a server change too (mint enabled)"},
-	"Stages.Contract": {class: effBoth, keys: []string{"stages.<stage>.contract"}, spec: effWorker,
-		why: "the address stage's contract decides whether items get gate fixes; PRODUCT-SPEC FR-12 AC5 wins over §13 until §13 is amended (work plan #524 D8, #545)"},
+	// The server reads whether a stages.mint.command exists (mint enabled).
+	"Stages.Command": eff(effBoth, "stages.<stage>.command"),
+	// The server reads whether stages.address.contract allows gate fixes.
+	"Stages.Contract":         eff(effBoth, "stages.<stage>.contract"),
 	"Stages.Capabilities":     eff(effServer, "stages.<stage>.capabilities"),
 	"Stages.Runner":           eff(effWorker, "stages.<stage>.runner"),
 	"Stages.Image":            eff(effWorker, "stages.<stage>.image"),

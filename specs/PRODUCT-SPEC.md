@@ -323,7 +323,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 The merger is deterministic and runs as the loop identity. It merges only when all of these hold, checked right before merging:
 
 - **AC1:** The latest review covers the change's current head commit.
-- **AC2:** That review has no unresolved finding at or above the blocking threshold.
+- **AC2:** That review has no unresolved finding at or above the blocking threshold. Findings below it never hold the merge or send the item back from it: they become the follow-up (FR-8).
 - **AC3:** Every required gate has a passing result on that head commit. A gate is a named result the project reports on the commit (§5). The core reads results only, and doesn't know where or how a gate runs.
 - **AC4:** The change is mergeable into the base branch with no conflicts, and branch protection allows it.
 - **AC5:** The merge is pinned to the reviewed commit, so a push after the check makes the merge fail instead of merging unreviewed code.

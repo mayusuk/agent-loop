@@ -3,7 +3,7 @@
 **Issue:** [#605](https://github.com/mayusuk/agent-loop/issues/605) (feature)
 **Branch:** `issue/605-specs-fold-the-0-5-0-and-ci-follow-ups`
 **Base:** `origin/main @ 7a036a0` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -39,9 +39,9 @@ GETTING-STARTED's "Changing the profile" names the two server-read parts of the 
 
 ## Steps
 
-- [ ] Edit the specs, the 0.5.0 plan and GETTING-STARTED
-- [ ] Drop the §13 exceptions from the `profileEffects` guard table and its test
-- [ ] Verify
+- [x] Edit the specs, the 0.5.0 plan and GETTING-STARTED
+- [x] Drop the §13 exceptions from the `profileEffects` guard table and its test
+- [x] Verify
 
 ## Acceptance criteria
 
@@ -58,3 +58,7 @@ None.
 ## Risks and open questions
 
 None for the owner. The open limits that the sources recorded are in TECH Q12 and INT IQ7.
+
+## Outcome
+
+Done as in Approach. All 17 source issues are fully folded. No code or spec mismatch was found beyond the two bugs already filed: #553 (a stale read in the test driver's contents write) and #550 (a stuck tracker cursor with no owner notice).

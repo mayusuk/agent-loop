@@ -7,7 +7,10 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
 
 1. Pick the version `X.Y.Z`. Add a `## X.Y.Z` section to `CHANGELOG.md` and to
    `handlers/CHANGELOG.md`, and set `Release` in
-   `handlers/cmd/agent-loop-claude/main.go` to `X.Y.Z`. Merge that to `main`.
+   `handlers/cmd/agent-loop-claude/main.go` to `X.Y.Z`. Bump what tests pin to
+   the release too: `TestI12_4_VersionIsTheRelease`, the version lines in
+   `handlers/README.md`, and the base image tag in the guide's example
+   (`agent-loop-base:X.Y.Z`). Merge that to `main`.
 2. For a minor or major release (`vX.Y.0`), run the release gate on the
    commit you will tag, as the owner account (TECHNICAL-SPEC §14, §15):
 
