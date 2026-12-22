@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,14 +158,28 @@ func (h *gatesHook) Gates(ctx context.Context, ref ports.ChangeRef, c ports.Comm
 	return h.CodeHost.Gates(ctx, ref, c)
 }
 
-// pushes moves the item's head as the owner and cancels the old head's run,
-// as a concurrency group with cancel-in-progress does. The new head's gate
-// passes.
-func (s *scen) pushes(b ports.ItemRef, old ports.Commit) {
+// oldRun is what a push leaves of the old head's run in a workflow whose
+// concurrency group has cancel-in-progress: a job that was still queued never
+// started, and one that was running failed.
+type oldRun struct {
+	name string
+	set  func(f *fake.Fake, old ports.Commit) error
+}
+
+var oldRuns = []oldRun{
+	{"queued", func(f *fake.Fake, old ports.Commit) error { return f.SetGateNotStarted(old, "ci", true) }},
+	{"running", func(f *fake.Fake, old ports.Commit) error {
+		return f.SetGateStatus(old, "ci", ports.GateFail, "https://ci.example/run/1")
+	}},
+}
+
+// pushes moves the item's head as the owner and cancels the old head's run.
+// The new head's gate passes.
+func (s *scen) pushes(b ports.ItemRef, old ports.Commit, run oldRun) {
 	s.t.Helper()
 	_, err := s.f.Push(fake.Owner, branchOf(b))
 	s.must(err)
-	s.must(s.f.SetGateNotStarted(old, "ci", true))
+	s.must(run.set(s.f, old))
 	s.release(b)
 }
 
@@ -180,16 +195,24 @@ func (s *scen) mergedWithoutHelp(b ports.ItemRef) {
 	}
 }
 
-// Review #599 R1: the push lands, the old head's queued run is cancelled,
-// and the gates are read before the feed reports the push.
-func TestScenario_PushCancelsTheQueuedRun(t *testing.T) {
+// Review #599 R1, R6: the push lands, the old head's run is cancelled, and
+// the gates are read before the feed reports the push.
+func TestScenario_PushCancelsTheRunInChecking(t *testing.T) {
+	for _, run := range oldRuns {
+		t.Run(run.name, func(t *testing.T) { pushInChecking(t, run) })
+	}
+}
+
+func pushInChecking(t *testing.T, run oldRun) {
 	s, b, host, _ := stuckGate(t, false)
 	s.a.Host = &gatesHook{CodeHost: host, before: func(read int, c ports.Commit) {
 		if read == 1 {
-			s.pushes(b, c)
+			s.pushes(b, c, run)
 		}
 	}}
 	s.on(b, contract.StageReview, s.clean(), s.clean())
+	// Not wanted: a gate fix for the old head would run this and merge.
+	s.on(b, contract.StageAddress, s.addr(address{push: true}))
 	s.closeIfStuck(b)
 	s.runProject()
 	s.mergedWithoutHelp(b)
@@ -197,6 +220,12 @@ func TestScenario_PushCancelsTheQueuedRun(t *testing.T) {
 
 // The same push while the merge facts are read.
 func TestScenario_PushCancelsTheRunDuringTheMergeCheck(t *testing.T) {
+	for _, run := range oldRuns {
+		t.Run(run.name, func(t *testing.T) { pushInMerging(t, run) })
+	}
+}
+
+func pushInMerging(t *testing.T, run oldRun) {
 	s := newScenario(t)
 	b := s.newItem("B")
 	var merge bool
@@ -204,7 +233,7 @@ func TestScenario_PushCancelsTheRunDuringTheMergeCheck(t *testing.T) {
 	hook.before = func(_ int, c ports.Commit) {
 		if ch, err := s.f.Host().ChangeForItem(context.Background(), b); err == nil && ch != nil && merge && ch.Head == c {
 			merge = false
-			s.pushes(b, c)
+			s.pushes(b, c, run)
 		}
 	}
 	s.a.Host = hook
@@ -219,6 +248,35 @@ func TestScenario_PushCancelsTheRunDuringTheMergeCheck(t *testing.T) {
 	s.mergedWithoutHelp(b)
 	if merge {
 		t.Error("the push never happened")
+	}
+}
+
+// The opposite of the push in merging: the gate of the reviewed head fails
+// and the head stays, so the item escalates with gate_failed (TECHNICAL-SPEC
+// §8.1 cause 5). In checking it starts a gate fix:
+// TestFR5AC8_GateFixThenReviewAndMerge.
+func TestScenario_FailedGateInMergingWithNoPushEscalates(t *testing.T) {
+	s := newScenario(t)
+	b := s.newItem("B")
+	var reviewed atomic.Bool
+	s.a.Host = &gatesHook{CodeHost: s.a.Host, before: func(_ int, c ports.Commit) {
+		if reviewed.Load() {
+			s.must(s.f.SetGate(c, "ci", ports.GateFail))
+		}
+	}}
+	review := s.clean()
+	s.on(b, contract.StageImplement, s.impl())
+	s.on(b, contract.StageReview, func(h *harness, in contract.Input, out string) string {
+		reviewed.Store(true)
+		return review(h, in, out)
+	})
+	s.closeAt(30*time.Minute, b)
+	s.runProject()
+	if got := s.escalations(b); len(got) != 1 || !strings.Contains(got[0], "§8.1 cause 5") {
+		t.Errorf("escalations %q, want one for the failed gate", got)
+	}
+	if got := s.stagesOf(b); !slices.Equal(got, []contract.Stage{contract.StageImplement, contract.StageReview}) {
+		t.Errorf("stages %v", got)
 	}
 }
 
@@ -248,9 +306,10 @@ func TestScenario_RerunHeldByAPauseIsDroppedWhenTheHeadMoves(t *testing.T) {
 	}
 }
 
-// closeIfStuck ends the scenario when the item is still open much later.
+// closeIfStuck ends the scenario when the item is still open much later,
+// after the 2 hour merge stage limit.
 func (s *scen) closeIfStuck(b ports.ItemRef) {
-	s.at(5*time.Hour, func() {
+	s.at(3*time.Hour, func() {
 		if ch, err := s.f.Host().ChangeForItem(context.Background(), b); err == nil && ch != nil {
 			s.t.Error("the item is stuck")
 			s.must(s.f.CloseItem(fake.Owner, b, ports.CloseNotDone))
