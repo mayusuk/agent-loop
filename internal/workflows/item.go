@@ -375,6 +375,8 @@ func (w *itemWF) do(a core.Action) error {
 	case core.CheckGates:
 		id := fmt.Sprintf("%s#%d:check_gates:%d", in.WorkflowID, in.Claim, w.s.Seq)
 		w.start(id, func(ctx workflow.Context) (core.Event, string) { return w.checkGates(ctx, id, a), "" })
+	case core.RerunGate:
+		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.rerunGate(ctx, a), "" })
 	case core.Merge:
 		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.merge(ctx, a), "" })
 	case core.StopRun:
@@ -731,6 +733,20 @@ func (w *itemWF) checkGates(ctx workflow.Context, id string, a core.CheckGates) 
 		return nil
 	}
 	return gc
+}
+
+// rerunGate runs a never-started gate's job again (TECHNICAL-SPEC §8.4 rule
+// 4a). Like a base merge, it needs no daily-limit unit but waits out a
+// pause.
+func (w *itemWF) rerunGate(ctx workflow.Context, a core.RerunGate) core.Event {
+	if _, ok := w.admit(ctx, a.Key, false); !ok {
+		return nil
+	}
+	var gr core.GateRerun
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.RerunGate, a).Get(ctx, &gr); err != nil {
+		return nil
+	}
+	return gr
 }
 
 // merge merges the change, pinned to the reviewed commit (FR-7 AC5).

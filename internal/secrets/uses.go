@@ -27,6 +27,10 @@ const (
 	UseReviewerWorker Use = "reviewer-worker"
 	// UseLoop is the loop identity's token, for adapter activities only.
 	UseLoop Use = "loop"
+	// UseLoopRerun is the "Loop, rerun" token: the loop identity's token
+	// for running a never-started CI job again, and for nothing else. An
+	// installation without actions: write can't issue it.
+	UseLoopRerun Use = "loop-rerun"
 )
 
 type useSpec struct {
@@ -53,6 +57,7 @@ var uses = map[Use]useSpec{
 	UseLoop: {ports.IdentityLoop, map[string]string{
 		"issues": "write", "pull_requests": "write", "contents": "write",
 		"checks": "read", "statuses": "read", "administration": "read"}},
+	UseLoopRerun: {ports.IdentityLoop, map[string]string{"actions": "write"}},
 }
 
 // ScopeFor returns the identity and the narrowed scope of a token for use u

@@ -51,6 +51,9 @@ type HostConfig struct {
 	// the rulesets with it first and saves them as the records (init and
 	// project validate --owner-login, #101 D2). The loop never has one.
 	OwnerClient *Client
+	// RerunClient, when set, acts with the loop's rerun token (§9.1), which
+	// only RerunGate uses. Without it every rerun is refused.
+	RerunClient *Client
 	// PollInterval is how long the ruleset and admin state is cached; 60s
 	// when zero (§9.8 step 3).
 	PollInterval time.Duration
@@ -87,6 +90,7 @@ type Host struct {
 	logr        *slog.Logger
 	records     RulesetRecords
 	owner       *Client
+	rerun       *Client
 
 	mu        sync.Mutex
 	obs       map[string]threadObs    // what was seen of each review thread (work plan D9)
@@ -118,6 +122,7 @@ func NewHost(c *Client, cfg HostConfig) (*Host, error) {
 		perms:       cfg.Permissions,
 		records:     cfg.Rulesets,
 		owner:       cfg.OwnerClient,
+		rerun:       cfg.RerunClient,
 		poll:        cfg.PollInterval,
 		logr:        cfg.Logger,
 		pushers:     map[string]time.Time{},

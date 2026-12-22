@@ -538,3 +538,51 @@ func c27(s *suite) {
 	check("both changed "+file, h2, ports.ConflictYes)
 	check("an older commit of the branch", h1, ports.ConflictUnknown)
 }
+
+// c28: a gate whose job never started is NotStarted, not Fail, with a link
+// and a RerunRef; RerunGate runs it again once however often it is called,
+// and the gate then reads Pending. One whose run was cancelled is NotStarted
+// with no RerunRef (INTEGRATION-SPEC §8.3, §9.7, #581).
+func c28(s *suite) {
+	e := s.env()
+	if e.Jobs == nil {
+		s.t.Log("this code host can't script a job that never gets a runner: not checked here")
+		return
+	}
+	ch, head := s.loopChange(s.item())
+	gate := e.Gates[0]
+	read := func() ports.GateResult {
+		s.t.Helper()
+		res, err := e.Host.Gates(s.ctx(), ch, head)
+		s.must(err)
+		for _, r := range res {
+			if r.Name == gate {
+				return r
+			}
+		}
+		s.t.Fatalf("required gate %s not reported", gate)
+		return ports.GateResult{}
+	}
+	s.must(e.Jobs.SetGateNotStarted(head, gate, false))
+	first := read()
+	if first.State != ports.GateNotStarted || first.RerunRef == "" || first.URL == "" || first.Commit != head {
+		s.t.Fatalf("a job no runner took: %+v, want not_started with a link and a RerunRef", first)
+	}
+	for range 2 {
+		s.must(e.Host.RerunGate(s.ctx(), ch, first.RerunRef, s.key("rerun")))
+	}
+	if got := e.Jobs.Reruns(); len(got) != 1 {
+		s.t.Errorf("reruns %v, want one for two calls", got)
+	}
+	if got := read(); got.State != ports.GatePending {
+		s.t.Errorf("after the rerun: %+v, want pending", got)
+	}
+	s.must(e.Jobs.SetGateNotStarted(head, gate, false))
+	if got := read(); got.State != ports.GateNotStarted || got.RerunRef == "" || got.RerunRef == first.RerunRef {
+		s.t.Errorf("a second job that never started: %+v, want a RerunRef other than %s", got, first.RerunRef)
+	}
+	s.must(e.Jobs.SetGateNotStarted(head, gate, true))
+	if got := read(); got.State != ports.GateNotStarted || got.RerunRef != "" {
+		s.t.Errorf("a cancelled run's job: %+v, want not_started with no RerunRef", got)
+	}
+}

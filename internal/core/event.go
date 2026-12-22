@@ -240,3 +240,4 @@ func (ProjectResumed) Name() string       { return "project_resumed" }
 func (MergeChecked) Name() string         { return "merge_checked" }
 func (MergeResult) Name() string          { return "merge_result" }
 func (GatesChecked) Name() string         { return "gates_checked" }
+func (GateRerun) Name() string            { return "gate_rerun" }

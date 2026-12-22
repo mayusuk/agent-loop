@@ -126,6 +126,11 @@ type Env struct {
 	Gates        []string // the required gates, at least one
 	FeedPage     int      // the most events one Changes call returns
 
+	// Jobs scripts CI jobs that never start (C28). Nil on a real code host,
+	// where no test can keep a job from getting a runner: C28 then records
+	// that and passes, without t.Skip.
+	Jobs JobDriver
+
 	// OwnerIsUser says the repository belongs to a personal account. There
 	// only the owner can be an admin, so C10 AdminNotOwner can't happen: it
 	// records that and passes, without t.Skip (issue #331).
@@ -139,13 +144,22 @@ type Env struct {
 	Settle time.Duration
 }
 
+// JobDriver scripts CI jobs that never start.
+type JobDriver interface {
+	// SetGateNotStarted ends the gate's job on c without it ever starting;
+	// cancelled says its run was cancelled.
+	SetGateNotStarted(c ports.Commit, gate string, cancelled bool) error
+	// Reruns are the jobs that were run again.
+	Reruns() []string
+}
+
 // settleTries bounds every wait on Env.Settle.
 const settleTries = 15
 
 // Factory returns a fresh Env for each case.
 type Factory func(t *testing.T) Env
 
-// Run runs every conformance case, C1 to C27 of INTEGRATION-SPEC §11 (C17
+// Run runs every conformance case, C1 to C28 of INTEGRATION-SPEC §11 (C17
 // is recorded in work plan #101 D5), each
 // as a subtest on a fresh Env. The Env needs both ports.
 func Run(t *testing.T, f Factory) {
@@ -244,6 +258,7 @@ var cases = []struct {
 	{"TestC25_GateDetailsAndBaseTip", c25},
 	{"TestC26_FindingLinksToItsThread", c26},
 	{"TestC27_ConflictsWithTheBase", c27},
+	{"TestC28_NeverStartedGateIsRerunOnce", c28},
 }
 
 // suite is one case's state.

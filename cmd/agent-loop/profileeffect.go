@@ -59,6 +59,7 @@ var profileEffects = map[string]fieldEffect{
 	"ResumeRounds":          eff(effServer, "resume_rounds"),
 	"MaxBaseUpdates":        eff(effServer, "max_base_updates"),
 	"MaxGateFixes":          eff(effServer, "max_gate_fixes"),
+	"MaxGateReruns":         eff(effServer, "max_gate_reruns"),
 	"MergeMethod":           eff(effWorker, "merge_method"),
 	"FollowUp.Type":         eff(effWorker, "follow_up.type"),
 	"FollowUp.Ready":        eff(effWorker, "follow_up.ready"),

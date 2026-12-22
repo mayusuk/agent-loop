@@ -73,6 +73,7 @@ func TestFR13AC4_UsesMatchIntegrationSpec91(t *testing.T) {
 		UseReviewerRead:   {ports.IdentityReviewer, rows["Reviewer, handler"]},
 		UseReviewerWorker: {ports.IdentityReviewer, rows["Reviewer, worker"]},
 		UseLoop:           {ports.IdentityLoop, rows["Loop"]},
+		UseLoopRerun:      {ports.IdentityLoop, rows["Loop, rerun"]},
 	} {
 		if len(c.perms) == 0 {
 			t.Fatalf("%s: §9.1 row not found (rows: %v)", u, rows)
@@ -85,8 +86,8 @@ func TestFR13AC4_UsesMatchIntegrationSpec91(t *testing.T) {
 			t.Errorf("%s = %s %v %v, want %s %v [owner/repo]", u, id, sc.Permissions, sc.Repos, c.id, c.perms)
 		}
 	}
-	if len(rows) != 5 {
-		t.Errorf("§9.1 has %d rows, the code knows 5", len(rows))
+	if len(rows) != 6 {
+		t.Errorf("§9.1 has %d rows, the code knows 6", len(rows))
 	}
 	if _, _, err := ScopeFor("nope", "o/r"); err == nil {
 		t.Error("unknown use accepted")

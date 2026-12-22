@@ -62,7 +62,9 @@ const (
 	DefaultResumeRounds     = 1
 	DefaultMaxBaseUpdates   = 3
 	// DefaultMaxGateFixes is max_gate_fixes (product spec FR-6 AC11).
-	DefaultMaxGateFixes   = 2
+	DefaultMaxGateFixes = 2
+	// DefaultMaxGateReruns is max_gate_reruns (TECHNICAL-SPEC §8.4 rule 4a).
+	DefaultMaxGateReruns  = 2
 	DefaultMergeMethod    = "squash"
 	DefaultFollowUpType   = "feature"
 	DefaultDailyAgentRuns = 20
@@ -140,6 +142,7 @@ type Profile struct {
 	ResumeRounds      int
 	MaxBaseUpdates    int
 	MaxGateFixes      int
+	MaxGateReruns     int
 	MergeMethod       string
 
 	FollowUp FollowUp
@@ -285,6 +288,7 @@ type rawProfile struct {
 	ResumeRounds      *int                    `toml:"resume_rounds"`
 	MaxBaseUpdates    *int                    `toml:"max_base_updates"`
 	MaxGateFixes      *int                    `toml:"max_gate_fixes"`
+	MaxGateReruns     *int                    `toml:"max_gate_reruns"`
 	MergeMethod       *string                 `toml:"merge_method"`
 	FollowUp          rawFollowUp             `toml:"follow_up"`
 	Limits            rawLimits               `toml:"limits"`
@@ -426,6 +430,7 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 		ResumeRounds:      num(r.ResumeRounds, DefaultResumeRounds),
 		MaxBaseUpdates:    num(r.MaxBaseUpdates, DefaultMaxBaseUpdates),
 		MaxGateFixes:      num(r.MaxGateFixes, DefaultMaxGateFixes),
+		MaxGateReruns:     num(r.MaxGateReruns, DefaultMaxGateReruns),
 		MergeMethod:       str(r.MergeMethod, DefaultMergeMethod),
 		FollowUp: FollowUp{
 			Type:  str(r.FollowUp.Type, DefaultFollowUpType),

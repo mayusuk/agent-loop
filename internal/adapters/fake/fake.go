@@ -80,6 +80,9 @@ type Fake struct {
 	changeOrder []ports.ChangeRef
 	threads     map[ports.ThreadRef]*thread
 	gates       map[ports.Commit]map[string]ports.GateResult
+	jobs        int      // never-started jobs made so far (SetGateNotStarted)
+	reruns      []string // the jobs run again, in order
+	noReruns    bool     // the loop may not rerun jobs
 
 	rulesets      map[string]*ruleset
 	rulesetEvents []time.Time // every change, disable or removal (I9)

@@ -35,6 +35,10 @@ type checkRun struct {
 	name, status, conclusion string
 	app, detailsURL, htmlURL string
 	startedAt                time.Time
+	// steps are the job's steps; run and attempt its workflow run and the
+	// attempt it belongs to (actions.go).
+	steps, attempt int
+	run            int64
 }
 
 // git is the repository content and settings: commits, branches, commit
@@ -45,6 +49,11 @@ type git struct {
 	seq       int
 	statuses  map[string][]status
 	checkRuns map[string][]checkRun
+
+	workflowRuns      map[int64]*workflowRun // actions.go
+	rerunFault        int
+	rerunFaultApplied bool
+	jobStartRefused   bool
 
 	rulesetChecks []string // required checks from a branch ruleset on the default branch
 	classicChecks []string // required checks from classic protection
@@ -275,7 +284,7 @@ func (s *Server) AddCheckRunFrom(sha, name, status, conclusion, app, detailsURL 
 	id := s.id()
 	s.checkRuns[sha] = append(s.checkRuns[sha], checkRun{
 		id: id, name: name, status: status, conclusion: conclusion, app: app,
-		detailsURL: detailsURL, htmlURL: fmt.Sprintf("https://github.test/runs/%d", id), startedAt: s.now,
+		detailsURL: detailsURL, htmlURL: fmt.Sprintf("https://github.test/runs/%d", id), startedAt: s.now, steps: 3,
 	})
 	return id
 }
@@ -519,7 +528,7 @@ func (s *Server) listCheckRuns(_ *User, m []string, _ url.Values, _ map[string]a
 			concl = r.conclusion
 		}
 		runs = append(runs, map[string]any{
-			"id": r.id, "name": r.name, "status": r.status, "conclusion": concl, "head_sha": c.sha,
+			"id": r.id, "node_id": fmt.Sprintf("CR_%d", r.id), "name": r.name, "status": r.status, "conclusion": concl, "head_sha": c.sha,
 			"details_url": nilIfEmpty(r.detailsURL), "html_url": r.htmlURL, "app": map[string]any{"slug": r.app},
 		})
 	}

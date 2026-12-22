@@ -93,17 +93,37 @@ func Detect(ctx context.Context, c *Client) (RepoInfo, error) {
 	return info, nil
 }
 
-// WantPermissions returns the permissions an identity's app is created
-// with: the union of its rows in §9.1, the same table validate checks.
+// WantPermissions returns the permissions an identity's app needs: the
+// union of its rows in §9.1 without the optional ones, the same table
+// validate checks.
 func WantPermissions(id ports.Identity) map[string]string {
 	return maps.Clone(wantPermissions[id])
+}
+
+// OptionalPermissions returns the permissions an identity's app is created
+// with but works without, and OptionalUse what it can't do without one.
+func OptionalPermissions(id ports.Identity) map[string]string {
+	return maps.Clone(optionalPermissions[id])
+}
+
+// OptionalUse says what an app that lacks an optional permission can't do.
+func OptionalUse(id ports.Identity, perm string) string { return optionalUse(id, perm) }
+
+// CreatePermissions returns the permissions an identity's app is created
+// with: all of its rows in §9.1.
+func CreatePermissions(id ports.Identity) map[string]string {
+	p := WantPermissions(id)
+	for k, v := range optionalPermissions[id] {
+		p[k] = v
+	}
+	return p
 }
 
 // AppManifest is the GitHub App manifest for an identity's app (§12.2
 // step 2): exactly the §9.1 permissions, no webhook, no events, private.
 func AppManifest(id ports.Identity, name, repoURL, redirectURL string) ([]byte, error) {
-	perms, ok := wantPermissions[id]
-	if !ok {
+	perms := CreatePermissions(id)
+	if len(perms) == 0 {
 		return nil, fmt.Errorf("github: no app permissions for identity %q", id)
 	}
 	return json.Marshal(map[string]any{

@@ -103,11 +103,12 @@ func TestFR1AC6_RecordingAdaptersSendNoWrite(t *testing.T) {
 	must(err)
 	must(h.ResolveFinding(ctx, ch, "F1", "k10"))
 	must(h.PostReply(ctx, ch, "t1", rec, ports.UntrustedText{}, "k11"))
+	must(h.RerunGate(ctx, ch, "7", "k13"))
 	if out, err := h.Merge(ctx, ch, before.change.Head, ports.MergeMethodSquash, "k12"); err != nil || out == ports.MergeMerged {
 		t.Errorf("Merge = %q, %v", out, err)
 	}
 
-	if got := len(log.Writes()); got != 12 {
+	if got := len(log.Writes()); got != 13 {
 		t.Errorf("recorded %d writes, want 12: %v", got, log.Writes())
 	}
 	for i, w := range log.Writes() {

@@ -52,7 +52,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		}
 		return BaseConflicts{At: at}
 	}
-	switch r.Intn(19) {
+	switch r.Intn(20) {
 	case 0:
 		return Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
 	case 1, 2, 3:
@@ -103,7 +103,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		if s.Change != nil && r.Intn(3) > 0 {
 			checkHead = s.Change.Head
 		}
-		gates := []Gate{{Name: "test", State: []GateState{GatePass, GatePass, GateFail, GatePending, GateMissing}[r.Intn(5)]}}
+		gates := []Gate{randomGate(r)}
 		return MergeChecked{At: at, Head: checkHead, Trust: trustReport(), ContainsBase: r.Intn(4) > 0, Gates: gates}
 	case 15:
 		return MergeResult{At: at, Outcome: []MergeOutcome{MergeMerged, MergeHeadMoved, MergeNotMergeable, MergeFailed}[r.Intn(4)]}
@@ -114,13 +114,23 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		if s.Change != nil && r.Intn(3) > 0 {
 			checkHead = s.Change.Head
 		}
-		gates := []Gate{{Name: "test", State: []GateState{GatePass, GatePass, GateFail, GatePending, GateMissing}[r.Intn(5)]}}
+		gates := []Gate{randomGate(r)}
 		if r.Intn(4) == 0 {
 			gates = nil
 		}
 		return GatesChecked{At: at, Head: checkHead, Gates: gates, Conflicts: r.Intn(3) == 0}
+	case 18:
+		return GateRerun{At: at, Head: head, Gate: "test", Ref: "7", Refused: r.Intn(3) == 0}
 	}
 	return DayBoundary{At: at}
+}
+
+func randomGate(r *rand.Rand) Gate {
+	g := Gate{Name: "test", State: []GateState{GatePass, GatePass, GateFail, GatePending, GateMissing, GateNotStarted}[r.Intn(6)]}
+	if g.State == GateNotStarted && r.Intn(4) > 0 {
+		g.RerunRef = []string{"7", "8"}[r.Intn(2)]
+	}
+	return g
 }
 
 // ownerEvent picks an owner or manual action (work plan #12).

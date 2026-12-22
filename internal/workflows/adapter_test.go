@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -245,6 +246,14 @@ func TestFR6AC11_GateStatusTexts(t *testing.T) {
 			[]string{"no gate fix left", "Gates: test", "Gate fixes tried: 2.", "remove `needs-owner`"}},
 		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseGateFailed, Gates: []string{"lint"}},
 			[]string{"fails on the base branch too", "Gates: lint"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 2, Gates: []string{"test"}, Links: []string{"https://ci.example/7"}},
+			[]string{"never got a runner", "Gates: test", "https://ci.example/7", "Reruns done: 2.", "coder didn't run"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}, RerunRefused: true},
+			[]string{"refused the rerun", "`actions: write` on the loop app"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}},
+			[]string{"its run was cancelled, or the wait's time limit was reached"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseUpdateLimit},
+			[]string{"conflicts with its base branch", "merge the base branch into the change before you resume"}},
 	} {
 		got := a.statusText(c.act)
 		for _, w := range c.want {
@@ -581,5 +590,44 @@ func TestFR10AC1_UntrustedEscalationCauseWithoutText(t *testing.T) {
 	}
 	if want := "Trust checks that failed:\n- `new_cause`\n\nCommits: c1"; !strings.Contains(x.comments[0], want) {
 		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}
+
+// failRerun answers every RerunGate with err.
+type failRerun struct {
+	ports.CodeHost
+	err error
+}
+
+func (f failRerun) RerunGate(context.Context, ports.ChangeRef, string, ports.IdemKey) error {
+	return f.err
+}
+
+// TestFR6AC11_RerunGateActivity: a refusal is an answer the core escalates;
+// a passing trouble is an error Temporal retries (TECHNICAL-SPEC §8.4 rule
+// 4a).
+func TestFR6AC11_RerunGateActivity(t *testing.T) {
+	h := newHarness(t)
+	act := core.RerunGate{Key: "k", Change: "57", Head: "h1", Gate: "ci", Ref: "7", URL: "https://ci.example/7"}
+	for _, c := range []struct {
+		err     error
+		refused bool
+		retry   bool
+	}{
+		{nil, false, false},
+		{ports.ErrPermission, true, false}, {ports.ErrNotFound, true, false}, {ports.ErrConflict, true, false},
+		{ports.ErrTransient, false, true}, {ports.RateLimited(time.Now(), errors.New("limited")), false, true},
+	} {
+		h.a.Host = failRerun{err: c.err}
+		got, err := h.a.RerunGate(context.Background(), act)
+		if c.retry {
+			if !errors.Is(err, c.err) {
+				t.Errorf("%v: %+v, %v, want the error back", c.err, got, err)
+			}
+			continue
+		}
+		if err != nil || got.Refused != c.refused || got.Head != "h1" || got.Gate != "ci" || got.Ref != "7" || got.URL != act.URL || got.Time.IsZero() {
+			t.Errorf("%v: %+v, %v", c.err, got, err)
+		}
 	}
 }

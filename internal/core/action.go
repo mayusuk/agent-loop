@@ -155,6 +155,10 @@ type PostStatus struct {
 	// gate_failed escalation reached (INTEGRATION-SPEC §6.5).
 	Attempt     int
 	RoundsAdded *int
+	// Links and RerunRefused are a gate_not_started escalation's job URLs
+	// and refused rerun (TECHNICAL-SPEC §8.4 rule 4a).
+	Links        []string `json:",omitempty"`
+	RerunRefused bool     `json:",omitempty"`
 	// TrustCauses are an untrusted escalation's trust causes (§8.3).
 	TrustCauses []string
 }
@@ -213,6 +217,7 @@ func (RunStage) Kind() string       { return "run_stage" }
 func (UpdateBase) Kind() string     { return "update_base" }
 func (CheckMerge) Kind() string     { return "check_merge" }
 func (CheckGates) Kind() string     { return "check_gates" }
+func (RerunGate) Kind() string      { return "rerun_gate" }
 func (Merge) Kind() string          { return "merge" }
 func (FileFollowUp) Kind() string   { return "file_follow_up" }
 func (ApproveCommits) Kind() string { return "approve_commits" }
@@ -229,6 +234,7 @@ func (RunStage) isAction()       {}
 func (UpdateBase) isAction()     {}
 func (CheckMerge) isAction()     {}
 func (CheckGates) isAction()     {}
+func (RerunGate) isAction()      {}
 func (Merge) isAction()          {}
 func (FileFollowUp) isAction()   {}
 func (ApproveCommits) isAction() {}

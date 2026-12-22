@@ -151,6 +151,12 @@ func (h Host) CommentOnChange(_ context.Context, ref ports.ChangeRef, rec ports.
 	return nil
 }
 
+// RerunGate records the rerun of a never-started gate's job.
+func (h Host) RerunGate(_ context.Context, ref ports.ChangeRef, gate string, key ports.IdemKey) error {
+	h.rec("RerunGate", ref, key, "job %s", gate)
+	return nil
+}
+
 // Merge records the merge and reports it as not merged.
 func (h Host) Merge(_ context.Context, ref ports.ChangeRef, pinned ports.Commit, m ports.MergeMethod, key ports.IdemKey) (ports.MergeOutcome, error) {
 	h.rec("Merge", ref, key, "%s at %s", m, pinned)

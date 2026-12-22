@@ -5,7 +5,25 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ## Unreleased
 
+### Added
+
+- **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
+  a head between owner resumes, 1 to 10, default 2.
+
 ### Fixed
+
+- **A CI job that never got a runner is no longer treated as a failed check** (#581): the loop started a
+  gate fix, the coder found nothing to fix, and the item waited for you. Now the loop asks GitHub to
+  run the job again, with no agent run and no gate fix used, both in `checking` and in `merging`. When
+  the reruns are used up or not allowed, or the run was cancelled, the item escalates with the new
+  reason `gate_not_started` and a link to the job. Such a job on the base branch's tip no longer counts
+  as failing there. A job that started and then failed or was cancelled is handled as before.
+  **To allow reruns on an existing install**, set Actions to Read and write on the loop app and accept
+  the update on its installation; until then `project validate` warns and such items escalate at once.
+  No other token carries the permission, and handlers never get it. The code host port gets `RerunGate`
+  and the gate state `not_started` (conformance case C28).
+- **The `base_update_limit` comment says what to do** (#539): merge the base branch into the change
+  before you resume, or the item comes straight back.
 
 - **A change that conflicts with its base no longer gets stuck in `checking`** (#539): GitHub runs no
   `pull_request` workflow on a pull request that conflicts with its base branch, so its required
@@ -15,7 +33,8 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   `base_update` mode to resolve the conflicts, and the item goes back to `checking` for the review it
   was waiting for. Each of these counts against `max_base_updates`; when they are used up, the item
   escalates with `base_update_limit`. A pull request that is only behind its base, with no conflict,
-  behaves as before. Items already waiting when you upgrade are picked up at their next poll. The
+  behaves as before. Items already waiting in `checking` when you upgrade are picked up at their next poll. For items that
+  0.5.0 had already escalated with `time_limit`, remove `needs-owner` after upgrading to resume them. The
   code host port gets `Conflicts` (conformance case C27).
 - **A `base_update` review is told about every base merge since the last review** (#539): when the base
   was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the

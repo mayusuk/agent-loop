@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -489,7 +490,7 @@ func (o *initOptions) identity(ctx context.Context, red *secrets.Redactor, apps 
 	_, errKey := backend.Get(ctx, ref+"/"+secrets.FieldPrivateKey)
 	if errors.Is(errID, ports.ErrNotFound) || errors.Is(errKey, ports.ErrNotFound) {
 		if !o.confirm("Create it?", []string{fmt.Sprintf("create the GitHub App %s with exactly its permissions (%s), install it on %s only, and store its key in the %s secret store as %s (your browser opens to confirm)",
-			appName, permList(github.WantPermissions(id)), repo, backendName(backend), secrets.RefScheme+ref)}) {
+			appName, permList(github.CreatePermissions(id)), repo, backendName(backend), secrets.RefScheme+ref)}) {
 			return nil
 		}
 		w, ok := backend.(secrets.WritableBackend)
@@ -538,8 +539,17 @@ func (o *initOptions) identity(ctx context.Context, red *secrets.Redactor, apps 
 		return fmt.Errorf("reading the %s app's installation: %s", id, red.Redact(err.Error()))
 	}
 	o.note("%s: app %s (ID %d) is installed", id, acct.Slug, acct.ID)
-	want := github.WantPermissions(id)
+	want, optional := github.WantPermissions(id), github.OptionalPermissions(id)
+	for _, k := range slices.Sorted(maps.Keys(optional)) {
+		if v := optional[k]; perms[k] != v {
+			o.note("optional: the %s app has no %s: %s, so %s (to turn it on, add it in the app's settings, %s/settings/apps/%s/permissions, and accept it on the installation)",
+				id, k, v, github.OptionalUse(id, k), githubWeb, acct.Slug)
+		}
+	}
 	for k, v := range perms {
+		if _, ok := optional[k]; ok {
+			continue
+		}
 		if want[k] != v {
 			o.warn("the %s app has %s: %s, but needs %s (fix: change it in the app's settings, %s/settings/apps/%s/permissions)", id, k, v, orNone(want[k]), githubWeb, acct.Slug)
 		}

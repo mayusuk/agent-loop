@@ -81,6 +81,8 @@ func (d *decision) decideChecking(e Event) bool {
 	switch e := e.(type) {
 	case GatesChecked:
 		d.gatesChecked(e)
+	case GateRerun:
+		d.gateRerun(e, contract.StageReview)
 	case ProjectResumed:
 		// The pause held the gate reads; the wait gets a new time limit, as
 		// the merge stage does (work plan #12 D12).
@@ -121,6 +123,7 @@ func (d *decision) gatesChecked(e GatesChecked) {
 	switch {
 	case len(failed) > 0:
 		d.gateFailed(e, failed)
+	case d.notStarted(e.Gates, contract.StageReview, w.Deadline):
 	case len(noResult) == 0:
 		d.s.GateWait = nil
 		d.run(plan{stage: contract.StageReview, kind: w.Kind}, w.Attempt, w.Crashes)

@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -111,13 +112,14 @@ var reasonText = map[string]string{
 	core.ReasonNeedsOwner:                "the handler has a question for the owner",
 	core.ReasonBlockedNoDependency:       "the handler is blocked and named no dependency",
 	core.ReasonDependencyNotDone:         "the dependency was closed without being done",
-	core.ReasonBaseUpdateLimit:           "the base-update limit is used up",
+	core.ReasonBaseUpdateLimit:           "the change conflicts with its base branch, or is behind it, and the loop's base updates are used up; merge the base branch into the change before you resume, or the item comes straight back to you",
 	core.ReasonUntrustedCommit:           "the change has commits the loop can't trust",
 	core.ReasonBranchOutsidePrefix:       "the change's branch isn't under the loop's branch prefix; push it to the item's loop branch instead, or approve its commits by resuming",
 	core.ReasonForkChange:                "the change is from a fork, which the loop never trusts",
 	core.ReasonEmptyReviewNeedsDismissal: "an empty \"changes requested\" review blocks the merge; only dismissing it clears it",
 	core.ReasonGateFailed:                "a required gate failed, and the coder has no gate fix left (or the address handler can't fix gates)",
 	core.ReasonBaseGateFailed:            "a required gate failed, and it fails on the base branch too, so the change didn't cause it",
+	core.ReasonGateNotStarted:            "a required gate's job never got a runner, so nothing was tested, and the loop can't run it again",
 	core.ReasonMergeRefused:              "the code host refused the merge",
 	core.ReasonMergeFailed:               "the merge call failed",
 	core.ReasonInvalidTaskList:           "the plan's task list is invalid, so no item was created",
@@ -191,6 +193,19 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	list("Gates", act.Gates)
 	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateFailed && act.Attempt > 0 {
 		fmt.Fprintf(&b, "\n\nGate fixes tried: %d.", act.Attempt)
+	}
+	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateNotStarted {
+		list("Jobs that never started", act.Links)
+		if act.Attempt > 0 {
+			fmt.Fprintf(&b, "\n\nReruns done: %d.", act.Attempt)
+		}
+		switch {
+		case act.RerunRefused:
+			b.WriteString("\n\nThe code host refused the rerun. The loop's identity may lack the permission to rerun jobs (on GitHub, `actions: write` on the loop app, which `agent-loop project validate` checks), or the job may be too old.")
+		case act.Attempt == 0:
+			b.WriteString("\n\nThe loop didn't run it again: its run was cancelled, or the wait's time limit was reached.")
+		}
+		b.WriteString("\n\nThe coder didn't run. Run the job again yourself, then resume.")
 	}
 	if act.Event == contract.EventEscalate {
 		b.WriteString("\n\nWhen it is settled, remove `needs-owner` to resume the item.")
@@ -321,9 +336,7 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 	for _, e := range mcs {
 		out.Manual = append(out.Manual, e.(core.ManualCommentChanged))
 	}
-	for _, g := range gs {
-		out.Gates = append(out.Gates, core.Gate{Name: g.Name, State: core.GateState(g.State)})
-	}
+	out.Gates = coreGates(gs)
 	return out, nil
 }
 
@@ -373,9 +386,30 @@ func coreGates(gs []ports.GateResult) []core.Gate {
 	var out []core.Gate
 	for _, g := range gs {
 		out = append(out, core.Gate{Name: g.Name, State: core.GateState(g.State), Conclusion: g.Conclusion,
-			URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef})
+			URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef, RerunRef: g.RerunRef})
 	}
 	return out
+}
+
+// RerunGate asks the code host to run a never-started gate's job again
+// (TECHNICAL-SPEC §8.4 rule 4a). The code host's own run attempt makes a
+// retry safe after a crash (INTEGRATION-SPEC §9.7). A rerun that can't ever
+// succeed (no permission, or the job is gone or too old) comes back as
+// Refused; any other error is returned for Temporal's retry.
+func (a *Activities) RerunGate(ctx context.Context, act core.RerunGate) (core.GateRerun, error) {
+	out := core.GateRerun{Head: act.Head, Gate: act.Gate, Ref: act.Ref, URL: act.URL}
+	err := a.Host.RerunGate(ctx, ports.ChangeRef(act.Change), act.Ref, ports.IdemKey(act.Key))
+	switch {
+	case errors.Is(err, ports.ErrPermission), errors.Is(err, ports.ErrNotFound), errors.Is(err, ports.ErrConflict):
+		out.Refused = true
+		if activity.IsActivity(ctx) {
+			activity.GetLogger(ctx).Warn("the code host refused to run a gate's job again", "gate", act.Gate, "job", act.Ref, "error", err)
+		}
+	case err != nil:
+		return core.GateRerun{}, err
+	}
+	out.At = core.At{Time: a.now()}
+	return out, nil
 }
 
 // Merge merges the change as the loop identity, pinned to the reviewed

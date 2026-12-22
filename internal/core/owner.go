@@ -417,7 +417,7 @@ func (d *decision) unpause() {
 	)
 	// Gate fixes count from the last resume record, and this is one
 	// (TECHNICAL-SPEC §10).
-	d.s.GateFixes = 0
+	d.s.GateFixes, d.s.GateReruns = 0, nil
 	switch {
 	case d.s.Escalation != nil:
 		d.s.State = StateEscalated

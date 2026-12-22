@@ -55,6 +55,7 @@ const (
 	ReasonEmptyReviewNeedsDismissal = contract.ReasonEmptyReviewNeedsDismissal
 	ReasonGateFailed                = contract.ReasonGateFailed
 	ReasonBaseGateFailed            = contract.ReasonBaseGateFailed
+	ReasonGateNotStarted            = contract.ReasonGateNotStarted
 	ReasonMergeRefused              = "merge_refused"
 	ReasonMergeFailed               = "merge_failed"
 
@@ -110,6 +111,9 @@ type ItemState struct {
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
 	GateFixes int `json:",omitempty"`
+	// GateReruns are the reruns of never-started gate jobs on one head
+	// since the item's last resume (TECHNICAL-SPEC §8.4 rule 4a).
+	GateReruns *GateReruns `json:",omitempty"`
 	// UncountedReviews counts every non-stale review that isn't a round
 	// (base_update, manual_reply, owner_push) under this claim. It tells
 	// apart two such reviews of one commit, such as two manual-reply
@@ -287,6 +291,11 @@ type Escalation struct {
 	// Attempt is the gate fixes a gate_failed escalation reached
 	// (INTEGRATION-SPEC §6.5).
 	Attempt int `json:",omitempty"`
+	// Links and RerunRefused belong to a gate_not_started escalation: the
+	// jobs' URLs, and whether the code host refused the rerun. Its Attempt
+	// is the reruns done.
+	Links        []string `json:",omitempty"`
+	RerunRefused bool     `json:",omitempty"`
 	// Trust marks an untrusted-change escalation, which a resume approves
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool
@@ -411,6 +420,7 @@ func (s ItemState) Clone() ItemState {
 		e.Commits = slices.Clone(e.Commits)
 		e.Gates = slices.Clone(e.Gates)
 		e.TrustCauses = slices.Clone(e.TrustCauses)
+		e.Links = slices.Clone(e.Links)
 		c.Escalation = &e
 	}
 	c.ApprovedCommits = slices.Clone(s.ApprovedCommits)
@@ -421,6 +431,9 @@ func (s ItemState) Clone() ItemState {
 	if s.GateWait != nil {
 		g := *s.GateWait
 		c.GateWait = &g
+	}
+	if s.GateReruns != nil {
+		c.GateReruns = &GateReruns{Head: s.GateReruns.Head, Gates: slices.Clone(s.GateReruns.Gates)}
 	}
 	if s.BaseUpdateFrom != nil {
 		b := *s.BaseUpdateFrom

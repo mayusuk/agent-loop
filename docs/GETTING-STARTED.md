@@ -104,6 +104,8 @@ agent-loop init
 
 **Upgrading an install made before this change.** The reviewer app now needs `contents: write` (GitHub counts an approval toward required approving reviews only from an app with write access). In GitHub, open the reviewer app's settings (Settings, Developer settings, GitHub Apps), set Contents to Read and write, save, then accept the installation's permission update on the repository. `project validate` reports the missing permission until you do. The reviewer still never pushes and is in no bypass list.
 
+**Letting the loop rerun CI jobs (optional).** When GitHub finds no runner for a required job, the loop can run it again itself. That needs one more permission on the loop app. `init` gives it to the apps it creates. For an app created earlier, open its settings (Settings, Developer settings, GitHub Apps, `<project>-loop`, Permissions & events), set **Repository permissions > Actions** to **Read and write**, save, then accept the permission update on the repository's installation. No restart is needed. Without it everything works as before, `project validate` shows a warning, and such an item comes to you with `gate_not_started`.
+
 `init` doesn't touch your issues or pull requests, and doesn't commit anything. Review the profile, then commit it:
 
 ```bash
@@ -175,6 +177,8 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 | A required check failed and the coder couldn't fix it (`gate_failed`), after `max_gate_fixes` tries (default 2), or the coder said the failure isn't in the change | Read the failing check and the coder's reason. Fix the check, CI or the code, then remove `needs-owner`: the item checks again, and the coder gets `max_gate_fixes` more tries |
 | The same check also fails on `main` (`base_gate_failed`) | Fix `main` first, then remove `needs-owner` |
 | A required check never reported (`time_limit` in `checking`) | Make sure every required check runs when a pull request is pushed, not only after an approval or in a merge queue, then remove `needs-owner` |
+| A required check's job never got a runner (`gate_not_started`), so nothing was tested. The loop runs such a job again by itself, up to `max_gate_reruns` times (default 2), if the loop app may (see "Letting the loop rerun CI jobs" below) | Run the job again on GitHub (**Re-run jobs** on the linked run), then remove `needs-owner` |
+| The change conflicts with `main`, or is behind it, and the base updates are used up (`base_update_limit`) | Merge `main` into the pull request's branch first, then remove `needs-owner`. Without the merge, the item comes straight back to you |
 | The agent asked a question | Answer it in the issue, then remove `needs-owner` |
 | A commit came from outside the loop | Check the commit. Removing `needs-owner` approves it |
 
