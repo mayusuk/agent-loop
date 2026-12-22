@@ -39,6 +39,18 @@ type GatesChecked struct {
 	// Base are the required gates on the base tip, read only when a gate
 	// failed on Head (TECHNICAL-SPEC §8.4 rule 2).
 	Base []Gate `json:",omitempty"`
+	// Conflicts: the head conflicts with the base branch, read only when no
+	// gate failed and one has no result (TECHNICAL-SPEC §8.4 rule 5). A
+	// history recorded before #539 has none, so it replays as it ran.
+	Conflicts bool `json:",omitempty"`
+}
+
+// BaseUpdateFrom is the review an item keeps while a base update started
+// from checking runs, and the head the update started from (TECHNICAL-SPEC
+// §8.4 rule 5).
+type BaseUpdateFrom struct {
+	Kept GateWait
+	Head string
 }
 
 // check enters checking with the review to start once the gates pass. The
@@ -56,6 +68,7 @@ func (d *decision) check(kind contract.ReviewKind, attempt, crashes int) {
 	d.s.State = StateChecking
 	d.s.Run = nil
 	d.s.Merge = nil
+	d.s.BaseUpdateFrom = nil
 	d.s.GateWait = &GateWait{Kind: kind, Attempt: attempt, Crashes: crashes,
 		Deadline: d.at.Add(d.p.limits(StageMerge).TimeLimit)}
 	d.emit(CheckGates{Change: d.s.Change.Ref, Head: d.s.Change.Head})
@@ -114,12 +127,67 @@ func (d *decision) gatesChecked(e GatesChecked) {
 		if d.s.State != StateEscalated {
 			d.rule = "TECHNICAL-SPEC §8.4 rule 1: every required gate passes, the kept review starts"
 		}
+	case e.Conflicts:
+		d.updateBaseFromChecking()
 	case !d.at.Before(w.Deadline):
 		d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: contract.StageReview, Gates: noResult},
-			"TECHNICAL-SPEC §8.4 rule 6: gate wait time limit, gates with no result (plan #481 D10)")
+			"TECHNICAL-SPEC §8.4 rule 7: gate wait time limit, gates with no result (plan #481 D10)")
 	default:
 		d.emit(CheckGates{Change: d.s.Change.Ref, Head: head, Recheck: true}, Wait{Reason: "required gate pending"})
-		d.rule = "TECHNICAL-SPEC §8.4 rule 5: required gate pending, check again"
+		d.rule = "TECHNICAL-SPEC §8.4 rule 6: required gate pending, check again"
+	}
+}
+
+// updateBaseFromChecking starts a base update for a change that conflicts
+// with its base while it waits for its gates: the code host may run none on
+// it (TECHNICAL-SPEC §8.4 rule 5, D51). The kept review stays kept. The
+// update counts from here, since no base_update review will count it.
+func (d *decision) updateBaseFromChecking() {
+	kept := *d.s.GateWait
+	d.beginBaseUpdate(contract.StageReview)
+	if d.s.State == StateEscalated {
+		d.rule = "TECHNICAL-SPEC §8.4 rule 5: the change conflicts with its base and the base updates are used up (FR-6 AC7)"
+		return
+	}
+	d.s.BaseUpdates++
+	d.s.BaseUpdateFrom = &BaseUpdateFrom{Kept: kept, Head: d.s.Change.Head}
+	d.rule = "TECHNICAL-SPEC §8.4 rule 5: no gate result and the change conflicts with its base: base update (D51)"
+}
+
+// backToChecking ends a base update started from checking, if one runs: the
+// item checks the gates again for the kept review. A new head gets a new
+// deadline. When nothing was pushed (the code host's answer was out of
+// date, or the head moved first) the old deadline stays, and the next read
+// waits a poll interval for the code host to catch up.
+func (d *decision) backToChecking(pushed bool) bool {
+	from := d.s.BaseUpdateFrom
+	if from == nil {
+		return false
+	}
+	d.check(from.Kept.Kind, from.Kept.Attempt, from.Kept.Crashes)
+	if d.s.State != StateChecking {
+		return true
+	}
+	if pushed {
+		d.rule = "TECHNICAL-SPEC §8.4 rule 5: base update done, check the gates again for the kept review"
+		return true
+	}
+	d.s.GateWait.Deadline = from.Kept.Deadline
+	d.actions[len(d.actions)-1] = CheckGates{Change: d.s.Change.Ref, Head: d.s.Change.Head, Recheck: true}
+	d.emit(Wait{Reason: "required gate pending"})
+	d.rule = "TECHNICAL-SPEC §8.4 rule 5: the base update pushed nothing, check the gates again for the kept review"
+	return true
+}
+
+// uncountBaseUpdate takes back the count of a base update started from
+// checking whose address run a limit, a hold or the trust check stopped on
+// its first start: the next gate read starts the update again.
+func (d *decision) uncountBaseUpdate() {
+	if d.s.BaseUpdateFrom == nil {
+		return
+	}
+	if r := d.s.Run; r == nil || (r.Attempt == 1 && r.Crashes == 0) {
+		d.s.BaseUpdates--
 	}
 }
 

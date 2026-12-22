@@ -336,7 +336,9 @@ type GateCheckRequest struct {
 // before a review (TECHNICAL-SPEC §8.4, INTEGRATION-SPEC §8.3). It reads
 // that commit, not the change's current head: a newer head reaches the core
 // as HeadMoved, and the core then reads the new head's gates. When a gate
-// failed it also reads the gates on the base tip (§8.4 rule 2).
+// failed it also reads the gates on the base tip (§8.4 rule 2); when none
+// failed and one has no result yet, whether that head conflicts with the
+// base (rule 5).
 func (a *Activities) CheckGates(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
 	ref := ports.ChangeRef(req.Action.Change)
 	gs, err := a.Host.Gates(ctx, ref, ports.Commit(req.Action.Head))
@@ -354,6 +356,14 @@ func (a *Activities) CheckGates(ctx context.Context, req GateCheckRequest) (core
 			return core.GatesChecked{}, err
 		}
 		out.Base = coreGates(base)
+		return out, nil
+	}
+	if slices.ContainsFunc(gs, func(g ports.GateResult) bool { return g.State != ports.GatePass }) {
+		c, err := a.Host.Conflicts(ctx, ref, ports.Commit(req.Action.Head))
+		if err != nil {
+			return core.GatesChecked{}, err
+		}
+		out.Conflicts = c == ports.ConflictYes
 	}
 	return out, nil
 }

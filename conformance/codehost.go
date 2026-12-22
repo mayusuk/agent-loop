@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"errors"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -483,4 +484,57 @@ func c26(s *suite) {
 	if l, ok := rr.Links["F2"]; ok {
 		s.t.Errorf("F2 has no thread but has the link %q", l)
 	}
+}
+
+// c27: Conflicts reports No on a change that is only behind its base, No
+// after the base is merged in, Yes once the head and the base changed the
+// same file differently, and Unknown for a commit that isn't the head
+// (TECHNICAL-SPEC §8.4 rule 5, #539).
+func c27(s *suite) {
+	e := s.env()
+	it := s.item()
+	ch, h1 := s.loopChange(it)
+	read := func(c ports.Commit) ports.ConflictState {
+		s.t.Helper()
+		st, err := e.Host.Conflicts(s.ctx(), ch, c)
+		s.must(err)
+		return st
+	}
+	// A host that works conflicts out after a write answers Unknown, or
+	// what held before it, for a moment.
+	check := func(when string, c ports.Commit, want ports.ConflictState) {
+		s.t.Helper()
+		got := read(c)
+		for i := 0; got != want && e.Settle > 0 && i < settleTries; i++ {
+			time.Sleep(e.Settle)
+			got = read(c)
+		}
+		if got != want {
+			s.t.Errorf("%s: Conflicts = %s, want %s", when, got, want)
+		}
+	}
+	check("a new change", h1, ports.ConflictNo)
+	_, err := e.Driver.Push(e.Owner, e.BaseBranch)
+	s.must(err)
+	check("only behind the base", h1, ports.ConflictNo)
+
+	branch := s.getChange(ch).Branch
+	var merged, h2 ports.Commit
+	s.coderRun(it, func() {
+		var err error
+		merged, err = e.Driver.MergeBaseInto(e.Coder, branch)
+		s.must(err)
+	})
+	check("the base merged in", merged, ports.ConflictNo)
+
+	file := "conflict-" + string(it) + ".txt"
+	s.coderRun(it, func() {
+		var err error
+		h2, err = e.Driver.PushFiles(e.Coder, branch, map[string]string{file: "the branch's line\n"})
+		s.must(err)
+	})
+	_, err = e.Driver.PushFiles(e.Owner, e.BaseBranch, map[string]string{file: "the base's line\n"})
+	s.must(err)
+	check("both changed "+file, h2, ports.ConflictYes)
+	check("an older commit of the branch", h1, ports.ConflictUnknown)
 }

@@ -18,6 +18,10 @@ func (d *decision) nextStage(roundLimitResume bool) {
 	attempt, crashes := 1, 0
 	if pending != nil && pending.Stage == pl.stage {
 		attempt, crashes = pending.Attempt, pending.Crashes
+	} else if from := d.s.BaseUpdateFrom; pending != nil && from != nil && pl.stage == contract.StageReview {
+		// A limit refused the base update's address run: the review it was
+		// for is still the kept one (TECHNICAL-SPEC §8.4 rule 5).
+		attempt, crashes = from.Kept.Attempt, from.Kept.Crashes
 	}
 	d.start(pl, attempt, crashes)
 	if d.s.State != StateEscalated {

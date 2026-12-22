@@ -134,11 +134,36 @@ func run(args []string, getenv func(string) string) error {
 func changedFile(item string) string { return "scenario/item-" + item + ".txt" }
 
 // commitAndPush adds a line to the item's file, commits it and pushes the
-// branch with the run's credential helper; it returns the new head.
+// branch with the run's credential helper; it returns the new head. In
+// base_update mode the commit is instead the one merge of the base tip,
+// with conflicts resolved to the branch's side (INTEGRATION-SPEC §5.2).
 func commitAndPush(in contract.Input) (string, error) {
 	dir := in.Workspace.Path
 	if in.Workspace.Branch == "" {
 		return "", errors.New("no branch to push: a review run can't commit")
+	}
+	git := func(args ...string) (string, error) {
+		c := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=agent-loop scenario", "-c", "user.email=scenario@example.invalid"}, args...)...)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %v: %s", args[0], err, out)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	push := func() (string, error) {
+		if _, err := git("push", "-q", "origin", "HEAD:refs/heads/"+in.Workspace.Branch); err != nil {
+			return "", err
+		}
+		return git("rev-parse", "HEAD")
+	}
+	if in.Address != nil && in.Address.Mode == contract.ModeBaseUpdate {
+		if in.Change == nil || in.Change.BaseTip == "" {
+			return "", errors.New("base_update with no base tip")
+		}
+		if _, err := git("merge", "-q", "--no-ff", "-X", "ours", "-m", "Scenario base update for item "+in.Item.Ref, in.Change.BaseTip); err != nil {
+			return "", err
+		}
+		return push()
 	}
 	file := filepath.Join(dir, changedFile(in.Item.Ref))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -155,23 +180,11 @@ func commitAndPush(in contract.Input) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	git := func(args ...string) (string, error) {
-		c := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		out, err := c.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("git %s: %v: %s", args[0], err, out)
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
 	if _, err := git("add", changedFile(in.Item.Ref)); err != nil {
 		return "", err
 	}
-	if _, err := git("-c", "user.name=agent-loop scenario", "-c", "user.email=scenario@example.invalid",
-		"commit", "-q", "-m", fmt.Sprintf("Scenario %s for item %s", in.Stage, in.Item.Ref)); err != nil {
+	if _, err := git("commit", "-q", "-m", fmt.Sprintf("Scenario %s for item %s", in.Stage, in.Item.Ref)); err != nil {
 		return "", err
 	}
-	if _, err := git("push", "-q", "origin", "HEAD:refs/heads/"+in.Workspace.Branch); err != nil {
-		return "", err
-	}
-	return git("rev-parse", "HEAD")
+	return push()
 }

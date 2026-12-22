@@ -589,3 +589,37 @@ func TestI8_3_GatesOnBaseTip(t *testing.T) {
 func gateState(g ports.GateResult) ports.GateResult {
 	return ports.GateResult{Name: g.Name, State: g.State, Commit: g.Commit}
 }
+
+// TestINT8_3_Conflicts: GitHub's mergeable false (dirty) is a conflict,
+// true is none, and null is unknown, asked once with no retry. A head the
+// pull request doesn't show yet is unknown too (#539).
+func TestINT8_3_Conflicts(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	branch := "agent/" + string(it)
+	ref, head := p.open(t, it, branch)
+	want := func(when string, c ports.Commit, w ports.ConflictState) {
+		t.Helper()
+		before := len(p.srv.Requests())
+		got, err := p.host.Conflicts(ctx, ref, c)
+		if err != nil || got != w {
+			t.Fatalf("%s: Conflicts = %q, %v, want %q", when, got, err, w)
+		}
+		if n := len(p.srv.Requests()) - before; n != 1 {
+			t.Fatalf("%s: %d requests, want 1", when, n)
+		}
+	}
+	want("mergeable", head, ports.ConflictNo)
+	_, err := p.driver.PushFiles(actorOf(p.owner), "main", map[string]string{"conformance.txt": "the base's line\n"})
+	must(t, err)
+	want("dirty", head, ports.ConflictYes)
+	p.srv.SetMergeablePending(true)
+	want("null", head, ports.ConflictUnknown)
+	p.srv.SetMergeablePending(false)
+	want("not the head", "0123456789012345678901234567890123456789", ports.ConflictUnknown)
+	if _, err := p.host.Conflicts(ctx, "9999", head); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("an unknown change: %v, want ErrNotFound", err)
+	}
+	p.srv.Fail("GET", `/pulls/\d+$`, 200, nil, `{"number":1,"state":"open","head":{"sha":"`+string(head)+`"},"mergeable":false,"mergeable_state":"blocked"}`, 1)
+	want("false but not dirty", head, ports.ConflictUnknown)
+}

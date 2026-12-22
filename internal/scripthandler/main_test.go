@@ -193,3 +193,70 @@ func TestINT4_ScriptHandlerFailsOnTheScenarioError(t *testing.T) {
 		t.Fatal("ran without a socket")
 	}
 }
+
+// TestFR5AC6_ScriptHandlerMergesTheBaseInBaseUpdateMode: asked to commit in
+// base_update mode, the handler pushes one merge commit, first parent the
+// head and second the base tip, with the conflict resolved (#539).
+func TestFR5AC6_ScriptHandlerMergesTheBaseInBaseUpdateMode(t *testing.T) {
+	ws, remote, _ := workspace(t, "agent/7-x")
+	file := changedFile("7")
+	commit := func(content string) string {
+		os.MkdirAll(filepath.Dir(filepath.Join(ws, file)), 0o755)
+		os.WriteFile(filepath.Join(ws, file), []byte(content), 0o644)
+		gitIn(t, ws, "add", file)
+		gitIn(t, ws, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", content)
+		return gitIn(t, ws, "rev-parse", "HEAD")
+	}
+	gitIn(t, ws, "checkout", "-q", "main")
+	base := commit("the base's line\n")
+	gitIn(t, ws, "checkout", "-q", "agent/7-x")
+	head := commit("the branch's line\n")
+	gitIn(t, ws, "push", "-q", "origin", "main", "agent/7-x")
+
+	e, _ := setup(t, "address", "agent/7-x", ws, head)
+	in, _ := json.Marshal(map[string]any{"contract_version": "1.0", "run_id": "r1", "stage": "address", "attempt": 1,
+		"workspace": map[string]any{"path": ws, "branch": "agent/7-x", "head": head}, "item": map[string]any{"ref": "7"},
+		"change":  map[string]any{"ref": "1", "head": head, "base_tip": base},
+		"address": map[string]any{"mode": "base_update", "answer_findings": []string{}, "answer_manual": []string{}}})
+	os.WriteFile(e["AGENT_LOOP_INPUT"], in, 0o600)
+	s := &scenarioSide{plan: Plan{Commit: true}, finish: func(p Pushed) Finish { return Finish{Result: json.RawMessage(`{}`)} }}
+	if err := run([]string{serve(t, s)}, e.get); err != nil {
+		t.Fatal(err)
+	}
+	p := <-s.pushed
+	if got := gitIn(t, remote, "rev-list", "--parents", "-n", "1", "refs/heads/agent/7-x"); got != p.Head+" "+head+" "+base {
+		t.Fatalf("pushed %q, want one merge of %s into %s", got, base, head)
+	}
+	if got := gitIn(t, remote, "show", p.Head+":"+file); got != "the branch's line" {
+		t.Fatalf("resolved to %q", got)
+	}
+}
+
+// TestFR5AC6_ScriptHandlerReportsAFailedBaseMerge: a base_update run with no
+// base tip, one git doesn't know, or a refused push fails.
+func TestFR5AC6_ScriptHandlerReportsAFailedBaseMerge(t *testing.T) {
+	for name, tt := range map[string]struct{ tip, want string }{
+		"no base tip":      {"", "no base tip"},
+		"unknown base tip": {strings.Repeat("1", 40), "git merge"},
+		"refused push":     {"head", "git push"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws, remote, head := workspace(t, "agent/7-x")
+			tip := tt.tip
+			if tip == "head" {
+				tip = head
+				os.RemoveAll(remote)
+			}
+			e, _ := setup(t, "address", "agent/7-x", ws, head)
+			in, _ := json.Marshal(map[string]any{"contract_version": "1.0", "run_id": "r1", "stage": "address", "attempt": 1,
+				"workspace": map[string]any{"path": ws, "branch": "agent/7-x", "head": head}, "item": map[string]any{"ref": "7"},
+				"change":  map[string]any{"ref": "1", "head": head, "base_tip": tip},
+				"address": map[string]any{"mode": "base_update", "answer_findings": []string{}, "answer_manual": []string{}}})
+			os.WriteFile(e["AGENT_LOOP_INPUT"], in, 0o600)
+			s := &scenarioSide{plan: Plan{Commit: true}, finish: func(Pushed) Finish { return Finish{Result: json.RawMessage(`{}`)} }}
+			if err := run([]string{serve(t, s)}, e.get); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("run = %v, want an error naming %q", err, tt.want)
+			}
+		})
+	}
+}

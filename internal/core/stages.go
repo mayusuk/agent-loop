@@ -82,6 +82,9 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 		} else {
 			spec.Seq = d.s.UncountedReviews
 		}
+		if pl.kind == contract.KindBaseUpdate && d.s.LatestReview != nil {
+			spec.Since = d.s.LatestReview.Commit
+		}
 		r.Review = spec
 	case contract.StageAddress:
 		spec := &AddressSpec{Mode: pl.mode}
@@ -140,12 +143,14 @@ func (d *decision) startAddress(mode contract.AddressMode) {
 	d.start(plan{stage: contract.StageAddress, mode: mode}, 1, 0)
 }
 
-// beginBaseUpdate starts a base update (FR-5 AC6, D41) for merge cause 3.
+// beginBaseUpdate starts a base update (FR-5 AC6, D41) for merge cause 3,
+// or for a change that conflicts while checking (updateBaseFromChecking).
+// stage is what an escalation names.
 // The agent-free merge comes first; only conflicts start an
 // address run. It escalates when max_base_updates is used up (FR-6 AC7, D8).
-func (d *decision) beginBaseUpdate() {
-	if d.s.BaseUpdates >= d.p.maxBaseUpdates() {
-		d.escalate(Escalation{Reason: ReasonBaseUpdateLimit, Stage: contract.StageAddress}, "FR-6 AC7 base-update limit used up")
+func (d *decision) beginBaseUpdate(stage contract.Stage) {
+	if d.s.baseUpdatesUsed() >= d.p.maxBaseUpdates() {
+		d.escalate(Escalation{Reason: ReasonBaseUpdateLimit, Stage: stage}, "FR-6 AC7 base-update limit used up")
 		return
 	}
 	d.s.State = StateAddressing
@@ -163,6 +168,10 @@ func (d *decision) baseUpdated(e BaseUpdated) {
 	}
 	d.s.UpdatingBase = false
 	d.s.Change.Head = e.Head
+	if from := d.s.BaseUpdateFrom; from != nil {
+		d.backToChecking(e.Head != from.Head)
+		return
+	}
 	d.start(plan{stage: contract.StageReview, kind: contract.KindBaseUpdate}, 1, 0)
 	d.rule = "FR-6 AC6 base_update review after a base update"
 }
@@ -181,6 +190,11 @@ func (d *decision) baseRefused() {
 		return
 	}
 	d.s.UpdatingBase = false
+	if d.s.BaseUpdateFrom != nil {
+		d.s.BaseUpdates--
+		d.backToChecking(false)
+		return
+	}
 	d.enterMerging()
 	d.rule = "INTEGRATION-SPEC §5.3 head moved before the base merge: check merge again"
 }
@@ -282,6 +296,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 		d.s.GateFixes--
 		r.GateFix, r.GateFixKey = 0, ""
 	}
+	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitDailyLimit}
 	d.emit(Wait{Reason: "daily limit reached"})
@@ -447,6 +462,9 @@ func (d *decision) addressDone(o *AddressOutcome) {
 		d.s.Change.Head = o.Head
 	}
 	d.s.Run = nil
+	if spec.Mode == contract.ModeBaseUpdate && d.backToChecking(true) {
+		return
+	}
 	kind := reviewKindAfter(spec.Mode)
 	if spec.Mode == contract.ModeGateFailed {
 		// Back to checking with the review the item was waiting for

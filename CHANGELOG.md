@@ -3,6 +3,24 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## Unreleased
+
+### Fixed
+
+- **A change that conflicts with its base no longer gets stuck in `checking`** (#539): GitHub runs no
+  `pull_request` workflow on a pull request that conflicts with its base branch, so its required
+  checks never reported, and the item waited for the merge stage's time limit and then for you. Now,
+  when no check has failed and one has no result yet, the loop asks GitHub whether the pull request
+  conflicts. If it does, the base is merged into the branch at once, with an address run in
+  `base_update` mode to resolve the conflicts, and the item goes back to `checking` for the review it
+  was waiting for. Each of these counts against `max_base_updates`; when they are used up, the item
+  escalates with `base_update_limit`. A pull request that is only behind its base, with no conflict,
+  behaves as before. Items already waiting when you upgrade are picked up at their next poll. The
+  code host port gets `Conflicts` (conformance case C27).
+- **A `base_update` review is told about every base merge since the last review** (#539): when the base
+  was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the
+  reviewed commit's own merge.
+
 ## 0.5.0
 
 You can upgrade agent-loop and change a project's profile without touching Temporal (the release

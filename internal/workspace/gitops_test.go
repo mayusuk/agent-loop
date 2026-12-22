@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -86,7 +87,7 @@ func TestFR5AC6_CleanBaseMerge(t *testing.T) {
 		t.Fatalf("Parents = %v, %v", ps, err)
 	}
 	// A clean merge leaves nothing for the reviewer to check.
-	if rp, err := g.ResolvedPaths(ctx, d, mc); err != nil || len(rp) != 0 {
+	if rp, err := g.ResolvedPaths(ctx, d, mc, d.Head, ports.Commit(base)); err != nil || len(rp) != 0 {
 		t.Fatalf("ResolvedPaths = %v, %v", rp, err)
 	}
 	if ok, err := g.IsAncestor(ctx, d, ports.Commit(base), mc); err != nil || !ok {
@@ -154,13 +155,93 @@ func TestMergeTreeConflictsAndResolvedPaths(t *testing.T) {
 	run(t, d.Path, "add", "a.txt", "b.txt")
 	run(t, d.Path, "commit", "--quiet", "-m", "merge")
 	head := ports.Commit(run(t, d.Path, "rev-parse", "HEAD"))
-	rp, err := g.ResolvedPaths(ctx, d, head)
+	rp, err := g.ResolvedPaths(ctx, d, head, "", base)
 	if err != nil || !reflect.DeepEqual(rp, []string{"a.txt", "b.txt"}) {
 		t.Fatalf("ResolvedPaths = %v, %v; want [a.txt b.txt]", rp, err)
 	}
 	// A commit with one parent has none.
-	if rp, err := g.ResolvedPaths(ctx, d, base); err != nil || rp != nil {
+	if rp, err := g.ResolvedPaths(ctx, d, base, "", base); err != nil || rp != nil {
 		t.Fatalf("ResolvedPaths(one parent) = %v, %v", rp, err)
+	}
+}
+
+// TestFR6AC6_ResolvedPathsOfEveryMergeSinceTheReview: a base_update review
+// gets the paths of every base merge since the latest reviewed commit, also
+// under a later commit such as a gate fix, and none from a merge that was
+// already reviewed or from the base's own history (PR #587 review R5).
+func TestFR6AC6_ResolvedPathsOfEveryMergeSinceTheReview(t *testing.T) {
+	r := newRemote(t)
+	at := func(branch string) { run(t, r.work, "checkout", "--quiet", branch) }
+	head := func() ports.Commit { return ports.Commit(run(t, r.work, "rev-parse", "HEAD")) }
+	g := newGit(t)
+	ctx := context.Background()
+	d := ports.Dir{Path: r.work}
+	id := []string{"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@x", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@x"}
+	merge := func(other, file string) ports.Commit {
+		g.gitCode(ctx, r.work, id, "merge", "--quiet", "--no-commit", other) // conflicts, by design
+		os.WriteFile(filepath.Join(r.work, file), []byte("resolved\n"), 0o644)
+		run(t, r.work, "add", "-A")
+		run(t, r.work, "commit", "--quiet", "-m", "merge "+other)
+		return head()
+	}
+	conflict := func(file string) (reviewed, merged ports.Commit) {
+		at("main")
+		r.commit(t, file, "base side of "+file)
+		at("agent/42")
+		r.commit(t, file, "branch side of "+file)
+		reviewed = head()
+		return reviewed, merge("main", file)
+	}
+	// The base has a conflicted merge of its own, which is no concern here.
+	at("main")
+	run(t, r.work, "checkout", "--quiet", "-b", "other")
+	r.commit(t, "o.txt", "other side")
+	at("main")
+	r.commit(t, "o.txt", "main side")
+	merge("other", "o.txt")
+
+	rev0, m1 := conflict("a.txt")
+	rev1, _ := conflict("b.txt")
+	r.commit(t, "fix.txt", "a gate fix")
+	fixed := head()
+	base := ports.Commit(run(t, r.work, "rev-parse", "main"))
+	for _, tt := range []struct {
+		name   string
+		commit ports.Commit
+		since  ports.Commit
+		want   []string
+	}{
+		{"both merges", fixed, rev0, []string{"a.txt", "b.txt"}},
+		{"the first was reviewed", fixed, rev1, []string{"b.txt"}},
+		{"the first alone", m1, rev0, []string{"a.txt"}},
+		{"nothing since", fixed, fixed, nil},
+		{"the reviewed commit is gone", m1, ports.Commit(strings.Repeat("1", 40)), []string{"a.txt"}},
+	} {
+		got, err := g.ResolvedPaths(ctx, d, tt.commit, tt.since, base)
+		if err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: ResolvedPaths = %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+	}
+}
+
+// TestFR6AC6_ResolvedPathsReportsGitErrors: a failed read is an error, never
+// an empty list, which would tell the reviewer there is nothing to check.
+func TestFR6AC6_ResolvedPathsReportsGitErrors(t *testing.T) {
+	r := newRemote(t)
+	g := newGit(t)
+	d := ports.Dir{Path: r.work}
+	head := ports.Commit(run(t, r.work, "rev-parse", "HEAD"))
+	unknown := ports.Commit(strings.Repeat("1", 40))
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, f := range map[string]func() ([]string, error){
+		"unknown commit": func() ([]string, error) { return g.ResolvedPaths(context.Background(), d, unknown, "", head) },
+		"unknown base":   func() ([]string, error) { return g.ResolvedPaths(context.Background(), d, head, head, unknown) },
+		"git not run":    func() ([]string, error) { return g.ResolvedPaths(stopped, d, head, head, head) },
+	} {
+		if got, err := f(); err == nil {
+			t.Errorf("%s: ResolvedPaths = %v, want an error", name, got)
+		}
 	}
 }
 

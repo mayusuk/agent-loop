@@ -718,7 +718,7 @@ func (w *itemWF) checkMerge(ctx workflow.Context, id string, a core.CheckMerge) 
 }
 
 // checkGates reads the required gates before a review, after one poll
-// interval when a gate had no result yet (TECHNICAL-SPEC §8.4 rule 5).
+// interval when a gate had no result yet (TECHNICAL-SPEC §8.4 rule 6).
 func (w *itemWF) checkGates(ctx workflow.Context, id string, a core.CheckGates) core.Event {
 	if a.Recheck && workflow.Sleep(ctx, w.pollInterval()) != nil {
 		return nil

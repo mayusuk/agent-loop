@@ -103,7 +103,9 @@ type ItemState struct {
 	// the allowance added by resumes (FR-10 AC5).
 	RoundsUsed  int
 	RoundsAdded int
-	// BaseUpdates counts non-stale base_update reviews (FR-6 AC7, D8).
+	// BaseUpdates counts non-stale base_update reviews, and the base
+	// updates started from checking, which have none (FR-6 AC7, D8). The
+	// limit is checked on baseUpdatesUsed.
 	BaseUpdates int
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
@@ -147,6 +149,10 @@ type ItemState struct {
 	// GateWait is the review kept while the item is checking, nil
 	// otherwise (TECHNICAL-SPEC §8.4).
 	GateWait *GateWait `json:",omitempty"`
+	// BaseUpdateFrom is set while a base update started from checking, its
+	// address run, or that run's limit wait lasts (TECHNICAL-SPEC §8.4
+	// rule 5); nil for one started from merging.
+	BaseUpdateFrom *BaseUpdateFrom `json:",omitempty"`
 
 	// Running is the stage state whose work (a handler run, the agent-free
 	// base merge or a merge call) is still in flight while an owner action
@@ -208,7 +214,11 @@ type ReviewSpec struct {
 	// a kind other than round; the review's record key holds it, so a
 	// rerun finds its own review and a later review of the same commit
 	// doesn't (work plan #25 D4).
-	Seq          int
+	Seq int
+	// Since is the latest reviewed commit, set for a base_update review:
+	// the paths every base merge since then resolved are its
+	// resolved_paths (INTEGRATION-SPEC §5.2).
+	Since        string `json:",omitempty"`
 	RuleFindings []string
 	RuleManual   []string
 }
@@ -287,6 +297,19 @@ type Escalation struct {
 
 // Allowance is the item's round allowance (§5, FR-6 AC8).
 func (s ItemState) Allowance(p Policy) int { return p.maxRounds() + s.RoundsAdded }
+
+// baseUpdatesUsed is what counts against max_base_updates, for a base update
+// from either state (FR-6 AC7, TECHNICAL-SPEC §8.4 rule 5). One from checking
+// is in BaseUpdates from its start. One from merging is there only once its
+// base_update review completes, so while that review is owed (NextKind) it is
+// added here; one whose address run escalated has no such review and isn't
+// counted.
+func (s ItemState) baseUpdatesUsed() int {
+	if s.NextKind == contract.KindBaseUpdate {
+		return s.BaseUpdates + 1
+	}
+	return s.BaseUpdates
+}
 
 // Blocking returns the IDs of unresolved findings at or above the threshold.
 func (s ItemState) Blocking(p Policy) []string {
@@ -398,6 +421,10 @@ func (s ItemState) Clone() ItemState {
 	if s.GateWait != nil {
 		g := *s.GateWait
 		c.GateWait = &g
+	}
+	if s.BaseUpdateFrom != nil {
+		b := *s.BaseUpdateFrom
+		c.BaseUpdateFrom = &b
 	}
 	return c
 }

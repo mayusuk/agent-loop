@@ -20,6 +20,9 @@ type CodeHost interface {
 	Trust(ctx context.Context, ref ChangeRef) (TrustReport, error) // §9.8
 	ContainsBase(ctx context.Context, ref ChangeRef) (bool, error)
 	Gates(ctx context.Context, ref ChangeRef, c Commit) ([]GateResult, error) // required gates only
+	// Conflicts reports whether merging the base branch into the change's
+	// head c has conflicts. It never waits for the code host to work it out.
+	Conflicts(ctx context.Context, ref ChangeRef, c Commit) (ConflictState, error)
 
 	ReviewRecords(ctx context.Context, ref ChangeRef) ([]ReviewRecord, error) // reviewer-authored only
 	PostReview(ctx context.Context, ref ChangeRef, r ReviewPost, key IdemKey) (ReviewRef, error)
@@ -187,6 +190,17 @@ const (
 	GateFail    GateState = "fail"
 	GatePending GateState = "pending" // queued or in progress
 	GateMissing GateState = "missing" // no run at all
+)
+
+// ConflictState is whether a change's head conflicts with its base (§8.3).
+type ConflictState string
+
+const (
+	ConflictYes ConflictState = "yes"
+	ConflictNo  ConflictState = "no"
+	// ConflictUnknown: the code host can't say yet, or the commit asked
+	// about isn't the head it knows.
+	ConflictUnknown ConflictState = "unknown"
 )
 
 // GateResult is one required gate on a commit. The detail fields are

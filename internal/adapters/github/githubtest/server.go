@@ -115,6 +115,9 @@ type Server struct {
 	// pullLag makes a pull request's head.sha trail a push to its branch
 	// (as GitHub's does for a moment) until SetPullLag(false).
 	pullLag bool
+	// mergeablePending makes pull request reads answer mergeable null, as
+	// GitHub does while it works the merge out.
+	mergeablePending bool
 
 	mu       sync.Mutex
 	now      time.Time
@@ -226,6 +229,14 @@ func (s *Server) SetPullLag(on bool) {
 			}
 		}
 	}
+}
+
+// SetMergeablePending makes pull requests report mergeable null until it is
+// turned off (#539).
+func (s *Server) SetMergeablePending(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mergeablePending = on
 }
 
 // lagged reports whether the lists still hide something created at t.

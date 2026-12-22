@@ -791,3 +791,17 @@ func TestI8_3_FakeGateDetails(t *testing.T) {
 		t.Errorf("Gates on the base tip: %+v, want the base tip's fail", got)
 	}
 }
+
+// TestINT8_3_ConflictsErrors: an unknown change is ErrNotFound and a
+// cancelled read is an error; neither is an answer.
+func TestINT8_3_ConflictsErrors(t *testing.T) {
+	p := newProject(t)
+	if st, err := p.f.Host().Conflicts(ctx, "999", p.head); st != "" || !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("unknown change: %q, %v", st, err)
+	}
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	if st, err := p.f.Host().Conflicts(stopped, p.ch, p.head); st != "" || err == nil {
+		t.Errorf("cancelled read: %q, %v", st, err)
+	}
+}

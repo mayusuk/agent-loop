@@ -115,9 +115,32 @@ func (s *Server) mergeBase(a, b string) string {
 	return best
 }
 
+// conflicts reports whether a and b changed the same file since their
+// merge base, each to a different result.
+func (s *Server) conflicts(a, b string) bool {
+	x, y := s.commits[a].files, s.commits[b].files
+	var base map[string]string
+	if mb := s.commits[s.mergeBase(a, b)]; mb != nil {
+		base = mb.files
+	}
+	same := func(m, n map[string]string, p string) bool {
+		mv, inM := m[p]
+		nv, inN := n[p]
+		return inM == inN && mv == nv
+	}
+	for _, side := range []map[string]string{x, y} {
+		for p := range side {
+			if !same(x, y, p) && !same(base, x, p) && !same(base, y, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // merge3 merges the files of ours and theirs from their merge base: a file
 // changed on one side only takes that side. Both sides changing a file
-// keeps ours (the stub doesn't model conflicts).
+// keeps ours (conflicts reports it, but the stub's merges don't stop).
 func (s *Server) merge3(ours, theirs string) map[string]string {
 	base := s.commits[s.mergeBase(ours, theirs)]
 	o, t := s.commits[ours].files, s.commits[theirs].files

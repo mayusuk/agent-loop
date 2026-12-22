@@ -153,7 +153,18 @@ func (s *Server) getPull(_ *User, m []string, _ url.Values, _ map[string]any) re
 	if !ok {
 		return errorResponse(http.StatusNotFound, "Not Found")
 	}
-	return response{body: s.pullJSON(it)}
+	// Only the single read has the mergeability, null while it is being
+	// worked out and on a pull request that isn't open.
+	body := s.pullJSON(it)
+	body["mergeable"], body["mergeable_state"] = nil, "unknown"
+	if it.state == "open" && !s.mergeablePending {
+		dirty := s.conflicts(s.branches[it.pr.base], it.pr.headSHA)
+		body["mergeable"], body["mergeable_state"] = !dirty, "clean"
+		if dirty {
+			body["mergeable_state"] = "dirty"
+		}
+	}
+	return response{body: body}
 }
 
 func (s *Server) patchPull(u *User, m []string, _ url.Values, in map[string]any) response {

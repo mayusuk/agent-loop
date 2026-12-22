@@ -24,6 +24,9 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	if d.s.State != StateWaitingLimit {
 		d.s.LimitWait = nil
 	}
+	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit {
+		d.s.BaseUpdateFrom = nil
+	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
 		At:     d.at,
@@ -113,6 +116,13 @@ func (d *decision) dispatch(e Event) {
 		d.baseConflicts()
 	case BaseUpdateRefused:
 		d.baseRefused()
+	case ProjectResumed:
+		// The pause held a base update started from checking: the wait it
+		// goes back to gets a new time limit, as in checking (FR-10 AC8).
+		if from := d.s.BaseUpdateFrom; from != nil {
+			from.Kept.Deadline = d.at.Add(d.p.limits(StageMerge).TimeLimit)
+			d.rule = "FR-10 AC8 project resumed: new time limit for the gate wait after the base update"
+		}
 	case DependencyClosed:
 		d.dependencyClosed(e)
 	case DayBoundary, DailyLimitRaised:
@@ -126,7 +136,7 @@ func basisOf(s ItemState, p Policy) Basis {
 	b := Basis{
 		RoundsUsed:       s.RoundsUsed,
 		RoundAllowance:   s.Allowance(p),
-		BaseUpdates:      s.BaseUpdates,
+		BaseUpdates:      s.baseUpdatesUsed(),
 		BlockingFindings: s.Blocking(p),
 		UnclearedManual:  s.UnclearedManual(),
 	}
