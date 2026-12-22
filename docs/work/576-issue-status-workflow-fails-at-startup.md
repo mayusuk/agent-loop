@@ -7,7 +7,7 @@
 
 ## Summary
 
-Since 2026-12-02 GitHub blocks `pull_request_target` on public repositories by default, so `wf-issue-status.yml` ended in `startup_failure` on every merge. The workflow now runs on the push to `main` that a merge makes, looks up the PR behind that commit, and then marks its issues done as before. No repository setting changes.
+Since 2026-12-02 GitHub blocks `pull_request_target` on public repositories by default, so `wf-issue-status.yml` ended in `startup_failure` on every merge. The workflow now runs on the push to `main` that a merge makes, looks up the PR behind that commit, and then marks its issues done. An issue that the PR only mentions, such as "Part of #n", now stays open. No repository setting changes.
 
 ## Context
 
@@ -24,7 +24,7 @@ Trigger on `push` to `main`. The alternatives:
 - **`pull_request` `closed`**: a fork PR gets a read-only token, so its issues would never be marked done, which the workflow promises today.
 - **`push`** (chosen): only a merge or a direct push by someone with write access starts it, and it runs `main`'s own copy of the file. Fork PRs are covered once merged, and no fork code or unmerged PR ever reaches it.
 
-The event no longer carries the PR, so the script asks `commits/<sha>/pulls` and takes only a PR that is merged, into `main`, by this exact commit. It asks up to four times over 30 seconds, because the link can appear after the push. A push without such a PR ends cleanly; a failed lookup fails the run. The permissions are unchanged. The rest of the script is unchanged.
+The event no longer carries the PR, so the script asks `commits/<sha>/pulls` and takes only a PR that is merged, into `main`, by this exact commit. It asks up to four times over 30 seconds, because the link can appear after the push. A push without such a PR ends cleanly; a failed lookup fails the run. The permissions are unchanged. It then reads the PR's body and picks the issues by D1 and D2.
 
 ## Steps
 
@@ -39,7 +39,8 @@ The event no longer carries the PR, so the script asks `commits/<sha>/pulls` and
 
 ## Decisions
 
-None.
+- **D1** [gap] #576 (the specs don't cover this workflow): closing keywords in the PR body decide which issues are closed. Only when there are none is it the issue in the branch name `issue/<n>-...`, and not if the body mentions that issue (`#n` or its URL). Why: a wrongly closed issue is worse than one left open; #570 said "Part of #533" on an `issue/533-` branch. Any mention counts, so there is no list of phrases to keep.
+- **D2** [gap] #576: if the PR body was edited after the merge, the run fails and changes no issue. Why: the old event carried the body as merged, while a lookup sees later edits, which the PR's author can still make.
 
 ## Verification
 
@@ -50,8 +51,10 @@ None.
 ## Risks and open questions
 
 - A squash commit message containing `[skip ci]` skips a `push` workflow. `wf.py sync` still catches such a merge.
-- Unchanged behaviour, active again: the branch name `issue/<n>-...` alone closes issue n, even when the PR says "Part of #n" (as #570 did for #533).
+- `wf.py sync` and the skill's template, outside this repository, still close the branch's issue whatever the body says.
 
 ## Outcome
 
 Done as in Approach. The tests failed against the old file and pass with the new one. The `work-issue` skill's template (`templates/issue-status.yml`) has the same fault and lives outside this repository, so it is reported to the owner, not changed here. The missed issues are listed in the PR. No follow-up issues filed.
+
+Review round 1: R1 changed how the issues are picked (D1), R2 made the tests check the job's condition, permissions and environment, and R3 made an edited body stop the run (D2). R4 (the macOS job had not run) needs a green run, not a change. No pushbacks.
