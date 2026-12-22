@@ -179,6 +179,57 @@ func TestFR6AC11_CheckGatesReadsTheBaseTipOnAFailure(t *testing.T) {
 	}
 }
 
+// countConflicts counts the reads of Conflicts, and fails them with err.
+type countConflicts struct {
+	ports.CodeHost
+	n   int
+	err error
+}
+
+func (c *countConflicts) Conflicts(ctx context.Context, ref ports.ChangeRef, cm ports.Commit) (ports.ConflictState, error) {
+	c.n++
+	if c.err != nil {
+		return "", c.err
+	}
+	return c.CodeHost.Conflicts(ctx, ref, cm)
+}
+
+// TestFR6AC10_CheckGatesReadsTheConflictOnlyWithNoResult: CheckGates asks
+// whether the head conflicts with its base only when no gate failed and one
+// has no result (TECHNICAL-SPEC §8.4 rule 5).
+func TestFR6AC10_CheckGatesReadsTheConflictOnlyWithNoResult(t *testing.T) {
+	h := newHarness(t)
+	ch := h.implemented(h.item())
+	host := &countConflicts{CodeHost: h.a.Host}
+	h.a.Host = host
+	read := func(head ports.Commit, conflicts bool, reads int) {
+		t.Helper()
+		host.n = 0
+		gc, err := h.a.CheckGates(context.Background(), GateCheckRequest{Action: core.CheckGates{Change: string(ch.Ref), Head: string(head)}})
+		if err != nil || gc.Conflicts != conflicts || host.n != reads {
+			t.Fatalf("CheckGates = %+v, %v with %d conflict reads, want conflicts %t and %d", gc, err, host.n, conflicts, reads)
+		}
+	}
+	read(ch.Head, false, 1) // missing, no conflict
+	if _, err := h.f.PushFiles(fake.Owner, h.a.Repo.BaseBranch, map[string]string{"conformance.txt": "the base's line\n"}); err != nil {
+		t.Fatal(err)
+	}
+	read(ch.Head, true, 1)
+	h.f.SetGate(ch.Head, "ci", ports.GatePending)
+	read(ch.Head, true, 1)
+	read("not-the-head", false, 1) // unknown
+	h.f.SetGate(ch.Head, "ci", ports.GatePass)
+	read(ch.Head, false, 0)
+	h.f.SetGate(ch.Head, "ci", ports.GateFail)
+	read(ch.Head, false, 0)
+
+	h.f.SetGate(ch.Head, "ci", ports.GatePending)
+	host.err = ports.ErrTransient
+	if _, err := h.a.CheckGates(context.Background(), GateCheckRequest{Action: core.CheckGates{Change: string(ch.Ref), Head: string(ch.Head)}}); !errors.Is(err, ports.ErrTransient) {
+		t.Fatalf("a failed read: %v, want it returned for Temporal's retry", err)
+	}
+}
+
 // TestFR6AC11_GateStatusTexts: the gate_fix record's comment says the coder
 // is fixing the gates, and a gate escalation says why and how many fixes
 // were tried (INTEGRATION-SPEC §6.5).

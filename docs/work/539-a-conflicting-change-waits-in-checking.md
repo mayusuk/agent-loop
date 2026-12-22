@@ -26,7 +26,7 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 
 - [x] Port, fake, GitHub adapter, stub and conformance case C27
 - [x] Core rule 5 with the tests from the issue
-- [ ] `CheckGates` reads the conflict; Temporal scenarios
+- [x] `CheckGates` reads the conflict; Temporal scenarios
 - [ ] Live step in the release gate's `gate fix` run
 - [ ] Docs and changelog
 
