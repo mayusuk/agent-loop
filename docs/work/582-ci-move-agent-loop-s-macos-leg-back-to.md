@@ -26,7 +26,7 @@ agent-loop's macOS CI leg runs on GitHub's hosted `macos-latest` again, and the 
 
 ## Steps
 
-- [ ] Script: two loops per repo, safe `install`, `remove`, Focus-only default, with tests
+- [x] Script: two loops per repo, safe `install`, `remove`, Focus-only default, with tests
 - [ ] Doc: Focus only, two loops, `remove`, opting agent-loop back in
 
 ## Acceptance criteria
