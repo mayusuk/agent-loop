@@ -291,11 +291,11 @@ type Escalation struct {
 	// Attempt is the gate fixes a gate_failed escalation reached
 	// (INTEGRATION-SPEC §6.5).
 	Attempt int `json:",omitempty"`
-	// Links and RerunRefused belong to a gate_not_started escalation: the
-	// jobs' URLs, and whether the code host refused the rerun. Its Attempt
-	// is the reruns done.
-	Links        []string `json:",omitempty"`
-	RerunRefused bool     `json:",omitempty"`
+	// Links and RerunStops belong to a gate_not_started escalation: the
+	// jobs' URLs, and why the loop doesn't run them again. Its Attempt is
+	// the most reruns a gate had.
+	Links      []string    `json:",omitempty"`
+	RerunStops []RerunStop `json:",omitempty"`
 	// Trust marks an untrusted-change escalation, which a resume approves
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool
@@ -421,6 +421,7 @@ func (s ItemState) Clone() ItemState {
 		e.Gates = slices.Clone(e.Gates)
 		e.TrustCauses = slices.Clone(e.TrustCauses)
 		e.Links = slices.Clone(e.Links)
+		e.RerunStops = slices.Clone(e.RerunStops)
 		c.Escalation = &e
 	}
 	c.ApprovedCommits = slices.Clone(s.ApprovedCommits)

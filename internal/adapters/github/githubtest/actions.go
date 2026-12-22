@@ -116,7 +116,7 @@ func (s *Server) getJob(u *User, m []string, _ url.Values, _ map[string]any) res
 	if c == nil {
 		return errorResponse(http.StatusNotFound, "Not Found")
 	}
-	return response{body: map[string]any{"id": c.id, "run_id": c.run, "run_attempt": c.attempt, "status": c.status}}
+	return response{body: map[string]any{"id": c.id, "run_id": c.run, "run_attempt": c.attempt, "status": c.status, "head_sha": s.workflowRuns[c.run].sha}}
 }
 
 func (s *Server) getRun(u *User, m []string, _ url.Values, _ map[string]any) response {

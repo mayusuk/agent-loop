@@ -104,7 +104,8 @@ func TestFR13AC4_WorkerHostRerunsWithTheRerunToken(t *testing.T) {
 	setup := githubSetup{BaseURL: srv.URL, Now: srv.Now,
 		Tokens:     map[ports.Identity]github.TokenSource{ports.IdentityLoop: github.StaticToken(loop.Token)},
 		Identities: github.Identities{Coder: actor("1"), Reviewer: actor("2"), Loop: actor("3")}}
-	sha := srv.Branch("main")
+	ref := ports.ChangeRef(strconv.Itoa(srv.AddPull(loop, "agent/1", "b")))
+	sha := srv.Branch("agent/1")
 	run := srv.AddNeverStartedJobs(sha, "failure", "ci")
 	job := strconv.FormatInt(run+1, 10) // the stub numbers a run's jobs after it
 	for _, c := range []struct {
@@ -116,7 +117,7 @@ func TestFR13AC4_WorkerHostRerunsWithTheRerunToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := gh.Host.RerunGate(ctx, "1", job, "k"); !errors.Is(err, c.want) {
+		if err := gh.Host.RerunGate(ctx, ref, job, "k"); !errors.Is(err, c.want) {
 			t.Errorf("rerun token %v: %v, want %v", c.src, err, c.want)
 		}
 	}

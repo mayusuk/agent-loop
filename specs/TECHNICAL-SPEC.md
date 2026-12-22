@@ -375,7 +375,7 @@ A `gate_failed` address run that returns `done` without moving the head is `fail
 The details (#485 D1 to D7, #486 D1, D2, D4 to D6):
 
 - **Which reviews go through it.** Only a fresh review start goes through `checking`. A retry after a `failed` review, and a crash rerun, run again on the same head with no new gate read, since that head already passed.
-- **A moved head.** A gate read of a head that is no longer the change's head is dropped, and the current head is read at once, with no poll wait. The deadline set on entering `checking` stays.
+- **A moved head.** A gate read of a head that is no longer the change's head is dropped, and the current head is read at once, with no poll wait. A push can cancel the old head's run before the loop hears of the push, in a workflow whose concurrency group cancels older runs. So when a gate failed or never started, the change's head is read after the gates, in `checking` and in `merging`, and a new one is followed as if its `head_moved` event had come (#581). The deadline set on entering `checking` stays.
 - **Holds.** A pause or an owner escalation drops the gate wait, since no work is in flight, as with a pending merge check. Leaving the hold chooses the next stage again (§8.2), which enters `checking` again with the kept review and a new deadline. A project resume gives a `checking` item a new deadline, as it does a `merging` one.
 - **Gates with no result** (rule 7) are the `pending` and `missing` ones, in the order the code host lists them.
 - **The daily limit.** A review the daily limit refused at the end of `checking` keeps its attempt and crash counts while it waits, and the day boundary's next-stage choice reads the gates again before the review runs.
@@ -390,9 +390,10 @@ The details (#485 D1 to D7, #486 D1, D2, D4 to D6):
   - A pause or an owner escalation lets the work in flight finish, as for any run. Leaving the hold chooses the next stage again (§8.2), which enters `checking` with the kept review.
 - **Never-started jobs** (rule 4a, #581).
   - Rules 2 to 4 look at failed gates only. A gate that really failed comes first, and a `not_started` gate is never in `failed_gates`, uses no gate fix, and never counts as a failure on the base tip (rule 2).
-  - One job is run again at a time, in the order the code host lists the gates, because GitHub reruns no job of a run that is under way. The others follow on later reads.
+  - One job is run again at a time, in the order the code host lists the gates, because GitHub reruns no job of a run that is under way. The others follow on later reads, and none is asked for while the last job run again still shows.
   - The item state keeps each gate's rerun count on the current head, with the reference of the last job run again. A rerun is counted when the code host has taken it. While a read still shows that same job, its new run hasn't appeared yet: the gate counts as having no result (rules 5 to 7), and no second rerun is asked for. A new head and each owner resume (leaving a pause too) start the count again. The count is in the workflow state only (§10).
   - A crash between the rerun and its record repeats `RerunGate`, which finds the job already run again (INTEGRATION-SPEC §9.7), so the job isn't run twice.
+  - The job's commit must still be the change's head right before the request (`ErrHeadMoved`, INTEGRATION-SPEC §8.3), since a project pause can hold a rerun and a push can overtake it. Otherwise nothing is sent and nothing is counted, and the gates of the new head are read at once. If the head still reads as the old one, the gates are read again after a poll interval.
   - A rerun doesn't move the deadline. A never-started job read at the deadline is escalated with `gate_not_started`, not `time_limit`.
   - The same rule applies in `merging` (§8.1 cause 5a), with the same count.
 - **The board** shows a `checking` item with next action `check_gates` and wait reason `required gate pending` while a gate has no result.

@@ -585,4 +585,13 @@ func c28(s *suite) {
 	if got := read(); got.State != ports.GateNotStarted || got.RerunRef != "" {
 		s.t.Errorf("a cancelled run's job: %+v, want not_started with no RerunRef", got)
 	}
+	s.must(e.Jobs.SetGateNotStarted(head, gate, false))
+	old, n := read(), len(e.Jobs.Reruns())
+	c, err := e.Host.Change(s.ctx(), ch)
+	s.must(err)
+	_, err = e.Driver.Push(e.Owner, c.Branch)
+	s.must(err)
+	if err := e.Host.RerunGate(s.ctx(), ch, old.RerunRef, s.key("rerun")); !errors.Is(err, ports.ErrHeadMoved) || len(e.Jobs.Reruns()) != n {
+		s.t.Errorf("a job of an older head: %v, reruns %v, want ErrHeadMoved and none sent", err, e.Jobs.Reruns())
+	}
 }

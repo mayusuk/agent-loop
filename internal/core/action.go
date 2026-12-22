@@ -155,10 +155,10 @@ type PostStatus struct {
 	// gate_failed escalation reached (INTEGRATION-SPEC §6.5).
 	Attempt     int
 	RoundsAdded *int
-	// Links and RerunRefused are a gate_not_started escalation's job URLs
-	// and refused rerun (TECHNICAL-SPEC §8.4 rule 4a).
-	Links        []string `json:",omitempty"`
-	RerunRefused bool     `json:",omitempty"`
+	// Links and RerunStops are a gate_not_started escalation's job URLs
+	// and why they don't run again (TECHNICAL-SPEC §8.4 rule 4a).
+	Links      []string    `json:",omitempty"`
+	RerunStops []RerunStop `json:",omitempty"`
 	// TrustCauses are an untrusted escalation's trust causes (§8.3).
 	TrustCauses []string
 }

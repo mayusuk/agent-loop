@@ -101,7 +101,7 @@ func TestScenario_NeverStartedGateUsesUpItsReruns(t *testing.T) {
 	if got := s.f.Reruns(); len(got) != 2 {
 		t.Fatalf("reruns %v, want the default 2", got)
 	}
-	s.escalatedNotStarted(b, "Reruns done: 2.", "https://ci.example.test/job-3")
+	s.escalatedNotStarted(b, "Reruns done: 2.", "used up", "https://ci.example.test/job-3")
 }
 
 func TestScenario_NeverStartedGateWithoutThePermission(t *testing.T) {
@@ -119,7 +119,7 @@ func TestScenario_CancelledRunIsNotRerun(t *testing.T) {
 	if got := s.f.Reruns(); len(got) != 0 {
 		t.Fatalf("reruns %v", got)
 	}
-	s.escalatedNotStarted(b, "was cancelled", "https://ci.example.test/job-1")
+	s.escalatedNotStarted(b, "run was cancelled", "https://ci.example.test/job-1")
 }
 
 // escalatedNotStarted asserts one gate_not_started escalation, no run after
@@ -138,4 +138,122 @@ func (s *scen) escalatedNotStarted(b ports.ItemRef, texts ...string) {
 			s.t.Errorf("no comment has %q:\n%s", w, all)
 		}
 	}
+}
+
+// gatesHook calls before ahead of each gate read, 1 for the first.
+type gatesHook struct {
+	ports.CodeHost
+	mu     sync.Mutex
+	reads  int
+	before func(read int, c ports.Commit)
+}
+
+func (h *gatesHook) Gates(ctx context.Context, ref ports.ChangeRef, c ports.Commit) ([]ports.GateResult, error) {
+	h.mu.Lock()
+	h.reads++
+	n := h.reads
+	h.mu.Unlock()
+	h.before(n, c)
+	return h.CodeHost.Gates(ctx, ref, c)
+}
+
+// pushes moves the item's head as the owner and cancels the old head's run,
+// as a concurrency group with cancel-in-progress does. The new head's gate
+// passes.
+func (s *scen) pushes(b ports.ItemRef, old ports.Commit) {
+	s.t.Helper()
+	_, err := s.f.Push(fake.Owner, branchOf(b))
+	s.must(err)
+	s.must(s.f.SetGateNotStarted(old, "ci", true))
+	s.release(b)
+}
+
+// mergedWithoutHelp asserts the item merged with no escalation, address run
+// or rerun.
+func (s *scen) mergedWithoutHelp(b ports.ItemRef) {
+	s.t.Helper()
+	if !slices.Contains(s.itemStates(b), core.StateMerged) || len(s.escalations(b)) != 0 {
+		s.t.Errorf("states %v, escalations %v, want merged", s.itemStates(b), s.escalations(b))
+	}
+	if slices.Contains(s.stagesOf(b), contract.StageAddress) || len(s.f.Reruns()) != 0 {
+		s.t.Errorf("stages %v, reruns %v, want no address run and no rerun", s.stagesOf(b), s.f.Reruns())
+	}
+}
+
+// Review #599 R1: the push lands, the old head's queued run is cancelled,
+// and the gates are read before the feed reports the push.
+func TestScenario_PushCancelsTheQueuedRun(t *testing.T) {
+	s, b, host, _ := stuckGate(t, false)
+	s.a.Host = &gatesHook{CodeHost: host, before: func(read int, c ports.Commit) {
+		if read == 1 {
+			s.pushes(b, c)
+		}
+	}}
+	s.on(b, contract.StageReview, s.clean(), s.clean())
+	s.closeIfStuck(b)
+	s.runProject()
+	s.mergedWithoutHelp(b)
+}
+
+// The same push while the merge facts are read.
+func TestScenario_PushCancelsTheRunDuringTheMergeCheck(t *testing.T) {
+	s := newScenario(t)
+	b := s.newItem("B")
+	var merge bool
+	hook := &gatesHook{CodeHost: s.a.Host}
+	hook.before = func(_ int, c ports.Commit) {
+		if ch, err := s.f.Host().ChangeForItem(context.Background(), b); err == nil && ch != nil && merge && ch.Head == c {
+			merge = false
+			s.pushes(b, c)
+		}
+	}
+	s.a.Host = hook
+	review := s.clean()
+	s.on(b, contract.StageImplement, s.impl())
+	s.on(b, contract.StageReview, func(h *harness, in contract.Input, out string) string {
+		merge = true
+		return review(h, in, out)
+	}, s.clean())
+	s.closeIfStuck(b)
+	s.runProject()
+	s.mergedWithoutHelp(b)
+	if merge {
+		t.Error("the push never happened")
+	}
+}
+
+// Review #599 R2: the head moves while a project pause holds the rerun.
+func TestScenario_RerunHeldByAPauseIsDroppedWhenTheHeadMoves(t *testing.T) {
+	s, b, host, _ := stuckGate(t, false)
+	s.a.Host = &gatesHook{CodeHost: host, before: func(read int, _ ports.Commit) {
+		if read == 1 {
+			s.env.SignalWorkflow(SignalPause, PauseSignal{Paused: true})
+		}
+	}}
+	s.at(10*time.Minute, func() {
+		if len(s.f.Reruns()) != 0 || !slices.Contains(s.itemStates(b), core.StateChecking) {
+			t.Errorf("reruns %v, states %v, want a held rerun", s.f.Reruns(), s.itemStates(b))
+		}
+		_, err := s.f.Push(fake.Owner, branchOf(b))
+		s.must(err)
+		s.release(b)
+	})
+	s.at(20*time.Minute, func() { s.env.SignalWorkflow(SignalPause, PauseSignal{Paused: false}) })
+	s.on(b, contract.StageReview, s.clean(), s.clean())
+	s.closeIfStuck(b)
+	s.runProject()
+	s.mergedWithoutHelp(b)
+	if host.calls != 0 {
+		t.Errorf("%d reruns taken", host.calls)
+	}
+}
+
+// closeIfStuck ends the scenario when the item is still open much later.
+func (s *scen) closeIfStuck(b ports.ItemRef) {
+	s.at(5*time.Hour, func() {
+		if ch, err := s.f.Host().ChangeForItem(context.Background(), b); err == nil && ch != nil {
+			s.t.Error("the item is stuck")
+			s.must(s.f.CloseItem(fake.Owner, b, ports.CloseNotDone))
+		}
+	})
 }

@@ -43,6 +43,10 @@ type GatesChecked struct {
 	// gate failed and one has no result (TECHNICAL-SPEC §8.4 rule 5). A
 	// history recorded before #539 has none, so it replays as it ran.
 	Conflicts bool `json:",omitempty"`
+	// Moved is the change's head when it was no longer Head after a read
+	// with a failed or never-started gate. Then nothing else is set: a push
+	// makes the code host cancel the old head's run (#581).
+	Moved string `json:",omitempty"`
 }
 
 // BaseUpdateFrom is the review an item keeps while a base update started
@@ -102,6 +106,9 @@ func (d *decision) gatesChecked(e GatesChecked) {
 	w := d.s.GateWait
 	if w == nil {
 		return
+	}
+	if e.Moved != "" && e.Head == d.s.Change.Head {
+		d.headMoved(HeadMoved{At: e.At, Commit: e.Moved})
 	}
 	head := d.s.Change.Head
 	if e.Head != head {

@@ -246,12 +246,13 @@ func TestFR6AC11_GateStatusTexts(t *testing.T) {
 			[]string{"no gate fix left", "Gates: test", "Gate fixes tried: 2.", "remove `needs-owner`"}},
 		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseGateFailed, Gates: []string{"lint"}},
 			[]string{"fails on the base branch too", "Gates: lint"}},
-		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 2, Gates: []string{"test"}, Links: []string{"https://ci.example/7"}},
-			[]string{"never got a runner", "Gates: test", "https://ci.example/7", "Reruns done: 2.", "coder didn't run"}},
-		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}, RerunRefused: true},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 2, Gates: []string{"test"}, Links: []string{"https://ci.example/7"}, RerunStops: []core.RerunStop{core.RerunUsedUp}},
+			[]string{"never got a runner", "Gates: test", "https://ci.example/7", "Reruns done: 2.", "reruns for this head are used up", "coder didn't run"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}, RerunStops: []core.RerunStop{core.RerunRefused}},
 			[]string{"refused the rerun", "`actions: write` on the loop app"}},
-		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}},
-			[]string{"its run was cancelled, or the wait's time limit was reached"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 1, Gates: []string{"test", "lint"},
+			RerunStops: []core.RerunStop{core.RerunCancelled, core.RerunDeadline}},
+			[]string{"Reruns done: 1.", "run was cancelled", "time limit for the wait was reached"}},
 		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseUpdateLimit},
 			[]string{"conflicts with its base branch", "merge the base branch into the change before you resume"}},
 	} {
@@ -629,5 +630,31 @@ func TestFR6AC11_RerunGateActivity(t *testing.T) {
 		if err != nil || got.Refused != c.refused || got.Head != "h1" || got.Gate != "ci" || got.Ref != "7" || got.URL != act.URL || got.Time.IsZero() {
 			t.Errorf("%v: %+v, %v", c.err, got, err)
 		}
+	}
+}
+
+// movedHost fails RerunGate as for a job of an older head.
+type movedHost struct {
+	failRerun
+	head string
+	err  error
+}
+
+func (m movedHost) Change(context.Context, ports.ChangeRef) (ports.Change, error) {
+	return ports.Change{Head: ports.Commit(m.head)}, m.err
+}
+
+// TestFR6AC11_RerunGateActivityReportsAMovedHead: the core gets the head to
+// follow; when it can't be read, the activity is tried again.
+func TestFR6AC11_RerunGateActivityReportsAMovedHead(t *testing.T) {
+	h := newHarness(t)
+	h.a.Host = movedHost{failRerun: failRerun{err: ports.ErrHeadMoved}, head: "h2"}
+	got, err := h.a.RerunGate(context.Background(), core.RerunGate{Change: "57", Head: "h1", Gate: "ci", Ref: "7"})
+	if err != nil || got.Moved != "h2" || got.Refused || got.Head != "h1" {
+		t.Errorf("%+v, %v, want moved to h2", got, err)
+	}
+	h.a.Host = movedHost{failRerun: failRerun{err: ports.ErrHeadMoved}, err: ports.ErrTransient}
+	if _, err := h.a.RerunGate(context.Background(), core.RerunGate{Change: "57", Head: "h1"}); !errors.Is(err, ports.ErrTransient) {
+		t.Errorf("%v, want a retry", err)
 	}
 }

@@ -17,7 +17,7 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   run the job again, with no agent run and no gate fix used, both in `checking` and in `merging`. When
   the reruns are used up or not allowed, or the run was cancelled, the item escalates with the new
   reason `gate_not_started` and a link to the job. Such a job on the base branch's tip no longer counts
-  as failing there. A job that started and then failed or was cancelled is handled as before.
+  as failing there. When a push cancels the old head's run, the item follows the new head. A job that started and then failed or was cancelled is handled as before.
   **To allow reruns on an existing install**, set Actions to Read and write on the loop app and accept
   the update on its installation; until then `project validate` warns and such items escalate at once.
   No other token carries the permission, and handlers never get it. The code host port gets `RerunGate`

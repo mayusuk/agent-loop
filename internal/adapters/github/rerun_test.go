@@ -192,3 +192,24 @@ func TestNFR4AC1_ValidateWarnsWithoutTheRerunPermission(t *testing.T) {
 		t.Errorf("the coder app with actions: write: %q, want an error", got)
 	}
 }
+
+// Review #599 R2: the rerun of a job of an older head is not sent, also
+// while the pull request still shows that head after a push.
+func TestFR6AC11_RerunGateOfAnOlderHeadIsNotSent(t *testing.T) {
+	for _, lag := range []bool{false, true} {
+		p, ref, head := rerunStub(t)
+		run := p.srv.AddNeverStartedJobs(string(head), "failure", "ci")
+		job := p.gate(t, ref, head).RerunRef
+		p.srv.SetPullLag(lag)
+		ch, err := p.host.Change(ctx, ref)
+		must(t, err)
+		_, err = p.driver.Push(actorOf(p.owner), ch.Branch)
+		must(t, err)
+		if err := p.host.RerunGate(ctx, ref, job, "k"); !errors.Is(err, ports.ErrHeadMoved) {
+			t.Errorf("pull lag %t: %v, want ErrHeadMoved", lag, err)
+		}
+		if n := p.srv.RerunsOf(run); n != 0 || p.rerunPosts() != 0 {
+			t.Errorf("pull lag %t: %d reruns, %d calls", lag, n, p.rerunPosts())
+		}
+	}
+}

@@ -120,7 +120,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		}
 		return GatesChecked{At: at, Head: checkHead, Gates: gates, Conflicts: r.Intn(3) == 0}
 	case 18:
-		return GateRerun{At: at, Head: head, Gate: "test", Ref: "7", Refused: r.Intn(3) == 0}
+		return GateRerun{At: at, Head: head, Gate: "test", Ref: "7", Refused: r.Intn(3) == 0, Moved: []string{"", "", head, "h9"}[r.Intn(4)]}
 	}
 	return DayBoundary{At: at}
 }

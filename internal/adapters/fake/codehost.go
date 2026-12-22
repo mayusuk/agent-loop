@@ -343,7 +343,8 @@ func (h *Host) RerunGate(ctx context.Context, ref ports.ChangeRef, gate string, 
 		return err
 	}
 	defer f.mu.Unlock()
-	if _, err := f.change(ref); err != nil {
+	c, err := f.change(ref)
+	if err != nil {
 		return err
 	}
 	if f.noReruns {
@@ -355,6 +356,9 @@ func (h *Host) RerunGate(ctx context.Context, ref ports.ChangeRef, gate string, 
 	for _, gs := range f.gates {
 		for name, g := range gs {
 			if gate != "" && g.RerunRef == gate {
+				if g.Commit != f.head(c) {
+					return fmt.Errorf("fake: job %q is of %s: %w", gate, g.Commit, ports.ErrHeadMoved)
+				}
 				gs[name] = ports.GateResult{Name: name, State: ports.GatePending, Commit: g.Commit,
 					Conclusion: "queued", URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef}
 				f.reruns = append(f.reruns, gate)

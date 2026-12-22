@@ -63,7 +63,7 @@ func (h *harness) waits() *harness {
 	return h
 }
 
-func (h *harness) notStartedEscalation(stage contract.Stage, reruns int, refused bool, jobs ...string) {
+func (h *harness) notStartedEscalation(stage contract.Stage, reruns int, stop RerunStop, jobs ...string) {
 	h.t.Helper()
 	ps := h.escalation(ReasonGateNotStarted)
 	h.noRunStage()
@@ -71,8 +71,8 @@ func (h *harness) notStartedEscalation(stage contract.Stage, reruns int, refused
 	for _, j := range jobs {
 		links = append(links, jobURL(j))
 	}
-	if ps.Stage != stage || ps.Attempt != reruns || ps.RerunRefused != refused || !slices.Equal(ps.Links, links) || len(ps.Gates) != len(jobs) {
-		h.t.Fatalf("escalation %+v, want stage %s, %d reruns, refused %t, jobs %v", ps, stage, reruns, refused, jobs)
+	if ps.Stage != stage || ps.Attempt != reruns || !slices.Equal(ps.RerunStops, []RerunStop{stop}) || !slices.Equal(ps.Links, links) || len(ps.Gates) != len(jobs) {
+		h.t.Fatalf("escalation %+v, want stage %s, %d reruns, stop %s, jobs %v", ps, stage, reruns, stop, jobs)
 	}
 	if h.s.GateFixes != 0 {
 		h.t.Fatalf("%d gate fixes used", h.s.GateFixes)
@@ -111,7 +111,7 @@ func TestFR6AC11_GateRerunsAreLimited(t *testing.T) {
 		h.reran(h.rerun("test", job))
 	}
 	h.gates("h1", stuck("test", "9"))
-	h.notStartedEscalation(contract.StageReview, 2, false, "9")
+	h.notStartedEscalation(contract.StageReview, 2, RerunUsedUp, "9")
 
 	// An owner resume starts the count again.
 	h.owner(MarkerNeedsOwner, false).checking(contract.KindRound)
@@ -121,7 +121,7 @@ func TestFR6AC11_GateRerunsAreLimited(t *testing.T) {
 	h = checkingH1(t, Policy{MaxGateReruns: 1})
 	h.gates("h1", stuck("test", "7"))
 	h.reran(h.rerun("test", "7")).gates("h1", stuck("test", "8"))
-	h.notStartedEscalation(contract.StageReview, 1, false, "8")
+	h.notStartedEscalation(contract.StageReview, 1, RerunUsedUp, "8")
 }
 
 func TestFR6AC11_GateRerunsCountPerGateAndHead(t *testing.T) {
@@ -151,20 +151,20 @@ func TestFR6AC11_RefusedRerunEscalatesWithNoRun(t *testing.T) {
 	h.gates("h1", stuck("test", "7"))
 	r := h.rerun("test", "7")
 	h.do(GateRerun{At: h.at(), Head: r.Head, Gate: r.Gate, Ref: r.Ref, URL: r.URL, Refused: true})
-	h.notStartedEscalation(contract.StageReview, 0, true, "7")
+	h.notStartedEscalation(contract.StageReview, 0, RerunRefused, "7")
 }
 
 func TestFR6AC11_CancelledRunIsNotRerun(t *testing.T) {
 	h := checkingH1(t, Policy{})
 	h.gates("h1", cancelledRun("test", "7"), stuck("lint", "8"))
-	h.notStartedEscalation(contract.StageReview, 0, false, "7")
+	h.notStartedEscalation(contract.StageReview, 0, RerunCancelled, "7")
 }
 
 func TestFR6AC11_NeverStartedGateAtTheDeadline(t *testing.T) {
 	h := checkingH1(t, Policy{})
 	at := At{h.s.GateWait.Deadline}
 	h.do(GatesChecked{At: at, Head: "h1", Gates: []Gate{stuck("test", "7"), pending("lint")}})
-	h.notStartedEscalation(contract.StageReview, 0, false, "7")
+	h.notStartedEscalation(contract.StageReview, 0, RerunDeadline, "7")
 
 	// One already run again has no result yet: the time limit's own reason.
 	h = checkingH1(t, Policy{})
@@ -227,13 +227,13 @@ func TestFR7AC6_NeverStartedGateInMerging(t *testing.T) {
 	h = merging(t, Policy{MaxGateReruns: 1})
 	h.check(check(stuck("test", "7")))
 	h.reran(h.rerun("test", "7")).check(check(stuck("test", "8")))
-	h.notStartedEscalation(StageMerge, 1, false, "8")
+	h.notStartedEscalation(StageMerge, 1, RerunUsedUp, "8")
 
 	h = merging(t, Policy{})
 	h.check(check(stuck("test", "7")))
 	r := h.rerun("test", "7")
 	h.do(GateRerun{At: h.at(), Head: r.Head, Gate: r.Gate, Ref: r.Ref, URL: r.URL, Refused: true})
-	h.notStartedEscalation(StageMerge, 0, true, "7")
+	h.notStartedEscalation(StageMerge, 0, RerunRefused, "7")
 
 	h = merging(t, Policy{})
 	h.check(check(stuck("lint", "7"), fail("test"))).escalation(ReasonGateFailed)
@@ -255,7 +255,7 @@ func TestFR12AC5_GateRerunStateIsAdditive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"GateReruns", "RerunRef", "Links", "RerunRefused"} {
+	for _, k := range []string{"GateReruns", "RerunRef", "Links", "RerunStops", "Moved"} {
 		if strings.Contains(string(b), k) {
 			t.Errorf("an unused %s is stored: %s", k, b)
 		}
@@ -318,4 +318,91 @@ func TestFR6AC11_RerunsStayWithinTheLimit(t *testing.T) {
 	if reruns == 0 || limited == 0 {
 		t.Fatalf("%d reruns, %d escalations: the test proves nothing", reruns, limited)
 	}
+}
+
+// movedTo asserts the item reads the new head's gates at once.
+func (h *harness) movedTo(head string) {
+	h.t.Helper()
+	h.state(StateChecking).noRunStage()
+	if cg, ok := h.checkGates(); !ok || cg.Head != head || cg.Recheck || h.s.Change.Head != head {
+		h.t.Fatalf("actions %v on head %s, want a first read of %s", h.record().Actions, h.s.Change.Head, head)
+	}
+	if h.s.GateReruns != nil || h.s.GateFixes != 0 {
+		h.t.Fatalf("counted %+v, %d gate fixes", h.s.GateReruns, h.s.GateFixes)
+	}
+}
+
+// Review #599 R1: a push cancels the old head's run. Whichever is heard of
+// first, the push or the gates, the item follows the new head.
+func TestFR6AC11_PushThatCancelsTheRunIsFollowed(t *testing.T) {
+	h := checkingH1(t, Policy{})
+	deadline := h.s.GateWait.Deadline
+	h.do(GatesChecked{At: h.at(), Head: "h1", Moved: "h2"}).movedTo("h2")
+	if !h.s.GateWait.Deadline.Equal(deadline) {
+		t.Fatal("the deadline moved")
+	}
+	h.do(HeadMoved{At: h.at(), Commit: "h2"}).state(StateChecking) // the feed is late
+	h.gates("h2", pass("test")).reviewKind(contract.KindRound)
+
+	h = checkingH1(t, Policy{})
+	h.do(HeadMoved{At: h.at(), Commit: "h2"})
+	h.gates("h1", cancelledRun("test", "7")).movedTo("h2")
+
+	// The core heard of a later push than the read did.
+	h = checkingH1(t, Policy{})
+	h.do(HeadMoved{At: h.at(), Commit: "h3"})
+	h.do(GatesChecked{At: h.at(), Head: "h1", Moved: "h2"}).movedTo("h3")
+}
+
+// Review #599 R2: a rerun the code host wasn't asked for, because the head
+// had moved, isn't counted.
+func TestFR6AC11_DroppedRerunIsNotCounted(t *testing.T) {
+	ask := func() (*harness, RerunGate) {
+		h := checkingH1(t, Policy{})
+		h.gates("h1", stuck("test", "7"))
+		return h, h.rerun("test", "7")
+	}
+	drop := func(h *harness, r RerunGate, moved string) *harness {
+		return h.do(GateRerun{At: h.at(), Head: r.Head, Gate: r.Gate, Ref: r.Ref, URL: r.URL, Moved: moved})
+	}
+	h, r := ask()
+	drop(h, r, "h2").movedTo("h2")
+
+	h, r = ask()
+	h.do(HeadMoved{At: h.at(), Commit: "h3"})
+	drop(h, r, "h2").movedTo("h3")
+
+	// The head reads as before, for a moment after a push or because it
+	// moved back: read again after a poll interval, and ask again.
+	h, r = ask()
+	drop(h, r, "h1").waits()
+	if h.s.GateReruns != nil {
+		t.Fatalf("counted %+v", h.s.GateReruns)
+	}
+	h.gates("h1", stuck("test", "7"))
+	h.rerun("test", "7")
+
+	c := clean()
+	c.Gates = []Gate{stuck("test", "7")}
+	h = merging(t, Policy{}).check(c)
+	drop(h, h.rerun("test", "7"), "h2").state(StateMerging).noRunStage()
+	if !slices.ContainsFunc(h.acts, func(a Action) bool { c, ok := a.(CheckMerge); return ok && !c.Recheck && c.Head == "h2" }) {
+		t.Fatalf("actions %v, want a check of h2", h.record().Actions)
+	}
+}
+
+// Review #599 R3: while one gate's rerun hasn't shown, no other gate of
+// what may be the same run is counted as run again.
+func TestFR6AC11_OneRerunAtATimeWhileTheReadLags(t *testing.T) {
+	h := checkingH1(t, Policy{MaxGateReruns: 1})
+	h.gates("h1", stuck("ci", "7"), stuck("lint", "8"))
+	h.reran(h.rerun("ci", "7"))
+	for _, gs := range [][]Gate{{stuck("ci", "7"), stuck("lint", "8")}, {stuck("lint", "8"), stuck("ci", "7")}} {
+		h.gates("h1", gs...).waits()
+		if hasAction[RerunGate](h.acts) {
+			t.Fatal("lint asked for while ci's rerun hasn't shown")
+		}
+	}
+	h.gates("h1", pass("ci"), stuck("lint", "10"))
+	h.rerun("lint", "10")
 }

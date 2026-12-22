@@ -180,8 +180,10 @@ func (h *Host) jobStart(ctx context.Context, g *ports.GateResult, node string) e
 // RerunGate runs the GitHub Actions job gate (a job ID) again (§9.7). It
 // first compares the job's run attempt with its workflow run's: a newer
 // attempt, or a run under way, means the job was already run again, by an
-// earlier try of this call or by a person.
-func (h *Host) RerunGate(ctx context.Context, _ ports.ChangeRef, gate string, _ ports.IdemKey) error {
+// earlier try of this call or by a person. Right before the request it
+// checks that the job's commit is still the change's head: the rerun of an
+// older one could cancel the new head's run in the same concurrency group.
+func (h *Host) RerunGate(ctx context.Context, ref ports.ChangeRef, gate string, _ ports.IdemKey) error {
 	if _, err := strconv.ParseUint(gate, 10, 64); err != nil {
 		return fmt.Errorf("github: %q is not a job ID: %w", gate, ports.ErrConflict)
 	}
@@ -189,8 +191,9 @@ func (h *Host) RerunGate(ctx context.Context, _ ports.ChangeRef, gate string, _ 
 		return fmt.Errorf("github: no token to rerun jobs with: %w", ports.ErrPermission)
 	}
 	var job struct {
-		RunID   int64 `json:"run_id"`
-		Attempt int   `json:"run_attempt"`
+		RunID   int64  `json:"run_id"`
+		Attempt int    `json:"run_attempt"`
+		HeadSHA string `json:"head_sha"`
 	}
 	if err := h.rerun.Get(ctx, asLoop, h.rerun.RepoPath("/actions/jobs/%s", gate), nil, &job); err != nil {
 		return err
@@ -206,7 +209,18 @@ func (h *Host) RerunGate(ctx context.Context, _ ports.ChangeRef, gate string, _ 
 	if done, err := again(); err != nil || done {
 		return err
 	}
-	err := h.rerun.Send(ctx, asLoop, http.MethodPost, h.rerun.RepoPath("/actions/jobs/%s/rerun", gate), nil, nil)
+	pr, err := h.pull(ctx, ref)
+	if err != nil {
+		return err
+	}
+	// The head branch, since the pull request lags a push.
+	switch moved, err := h.headMoved(ctx, pr, ports.Commit(job.HeadSHA)); {
+	case err != nil:
+		return err
+	case moved:
+		return fmt.Errorf("github: job %s is of %s, no longer the head of change %s: %w", gate, job.HeadSHA, ref, ports.ErrHeadMoved)
+	}
+	err = h.rerun.Send(ctx, asLoop, http.MethodPost, h.rerun.RepoPath("/actions/jobs/%s/rerun", gate), nil, nil)
 	if isStatus(err, http.StatusForbidden) && errors.Is(err, ports.ErrPermission) {
 		// GitHub also answers 403 when the run is already under way.
 		if done, rerr := again(); rerr != nil || done {

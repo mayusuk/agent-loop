@@ -23,7 +23,8 @@ type CodeHost interface {
 	// RerunGate asks the code host to run the job behind a GateNotStarted
 	// result again. gate is that result's RerunRef. A job that was already
 	// run again since is a success, so a repeat never starts it twice.
-	// ErrPermission means the loop may not rerun jobs.
+	// A job of a commit that is no longer the change's head isn't run again:
+	// ErrHeadMoved. ErrPermission means the loop may not rerun jobs.
 	RerunGate(ctx context.Context, ref ChangeRef, gate string, key IdemKey) error
 	// Conflicts reports whether merging the base branch into the change's
 	// head c has conflicts. It never waits for the code host to work it out.
