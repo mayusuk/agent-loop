@@ -1,0 +1,68 @@
+# Work plan: A conflicting change waits in checking until time_limit: GitHub runs no CI, and the base update is only reachable from merging
+
+**Issue:** [#539](https://github.com/mayusuk/agent-loop/issues/539) (bug)
+**Branch:** `issue/539-a-conflicting-change-waits-in-checking`
+**Base:** `origin/main @ 9213da7` (checked before branching)
+**Status:** Draft
+
+## Summary
+
+A change that conflicts with its base got no CI on GitHub, so it waited in `checking` until the time limit escalated it, and the base update that would have fixed it could only start from `merging`. Now, when no gate failed, one has no result yet, and the code host says the change conflicts with its base, the loop starts the base update from `checking`, then returns there for the same review (the owner's option 1). A change that is only behind its base behaves as before.
+
+## Context
+
+- Specs: TECHNICAL-SPEC §8.1 cause 3, §8.4, §10; INTEGRATION-SPEC §5.3, §8.3, §11; PRODUCT-SPEC FR-5 AC6, FR-6 AC6, AC7, AC10, D41, D48.
+- Root cause: `gatesChecked` (`internal/core/gates.go`) had no rule for a conflict, `CheckGates` never read mergeability, and `beginBaseUpdate` was called only from `mergeChecked`. GitHub starts no `pull_request` workflow on a conflicting pull request, so the gate stays `missing`: a deadlock. Seen on mayusuk/Focus#94 and mayusuk/Focus#155.
+- Replay: the core runs in the item workflow, so an open item's history must replay. `Decide` acts on the conflict only through the `CheckGates` activity's result (`GatesChecked.Conflicts`). A recorded result has no such field, decodes as false, and takes the same branch as before, so the commands don't change and no `workflow.GetVersion` guard is needed. The new state field is `omitempty` and nil in old state. The history corpora (`TestFR12AC5_ReplayPreviousReleaseCorpus`, `TestT16_ReplayRecordedHistories`) check this.
+
+## Approach
+
+- `ports.CodeHost.Conflicts(ctx, ref, commit)` returns `yes`, `no` or `unknown`. GitHub: `mergeable` and `mergeable_state` of `GET /pulls/{n}`. The fake and the GitHub stub derive it from file contents with a three-way comparison.
+- `CheckGates` reads it only when no gate failed and one has no result; `core.GatesChecked` gets `Conflicts bool`.
+- Core: `gatesChecked` rule 5 calls `updateBaseFromChecking`. `ItemState.BaseUpdateFrom` holds the kept review and the head the update started from while the update, its address run or that run's limit wait lasts. `baseUpdated`, `baseRefused` and `addressDone` return to `checking` when it is set.
+- Live: a second step in `TestScenario_GateFix_Live`, so the release gate's `gate fix` run covers it with no new plumbing. `scripthandler` learns to merge the base in `base_update` mode.
+
+## Steps
+
+- [ ] Port, fake, GitHub adapter, stub and conformance case C27
+- [ ] Core rule 5 with the tests from the issue
+- [ ] `CheckGates` reads the conflict; Temporal scenarios
+- [ ] Live step in the release gate's `gate fix` run
+- [ ] Docs and changelog
+
+## Acceptance criteria
+
+- With a gate pending or missing, none failed, and a conflict, the item leaves `checking` for a base update, also at the deadline.
+- It returns to `checking` with the same kept review, never to `merging` or a `base_update` review.
+- It counts against `max_base_updates`; when used up, `base_update_limit` with stage `review`.
+- Only behind its base, or conflict unknown: as before.
+- Histories recorded by the previous release replay.
+- Unit, adapter, conformance and scenario tests pass; the live step exists, skipped without `AGENT_LOOP_LIVE=1`.
+
+## Decisions
+
+- **D1** [ambiguity] CLAUDE.md, issue #539 "spec PR first": the spec change is this PR's first commit, not a PR of its own. Why: asked for by the coordinating session, and the reviewer sees the rule with its code.
+- **D2** [ambiguity] INTEGRATION-SPEC §8.3: the conflict is a separate read, `CodeHost.Conflicts(ref, commit)`, not a field of `Change`. Why: every `Change` read would otherwise promise a value GitHub often doesn't have yet. It takes the commit, as `Gates` does, and is `unknown` for a commit that isn't the head, so a lagging pull request can't start an update for a head that already moved.
+- **D3** [ambiguity] INTEGRATION-SPEC §8.3: on GitHub only `mergeable: false` together with `mergeable_state: dirty` is `yes`; any other `false` is `unknown`.
+- **D4** [gap] TECHNICAL-SPEC §8.4 rule 5: the conflict is read only when no gate failed. Why: rules 2 to 4 win over rule 5, so the read would change nothing.
+- **D5** [ambiguity] TECHNICAL-SPEC §8.4, FR-6 AC10: a head whose gates all pass starts its review even if it conflicts (rule 1); `merging` handles the conflict later (§8.1 cause 3).
+- **D6** [ambiguity] FR-6 AC6: a base update from `checking` returns there with the kept review and no `base_update` review follows. The kept review gets no `resolved_paths`. Why: the owed review hasn't happened and covers the merge commit; the contract gives `resolved_paths` only to `base_update` reviews.
+- **D7** [gap] FR-6 AC7: the update is counted when it starts (merging's are counted by their review, which doesn't exist here). It is uncounted when the head moved before the merge, or when the daily limit, a provider limit or a hold stopped the address run before its first attempt finished. Why: the update starts again after each of these, and would be counted twice.
+- **D8** [gap] TECHNICAL-SPEC §10: that count lives only in the workflow state. A new claim, or a workflow rebuilt from the tracker, counts only `base_update` reviews. Why: no record is posted for these updates, and the limit still bounds each claim.
+- **D9** [gap] TECHNICAL-SPEC §8.4: when the update pushed nothing because the head already contained the base tip, the item waits a poll interval, keeps its old deadline, and the update stays counted. Why: GitHub's answer can be out of date for a moment; an immediate re-read could use up the limit in seconds, and an uncounted one with a new deadline could go on for ever.
+- **D10** [ambiguity] TECHNICAL-SPEC §8.4 "Stages": a `base_update_limit` escalation from `checking` has stage `review`, as the issue says and as every escalation from `checking` does. From `merging` it stays `address`.
+- **D11** [gap] TECHNICAL-SPEC §8.4: rules 5 and 6 are now 6 and 7. Decision logs written before keep the old numbers.
+- **D12** [gap] INTEGRATION-SPEC §11: the new conformance case is C27, because C25 and C26 are taken in the suite.
+- **D13** [open] INTEGRATION-SPEC §11: C26 still has no row in the table (#498 D6).
+
+## Verification
+
+The live step is written and not run: it writes to the sandbox repository.
+
+## Risks and open questions
+
+None.
+
+## Outcome
+
+_Filled in before shipping._
