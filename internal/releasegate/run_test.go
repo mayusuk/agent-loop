@@ -63,6 +63,14 @@ func jsonLines(pkg string, tests ...[2]string) []byte {
 	return []byte(b.String())
 }
 
+// mustWrite writes a fixture file and fails the test when it can't.
+func mustWrite(t *testing.T, name, data string, perm os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(name, []byte(data), perm); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type fakeGate struct {
 	t        *testing.T
 	results  map[string][][2]string // by pattern
@@ -106,7 +114,7 @@ func (f *fakeGate) runner() *Runner {
 			for _, kv := range env {
 				if p, ok := strings.CutPrefix(kv, "AGENT_LOOP_LIVE_DELIVERY_REPORT="); ok {
 					if rep := f.delivery[r.Name]; rep != "" {
-						os.WriteFile(p, []byte(rep), 0o600)
+						mustWrite(f.t, p, rep, 0o600)
 					}
 				}
 			}
@@ -363,7 +371,7 @@ func TestT4_ExecServerWaitsForTheSocketAndStopsTheProcess(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "api.sock")
 	script := filepath.Join(dir, "fake-server.sh")
-	os.WriteFile(script, []byte("#!/bin/sh\nsleep 1; : > \"$FAKE_SOCKET\"\nexec sleep 60\n"), 0o755)
+	mustWrite(t, script, "#!/bin/sh\nsleep 1; : > \"$FAKE_SOCKET\"\nexec sleep 60\n", 0o755)
 	stop, err := ExecServer{Cmd: []string{script}, Wait: 20 * time.Second}.Start(context.Background(),
 		ServerSpec{Config: "c.toml", Log: filepath.Join(dir, "log"), Socket: sock, Env: []string{"FAKE_SOCKET=" + sock}})
 	if err != nil {
@@ -377,7 +385,7 @@ func TestT4_ExecServerWaitsForTheSocketAndStopsTheProcess(t *testing.T) {
 func TestT4_ExecServerReportsAServerThatExits(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fake-server.sh")
-	os.WriteFile(script, []byte("#!/bin/sh\necho 'connecting to Temporal: refused' >&2\nexit 1\n"), 0o755)
+	mustWrite(t, script, "#!/bin/sh\necho 'connecting to Temporal: refused' >&2\nexit 1\n", 0o755)
 	_, err := ExecServer{Cmd: []string{script}, Wait: 20 * time.Second}.Start(context.Background(),
 		ServerSpec{Config: "c.toml", Log: filepath.Join(dir, "log"), Socket: filepath.Join(dir, "none.sock")})
 	if err == nil || !strings.Contains(err.Error(), "refused") {
@@ -814,7 +822,7 @@ func TestI317_ExecServerPassesConfig(t *testing.T) {
 	sock := filepath.Join(dir, "api.sock")
 	args := filepath.Join(dir, "args")
 	script := filepath.Join(dir, "fake-server.sh")
-	os.WriteFile(script, []byte("#!/bin/sh\necho \"$@\" > \""+args+"\"\n: > \"$FAKE_SOCKET\"\nexec sleep 60\n"), 0o755)
+	mustWrite(t, script, "#!/bin/sh\necho \"$@\" > \""+args+"\"\n: > \"$FAKE_SOCKET\"\nexec sleep 60\n", 0o755)
 	stop, err := ExecServer{Cmd: []string{script, "server", "start"}, Wait: 20 * time.Second}.Start(context.Background(),
 		ServerSpec{Config: "c.toml", Log: filepath.Join(dir, "log"), Socket: sock, Env: []string{"FAKE_SOCKET=" + sock}})
 	if err != nil {
