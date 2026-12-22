@@ -18,9 +18,9 @@ func TestIssue359_EveryLiveRunsLogsAreKeptScrubbedAndNamedInTheReport(t *testing
 	inner := r.StartServer
 	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
 		dir := filepath.Dir(s.Config)
-		os.WriteFile(filepath.Join(dir, "server.log"), []byte("server line with s3cret\n"), 0o600)
-		os.WriteFile(filepath.Join(dir, "worker-1.log"), []byte("worker line\n"), 0o600)
-		os.WriteFile(filepath.Join(dir, "deployment.toml.bak"), []byte("not a log"), 0o600)
+		mustWrite(t, filepath.Join(dir, "server.log"), "server line with s3cret\n", 0o600)
+		mustWrite(t, filepath.Join(dir, "worker-1.log"), "worker line\n", 0o600)
+		mustWrite(t, filepath.Join(dir, "deployment.toml.bak"), "not a log", 0o600)
 		return inner(ctx, s)
 	}
 	r.Scrub = []string{"s3cret"}
@@ -100,7 +100,7 @@ func TestIssue359_AFailedRunKeepsItsLogs(t *testing.T) {
 			inner := r.StartServer
 			r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
 				dir := filepath.Dir(s.Config)
-				os.WriteFile(filepath.Join(dir, "server.log"), []byte("why it failed s3cret\n"), 0o600)
+				mustWrite(t, filepath.Join(dir, "server.log"), "why it failed s3cret\n", 0o600)
 				return inner(ctx, s)
 			}
 			r.Scrub = []string{"s3cret"}
@@ -129,7 +129,7 @@ func TestIssue365_AKeptLogIsNotTruncated(t *testing.T) {
 	long := strings.Repeat("first line\n", 1000) + "last s3cret line\n"
 	inner := r.StartServer
 	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
-		os.WriteFile(filepath.Join(filepath.Dir(s.Config), "server.log"), []byte(long), 0o600)
+		mustWrite(t, filepath.Join(filepath.Dir(s.Config), "server.log"), long, 0o600)
 		return inner(ctx, s)
 	}
 	r.Scrub = []string{"s3cret"}
@@ -151,7 +151,7 @@ func TestIssue365_AKeptLogOverTheCapKeepsItsTail(t *testing.T) {
 	long := strings.Repeat("early line\n", 50) + "the failure s3cret\n"
 	inner := r.StartServer
 	r.StartServer = func(ctx context.Context, s ServerSpec) (func() error, error) {
-		os.WriteFile(filepath.Join(filepath.Dir(s.Config), "server.log"), []byte(long), 0o600)
+		mustWrite(t, filepath.Join(filepath.Dir(s.Config), "server.log"), long, 0o600)
 		return inner(ctx, s)
 	}
 	r.Scrub = []string{"s3cret"}

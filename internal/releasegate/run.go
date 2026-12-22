@@ -828,8 +828,8 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		// and Temporal have stopped and written their last lines.
 		defer r.keepLogs(filepath.Dir(cfg.Deployment), name, &goTestOut)
 		// Deferred after keepLogs, so it runs once the server has stopped.
-		started := r.now()
-		defer r.keepRunOutputs(name, cfg.Project, started)
+		// Its runDirTimes argument is read here, before the server starts.
+		defer r.keepRunOutputs(name, cfg.Project, r.runDirTimes(name))
 		stop, err := r.startServer(ctx, cfg, env)
 		if err != nil {
 			return nil, nil, fmt.Errorf("starting the server: %w", err)

@@ -167,20 +167,9 @@ func TestIssue404_AFailedHandlerRunsOutputIsKeptRedacted(t *testing.T) {
 	r.Scrub = []string{"s3cret-value"}
 	out := t.TempDir()
 	r.LogDir, r.LogRel = filepath.Join(out, "release-gate-logs"), "release-gate-logs"
-	write := func(dir, result, log string) {
-		d := filepath.Join(runs, dir)
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if result != "" {
-			os.WriteFile(filepath.Join(d, "result.json"), []byte(result), 0o600)
-		}
-		os.WriteFile(filepath.Join(d, "run.log"), []byte(log), 0o600)
-	}
+	write := func(dir, result, log string) { writeRunDir(t, runs, dir, result, log, time.Time{}) }
 	// A failed run of an earlier gate run is not this run's.
-	write("item_agent-loop-sandbox_1_1_implement_1_1", `{"result":"failed"}`, "old\n")
-	old := time.Now().Add(-time.Hour)
-	os.Chtimes(filepath.Join(runs, "item_agent-loop-sandbox_1_1_implement_1_1"), old, old)
+	writeRunDir(t, runs, "item_agent-loop-sandbox_1_1_implement_1_1", `{"result":"failed"}`, "old\n", time.Now().Add(-time.Hour))
 	inner := r.GoTest
 	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
 		write("item_agent-loop-sandbox_30_1_implement_1_1", `{"result":"failed","failed":{"reason":"no new commit since d9ae555"}}`,
@@ -221,6 +210,25 @@ func TestIssue404_AFailedHandlerRunsOutputIsKeptRedacted(t *testing.T) {
 	}
 }
 
+// writeRunDir writes a handler run's directory under runs. An empty result is
+// not written, and a zero mtime leaves the directory's own.
+func writeRunDir(t *testing.T, runs, dir, result, log string, mtime time.Time) {
+	t.Helper()
+	d := filepath.Join(runs, dir)
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if result != "" {
+		mustWrite(t, filepath.Join(d, "result.json"), result, 0o600)
+	}
+	mustWrite(t, filepath.Join(d, "run.log"), log, 0o600)
+	if !mtime.IsZero() {
+		if err := os.Chtimes(d, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // keepRunsRig is a tier-4 docker run whose test writes the given handler
 // run directories (name to result.json and run.log; an empty result.json is
 // not written) into a runs directory. It returns the result and the gate's
@@ -237,14 +245,7 @@ func keepRunsRig(t *testing.T, dirs map[string][2]string) (Result, string) {
 	inner := r.GoTest
 	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
 		for dir, files := range dirs {
-			d := filepath.Join(runs, dir)
-			if err := os.MkdirAll(d, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if files[0] != "" {
-				os.WriteFile(filepath.Join(d, "result.json"), []byte(files[0]), 0o600)
-			}
-			os.WriteFile(filepath.Join(d, "run.log"), []byte(files[1]), 0o600)
+			writeRunDir(t, runs, dir, files[0], files[1], time.Time{})
 		}
 		return inner(ctx, run, env)
 	}
@@ -264,6 +265,111 @@ func TestIssue404_ANeedsOwnerHandlerRunIsKept(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(logDir, "tier4-1", "runs", dir, "result.json"))
 	if err != nil || !strings.Contains(string(b), "needs_owner") {
 		t.Errorf("result.json = %q, %v", b, err)
+	}
+}
+
+// Issue #571: the file system's clock can run behind the process's (Linux
+// stamps files with the time of the last kernel tick), so a run written right
+// after the start can carry a time in the second before it. It is still this
+// run's.
+func TestIssue571_ARunStampedJustBeforeTheStartIsKept(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{DeliveryDocker}
+	r.RunsDir = t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(t.TempDir(), "release-gate-logs"), "release-gate-logs"
+	second := time.Now().Truncate(time.Second)
+	r.Now = func() time.Time { return second.Add(time.Millisecond) }
+	added, reused := "item_agent-loop-sandbox_32_1_implement_1_1", "item_agent-loop-sandbox_33_1_implement_1_1"
+	// One directory is there before the start and written to again after it.
+	writeRunDir(t, r.RunsDir, reused, "", "started\n", second.Add(-time.Hour))
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		for _, dir := range []string{added, reused} {
+			writeRunDir(t, r.RunsDir, dir, `{"result":"needs_owner"}`, "asked the owner\n", second.Add(-time.Millisecond))
+		}
+		return inner(ctx, run, env)
+	}
+	logs := r.Execute(context.Background(), []int{4}, "c", nil).Tiers[0].Logs
+	for _, dir := range []string{added, reused} {
+		for _, file := range []string{"result.json", "run.log"} {
+			if want := "release-gate-logs/tier4-1/runs/" + dir + "/" + file; !slices.Contains(logs, want) {
+				t.Errorf("tier logs %v lack %s", logs, want)
+			}
+		}
+	}
+}
+
+// Issue #571: a run that failed just before the start, in the same second,
+// is an earlier run's.
+func TestIssue571_ARunFinishedJustBeforeTheStartIsNotKept(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{DeliveryDocker}
+	r.RunsDir = t.TempDir()
+	r.LogDir, r.LogRel = filepath.Join(t.TempDir(), "release-gate-logs"), "release-gate-logs"
+	second := time.Now().Truncate(time.Second)
+	r.Now = func() time.Time { return second.Add(900 * time.Millisecond) }
+	writeRunDir(t, r.RunsDir, "item_agent-loop-sandbox_32_1_implement_1_1", `{"result":"failed"}`, "an earlier run\n", second.Add(100*time.Millisecond))
+	for _, l := range r.Execute(context.Background(), []int{4}, "c", nil).Tiers[0].Logs {
+		if strings.Contains(l, "/runs/") {
+			t.Errorf("kept %s", l)
+		}
+	}
+}
+
+// Work plan #571 D1: when the results directory can't be listed at the start,
+// a failed run is still kept, and the gate says why earlier ones may be too.
+func TestIssue571_AnUnlistableResultsDirAtTheStartLosesNoRun(t *testing.T) {
+	f := passing(t)
+	r := f.runner()
+	r.Subs = []string{DeliveryDocker}
+	var said strings.Builder
+	r.Out = &said
+	r.RunsDir = filepath.Join(t.TempDir(), "results")
+	mustWrite(t, r.RunsDir, "not a directory", 0o600)
+	r.LogDir, r.LogRel = filepath.Join(t.TempDir(), "release-gate-logs"), "release-gate-logs"
+	dir := "item_agent-loop-sandbox_32_1_implement_1_1"
+	inner := r.GoTest
+	r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+		if err := os.Remove(r.RunsDir); err != nil {
+			t.Fatal(err)
+		}
+		writeRunDir(t, r.RunsDir, dir, `{"result":"failed"}`, "failed\n", time.Time{})
+		return inner(ctx, run, env)
+	}
+	logs := r.Execute(context.Background(), []int{4}, "c", nil).Tiers[0].Logs
+	if want := "release-gate-logs/tier4-1/runs/" + dir + "/result.json"; !slices.Contains(logs, want) {
+		t.Errorf("tier logs %v lack %s", logs, want)
+	}
+	if !strings.Contains(said.String(), "listing the handler runs before tier4-1") {
+		t.Errorf("the gate said %q", said.String())
+	}
+}
+
+// Review of #589, R4: a run directory that can't be read is named, before and
+// after the run, instead of being skipped in silence.
+func TestIssue571_AnUnreadableRunDirIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	var said strings.Builder
+	r := &Runner{Out: &said, RunsDir: t.TempDir(), LogDir: t.TempDir()}
+	dir := "item_agent-loop-sandbox_32_1_implement_1_1"
+	writeRunDir(t, r.RunsDir, dir, `{"result":"failed"}`, "failed\n", time.Time{})
+	// Listable but not searchable: ReadDir works and every Info fails.
+	if err := os.Chmod(r.RunsDir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(r.RunsDir, 0o700) })
+	r.runDirTimes("tier4-1")
+	if want := "reading the handler run " + dir + " before tier4-1"; !strings.Contains(said.String(), want) {
+		t.Errorf("before the run the gate said %q, want %q", said.String(), want)
+	}
+	said.Reset()
+	r.keepRunOutputs("tier4-1", "agent-loop-sandbox", nil)
+	if want := "keeping the handler run " + dir + ": "; !strings.Contains(said.String(), want) {
+		t.Errorf("after the run the gate said %q, want %q", said.String(), want)
 	}
 }
 
