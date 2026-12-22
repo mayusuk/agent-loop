@@ -24,7 +24,7 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 
 ## Steps
 
-- [ ] Port, fake, GitHub adapter, stub and conformance case C27
+- [x] Port, fake, GitHub adapter, stub and conformance case C27
 - [ ] Core rule 5 with the tests from the issue
 - [ ] `CheckGates` reads the conflict; Temporal scenarios
 - [ ] Live step in the release gate's `gate fix` run
@@ -47,9 +47,9 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 - **D4** [gap] TECHNICAL-SPEC §8.4 rule 5: the conflict is read only when no gate failed. Why: rules 2 to 4 win over rule 5, so the read would change nothing.
 - **D5** [ambiguity] TECHNICAL-SPEC §8.4, FR-6 AC10: a head whose gates all pass starts its review even if it conflicts (rule 1); `merging` handles the conflict later (§8.1 cause 3).
 - **D6** [ambiguity] FR-6 AC6: a base update from `checking` returns there with the kept review and no `base_update` review follows. The kept review gets no `resolved_paths`. Why: the owed review hasn't happened and covers the merge commit; the contract gives `resolved_paths` only to `base_update` reviews.
-- **D7** [gap] FR-6 AC7: the update is counted when it starts (merging's are counted by their review, which doesn't exist here). It is uncounted when the head moved before the merge, or when the daily limit, a provider limit or a hold stopped the address run before its first attempt finished. Why: the update starts again after each of these, and would be counted twice.
+- **D7** [gap] FR-6 AC7: the update is counted when it starts (merging's are counted by their review, which doesn't exist here). It is uncounted when the head moved before the merge, or when the daily limit, a provider limit or a hold stopped the address run on its first start. Why: the update starts again after each of these, and would be counted twice.
 - **D8** [gap] TECHNICAL-SPEC §10: that count lives only in the workflow state. A new claim, or a workflow rebuilt from the tracker, counts only `base_update` reviews. Why: no record is posted for these updates, and the limit still bounds each claim.
-- **D9** [gap] TECHNICAL-SPEC §8.4: when the update pushed nothing because the head already contained the base tip, the item waits a poll interval, keeps its old deadline, and the update stays counted. Why: GitHub's answer can be out of date for a moment; an immediate re-read could use up the limit in seconds, and an uncounted one with a new deadline could go on for ever.
+- **D9** [gap] TECHNICAL-SPEC §8.4: when the update pushed nothing (the head already contained the base tip, or it moved first), the item waits a poll interval and keeps its old deadline. In the first case the update stays counted. Why: GitHub's answer can be out of date for a moment; an immediate re-read could use up the limit in seconds, and an uncounted one with a new deadline could go on for ever.
 - **D10** [ambiguity] TECHNICAL-SPEC §8.4 "Stages": a `base_update_limit` escalation from `checking` has stage `review`, as the issue says and as every escalation from `checking` does. From `merging` it stays `address`.
 - **D11** [gap] TECHNICAL-SPEC §8.4: rules 5 and 6 are now 6 and 7. Decision logs written before keep the old numbers.
 - **D12** [gap] INTEGRATION-SPEC §11: the new conformance case is C27, because C25 and C26 are taken in the suite.

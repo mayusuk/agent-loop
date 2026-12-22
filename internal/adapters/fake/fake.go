@@ -351,9 +351,30 @@ func (f *Fake) mergeBase(a, b ports.Commit) *commit {
 	return best
 }
 
+// conflicts reports whether a and b changed the same file since their
+// merge base, each to a different result.
+func (f *Fake) conflicts(a, b ports.Commit) bool {
+	x, y := f.commits[a].files, f.commits[b].files
+	base := map[string]string{}
+	if mb := f.mergeBase(a, b); mb != nil {
+		base = mb.files
+	}
+	same := func(m, n map[string]string, p string) bool {
+		mv, inM := m[p]
+		nv, inN := n[p]
+		return inM == inN && mv == nv
+	}
+	for p := range unionKeys(x, y) {
+		if !same(x, y, p) && !same(base, x, p) && !same(base, y, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // merge3 merges the files of theirs into ours from their merge base: a file
-// theirs changed takes theirs, any other keeps ours. The fake has no
-// conflicts.
+// theirs changed takes theirs, any other keeps ours. A merge never stops on
+// a conflict; Host.Conflicts reports one.
 func (f *Fake) merge3(ours, theirs ports.Commit) map[string]string {
 	o, t := f.commits[ours].files, f.commits[theirs].files
 	base := map[string]string{}

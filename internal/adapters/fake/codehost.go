@@ -300,6 +300,27 @@ func (h *Host) ContainsBase(ctx context.Context, ref ports.ChangeRef) (bool, err
 	return f.reachable(f.head(c))[f.branches[f.cfg.BaseBranch]], nil
 }
 
+// Conflicts reports whether the change's head cm conflicts with the base
+// tip: both changed the same file since their merge base, differently.
+func (h *Host) Conflicts(ctx context.Context, ref ports.ChangeRef, cm ports.Commit) (ports.ConflictState, error) {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return "", err
+	}
+	defer f.mu.Unlock()
+	c, err := f.change(ref)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case c.state != ports.ChangeStateOpen || f.head(c) != cm:
+		return ports.ConflictUnknown, nil
+	case f.conflicts(f.branches[f.cfg.BaseBranch], cm):
+		return ports.ConflictYes, nil
+	}
+	return ports.ConflictNo, nil
+}
+
 // Gates reports each required gate's latest result on commit cm (D10).
 func (h *Host) Gates(ctx context.Context, ref ports.ChangeRef, cm ports.Commit) ([]ports.GateResult, error) {
 	f := (*Fake)(h)

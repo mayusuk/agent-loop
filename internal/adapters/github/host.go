@@ -191,6 +191,9 @@ type pullRequest struct {
 	MergedBy  *user      `json:"merged_by"`
 	// MergeCommitSHA is the commit the merge made on the base.
 	MergeCommitSHA string `json:"merge_commit_sha"`
+	// Mergeable is null while GitHub works it out, and in lists.
+	Mergeable      *bool  `json:"mergeable"`
+	MergeableState string `json:"mergeable_state"`
 	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
@@ -603,6 +606,25 @@ func (h *Host) ContainsBase(ctx context.Context, ref ports.ChangeRef) (bool, err
 		return false, err
 	}
 	return c.BehindBy == 0, nil
+}
+
+// Conflicts reads GitHub's mergeability of head c (§8.3). It answers
+// ConflictUnknown, with no retry, while GitHub works it out and while the
+// pull request shows another head than c, as for a moment after a push.
+func (h *Host) Conflicts(ctx context.Context, ref ports.ChangeRef, c ports.Commit) (ports.ConflictState, error) {
+	p, err := h.pull(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case p.Head.SHA != string(c) || p.Mergeable == nil:
+		return ports.ConflictUnknown, nil
+	case *p.Mergeable:
+		return ports.ConflictNo, nil
+	case strings.EqualFold(p.MergeableState, "dirty"):
+		return ports.ConflictYes, nil
+	}
+	return ports.ConflictUnknown, nil
 }
 
 // Merge merges the pull request as the loop, pinned to the reviewed head
