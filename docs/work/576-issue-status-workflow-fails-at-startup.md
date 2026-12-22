@@ -3,7 +3,7 @@
 **Issue:** [#576](https://github.com/mayusuk/agent-loop/issues/576) (bug)
 **Branch:** `issue/576-issue-status-workflow-fails-at-startup`
 **Base:** `origin/main @ 9213da7` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -28,7 +28,7 @@ The event no longer carries the PR, so the script asks `commits/<sha>/pulls` and
 
 ## Steps
 
-- [ ] Tests that run the workflow's script with a fake `gh`, and a guard against `pull_request_target`; then the new trigger and lookup
+- [x] Tests that run the workflow's script with a fake `gh`, and a guard against `pull_request_target`; then the new trigger and lookup
 
 ## Acceptance criteria
 
@@ -54,4 +54,4 @@ None.
 
 ## Outcome
 
-_Pending._
+Done as in Approach. The tests failed against the old file and pass with the new one. The `work-issue` skill's template (`templates/issue-status.yml`) has the same fault and lives outside this repository, so it is reported to the owner, not changed here. The missed issues are listed in the PR. No follow-up issues filed.

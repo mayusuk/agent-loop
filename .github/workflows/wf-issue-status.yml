@@ -1,12 +1,14 @@
 name: Issue status
 
 # gh-wf: when a pull request merges into main, close the issues it resolves and
-# label them done. pull_request_target lets the token edit issues for PRs from forks.
-# It never checks out or runs PR code; PR text reaches the shell only via env vars.
+# label them done. A merge is a push to main, so this runs main's own copy of the
+# file with a token that can edit issues, also when the PR came from a fork. Don't
+# use pull_request_target: GitHub blocks it on public repositories by default since
+# 2026-12-02, and every run ends in startup_failure (#576).
+# It never checks out or runs PR code; PR text is only ever data in shell variables.
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
 
 permissions:
@@ -15,18 +17,30 @@ permissions:
 
 jobs:
   close-linked-issues:
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
       - name: Mark linked issues done
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
+          # The PR whose merge made this commit. GitHub can link the two a few
+          # seconds after the push, so look more than once.
+          pr=
+          for wait in 0 5 10 15; do
+            sleep "$wait"
+            ok=1
+            prs=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls") || { ok=0; continue; }
+            pr=$(jq -c --arg sha "$GITHUB_SHA" 'map(select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)) | first // empty' <<<"$prs")
+            [ -z "$pr" ] || break
+          done
+          [ "$ok" = 1 ] || { echo "could not look up the pull request for $GITHUB_SHA" >&2; exit 1; }
+          [ -n "$pr" ] || { echo "$GITHUB_SHA is not a pull request merge"; exit 0; }
+          PR_URL=$(jq -r .html_url <<<"$pr")
+          PR_BODY=$(jq -r '.body // ""' <<<"$pr")
+          HEAD_REF=$(jq -r .head.ref <<<"$pr")
+          echo "merged: $PR_URL"
           numbers=$(
             {
               printf '%s\n' "$PR_BODY" | grep -oiE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+' || true
