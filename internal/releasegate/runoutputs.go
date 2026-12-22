@@ -36,9 +36,17 @@ func (r *Runner) runDirTimes(name string) map[string]time.Time {
 	}
 	times := map[string]time.Time{}
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && e.IsDir() {
-			times[e.Name()] = info.ModTime()
+		if !e.IsDir() {
+			continue
 		}
+		info, err := e.Info()
+		if err != nil {
+			if !os.IsNotExist(err) {
+				r.say("reading the handler run %s before %s, so it may be kept too: %v", e.Name(), name, err)
+			}
+			continue
+		}
+		times[e.Name()] = info.ModTime()
 	}
 	return times
 }
@@ -69,6 +77,9 @@ func (r *Runner) keepRunOutputs(name, project string, before map[string]time.Tim
 		}
 		info, err := e.Info()
 		if err != nil {
+			if !os.IsNotExist(err) {
+				r.say("keeping the handler run %s: %v", e.Name(), err)
+			}
 			continue
 		}
 		if t, ok := before[e.Name()]; ok && t.Equal(info.ModTime()) {

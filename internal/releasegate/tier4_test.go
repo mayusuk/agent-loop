@@ -347,6 +347,32 @@ func TestIssue571_AnUnlistableResultsDirAtTheStartLosesNoRun(t *testing.T) {
 	}
 }
 
+// Review of #589, R4: a run directory that can't be read is named, before and
+// after the run, instead of being skipped in silence.
+func TestIssue571_AnUnreadableRunDirIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	var said strings.Builder
+	r := &Runner{Out: &said, RunsDir: t.TempDir(), LogDir: t.TempDir()}
+	dir := "item_agent-loop-sandbox_32_1_implement_1_1"
+	writeRunDir(t, r.RunsDir, dir, `{"result":"failed"}`, "failed\n", time.Time{})
+	// Listable but not searchable: ReadDir works and every Info fails.
+	if err := os.Chmod(r.RunsDir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(r.RunsDir, 0o700) })
+	r.runDirTimes("tier4-1")
+	if want := "reading the handler run " + dir + " before tier4-1"; !strings.Contains(said.String(), want) {
+		t.Errorf("before the run the gate said %q, want %q", said.String(), want)
+	}
+	said.Reset()
+	r.keepRunOutputs("tier4-1", "agent-loop-sandbox", nil)
+	if want := "keeping the handler run " + dir + ": "; !strings.Contains(said.String(), want) {
+		t.Errorf("after the run the gate said %q, want %q", said.String(), want)
+	}
+}
+
 // Issue #404 R3: a kept run.log over the cap keeps its last keptLogCap bytes,
 // like the other kept logs (issue #365): the head goes, the final result line
 // stays.
