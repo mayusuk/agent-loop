@@ -82,6 +82,9 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 		} else {
 			spec.Seq = d.s.UncountedReviews
 		}
+		if pl.kind == contract.KindBaseUpdate && d.s.LatestReview != nil {
+			spec.Since = d.s.LatestReview.Commit
+		}
 		r.Review = spec
 	case contract.StageAddress:
 		spec := &AddressSpec{Mode: pl.mode}
@@ -146,7 +149,7 @@ func (d *decision) startAddress(mode contract.AddressMode) {
 // The agent-free merge comes first; only conflicts start an
 // address run. It escalates when max_base_updates is used up (FR-6 AC7, D8).
 func (d *decision) beginBaseUpdate(stage contract.Stage) {
-	if d.s.BaseUpdates >= d.p.maxBaseUpdates() {
+	if d.s.baseUpdatesUsed() >= d.p.maxBaseUpdates() {
 		d.escalate(Escalation{Reason: ReasonBaseUpdateLimit, Stage: stage}, "FR-6 AC7 base-update limit used up")
 		return
 	}

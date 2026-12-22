@@ -41,6 +41,17 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 	if r.Intn(4) == 0 {
 		return ownerEvent(r, at, head)
 	}
+	// An update the core asked for is mostly answered (TECHNICAL-SPEC §8.4
+	// rule 5).
+	if s.UpdatingBase && r.Intn(3) > 0 {
+		switch r.Intn(4) {
+		case 0:
+			return BaseUpdateRefused{At: at}
+		case 1:
+			return BaseUpdated{At: at, Head: head}
+		}
+		return BaseConflicts{At: at}
+	}
 	switch r.Intn(19) {
 	case 0:
 		return Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
@@ -164,5 +175,54 @@ func TestTECH4_DecideIsDeterministic(t *testing.T) {
 				t.Fatalf("seed %d event %d: no decision record", seed, i)
 			}
 		}
+	}
+}
+
+// Whatever happens, an item never has a negative count of base updates and
+// never uses more than max_base_updates (FR-6 AC7).
+func TestFR6AC7_BaseUpdatesStayWithinTheLimit(t *testing.T) {
+	fromChecking, limited := 0, 0
+	for seed := int64(1); seed <= 3000; seed++ {
+		r := rand.New(rand.NewSource(seed))
+		p := Policy{MaxRounds: 5, MaxBaseUpdates: 1 + r.Intn(2)}
+		s := ItemState{}
+		for i := range 80 {
+			e := randomEvent(r, s, i)
+			// Go on where random events rarely do: into checking, a
+			// conflict there, a review with no findings, a moved base.
+			if at := (At{t0.Add(time.Duration(i) * time.Minute)}); r.Intn(3) > 0 {
+				switch {
+				case s.State == StateNone:
+					e = Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
+				case s.State == StateImplementing && s.Run != nil:
+					e = StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeDone,
+						Implement: &ImplementOutcome{Change: "57", Head: "h1"}}
+				case s.State == StateInReview && s.Run != nil:
+					e = StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeDone,
+						Review: &ReviewOutcome{Commit: s.Change.Head, Kind: s.Run.Review.Kind}}
+				case s.State == StateChecking:
+					e = GatesChecked{At: at, Head: s.Change.Head, Conflicts: r.Intn(2) == 0,
+						Gates: []Gate{{Name: "test", State: []GateState{GatePass, GateMissing}[r.Intn(2)]}}}
+				case s.State == StateMerging:
+					e = MergeChecked{At: at, Head: s.Change.Head}
+				}
+			}
+			next, acts := Decide(s, e, p)
+			if next.BaseUpdates < 0 || next.baseUpdatesUsed() > p.MaxBaseUpdates {
+				t.Fatalf("seed %d event %d %s: %d base updates used of %d (%s)", seed, i, e.Name(),
+					next.baseUpdatesUsed(), p.MaxBaseUpdates, acts[len(acts)-1].(RecordDecision).Record.Rule)
+			}
+			if s.BaseUpdateFrom == nil && next.BaseUpdateFrom != nil {
+				fromChecking++
+			}
+			if next.Escalation != nil && next.Escalation.Reason == ReasonBaseUpdateLimit {
+				limited++
+			}
+			s = next
+		}
+	}
+	t.Logf("%d base updates from checking, %d decisions at the limit", fromChecking, limited)
+	if fromChecking == 0 || limited == 0 {
+		t.Fatalf("%d base updates from checking and %d at the limit: the events don't reach them", fromChecking, limited)
 	}
 }

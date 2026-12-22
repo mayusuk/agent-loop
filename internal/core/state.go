@@ -104,7 +104,8 @@ type ItemState struct {
 	RoundsUsed  int
 	RoundsAdded int
 	// BaseUpdates counts non-stale base_update reviews, and the base
-	// updates started from checking, which have none (FR-6 AC7, D8).
+	// updates started from checking, which have none (FR-6 AC7, D8). The
+	// limit is checked on baseUpdatesUsed.
 	BaseUpdates int
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
@@ -213,7 +214,11 @@ type ReviewSpec struct {
 	// a kind other than round; the review's record key holds it, so a
 	// rerun finds its own review and a later review of the same commit
 	// doesn't (work plan #25 D4).
-	Seq          int
+	Seq int
+	// Since is the latest reviewed commit, set for a base_update review:
+	// the paths every base merge since then resolved are its
+	// resolved_paths (INTEGRATION-SPEC §5.2).
+	Since        string `json:",omitempty"`
 	RuleFindings []string
 	RuleManual   []string
 }
@@ -292,6 +297,18 @@ type Escalation struct {
 
 // Allowance is the item's round allowance (§5, FR-6 AC8).
 func (s ItemState) Allowance(p Policy) int { return p.maxRounds() + s.RoundsAdded }
+
+// baseUpdatesUsed is what counts against max_base_updates: every base
+// update that started, whichever state it started from. One from merging is
+// in BaseUpdates only once its base_update review completes, so while that
+// review is owed (NextKind) it is added here (FR-6 AC7, TECHNICAL-SPEC §8.4
+// rule 5).
+func (s ItemState) baseUpdatesUsed() int {
+	if s.NextKind == contract.KindBaseUpdate {
+		return s.BaseUpdates + 1
+	}
+	return s.BaseUpdates
+}
 
 // Blocking returns the IDs of unresolved findings at or above the threshold.
 func (s ItemState) Blocking(p Policy) []string {

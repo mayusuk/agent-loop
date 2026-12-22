@@ -250,3 +250,128 @@ func TestFR18AC1_FailedBaseUpdateFromCheckingEscalates(t *testing.T) {
 	}
 	h.owner(MarkerNeedsOwner, false).checking(contract.KindRound).baseUpdates(1)
 }
+
+// owedBaseUpdate is an item whose base update from merging pushed h3 and
+// whose base_update review waits for its gates.
+func owedBaseUpdate(t *testing.T, p Policy) *harness {
+	t.Helper()
+	h := merging(t, p).manual()
+	c := clean()
+	c.ContainsBase = false
+	h.check(c).state(StateAddressing)
+	return h.do(BaseUpdated{At: h.at(), Head: "h3"}).checking(contract.KindBaseUpdate)
+}
+
+// An update from merging whose review is still owed is used up too: with a
+// limit of n, no path starts update n+1 (review R2).
+func TestFR6AC7_OwedBaseUpdateReviewUsesTheLimit(t *testing.T) {
+	h := owedBaseUpdate(t, Policy{MaxBaseUpdates: 1})
+	h.conflict(missing("test")).escalation(ReasonBaseUpdateLimit)
+	if hasAction[UpdateBase](h.acts) {
+		t.Fatalf("actions %v", h.record().Actions)
+	}
+	// The escalation doesn't forget the owed update.
+	h.owner(MarkerNeedsOwner, false).checking(contract.KindBaseUpdate).conflict(missing("test")).escalation(ReasonBaseUpdateLimit)
+
+	// A limit of 2 allows one more, and the owed review counts once.
+	h = owedBaseUpdate(t, Policy{MaxBaseUpdates: 2}).conflict(missing("test")).updating(contract.KindBaseUpdate, 1)
+	h.do(BaseUpdated{At: h.at(), Head: "h4"}).checking(contract.KindBaseUpdate)
+	if got := h.s.baseUpdatesUsed(); got != 2 {
+		t.Fatalf("used %d, want 2", got)
+	}
+	h.gates("h4", pass("test")).reviewed(nil).state(StateMerging).baseUpdates(2)
+	if got := h.s.baseUpdatesUsed(); got != 2 {
+		t.Fatalf("used %d after the review, want 2", got)
+	}
+	c := clean()
+	c.Head, c.ContainsBase = "h4", false
+	h.check(c).escalation(ReasonBaseUpdateLimit)
+}
+
+// A project pause held the update: leaving it gives the wait a new time
+// limit, as it does in checking (review R3).
+func TestFR10AC8_ProjectResumeDuringABaseUpdateFromChecking(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		h := conflicted(t, Policy{})
+		if paused {
+			h.owner(MarkerPaused, true)
+		}
+		resumed := h.s.BaseUpdateFrom.Kept.Deadline.Add(5 * time.Hour)
+		h.do(ProjectResumed{At{resumed}})
+		if paused {
+			h.owner(MarkerPaused, false)
+		}
+		h.state(StateAddressing)
+		h.do(BaseUpdateRefused{At{resumed.Add(time.Minute)}}).state(StateChecking).baseUpdates(0)
+		if want := resumed.Add(h.p.limits(StageMerge).TimeLimit); !h.s.GateWait.Deadline.Equal(want) {
+			t.Fatalf("deadline %v, want %v", h.s.GateWait.Deadline, want)
+		}
+		h.do(GatesChecked{At: At{resumed.Add(2 * time.Minute)}, Head: "h1", Gates: []Gate{pending("test")}}).state(StateChecking)
+	}
+}
+
+// An address run the trust check refused never ran: its update isn't
+// counted, and the approved item starts it again (review R4).
+func TestFR13AC6_TrustRefusedBaseUpdateFromCheckingIsNotCounted(t *testing.T) {
+	h := conflicted(t, Policy{MaxBaseUpdates: 1})
+	h.do(BaseConflicts{At: h.at()}).refuse(untrusted("x1")).state(StateEscalated).baseUpdates(0)
+	h.owner(MarkerNeedsOwner, false).checking(contract.KindRound).conflict(missing("test")).updating(contract.KindRound, 1)
+
+	// Refused under a pause: uncounted once.
+	h = conflicted(t, Policy{MaxBaseUpdates: 1})
+	h.do(BaseConflicts{At: h.at()}).owner(MarkerPaused, true).refuse(untrusted("x1")).baseUpdates(0)
+
+	// A refused retry follows a run that happened: still counted.
+	h = conflicted(t, Policy{})
+	h.do(BaseConflicts{At: h.at()}).result(contract.OutcomeFailed).refuse(untrusted("x1")).baseUpdates(1)
+}
+
+// A crashed address run runs again for the same update (review R6).
+func TestFR16AC1_CrashDuringABaseUpdateFromChecking(t *testing.T) {
+	h := conflicted(t, Policy{})
+	h.do(BaseConflicts{At: h.at()})
+	h.do(StageCrashed{At: h.at(), RunID: h.runID()}).addressMode(contract.ModeBaseUpdate).baseUpdates(1)
+	h.addressed("h2").checking(contract.KindRound).baseUpdates(1)
+}
+
+// The other ways into checking, as seen on Focus items 141 and 145: a gate
+// fix's push, and a round's address run. Each gets its base update and then
+// the review it was owed.
+func TestFR6AC10_ConflictAfterAGateFixOrARound(t *testing.T) {
+	update := func(h *harness, kind contract.ReviewKind) {
+		h.t.Helper()
+		h.conflict(missing("test")).updating(kind, 1)
+		h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate).addressed("h3").checking(kind)
+		h.gates("h3", pass("test")).reviewKind(kind)
+	}
+	t.Run("gate fix", func(t *testing.T) {
+		h := newHarness(t, Policy{}).manual().start(nil).implemented("h1").checking(contract.KindRound)
+		h.gates("h1", fail("test")).addressMode(contract.ModeGateFailed).addressed("h2").checking(contract.KindRound)
+		update(h, contract.KindRound)
+		if h.s.GateFixes != 1 || h.runStage().Review.Round != 1 {
+			t.Fatalf("gate fixes %d, round %d, want 1 and 1", h.s.GateFixes, h.runStage().Review.Round)
+		}
+	})
+	t.Run("round", func(t *testing.T) {
+		h := inReview(t, Policy{}).manual().reviewed([]Finding{open4})
+		h.addressMode(contract.ModeFindings).addressed("h2").checking(contract.KindRound)
+		update(h, contract.KindRound)
+		if rv := h.runStage().Review; rv.Round != 2 || len(rv.RuleFindings) != 1 {
+			t.Fatalf("review %+v, want round 2 ruling on the finding", rv)
+		}
+	})
+}
+
+// A base_update review names the latest reviewed commit, so the paths of
+// every merge since are listed for it (review R5).
+func TestFR6AC6_BaseUpdateReviewSinceTheLatestReview(t *testing.T) {
+	h := owedBaseUpdate(t, Policy{})
+	reviewed := h.s.LatestReview.Commit
+	h.conflict(missing("test")).do(BaseConflicts{At: h.at()}).addressed("h4").gates("h4", pass("test")).reviewKind(contract.KindBaseUpdate)
+	if rv := h.runStage().Review; rv.Commit != "h4" || rv.Since != reviewed {
+		t.Fatalf("review %+v, want h4 since %s", rv, reviewed)
+	}
+	if rv := inReview(t, Policy{}).runStage().Review; rv.Since != "" {
+		t.Fatalf("a round has since %q", rv.Since)
+	}
+}

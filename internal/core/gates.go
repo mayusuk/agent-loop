@@ -180,8 +180,8 @@ func (d *decision) backToChecking(pushed bool) bool {
 }
 
 // uncountBaseUpdate takes back the count of a base update started from
-// checking whose address run a limit or a hold stopped on its first start:
-// the next gate read starts the update again.
+// checking whose address run a limit, a hold or the trust check stopped on
+// its first start: the next gate read starts the update again.
 func (d *decision) uncountBaseUpdate() {
 	if d.s.BaseUpdateFrom == nil {
 		return

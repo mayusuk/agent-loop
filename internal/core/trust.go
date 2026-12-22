@@ -101,6 +101,7 @@ func (d *decision) trustRefused(e TrustRefused) {
 		d.rule = "FR-13 AC6 named commits approved: start"
 		return
 	}
+	d.uncountBaseUpdate()
 	d.escalateUntrusted(v, e.Report.Causes, r.Stage, "FR-13 AC5 untrusted change before "+string(r.Stage))
 }
 
