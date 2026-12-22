@@ -600,7 +600,7 @@ owners   = [{ login = "mayur-github-login", id = 1234567 }]   # matched by id (I
 | `limits.agent_runs` | `2` | 1 to the deployment limit (default 4) | FR-16 AC2 (v0.2) | server |
 | `timezone` | the server's local time zone | an IANA name | FR-16 AC4 | server |
 | `intervals.supervisor`, `intervals.poll` | `10m`, `60s` | `1m`–`60m`, `15s`–`10m`, poll not longer than supervisor | FR-12 AC1, §6.2 | server |
-| `stages.<stage>.*` | INTEGRATION-SPEC §13 | | FR-16 AC1 | `time_limit`, `attempts`, `capabilities`: server. The rest: worker |
+| `stages.<stage>.*`, except the keys that have their own row below | INTEGRATION-SPEC §13 | | FR-16 AC1 | `time_limit`, `attempts`, `capabilities`: server. The rest: worker |
 | `stages.<stage>.command`, `stages.<stage>.contract` | INTEGRATION-SPEC §13 | | FR-12 AC5 | both |
 | `stages.<stage>.image` | none | a container image reference with no whitespace. Required when `runner = "docker"`, rejected for any other runner and on `stages.merge`. The project's image extends the base image `ghcr.io/mayusuk/agent-loop-base:<version>` (T10, v0.2 plan D9, #163 D5) | FR-1 AC2 (v0.2) | worker |
 | `stages.<stage>.agent_secrets` | `[]` | a list of unique environment variable names (`^[A-Z][A-Z0-9_]*$`), not one agent-loop sets for a handler (the runner's own, `AGENT_LOOP_*`, the inherited, default cache and proxy variables). Not allowed on `stages.merge`. Each name maps to the backend secret of its lower-case name. `project validate` (and so `init --check`) reports a missing or empty secret as `agent_secret_missing` and one the backend can't read as `agent_secret_unreadable`, on the stage's `agent_secrets` key, naming the secret and never a value (#287 D4) | §7.3 | worker |
