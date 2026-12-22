@@ -14,7 +14,7 @@ func newEnv(t *testing.T) (*fake.Fake, conformance.Env) {
 	cfg.PageSize = 5
 	f := fake.New(cfg)
 	return f, conformance.Env{
-		Tracker: f.Tracker(), Host: f.Host(), Driver: f,
+		Tracker: f.Tracker(), Host: f.Host(), Driver: f, Jobs: f,
 		Owner: fake.Owner, Human: fake.Human, Bot: fake.Bot,
 		Coder: cfg.Coder, Reviewer: cfg.Reviewer, Loop: cfg.Loop,
 		BaseBranch: cfg.BaseBranch, BranchPrefix: cfg.BranchPrefix,

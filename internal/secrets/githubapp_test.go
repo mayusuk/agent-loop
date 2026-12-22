@@ -270,6 +270,7 @@ func TestFR13AC4_TokenRequestsMatchIntegrationSpec91(t *testing.T) {
 		UseReviewerRead:   {"/app/installations/22/access_tokens", "2", rows["Reviewer, handler"]},
 		UseReviewerWorker: {"/app/installations/22/access_tokens", "2", rows["Reviewer, worker"]},
 		UseLoop:           {"/app/installations/4242/access_tokens", "3", rows["Loop"]},
+		UseLoopRerun:      {"/app/installations/4242/access_tokens", "3", rows["Loop, rerun"]},
 	}
 	for u, w := range cases {
 		id, sc, _ := ScopeFor(u, "owner/repo")

@@ -20,6 +20,12 @@ type CodeHost interface {
 	Trust(ctx context.Context, ref ChangeRef) (TrustReport, error) // §9.8
 	ContainsBase(ctx context.Context, ref ChangeRef) (bool, error)
 	Gates(ctx context.Context, ref ChangeRef, c Commit) ([]GateResult, error) // required gates only
+	// RerunGate asks the code host to run the job behind a GateNotStarted
+	// result again. gate is that result's RerunRef. A job that was already
+	// run again since is a success, so a repeat never starts it twice.
+	// A job of a commit that is no longer the change's head isn't run again:
+	// ErrHeadMoved. ErrPermission means the loop may not rerun jobs.
+	RerunGate(ctx context.Context, ref ChangeRef, gate string, key IdemKey) error
 	// Conflicts reports whether merging the base branch into the change's
 	// head c has conflicts. It never waits for the code host to work it out.
 	Conflicts(ctx context.Context, ref ChangeRef, c Commit) (ConflictState, error)
@@ -190,6 +196,9 @@ const (
 	GateFail    GateState = "fail"
 	GatePending GateState = "pending" // queued or in progress
 	GateMissing GateState = "missing" // no run at all
+	// GateNotStarted: the run ended without its job ever starting, such as
+	// one no runner took. Nothing was tested (§9.7).
+	GateNotStarted GateState = "not_started"
 )
 
 // ConflictState is whether a change's head conflicts with its base (§8.3).
@@ -215,6 +224,10 @@ type GateResult struct {
 	URL         string // a link to the result
 	BuildSystem string // the system that ran it, such as "github-actions" or "status:<context>"
 	RunRef      string // that system's reference for the run, such as a GitHub Actions job ID
+	// RerunRef is what RerunGate takes. Only a GateNotStarted result has
+	// one; without one the job must not be run again by the loop, because
+	// its run was cancelled.
+	RerunRef string
 }
 
 // ReviewRecord is a review the reviewer identity posted, with its record

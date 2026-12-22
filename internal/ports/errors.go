@@ -19,6 +19,9 @@ var (
 	ErrRateLimited = errors.New("rate limited")
 	// ErrPermission: the identity isn't allowed to make the call.
 	ErrPermission = errors.New("permission denied")
+	// ErrHeadMoved: the change's head is no longer the commit the call is
+	// about, so nothing was sent (RerunGate only).
+	ErrHeadMoved = errors.New("head moved")
 	// ErrTransient: a temporary failure (network, server error); retry.
 	ErrTransient = errors.New("transient failure")
 )

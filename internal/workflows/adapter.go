@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -111,13 +112,14 @@ var reasonText = map[string]string{
 	core.ReasonNeedsOwner:                "the handler has a question for the owner",
 	core.ReasonBlockedNoDependency:       "the handler is blocked and named no dependency",
 	core.ReasonDependencyNotDone:         "the dependency was closed without being done",
-	core.ReasonBaseUpdateLimit:           "the base-update limit is used up",
+	core.ReasonBaseUpdateLimit:           "the change conflicts with its base branch, or is behind it, and the loop's base updates are used up; merge the base branch into the change before you resume, or the item comes straight back to you",
 	core.ReasonUntrustedCommit:           "the change has commits the loop can't trust",
 	core.ReasonBranchOutsidePrefix:       "the change's branch isn't under the loop's branch prefix; push it to the item's loop branch instead, or approve its commits by resuming",
 	core.ReasonForkChange:                "the change is from a fork, which the loop never trusts",
 	core.ReasonEmptyReviewNeedsDismissal: "an empty \"changes requested\" review blocks the merge; only dismissing it clears it",
 	core.ReasonGateFailed:                "a required gate failed, and the coder has no gate fix left (or the address handler can't fix gates)",
 	core.ReasonBaseGateFailed:            "a required gate failed, and it fails on the base branch too, so the change didn't cause it",
+	core.ReasonGateNotStarted:            "a required gate's job never got a runner, so nothing was tested, and the loop can't run it again",
 	core.ReasonMergeRefused:              "the code host refused the merge",
 	core.ReasonMergeFailed:               "the merge call failed",
 	core.ReasonInvalidTaskList:           "the plan's task list is invalid, so no item was created",
@@ -135,6 +137,14 @@ var trustCauseText = map[string]string{
 	core.CauseRulesetChanged:      "a required ruleset changed, or its bypass list can't be verified. Run `agent-loop project validate --owner-login` so the loop reads the bypass lists again, then check the commits and resume to approve them",
 	core.CauseAdminNotOwner:       "a repository admin isn't an owner account. Remove their admin permission or add them to the owners, check `agent-loop project validate`, then check the commits and resume to approve them",
 	core.CausePushedBeforeRuleset: "commits were pushed before the loop-branch ruleset was in force. Check them and resume to approve them",
+}
+
+// rerunStopText says why the loop didn't run a never-started job (again).
+var rerunStopText = map[core.RerunStop]string{
+	core.RerunUsedUp:    "The loop's reruns for this head are used up (`max_gate_reruns`).",
+	core.RerunRefused:   "The code host refused the rerun. The loop's identity may lack the permission to rerun jobs (on GitHub, `actions: write` on the loop app, which `agent-loop project validate` checks), or the job may be too old.",
+	core.RerunCancelled: "The job's run was cancelled, by a person or by the workflow's concurrency group, so the loop leaves it alone.",
+	core.RerunDeadline:  "The time limit for the wait was reached.",
 }
 
 // statusText is the comment's plain-language text. It names references
@@ -191,6 +201,16 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	list("Gates", act.Gates)
 	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateFailed && act.Attempt > 0 {
 		fmt.Fprintf(&b, "\n\nGate fixes tried: %d.", act.Attempt)
+	}
+	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateNotStarted {
+		list("Jobs that never started", act.Links)
+		if act.Attempt > 0 {
+			fmt.Fprintf(&b, "\n\nReruns done: %d.", act.Attempt)
+		}
+		for _, s := range act.RerunStops {
+			b.WriteString("\n\n" + rerunStopText[s])
+		}
+		b.WriteString("\n\nThe coder didn't run. Run the job again yourself, then resume.")
 	}
 	if act.Event == contract.EventEscalate {
 		b.WriteString("\n\nWhen it is settled, remove `needs-owner` to resume the item.")
@@ -312,6 +332,12 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 	if err != nil {
 		return core.MergeChecked{}, err
 	}
+	if moved, err := a.movedFrom(ctx, ref, ch.Head, gs); err != nil {
+		return core.MergeChecked{}, err
+	} else if moved != "" {
+		// Read every fact again on the new head.
+		return a.CheckMerge(ctx, req)
+	}
 	at := core.At{Time: a.now()}
 	out := core.MergeChecked{At: at, Head: string(ch.Head), Trust: trustReport(tr), ContainsBase: hasBase}
 	mcs, err := a.manualEvents(ctx, ref, at)
@@ -321,10 +347,37 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 	for _, e := range mcs {
 		out.Manual = append(out.Manual, e.(core.ManualCommentChanged))
 	}
-	for _, g := range gs {
-		out.Gates = append(out.Gates, core.Gate{Name: g.Name, State: core.GateState(g.State)})
-	}
+	out.Gates = coreGates(gs)
 	return out, nil
+}
+
+// movedFrom returns the change's head if it is no longer head. It is read
+// after the gates, and only when one failed or never started: a push
+// cancels the old head's run in a workflow whose concurrency group does
+// that, before the core hears of the push (TECHNICAL-SPEC §8.4, #581).
+// When the change shows another head, the tip of its branch decides, since
+// GitHub's pull request can still show the head before a push.
+func (a *Activities) movedFrom(ctx context.Context, ref ports.ChangeRef, head ports.Commit, gs []ports.GateResult) (ports.Commit, error) {
+	if !slices.ContainsFunc(gs, func(g ports.GateResult) bool { return g.State == ports.GateFail || g.State == ports.GateNotStarted }) {
+		return "", nil
+	}
+	ch, err := a.Host.Change(ctx, ref)
+	if err != nil || ch.Head == head {
+		return "", err
+	}
+	if ch.Fork {
+		return ch.Head, nil // its branch is in another repository
+	}
+	tip, err := a.Git.RemoteHead(ctx, a.Repo, ch.Branch)
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		return ch.Head, nil // the branch is gone
+	case err != nil:
+		return "", fmt.Errorf("workflows: branch tip of change %s: %w", ref, err)
+	case tip == head:
+		return "", nil
+	}
+	return tip, nil
 }
 
 // GateCheckRequest is a CheckGates action.
@@ -335,7 +388,8 @@ type GateCheckRequest struct {
 // CheckGates reads the required gates on the head the core is checking,
 // before a review (TECHNICAL-SPEC §8.4, INTEGRATION-SPEC §8.3). It reads
 // that commit, not the change's current head: a newer head reaches the core
-// as HeadMoved, and the core then reads the new head's gates. When a gate
+// as HeadMoved, or as Moved when a gate there failed or never started, and
+// the core then reads the new head's gates. When a gate
 // failed it also reads the gates on the base tip (§8.4 rule 2); when none
 // failed and one has no result yet, whether that head conflicts with the
 // base (rule 5).
@@ -344,6 +398,13 @@ func (a *Activities) CheckGates(ctx context.Context, req GateCheckRequest) (core
 	gs, err := a.Host.Gates(ctx, ref, ports.Commit(req.Action.Head))
 	if err != nil {
 		return core.GatesChecked{}, err
+	}
+	moved, err := a.movedFrom(ctx, ref, ports.Commit(req.Action.Head), gs)
+	if err != nil {
+		return core.GatesChecked{}, err
+	}
+	if moved != "" {
+		return core.GatesChecked{At: core.At{Time: a.now()}, Head: req.Action.Head, Moved: string(moved)}, nil
 	}
 	out := core.GatesChecked{At: core.At{Time: a.now()}, Head: req.Action.Head, Gates: coreGates(gs)}
 	if slices.ContainsFunc(gs, func(g ports.GateResult) bool { return g.State == ports.GateFail }) {
@@ -373,9 +434,38 @@ func coreGates(gs []ports.GateResult) []core.Gate {
 	var out []core.Gate
 	for _, g := range gs {
 		out = append(out, core.Gate{Name: g.Name, State: core.GateState(g.State), Conclusion: g.Conclusion,
-			URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef})
+			URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef, RerunRef: g.RerunRef})
 	}
 	return out
+}
+
+// RerunGate asks the code host to run a never-started gate's job again
+// (TECHNICAL-SPEC §8.4 rule 4a). The code host's own run attempt makes a
+// retry safe after a crash (INTEGRATION-SPEC §9.7). A rerun that can't ever
+// succeed (no permission, or the job is gone or too old) comes back as
+// Refused; any other error is returned for Temporal's retry. When the
+// change's head is no longer the job's commit, nothing was sent, and the
+// head comes back as Moved.
+func (a *Activities) RerunGate(ctx context.Context, act core.RerunGate) (core.GateRerun, error) {
+	out := core.GateRerun{Head: act.Head, Gate: act.Gate, Ref: act.Ref, URL: act.URL}
+	err := a.Host.RerunGate(ctx, ports.ChangeRef(act.Change), act.Ref, ports.IdemKey(act.Key))
+	switch {
+	case errors.Is(err, ports.ErrHeadMoved):
+		ch, err := a.Host.Change(ctx, ports.ChangeRef(act.Change))
+		if err != nil {
+			return core.GateRerun{}, err
+		}
+		out.Moved = string(ch.Head)
+	case errors.Is(err, ports.ErrPermission), errors.Is(err, ports.ErrNotFound), errors.Is(err, ports.ErrConflict):
+		out.Refused = true
+		if activity.IsActivity(ctx) {
+			activity.GetLogger(ctx).Warn("the code host refused to run a gate's job again", "gate", act.Gate, "job", act.Ref, "error", err)
+		}
+	case err != nil:
+		return core.GateRerun{}, err
+	}
+	out.At = core.At{Time: a.now()}
+	return out, nil
 }
 
 // Merge merges the change as the loop identity, pinned to the reviewed

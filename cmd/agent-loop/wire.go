@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -50,6 +51,7 @@ func onlyProject(dep *profile.Deployment) (string, *profile.Profile, error) {
 type githubSetup struct {
 	BaseURL     string // "" is api.github.com
 	Tokens      map[ports.Identity]github.TokenSource
+	Rerun       github.TokenSource // the loop's rerun token (INTEGRATION-SPEC §9.1); nil refuses reruns
 	Identities  github.Identities
 	Apps        github.AppIDs
 	Permissions github.AppPermissions
@@ -117,6 +119,12 @@ func newGitHubAdapters(name string, p *profile.Profile, db *projection.DB, g git
 		// The owner's last read of the rulesets (work plan #101 D1, D4).
 		Rulesets: projection.Rulesets{DB: db, Project: name},
 	}
+	if g.Rerun != nil {
+		if hcfg.RerunClient, err = github.NewClient(github.ClientConfig{BaseURL: g.BaseURL, Repo: p.CodeHost.Repo, Now: g.Now,
+			Tokens: map[ports.Identity]github.TokenSource{ports.IdentityLoop: g.Rerun}}); err != nil {
+			return nil, err
+		}
+	}
 	if !p.GatesFromBase {
 		hcfg.Gates = p.Gates
 	}
@@ -171,7 +179,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 		Item: workflows.ItemSettings{
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
-				AddressThreshold: p.AddressThreshold, MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, NoGateFixes: !gateFixes(p),
+				AddressThreshold: p.AddressThreshold, MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, MaxGateReruns: p.MaxGateReruns, NoGateFixes: !gateFixes(p),
 				Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
@@ -224,6 +232,31 @@ func clientScope(id ports.Identity, repo string) (ports.Scope, error) {
 	return s, nil
 }
 
+// lazyToken is a token source that issues its lease on first use. The rerun
+// token needs one: an installation may lack its permission, which must not
+// stop the worker, and a permission granted later works with no restart.
+type lazyToken struct {
+	run   *secrets.Run
+	id    ports.Identity
+	scope ports.Scope
+
+	mu    sync.Mutex
+	lease *secrets.Lease
+}
+
+func (l *lazyToken) Token(ctx context.Context) (ports.Token, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lease == nil {
+		lease, err := l.run.Issue(ctx, l.id, l.scope)
+		if err != nil {
+			return ports.Token{}, err
+		}
+		l.lease = lease
+	}
+	return l.lease.Token(ctx)
+}
+
 // resolveGitHub issues the client's token leases and finds each identity's
 // app and bot account (work plan D12). The leases renew themselves; tokens
 // closes them.
@@ -241,6 +274,11 @@ func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo, base st
 		}
 		g.Tokens[id] = l
 	}
+	id, s, err := secrets.ScopeFor(secrets.UseLoopRerun, repo)
+	if err != nil {
+		return g, tokens, err
+	}
+	g.Rerun = &lazyToken{run: tokens, id: id, scope: s}
 	c, err := github.NewClient(github.ClientConfig{Repo: repo, Tokens: g.Tokens})
 	if err != nil {
 		return g, tokens, err

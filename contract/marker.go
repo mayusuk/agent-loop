@@ -62,6 +62,9 @@ const (
 	// ReasonBaseGateFailed: a required gate that failed on the head fails on
 	// the base tip too (product spec FR-6 AC11, D48).
 	ReasonBaseGateFailed = "base_gate_failed"
+	// ReasonGateNotStarted: a required gate's job never started and the
+	// loop can't run it again (TECHNICAL-SPEC §8.4 rule 4a).
+	ReasonGateNotStarted = "gate_not_started"
 )
 
 // Record is the JSON in a record marker (INTEGRATION-SPEC §6). Type and Key

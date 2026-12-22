@@ -24,6 +24,8 @@ func (s *Server) graphqlHost(u *User, query string, vars map[string]any) (respon
 		return response{}, false
 	}
 	switch m[2] {
+	case "JobStart":
+		return s.gqlJobStart(vars), true
 	case "PullDetail":
 		return s.gqlPullDetail(vars), true
 	case "DriverThreads":

@@ -407,6 +407,37 @@ func (f *Fake) SetGateStatus(cm ports.Commit, name string, s ports.GateState, ta
 	return f.SetGateResult(cm, ports.GateResult{Name: name, State: s, Conclusion: concl, URL: targetURL, BuildSystem: "status:" + name})
 }
 
+// SetGateNotStarted reports a gate whose job ended without ever starting
+// (INTEGRATION-SPEC §9.7, conformance C28). cancelled says its run was
+// cancelled, so the loop must not run it again.
+func (f *Fake) SetGateNotStarted(cm ports.Commit, name string, cancelled bool) error {
+	f.mu.Lock()
+	f.jobs++
+	job := fmt.Sprintf("job-%d", f.jobs)
+	f.mu.Unlock()
+	r := ports.GateResult{Name: name, State: ports.GateNotStarted, Conclusion: "cancelled",
+		URL: "https://ci.example.test/" + job, BuildSystem: "fake-ci", RunRef: job}
+	if !cancelled {
+		r.RerunRef = job
+	}
+	return f.SetGateResult(cm, r)
+}
+
+// AllowReruns sets whether the loop may run a gate's job again. It may by
+// default.
+func (f *Fake) AllowReruns(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noReruns = !on
+}
+
+// Reruns are the jobs that were run again, in order.
+func (f *Fake) Reruns() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reruns)
+}
+
 // SetGateResult reports a gate result with its details on commit cm. Its
 // Commit is set to cm. Workflow tests use it for gates from a named build
 // system (INTEGRATION-SPEC §8.3).

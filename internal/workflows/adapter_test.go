@@ -1,11 +1,13 @@
 package workflows
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -245,6 +247,15 @@ func TestFR6AC11_GateStatusTexts(t *testing.T) {
 			[]string{"no gate fix left", "Gates: test", "Gate fixes tried: 2.", "remove `needs-owner`"}},
 		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseGateFailed, Gates: []string{"lint"}},
 			[]string{"fails on the base branch too", "Gates: lint"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 2, Gates: []string{"test"}, Links: []string{"https://ci.example/7"}, RerunStops: []core.RerunStop{core.RerunUsedUp}},
+			[]string{"never got a runner", "Gates: test", "https://ci.example/7", "Reruns done: 2.", "reruns for this head are used up", "coder didn't run"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Gates: []string{"test"}, RerunStops: []core.RerunStop{core.RerunRefused}},
+			[]string{"refused the rerun", "`actions: write` on the loop app"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonGateNotStarted, Attempt: 1, Gates: []string{"test", "lint"},
+			RerunStops: []core.RerunStop{core.RerunCancelled, core.RerunDeadline}},
+			[]string{"Reruns done: 1.", "run was cancelled", "time limit for the wait was reached"}},
+		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseUpdateLimit},
+			[]string{"conflicts with its base branch", "merge the base branch into the change before you resume"}},
 	} {
 		got := a.statusText(c.act)
 		for _, w := range c.want {
@@ -581,5 +592,172 @@ func TestFR10AC1_UntrustedEscalationCauseWithoutText(t *testing.T) {
 	}
 	if want := "Trust checks that failed:\n- `new_cause`\n\nCommits: c1"; !strings.Contains(x.comments[0], want) {
 		t.Fatalf("comment lacks %q:\n%s", want, x.comments[0])
+	}
+}
+
+// failRerun answers every RerunGate with err.
+type failRerun struct {
+	ports.CodeHost
+	err error
+}
+
+func (f failRerun) RerunGate(context.Context, ports.ChangeRef, string, ports.IdemKey) error {
+	return f.err
+}
+
+// TestFR6AC11_RerunGateActivity: a refusal is an answer the core escalates;
+// a passing trouble is an error Temporal retries (TECHNICAL-SPEC §8.4 rule
+// 4a).
+func TestFR6AC11_RerunGateActivity(t *testing.T) {
+	h := newHarness(t)
+	act := core.RerunGate{Key: "k", Change: "57", Head: "h1", Gate: "ci", Ref: "7", URL: "https://ci.example/7"}
+	for _, c := range []struct {
+		err     error
+		refused bool
+		retry   bool
+	}{
+		{nil, false, false},
+		{ports.ErrPermission, true, false}, {ports.ErrNotFound, true, false}, {ports.ErrConflict, true, false},
+		{ports.ErrTransient, false, true}, {ports.RateLimited(time.Now(), errors.New("limited")), false, true},
+	} {
+		h.a.Host = failRerun{err: c.err}
+		got, err := h.a.RerunGate(context.Background(), act)
+		if c.retry {
+			if !errors.Is(err, c.err) {
+				t.Errorf("%v: %+v, %v, want the error back", c.err, got, err)
+			}
+			continue
+		}
+		if err != nil || got.Refused != c.refused || got.Head != "h1" || got.Gate != "ci" || got.Ref != "7" || got.URL != act.URL || got.Time.IsZero() {
+			t.Errorf("%v: %+v, %v", c.err, got, err)
+		}
+	}
+}
+
+// movedHost fails RerunGate as for a job of an older head.
+type movedHost struct {
+	failRerun
+	head string
+	err  error
+}
+
+func (m movedHost) Change(context.Context, ports.ChangeRef) (ports.Change, error) {
+	return ports.Change{Head: ports.Commit(m.head)}, m.err
+}
+
+// TestFR6AC11_RerunGateActivityReportsAMovedHead: the core gets the head to
+// follow; when it can't be read, the activity is tried again.
+func TestFR6AC11_RerunGateActivityReportsAMovedHead(t *testing.T) {
+	h := newHarness(t)
+	h.a.Host = movedHost{failRerun: failRerun{err: ports.ErrHeadMoved}, head: "h2"}
+	got, err := h.a.RerunGate(context.Background(), core.RerunGate{Change: "57", Head: "h1", Gate: "ci", Ref: "7"})
+	if err != nil || got.Moved != "h2" || got.Refused || got.Head != "h1" {
+		t.Errorf("%+v, %v, want moved to h2", got, err)
+	}
+	h.a.Host = movedHost{failRerun: failRerun{err: ports.ErrHeadMoved}, err: ports.ErrTransient}
+	if _, err := h.a.RerunGate(context.Background(), core.RerunGate{Change: "57", Head: "h1"}); !errors.Is(err, ports.ErrTransient) {
+		t.Errorf("%v, want a retry", err)
+	}
+}
+
+// headsHost and headsGit show the pull request's head and the tip of its
+// branch as they can differ for a moment after a push.
+type headsHost struct {
+	ports.CodeHost
+	first ports.Commit // the first read's head, when set
+	pr    ports.Commit
+	fork  bool
+	err   error
+	reads int
+}
+
+func (h *headsHost) Change(ctx context.Context, ref ports.ChangeRef) (ports.Change, error) {
+	ch, err := h.CodeHost.Change(ctx, ref)
+	if err != nil {
+		return ch, err
+	}
+	h.reads++
+	if h.reads == 1 && h.first != "" {
+		ch.Head = h.first
+		return ch, nil
+	}
+	ch.Head, ch.Fork = h.pr, h.fork
+	return ch, h.err
+}
+
+type headsGit struct {
+	GitOps
+	base string
+	tip  ports.Commit
+	err  error
+}
+
+func (g headsGit) RemoteHead(ctx context.Context, repo ports.RepoRef, branch string) (ports.Commit, error) {
+	if branch == g.base {
+		return g.GitOps.RemoteHead(ctx, repo, branch)
+	}
+	return g.tip, g.err
+}
+
+// TestFR6AC11_AMovedHeadIsNeverAnOlderOne: after a failed or never-started
+// gate the change's head is read again, and when the pull request shows
+// another one, the branch tip decides: the pull request can still show the
+// head before a push (TECHNICAL-SPEC §8.4 "A moved head", review #599 R7).
+func TestFR6AC11_AMovedHeadIsNeverAnOlderOne(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		pr    ports.Commit // "" is the head that was checked
+		tip   ports.Commit // "" is the head that was checked
+		fork  bool
+		prErr error
+		git   error
+		want  string
+		err   error
+	}{
+		{name: "not moved"},
+		{name: "the pull request is late", pr: "older"},
+		{name: "moved", pr: "newer", tip: "newer", want: "newer"},
+		{name: "late and moved", pr: "older", tip: "newer", want: "newer"},
+		{name: "branch gone", pr: "newer", git: ports.ErrNotFound, want: "newer"},
+		{name: "fork", pr: "newer", fork: true, want: "newer"},
+		{name: "pull request read fails", prErr: ports.ErrTransient, err: ports.ErrTransient},
+		{name: "tip read fails", pr: "newer", git: ports.ErrTransient, err: ports.ErrTransient},
+	} {
+		for _, state := range []ports.GateState{ports.GateFail, ports.GateNotStarted} {
+			t.Run(c.name+"/"+string(state), func(t *testing.T) {
+				h := newHarness(t)
+				ch := h.implemented(h.item())
+				if err := h.f.SetGate(ch.Head, "ci", state); err != nil {
+					t.Fatal(err)
+				}
+				pr, tip := cmp.Or(c.pr, ch.Head), cmp.Or(c.tip, ch.Head)
+				h.a.Host = &headsHost{CodeHost: h.a.Host, pr: pr, fork: c.fork, err: c.prErr}
+				h.a.Git = headsGit{GitOps: h.a.Git, base: h.a.Repo.BaseBranch, tip: tip, err: c.git}
+				gc, err := h.a.CheckGates(context.Background(), GateCheckRequest{Action: core.CheckGates{Change: string(ch.Ref), Head: string(ch.Head)}})
+				if !errors.Is(err, c.err) || gc.Moved != c.want {
+					t.Fatalf("CheckGates = %+v, %v, want moved %q, error %v", gc, err, c.want, c.err)
+				}
+				if c.err == nil && c.want == "" && (len(gc.Gates) != 1 || gc.Gates[0].State != core.GateState(state)) {
+					t.Fatalf("gates %+v, want ci %s", gc.Gates, state)
+				}
+			})
+		}
+	}
+}
+
+// TestFR7_CheckMergeKeepsTheHeadWhenThePullRequestIsLate: the merge check
+// follows the same rule, and doesn't read its facts again for an older head.
+func TestFR7_CheckMergeKeepsTheHeadWhenThePullRequestIsLate(t *testing.T) {
+	h := newHarness(t)
+	ch := h.implemented(h.item())
+	if err := h.f.SetGate(ch.Head, "ci", ports.GateFail); err != nil {
+		t.Fatal(err)
+	}
+	host := &headsHost{CodeHost: h.a.Host, first: ch.Head, pr: "older"}
+	h.a.Host = host
+	h.a.Git = headsGit{GitOps: h.a.Git, base: h.a.Repo.BaseBranch, tip: ch.Head}
+	mc, err := h.a.CheckMerge(context.Background(), MergeCheckRequest{Action: core.CheckMerge{Change: string(ch.Ref), Head: string(ch.Head)}})
+	if err != nil || mc.Head != string(ch.Head) || len(mc.Gates) != 1 || mc.Gates[0].State != core.GateFail || host.reads != 2 {
+		t.Fatalf("checked = %+v, %v after %d reads of the change", mc, err, host.reads)
 	}
 }

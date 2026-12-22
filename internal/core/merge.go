@@ -30,6 +30,10 @@ const (
 	GateFail    GateState = "fail"
 	GatePending GateState = "pending"
 	GateMissing GateState = "missing"
+	// GateNotStarted: the gate's job ended without ever starting, so it says
+	// nothing about the code (TECHNICAL-SPEC §8.4 rule 4a). Results recorded
+	// before this state existed say fail and replay as they ran.
+	GateNotStarted GateState = "not_started"
 )
 
 // Gate is one required gate's result on the change head. Conclusion, URL,
@@ -42,6 +46,9 @@ type Gate struct {
 	URL         string `json:",omitempty"`
 	BuildSystem string `json:",omitempty"`
 	RunRef      string `json:",omitempty"`
+	// RerunRef names a GateNotStarted gate's job for RerunGate; empty when
+	// the loop must not run it again (INTEGRATION-SPEC §8.3).
+	RerunRef string `json:",omitempty"`
 }
 
 // MergeChecked is the workflow's answer to CheckMerge: the facts read right
@@ -94,6 +101,8 @@ func (d *decision) decideMerging(e Event) bool {
 		d.mergeChecked(e)
 	case MergeResult:
 		d.mergeResult(e)
+	case GateRerun:
+		d.gateRerun(e, StageMerge)
 	case ProjectResumed:
 		// The pause held the merge checks; the stage gets a new time limit
 		// (FR-10 AC8, FR-16 AC1, work plan #12 D12).
@@ -177,6 +186,10 @@ func (d *decision) mergeChecked(e MergeChecked) {
 	if len(failed) > 0 {
 		d.escalate(Escalation{Reason: ReasonGateFailed, Stage: StageMerge, Gates: failed},
 			"TECHNICAL-SPEC §8.1 cause 5: a required gate failed")
+		return
+	}
+	// 5a. A required gate's job never started.
+	if d.notStarted(e.Gates, StageMerge, m.Deadline) {
 		return
 	}
 	// 6. A required gate has no result yet (FR-16 AC1).

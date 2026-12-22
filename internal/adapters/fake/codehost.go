@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -332,6 +333,40 @@ func (h *Host) Gates(ctx context.Context, ref ports.ChangeRef, cm ports.Commit) 
 		return nil, err
 	}
 	return f.gateResults(cm), nil
+}
+
+// RerunGate runs a never-started gate's job again: the gate is pending
+// until the test sets its next result. A job already run again is a no-op.
+func (h *Host) RerunGate(ctx context.Context, ref ports.ChangeRef, gate string, _ ports.IdemKey) error {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return err
+	}
+	defer f.mu.Unlock()
+	c, err := f.change(ref)
+	if err != nil {
+		return err
+	}
+	if f.noReruns {
+		return fmt.Errorf("fake: the loop may not rerun jobs: %w", ports.ErrPermission)
+	}
+	if slices.Contains(f.reruns, gate) {
+		return nil
+	}
+	for _, gs := range f.gates {
+		for name, g := range gs {
+			if gate != "" && g.RerunRef == gate {
+				if g.Commit != f.head(c) {
+					return fmt.Errorf("fake: job %q is of %s: %w", gate, g.Commit, ports.ErrHeadMoved)
+				}
+				gs[name] = ports.GateResult{Name: name, State: ports.GatePending, Commit: g.Commit,
+					Conclusion: "queued", URL: g.URL, BuildSystem: g.BuildSystem, RunRef: g.RunRef}
+				f.reruns = append(f.reruns, gate)
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("fake: job %q: %w", gate, ports.ErrNotFound)
 }
 
 func (f *Fake) gateResults(cm ports.Commit) []ports.GateResult {

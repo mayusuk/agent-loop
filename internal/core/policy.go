@@ -21,6 +21,10 @@ type Policy struct {
 	// MaxGateFixes is max_gate_fixes: the gate fixes an item gets between
 	// owner resumes (product spec FR-6 AC11).
 	MaxGateFixes int `json:",omitempty"`
+	// MaxGateReruns is max_gate_reruns: how often the loop runs one gate's
+	// never-started job again on one head between owner resumes
+	// (TECHNICAL-SPEC §8.4 rule 4a).
+	MaxGateReruns int `json:",omitempty"`
 	// NoGateFixes: the address stage declares contract 1.0, so a failed
 	// gate escalates instead of starting a gate fix (INTEGRATION-SPEC §2,
 	// plan #481 D3).
@@ -53,6 +57,7 @@ const (
 	DefaultAddressThreshold  = 1
 	DefaultMaxBaseUpdates    = 3
 	DefaultMaxGateFixes      = 2
+	DefaultMaxGateReruns     = 2
 	DefaultTimeLimit         = 2 * time.Hour
 	DefaultAttempts          = 2
 )
@@ -74,6 +79,7 @@ func (p Policy) addressThreshold() int {
 }
 func (p Policy) maxBaseUpdates() int { return orDefault(p.MaxBaseUpdates, DefaultMaxBaseUpdates) }
 func (p Policy) maxGateFixes() int   { return orDefault(p.MaxGateFixes, DefaultMaxGateFixes) }
+func (p Policy) maxGateReruns() int  { return orDefault(p.MaxGateReruns, DefaultMaxGateReruns) }
 
 func (p Policy) limits(st contract.Stage) StageLimits {
 	l := p.Stages[st]

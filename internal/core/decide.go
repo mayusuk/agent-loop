@@ -232,7 +232,8 @@ func (d *decision) announce(e Escalation) {
 		d.marker(MarkerNeedsOwner, true),
 		PostStatus{Key: d.key("escalate"), Event: contract.EventEscalate, Reason: e.Reason, Stage: e.Stage,
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
-			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses)},
+			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses),
+			Links: slices.Clone(e.Links), RerunStops: slices.Clone(e.RerunStops)},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)
@@ -259,7 +260,7 @@ func (d *decision) resumed() {
 	// new attempt count (FR-10 AC8, work plan #178 D6), and new gate fixes
 	// (FR-6 AC11, plan #481 D2).
 	d.s.ProviderWaited = 0
-	d.s.GateFixes = 0
+	d.s.GateFixes, d.s.GateReruns = 0, nil
 	d.emit(
 		d.marker(MarkerNeedsOwner, false),
 		PostStatus{Key: d.key("resume"), Event: contract.EventResume, Reason: esc.Reason, RoundsAdded: &added},

@@ -123,6 +123,7 @@ func ConfigChanges(a, b ProjectConfig) []string {
 	add(pa.AddressThreshold != pb.AddressThreshold, "address_threshold")
 	add(pa.MaxBaseUpdates != pb.MaxBaseUpdates, "max_base_updates")
 	add(pa.MaxGateFixes != pb.MaxGateFixes, "max_gate_fixes")
+	add(pa.MaxGateReruns != pb.MaxGateReruns, "max_gate_reruns")
 	add(pa.NoGateFixes != pb.NoGateFixes, "stages.address.contract")
 	add(pa.ProviderWait != pb.ProviderWait, "limits.provider_wait")
 	add(pa.NoGateCheck != pb.NoGateCheck, "gate check before review")

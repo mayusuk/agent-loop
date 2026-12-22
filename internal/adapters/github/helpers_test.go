@@ -53,7 +53,7 @@ func goodPerms() staticPerms {
 		ports.IdentityCoder:    {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
 		ports.IdentityReviewer: {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
 		ports.IdentityLoop: {"issues": "write", "pull_requests": "write", "contents": "write", "checks": "read",
-			"statuses": "read", "administration": "read", "metadata": "read"},
+			"statuses": "read", "administration": "read", "metadata": "read", "actions": "write"},
 	}
 }
 
@@ -124,7 +124,13 @@ func newStubWith(t *testing.T, pageSize int, labels bool) *stubProject {
 	srv.AddRequiredRulesets("agent/", "main", coderApp, loopApp)
 	p.records = &githubtest.RulesetRecords{}
 	p.perms = goodPerms()
+	rc, err := github.NewClient(github.ClientConfig{BaseURL: srv.URL, Repo: "acme/widgets", Now: srv.Now,
+		Tokens: map[ports.Identity]github.TokenSource{ports.IdentityLoop: github.StaticToken(p.loop.Token)}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	p.host, err = github.NewHost(c, github.HostConfig{
+		RerunClient:       rc,
 		Identities:        github.Identities{Coder: actorOf(p.coder), Reviewer: actorOf(p.reviewer), Loop: actorOf(p.loop)},
 		ManualCommentBots: []string{p.bot.Login},
 		PageSize:          pageSize,

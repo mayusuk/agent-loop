@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -24,6 +25,14 @@ var wantPermissions = map[ports.Identity]map[string]string{
 	ports.IdentityReviewer: {"contents": "write", "issues": "read", "pull_requests": "write", "metadata": "read"},
 	ports.IdentityLoop: {"issues": "write", "pull_requests": "write", "contents": "write", "checks": "read",
 		"statuses": "read", "administration": "read", "metadata": "read"},
+}
+
+// optionalPermissions are the installation permissions an app may have and
+// works without: new apps are created with them, and Validate warns when
+// one is missing. The loop reruns a gate's job that never got a runner with
+// actions: write (§9.1, TECHNICAL-SPEC §8.4 rule 4a).
+var optionalPermissions = map[ports.Identity]map[string]string{
+	ports.IdentityLoop: {"actions": "write"},
 }
 
 // Validate checks the code-host part of the profile against the
@@ -135,7 +144,7 @@ func (h *Host) validatePermissions(ctx context.Context) []ports.Problem {
 				Hint:    fmt.Sprintf("check the %s app is installed on %s and its key is stored", id, h.c.Repo())})
 			continue
 		}
-		want := wantPermissions[id]
+		want, optional := wantPermissions[id], optionalPermissions[id]
 		names := map[string]bool{}
 		for k := range got {
 			names[k] = true
@@ -149,6 +158,9 @@ func (h *Host) validatePermissions(ctx context.Context) []ports.Problem {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
+			if o, ok := optional[k]; ok && permLevel[got[k]] <= permLevel[o] {
+				continue
+			}
 			g, w := permLevel[got[k]], permLevel[want[k]]
 			switch {
 			case g > w:
@@ -161,8 +173,23 @@ func (h *Host) validatePermissions(ctx context.Context) []ports.Problem {
 					Hint:    fmt.Sprintf("grant %s: %s to the %s app and accept the change on the installation", k, want[k], id)})
 			}
 		}
+		for _, k := range slices.Sorted(maps.Keys(optional)) {
+			if permLevel[got[k]] < permLevel[optional[k]] {
+				out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "app_permission_optional",
+					Message: fmt.Sprintf("the %s app has %s: %s, so %s", id, k, levelName(got[k]), optionalUse(id, k)),
+					Hint:    fmt.Sprintf("optional: grant %s: %s to the %s app and accept the change on the installation", k, optional[k], id)})
+			}
+		}
 	}
 	return out
+}
+
+// optionalUse is what an installation without an optional permission lacks.
+func optionalUse(id ports.Identity, perm string) string {
+	if id == ports.IdentityLoop && perm == "actions" {
+		return "the loop can't rerun a CI job that never got a runner and escalates the item instead"
+	}
+	return "a feature is off"
 }
 
 func levelName(l string) string {
