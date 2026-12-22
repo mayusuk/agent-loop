@@ -132,8 +132,8 @@ cmd_run() {
 
   # Not piped into grep -q: that stops at the match, and under pipefail tart's
   # SIGPIPE would then read as "no template".
-  vms=$(tart list --quiet 2>/dev/null) || vms=
-  grep -qx "$TEMPLATE" <<<"$vms" || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
+  vms=$(tart list --quiet) || die "tart list failed"
+  grep -qxF -- "$TEMPLATE" <<<"$vms" || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
   log "runner loop for $repo (vm $vm, labels self-hosted,macOS,ARM64,$LABELS)"
 
   while true; do
