@@ -8,7 +8,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]   # NFR-3 AC1
-    runs-on: ${{ matrix.os }}
+    # The macOS leg runs where the repo variable MACOS_RUNS_ON points (a JSON
+    # runs-on value), else on GitHub's macos-latest. docs/SELF-HOSTED-RUNNER.md
+    runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(vars.MACOS_RUNS_ON || '"macos-latest"') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Check for Go module
