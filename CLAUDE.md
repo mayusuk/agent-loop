@@ -43,6 +43,23 @@ go test -race -count=1 -run 'TestC15_' ./internal/adapters/fake/   # one conform
 go test -race -count=1 ./handlers/...                     # the starter handlers, their e2e tests and release-script tests
 ```
 
+## Keep the user docs current (required)
+
+A change that a user can see updates the docs in the same PR, not in a follow-up. Before you push, check each one the change touches:
+
+| If you change | Update |
+|---|---|
+| Install steps, requirements, supported platforms, `server init` or `init` | `docs/GETTING-STARTED.md` §1–§3, and "Get on board" in `README.md` |
+| A command, flag, item state, escalation reason, or what the board shows | `docs/GETTING-STARTED.md` (§4–§6, §9), and `README.md` if it names it |
+| A profile key, default or limit | `docs/GETTING-STARTED.md` §7, and "Speed limits" in `README.md` |
+| The stages, the main flow, or what agent-loop can and can't do | `README.md`, including both `docs/assets/loop-*.svg` if the picture changes |
+| The starter handlers, their flags or prompts | `handlers/README.md` |
+| The version, in a release | The version line at the top of `docs/GETTING-STARTED.md` |
+
+- Check what you write against the code or the specs, not against the old text. Every TOML example must load as a profile, and every command must run as written.
+- Keep the guide's section numbers: the specs, the changelog and the workflows cite them.
+- If a user-visible change needs no doc update, say why in the PR.
+
 ## Testing rules
 
 - Name tests after the requirement they prove: `TestFR7AC5_...`, `TestNFR2AC1_...`, `TestC7_...` (a conformance case).
