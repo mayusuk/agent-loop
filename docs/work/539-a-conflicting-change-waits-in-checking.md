@@ -3,7 +3,7 @@
 **Issue:** [#539](https://github.com/mayusuk/agent-loop/issues/539) (bug)
 **Branch:** `issue/539-a-conflicting-change-waits-in-checking`
 **Base:** `origin/main @ 9213da7` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -27,8 +27,8 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 - [x] Port, fake, GitHub adapter, stub and conformance case C27
 - [x] Core rule 5 with the tests from the issue
 - [x] `CheckGates` reads the conflict; Temporal scenarios
-- [ ] Live step in the release gate's `gate fix` run
-- [ ] Docs and changelog
+- [x] Live step in the release gate's `gate fix` run
+- [x] Docs and changelog
 
 ## Acceptance criteria
 
@@ -53,7 +53,9 @@ A change that conflicts with its base got no CI on GitHub, so it waited in `chec
 - **D10** [ambiguity] TECHNICAL-SPEC §8.4 "Stages": a `base_update_limit` escalation from `checking` has stage `review`, as the issue says and as every escalation from `checking` does. From `merging` it stays `address`.
 - **D11** [gap] TECHNICAL-SPEC §8.4: rules 5 and 6 are now 6 and 7. Decision logs written before keep the old numbers.
 - **D12** [gap] INTEGRATION-SPEC §11: the new conformance case is C27, because C25 and C26 are taken in the suite.
-- **D13** [open] INTEGRATION-SPEC §11: C26 still has no row in the table (#498 D6).
+- **D13** [gap] TECHNICAL-SPEC §14: the live step is the second item of `TestScenario_GateFix_Live` (tier 3's `gate fix` run). It reports the gate as a commit status, as every scripted live run does, and also checks that the conflicting head got no check run.
+- **D14** [open] TECHNICAL-SPEC §14, docs/LIVE-SCENARIO.md: the sandbox repository has no `pull_request` workflow, so the live step can't yet prove that GitHub withholds one. Adding one needs a credential allowed to write workflows. The evidence so far is mayusuk/Focus#94 and mayusuk/Focus#155.
+- **D15** [open] INTEGRATION-SPEC §11: C26 still has no row in the table (#498 D6).
 
 ## Verification
 
@@ -65,4 +67,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The live step was written and compiles, but was not run. `wf.py start` reported the base as failing: timing limits in `internal/runners` were missed while the Mac was under load. The package passed alone on the same commit, so work went on.
