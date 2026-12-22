@@ -33,7 +33,7 @@ Read the whole list into a variable, then grep the variable. `grep -x ... >/dev/
 ## Acceptance criteria
 
 - The template check reads the whole list; a test fails on the old code every time.
-- A missing template, or a `tart list` that fails, still stops `run`.
+- A missing template still stops `run`. A `tart list` that fails stops it too, but says so and shows tart's error; launchd starts the loop again after 30 seconds.
 
 ## Decisions
 
@@ -50,3 +50,5 @@ None.
 ## Outcome
 
 Done as in Approach. Before the fix the two long-list tests failed 5 out of 5 times; the installed copy on the owner's Mac still has the old line until `install` is run again. No follow-up issues.
+
+Review round 1: R1 made a failed `tart list` say so, with tart's error in the log, instead of "no template VM". R2 made a failed read of the branch policies stop the bootstrap step instead of counting as "no main policy". R3 matches the template name literally. R4 (CI still running) needs no change. No pushbacks.
