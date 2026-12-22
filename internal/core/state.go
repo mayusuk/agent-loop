@@ -298,11 +298,12 @@ type Escalation struct {
 // Allowance is the item's round allowance (§5, FR-6 AC8).
 func (s ItemState) Allowance(p Policy) int { return p.maxRounds() + s.RoundsAdded }
 
-// baseUpdatesUsed is what counts against max_base_updates: every base
-// update that started, whichever state it started from. One from merging is
-// in BaseUpdates only once its base_update review completes, so while that
-// review is owed (NextKind) it is added here (FR-6 AC7, TECHNICAL-SPEC §8.4
-// rule 5).
+// baseUpdatesUsed is what counts against max_base_updates, for a base update
+// from either state (FR-6 AC7, TECHNICAL-SPEC §8.4 rule 5). One from checking
+// is in BaseUpdates from its start. One from merging is there only once its
+// base_update review completes, so while that review is owed (NextKind) it is
+// added here; one whose address run escalated has no such review and isn't
+// counted.
 func (s ItemState) baseUpdatesUsed() int {
 	if s.NextKind == contract.KindBaseUpdate {
 		return s.BaseUpdates + 1
