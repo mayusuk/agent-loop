@@ -3,7 +3,7 @@
 **Issue:** [#582](https://github.com/mayusuk/agent-loop/issues/582) (feature)
 **Branch:** `issue/582-ci-move-agent-loop-s-macos-leg-back-to`
 **Base:** `origin/main @ 96d98a2` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -27,7 +27,7 @@ agent-loop's macOS CI leg runs on GitHub's hosted `macos-latest` again, and the 
 ## Steps
 
 - [x] Script: two loops per repo, safe `install`, `remove`, Focus-only default, with tests
-- [ ] Doc: Focus only, two loops, `remove`, opting agent-loop back in
+- [x] Doc: Focus only, two loops, `remove`, opting agent-loop back in
 
 ## Acceptance criteria
 
@@ -53,4 +53,4 @@ None. The specs don't cover this repository's CI machines; the script's interfac
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach. `ci.yml` is unchanged. The doc also says that `setup` needs a free VM slot, since it starts a VM of its own: with two loops running, remove one first. No follow-up issues.
