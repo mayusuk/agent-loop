@@ -83,13 +83,14 @@ loops, counting the ones already installed.
 ## Remove one loop
 
 ```sh
+scripts/tart-runner.sh status                     # wait until its runner shows busy=false
 scripts/tart-runner.sh remove mayusuk/Focus:2     # the second loop only
 scripts/tart-runner.sh remove mayusuk/agent-loop
 ```
 
 This stops that loop and any job it is running, and deletes its VM. The other loop
-keeps going. Check first that its runner shows `busy=false`. Its runner may stay
-listed as offline on GitHub for a while; GitHub removes such ephemeral runners itself.
+keeps going. The removed runner may stay listed as offline on GitHub for a while;
+GitHub removes such ephemeral runners itself.
 
 ## Opt agent-loop back in
 
@@ -119,8 +120,7 @@ scripts/tart-runner.sh status     # agents, VMs, the runners GitHub sees, MACOS_
 tail -f ~/Library/Logs/tart-runner/{,slot2-}mayusuk-focus.log
 ```
 
-`status` lists every agent and VM, but asks GitHub only about Focus. For another
-repo too, set `TART_RUNNER_REPOS="mayusuk/agent-loop mayusuk/Focus"`.
+`status` asks GitHub about Focus and about the repo of every installed loop.
 
 An idle healthy runner shows as `online busy=false` on GitHub, and `tart list`
 shows a running `runner-…` VM for each loop.
@@ -130,7 +130,9 @@ shows a running `runner-…` VM for each loop.
 - **Runner updates.** The runner updates itself when GitHub requires it, but each
   new VM then downloads the update again. Rebuild the template about monthly, or
   when the logs show updates: `scripts/tart-runner.sh setup`. The loops pick up
-  the new template with their next job. `setup` starts a VM of its own, so with two
+  the new template with their next job. The new template is built beside the old one
+  and replaces it only when it is finished, so a running loop never clones a
+  half-built one, and a failed build leaves the old one in place. `setup` starts a VM of its own, so with two
   loops running, free a slot first: `scripts/tart-runner.sh remove mayusuk/Focus:2`,
   then `setup`, then `install`.
 - **New tools for a job.** Install them in a workflow step, or add them to the

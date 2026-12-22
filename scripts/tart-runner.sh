@@ -18,8 +18,9 @@
 # registration token for its own ephemeral runner.
 set -euo pipefail
 
-# launchd's PATH has no Homebrew. Appended, so that tests can put stubs first.
-export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# launchd's PATH has no Homebrew. Tests set TART_RUNNER_PATH to a directory of stubs,
+# so that a missing stub fails instead of reaching the real tart, launchctl or gh.
+export PATH="${TART_RUNNER_PATH:-$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
 
 BASE_IMAGE="${TART_RUNNER_BASE:-ghcr.io/cirruslabs/macos-tahoe-base:latest}"
 TEMPLATE="${TART_RUNNER_TEMPLATE:-gh-runner-template}"
@@ -84,10 +85,13 @@ remove_stale_runners() {
     done || true
 }
 
+# Builds under another name and swaps at the end: a running loop clones either the
+# old template or the finished new one, and a failed build leaves the old one.
 cmd_setup() {
   command -v tart >/dev/null || die "tart not installed (brew trust openai/tools && brew install openai/tools/tart)"
   command -v gh >/dev/null || die "gh not installed"
   local version url pid
+  build="$TEMPLATE-new"   # global: the EXIT trap reads it
   version=$(gh api repos/actions/runner/releases/latest -q .tag_name | sed 's/^v//')
   url="https://github.com/actions/runner/releases/download/v${version}/actions-runner-osx-arm64-${version}.tar.gz"
 
@@ -95,15 +99,15 @@ cmd_setup() {
   tart pull "$BASE_IMAGE"
 
   log "building template $TEMPLATE (runner $version)"
-  stop_and_delete "$TEMPLATE"
-  tart clone "$BASE_IMAGE" "$TEMPLATE"
-  tart set "$TEMPLATE" --cpu "$CPU" --memory "$MEMORY_MB"
-  tart run --no-graphics "$TEMPLATE" >/dev/null 2>&1 &
+  stop_and_delete "$build"   # left by an interrupted setup
+  trap 'stop_and_delete "$build"' EXIT
+  tart clone "$BASE_IMAGE" "$build"
+  tart set "$build" --cpu "$CPU" --memory "$MEMORY_MB"
+  tart run --no-graphics "$build" >/dev/null 2>&1 &
   pid=$!
-  trap 'tart stop "$TEMPLATE" >/dev/null 2>&1 || true' EXIT
-  wait_for_vm "$TEMPLATE" || die "template VM did not come up"
+  wait_for_vm "$build" || die "template VM did not come up"
 
-  vexec "$TEMPLATE" "
+  vexec "$build" "
     set -euo pipefail
     rm -rf ~/actions-runner && mkdir ~/actions-runner && cd ~/actions-runner
     curl -fsSL -o runner.tgz '$url'
@@ -111,8 +115,10 @@ cmd_setup() {
     brew install tmux >/dev/null
     echo \"runner \$(./config.sh --version) / \$(tmux -V) / \$(sw_vers -productVersion)\"
   "
-  tart stop "$TEMPLATE" --timeout 60 || true
+  tart stop "$build" --timeout 60 || true
   wait "$pid" 2>/dev/null || true
+  stop_and_delete "$TEMPLATE"
+  tart rename "$build" "$TEMPLATE"
   trap - EXIT
   log "template ready: $TEMPLATE"
 }
@@ -281,8 +287,14 @@ cmd_uninstall() {
 
 cmd_status() {
   local plist label repo repos
-  # A repo with two loops is listed once.
-  repos=$(for repo in $DEFAULT_LOOPS; do loop_repo "$repo"; echo; done | sort -u)
+  # The repos of the default and the installed loops, each listed once.
+  repos=$({
+    for repo in $DEFAULT_LOOPS; do loop_repo "$repo"; echo; done
+    for label in $(installed_labels); do
+      repo=$(sed -n '/<string>run</{n;s/.*<string>\(.*\)<.*/\1/p;}' "$HOME/Library/LaunchAgents/$label.plist")
+      loop_repo "$repo"; echo
+    done
+  } | sed '/^$/d' | sort -u)
   echo "== LaunchAgents"
   for plist in "$HOME/Library/LaunchAgents/$AGENT_PREFIX".*.plist; do
     [ -e "$plist" ] || { echo "(none)"; break; }

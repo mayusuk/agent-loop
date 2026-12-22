@@ -22,7 +22,7 @@ agent-loop's macOS CI leg runs on GitHub's hosted `macos-latest` again, and the 
 - A loop is named `owner/repo`, or `owner/repo:2` for the second one. Slot 1 keeps its names, and its plist stays byte-identical, so the live Focus loop needs no restart. Slot 2's names start with `slot2-`, so neither loop's prefix matches the other's runners.
 - `install` never stops a loop: it leaves loaded ones alone, refuses if a loaded one has other settings, counts installed and requested loops against the limit of 2, and renames the new script into place.
 - `remove <loop>` stops one loop, waits until its agent is gone, and deletes its VM.
-- Tests in `tools/release-gate`, beside the other script tests, run the script with stub `tart`, `launchctl` and `gh` and a temporary `HOME`. For that, the script appends to `PATH` instead of replacing it.
+- Tests in `tools/release-gate`, beside the other script tests, run the script with stub `tart`, `launchctl` and `gh` and a temporary `HOME`. For that, `TART_RUNNER_PATH` replaces the script's whole `PATH`, so a missing stub fails instead of reaching the real program.
 - The doc describes Focus's two loops, the memory cost, removing a loop, and opting agent-loop back in.
 
 ## Steps
@@ -55,3 +55,5 @@ None.
 ## Outcome
 
 Done as in Approach. `ci.yml` is unchanged. The doc also says that `setup` needs a free VM slot, since it starts a VM of its own: with two loops running, remove one first. No follow-up issues.
+
+Review round 1: R2 changed `setup` to build the template under another name and swap it in when finished. R3 and R4 added tests for the wait in `unload` and for a full pass of the run loop, and made the test `PATH` hold only stubs and named tools. R5 made `status` cover the repos of installed loops. R1 (the macOS job had not run) needs a green run, not a change. No pushbacks.
