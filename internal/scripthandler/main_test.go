@@ -231,3 +231,32 @@ func TestFR5AC6_ScriptHandlerMergesTheBaseInBaseUpdateMode(t *testing.T) {
 		t.Fatalf("resolved to %q", got)
 	}
 }
+
+// TestFR5AC6_ScriptHandlerReportsAFailedBaseMerge: a base_update run with no
+// base tip, one git doesn't know, or a refused push fails.
+func TestFR5AC6_ScriptHandlerReportsAFailedBaseMerge(t *testing.T) {
+	for name, tt := range map[string]struct{ tip, want string }{
+		"no base tip":      {"", "no base tip"},
+		"unknown base tip": {strings.Repeat("1", 40), "git merge"},
+		"refused push":     {"head", "git push"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws, remote, head := workspace(t, "agent/7-x")
+			tip := tt.tip
+			if tip == "head" {
+				tip = head
+				os.RemoveAll(remote)
+			}
+			e, _ := setup(t, "address", "agent/7-x", ws, head)
+			in, _ := json.Marshal(map[string]any{"contract_version": "1.0", "run_id": "r1", "stage": "address", "attempt": 1,
+				"workspace": map[string]any{"path": ws, "branch": "agent/7-x", "head": head}, "item": map[string]any{"ref": "7"},
+				"change":  map[string]any{"ref": "1", "head": head, "base_tip": tip},
+				"address": map[string]any{"mode": "base_update", "answer_findings": []string{}, "answer_manual": []string{}}})
+			os.WriteFile(e["AGENT_LOOP_INPUT"], in, 0o600)
+			s := &scenarioSide{plan: Plan{Commit: true}, finish: func(Pushed) Finish { return Finish{Result: json.RawMessage(`{}`)} }}
+			if err := run([]string{serve(t, s)}, e.get); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("run = %v, want an error naming %q", err, tt.want)
+			}
+		})
+	}
+}

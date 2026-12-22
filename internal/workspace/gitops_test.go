@@ -224,6 +224,27 @@ func TestFR6AC6_ResolvedPathsOfEveryMergeSinceTheReview(t *testing.T) {
 	}
 }
 
+// TestFR6AC6_ResolvedPathsReportsGitErrors: a failed read is an error, never
+// an empty list, which would tell the reviewer there is nothing to check.
+func TestFR6AC6_ResolvedPathsReportsGitErrors(t *testing.T) {
+	r := newRemote(t)
+	g := newGit(t)
+	d := ports.Dir{Path: r.work}
+	head := ports.Commit(run(t, r.work, "rev-parse", "HEAD"))
+	unknown := ports.Commit(strings.Repeat("1", 40))
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, f := range map[string]func() ([]string, error){
+		"unknown commit": func() ([]string, error) { return g.ResolvedPaths(context.Background(), d, unknown, "", head) },
+		"unknown base":   func() ([]string, error) { return g.ResolvedPaths(context.Background(), d, head, head, unknown) },
+		"git not run":    func() ([]string, error) { return g.ResolvedPaths(stopped, d, head, head, head) },
+	} {
+		if got, err := f(); err == nil {
+			t.Errorf("%s: ResolvedPaths = %v, want an error", name, got)
+		}
+	}
+}
+
 func TestFileLines(t *testing.T) {
 	r := newRemote(t)
 	os.WriteFile(filepath.Join(r.work, "n.txt"), []byte("1\n2\n3"), 0o644)

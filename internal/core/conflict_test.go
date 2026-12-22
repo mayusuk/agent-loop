@@ -375,3 +375,15 @@ func TestFR6AC6_BaseUpdateReviewSinceTheLatestReview(t *testing.T) {
 		t.Fatalf("a round has since %q", rv.Since)
 	}
 }
+
+// The owner lowered max_rounds while the update ran: the kept round is
+// refused before the item waits on gates for it (FR-6 AC8).
+func TestFR6AC8_RoundLimitAfterABaseUpdateFromChecking(t *testing.T) {
+	h := inReview(t, Policy{}).manual().reviewed([]Finding{open4})
+	h.addressed("h2").checking(contract.KindRound).conflict(missing("test")).updating(contract.KindRound, 1)
+	h.p.MaxRounds = 1
+	h.do(BaseUpdated{At: h.at(), Head: "h3"}).escalation(ReasonRoundLimit)
+	if _, ok := h.checkGates(); ok || h.s.BaseUpdateFrom != nil {
+		t.Fatalf("actions %v, still updating from %+v", h.record().Actions, h.s.BaseUpdateFrom)
+	}
+}
