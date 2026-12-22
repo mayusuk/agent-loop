@@ -281,7 +281,7 @@ The command is looked up in the image; [Run stages in a container](#run-stages-i
 
 The server and the workers read `.agent-loop.toml` when they start; nothing watches the file. After you edit it:
 
-- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities) apply with a server restart, or without one:
+- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, and whether the address stage's `contract` allows gate fixes) apply with a server restart, or without one:
 
   ```sh
   agent-loop project reload <project>
