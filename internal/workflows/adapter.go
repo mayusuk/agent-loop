@@ -355,6 +355,8 @@ func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (cor
 // after the gates, and only when one failed or never started: a push
 // cancels the old head's run in a workflow whose concurrency group does
 // that, before the core hears of the push (TECHNICAL-SPEC §8.4, #581).
+// When the change shows another head, the tip of its branch decides, since
+// GitHub's pull request can still show the head before a push.
 func (a *Activities) movedFrom(ctx context.Context, ref ports.ChangeRef, head ports.Commit, gs []ports.GateResult) (ports.Commit, error) {
 	if !slices.ContainsFunc(gs, func(g ports.GateResult) bool { return g.State == ports.GateFail || g.State == ports.GateNotStarted }) {
 		return "", nil
@@ -363,7 +365,19 @@ func (a *Activities) movedFrom(ctx context.Context, ref ports.ChangeRef, head po
 	if err != nil || ch.Head == head {
 		return "", err
 	}
-	return ch.Head, nil
+	if ch.Fork {
+		return ch.Head, nil // its branch is in another repository
+	}
+	tip, err := a.Git.RemoteHead(ctx, a.Repo, ch.Branch)
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		return ch.Head, nil // the branch is gone
+	case err != nil:
+		return "", fmt.Errorf("workflows: branch tip of change %s: %w", ref, err)
+	case tip == head:
+		return "", nil
+	}
+	return tip, nil
 }
 
 // GateCheckRequest is a CheckGates action.
