@@ -539,7 +539,7 @@ func (r *run) writeInput(ctx context.Context) error {
 			ri.Round = &n
 		}
 		if rv.Kind == contract.KindBaseUpdate {
-			paths, err := a.Git.ResolvedPaths(ctx, r.dir, ports.Commit(rv.Commit))
+			paths, err := a.Git.ResolvedPaths(ctx, r.dir, ports.Commit(rv.Commit), ports.Commit(rv.Since), ports.Commit(in.Change.BaseTip))
 			if err != nil {
 				return fmt.Errorf("workflows: resolved paths: %w", err)
 			}

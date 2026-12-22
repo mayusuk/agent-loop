@@ -208,12 +208,44 @@ func (g *Git) FileLines(ctx context.Context, d ports.Dir, commit ports.Commit, p
 	return n, nil
 }
 
-// ResolvedPaths returns, for a merge commit, the paths its own merge left
-// for a reviewer to check (INTEGRATION-SPEC §5.2 address): the paths that
+// ResolvedPaths returns the paths that the base merges in commit left for a
+// reviewer to check (INTEGRATION-SPEC §5.2 address). It covers every merge
+// that commit contains and that neither since, the latest reviewed commit,
+// nor the base tip contains. With no since, or one the repository no longer
+// has, it covers commit's own merge only.
+func (g *Git) ResolvedPaths(ctx context.Context, d ports.Dir, commit, since, base ports.Commit) ([]string, error) {
+	merges := []string{string(commit)}
+	if since != "" {
+		// A force push can leave the reviewed commit out of the clone.
+		_, code, err := g.gitCode(ctx, d.Path, nil, "cat-file", "-e", string(since)+"^{commit}")
+		if err != nil {
+			return nil, err
+		}
+		if code == 0 {
+			out, err := g.git(ctx, d.Path, nil, "rev-list", "--merges", string(commit), "^"+string(since), "^"+string(base))
+			if err != nil {
+				return nil, err
+			}
+			merges = strings.Fields(out)
+		}
+	}
+	var paths []string
+	for _, m := range merges {
+		ps, err := g.mergeResolved(ctx, d, ports.Commit(m))
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, ps...)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
+}
+
+// mergeResolved returns the paths one merge commit resolved: those that
 // conflicted when its two parents are merged without a working tree, and
 // every path whose content differs from that merge. A commit that isn't a
 // two-parent merge has none.
-func (g *Git) ResolvedPaths(ctx context.Context, d ports.Dir, commit ports.Commit) ([]string, error) {
+func (g *Git) mergeResolved(ctx context.Context, d ports.Dir, commit ports.Commit) ([]string, error) {
 	ps, err := g.Parents(ctx, d, commit)
 	if err != nil {
 		return nil, err
@@ -231,11 +263,10 @@ func (g *Git) ResolvedPaths(ctx context.Context, d ports.Dir, commit ports.Commi
 	}
 	paths := slices.Clone(conflicts)
 	for _, p := range strings.Split(out, "\n") {
-		if p = strings.TrimSpace(p); p != "" && !slices.Contains(paths, p) {
+		if p = strings.TrimSpace(p); p != "" {
 			paths = append(paths, p)
 		}
 	}
-	slices.Sort(paths)
 	return paths, nil
 }
 

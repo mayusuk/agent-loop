@@ -122,6 +122,33 @@ func TestNFR8AC1_InputHoldsReferencesOnly(t *testing.T) {
 	}
 }
 
+// resolvedGit answers ResolvedPaths with what it was asked.
+type resolvedGit struct{ GitOps }
+
+func (resolvedGit) ResolvedPaths(_ context.Context, _ ports.Dir, c, since, base ports.Commit) ([]string, error) {
+	return []string{string(c), string(since), string(base)}, nil
+}
+
+// TestFR6AC6_BaseUpdateReviewInputHasTheResolvedPathsSinceTheReview: a
+// base_update review's input lists the paths resolved since the latest
+// reviewed commit, and a round's input lists none (INTEGRATION-SPEC §5.2).
+func TestFR6AC6_BaseUpdateReviewInputHasTheResolvedPathsSinceTheReview(t *testing.T) {
+	h := newHarness(t)
+	ref := h.item()
+	ch := h.implemented(ref)
+	h.a.Git = resolvedGit{h.a.Git}
+	h.run(h.req(ref, core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
+		Review: &core.ReviewSpec{Kind: contract.KindBaseUpdate, Commit: string(ch.Head), Since: "reviewed"}}), reviewer(nil, nil))
+	in := h.ins[len(h.ins)-1]
+	if want := []string{string(ch.Head), "reviewed", in.Change.BaseTip}; !slices.Equal(in.Review.ResolvedPaths, want) {
+		t.Fatalf("resolved paths %v, want %v", in.Review.ResolvedPaths, want)
+	}
+	h.review(ref, ch, nil, reviewer(nil, nil))
+	if got := h.ins[len(h.ins)-1].Review.ResolvedPaths; got != nil {
+		t.Fatalf("a round's resolved paths %v, want none", got)
+	}
+}
+
 type newF struct {
 	score int
 	path  string

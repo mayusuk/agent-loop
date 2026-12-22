@@ -31,7 +31,7 @@ type GitOps interface {
 	Parents(ctx context.Context, d ports.Dir, c ports.Commit) ([]ports.Commit, error)
 	IsAncestor(ctx context.Context, d ports.Dir, a, b ports.Commit) (bool, error)
 	FileLines(ctx context.Context, d ports.Dir, c ports.Commit, path string) (int, error)
-	ResolvedPaths(ctx context.Context, d ports.Dir, c ports.Commit) ([]string, error)
+	ResolvedPaths(ctx context.Context, d ports.Dir, c, since, base ports.Commit) ([]string, error)
 	ChangedPaths(ctx context.Context, d ports.Dir, base, head ports.Commit) ([]string, error)
 	TreeFiles(ctx context.Context, d ports.Dir, c ports.Commit, dir string) ([]workspace.TreeFile, error)
 }

@@ -346,7 +346,7 @@ func (g *fakeGit) FileLines(_ context.Context, _ ports.Dir, _ ports.Commit, path
 	return 0, fmt.Errorf("%s: %w", path, ports.ErrNotFound)
 }
 
-func (g *fakeGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]string, error) {
+func (g *fakeGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit, ports.Commit, ports.Commit) ([]string, error) {
 	return nil, nil
 }
 

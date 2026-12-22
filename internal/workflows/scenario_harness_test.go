@@ -95,7 +95,7 @@ func (g scenGit) FileLines(context.Context, ports.Dir, ports.Commit, string) (in
 	return 100, nil
 }
 
-func (g scenGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit) ([]string, error) {
+func (g scenGit) ResolvedPaths(context.Context, ports.Dir, ports.Commit, ports.Commit, ports.Commit) ([]string, error) {
 	return nil, nil
 }
 
