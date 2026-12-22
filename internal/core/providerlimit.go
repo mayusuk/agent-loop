@@ -124,6 +124,7 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report bool) {
 	}
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
+	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
 	d.emit(Wait{Reason: ProviderWaitText(scope, until)})

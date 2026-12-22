@@ -139,7 +139,7 @@ func (d *decision) mergeChecked(e MergeChecked) {
 	}
 	// 3. Head lacks the base tip (FR-7 AC4, AC8, D41).
 	if !e.ContainsBase {
-		d.beginBaseUpdate()
+		d.beginBaseUpdate(contract.StageAddress)
 		if d.s.State != StateEscalated {
 			d.rule = "TECHNICAL-SPEC §8.1 cause 3: head lacks the base tip, base update (D41)"
 		}

@@ -107,7 +107,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		if r.Intn(4) == 0 {
 			gates = nil
 		}
-		return GatesChecked{At: at, Head: checkHead, Gates: gates}
+		return GatesChecked{At: at, Head: checkHead, Gates: gates, Conflicts: r.Intn(3) == 0}
 	}
 	return DayBoundary{At: at}
 }

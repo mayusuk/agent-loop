@@ -333,6 +333,9 @@ func (d *decision) held(e Event) {
 	default: // escalated by the owner
 		d.filter(mark, isStart)
 	}
+	if d.s.State == StateAddressing {
+		d.uncountBaseUpdate() // its address run is dropped before it starts
+	}
 	d.s.State = hold
 	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 	d.rule += fmt.Sprintf(" (held %s: nothing new starts)", hold)

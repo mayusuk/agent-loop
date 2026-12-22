@@ -326,7 +326,7 @@ func (h *harness) startAddress(mode contract.AddressMode) *harness {
 
 func (h *harness) baseUpdate() *harness {
 	h.t.Helper()
-	return h.call(func(d *decision) { d.beginBaseUpdate() })
+	return h.call(func(d *decision) { d.beginBaseUpdate(contract.StageAddress) })
 }
 
 // call runs one decision step directly, the way the merge rules do.

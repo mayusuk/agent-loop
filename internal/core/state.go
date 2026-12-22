@@ -103,7 +103,8 @@ type ItemState struct {
 	// the allowance added by resumes (FR-10 AC5).
 	RoundsUsed  int
 	RoundsAdded int
-	// BaseUpdates counts non-stale base_update reviews (FR-6 AC7, D8).
+	// BaseUpdates counts non-stale base_update reviews, and the base
+	// updates started from checking, which have none (FR-6 AC7, D8).
 	BaseUpdates int
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
@@ -147,6 +148,10 @@ type ItemState struct {
 	// GateWait is the review kept while the item is checking, nil
 	// otherwise (TECHNICAL-SPEC §8.4).
 	GateWait *GateWait `json:",omitempty"`
+	// BaseUpdateFrom is set while a base update started from checking, its
+	// address run, or that run's limit wait lasts (TECHNICAL-SPEC §8.4
+	// rule 5); nil for one started from merging.
+	BaseUpdateFrom *BaseUpdateFrom `json:",omitempty"`
 
 	// Running is the stage state whose work (a handler run, the agent-free
 	// base merge or a merge call) is still in flight while an owner action
@@ -398,6 +403,10 @@ func (s ItemState) Clone() ItemState {
 	if s.GateWait != nil {
 		g := *s.GateWait
 		c.GateWait = &g
+	}
+	if s.BaseUpdateFrom != nil {
+		b := *s.BaseUpdateFrom
+		c.BaseUpdateFrom = &b
 	}
 	return c
 }

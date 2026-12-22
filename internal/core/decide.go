@@ -24,6 +24,9 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	if d.s.State != StateWaitingLimit {
 		d.s.LimitWait = nil
 	}
+	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit {
+		d.s.BaseUpdateFrom = nil
+	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
 		At:     d.at,
