@@ -155,11 +155,15 @@ func fakeListing(file string, args []string) string {
 
 // fakeTunnel is one side of the egress tunnel: each side writes a line
 // naming itself and keeps the line it reads, so a test sees that one side's
-// stdout reaches the other's stdin.
+// stdout reaches the other's stdin. The line is renamed into place whole:
+// the fake start exits as soon as both files exist, and the run then kills
+// both sides, which could leave a file created but not yet written (#573).
 func fakeTunnel(dir, mode string) int {
 	fmt.Println("from " + mode)
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	os.WriteFile(filepath.Join(dir, "tunnel-"+mode), []byte(line), 0o600)
+	kept := filepath.Join(dir, "tunnel-"+mode)
+	os.WriteFile(kept+".tmp", []byte(line), 0o600)
+	os.Rename(kept+".tmp", kept)
 	io.Copy(io.Discard, os.Stdin)
 	return 0
 }
