@@ -124,13 +124,16 @@ cmd_setup() {
 }
 
 cmd_run() {
-  local loop repo vm token pid name
+  local loop repo vm vms token pid name
   loop=$(parse_loop "${1:?usage: tart-runner.sh run <owner/repo[:2]>}")
   repo=$(loop_repo "$loop")
   vm="runner-$(loop_key "$loop")"
   trap 'log "stopping"; stop_and_delete "$vm"; exit 0' TERM INT
 
-  tart list --quiet 2>/dev/null | grep -qx "$TEMPLATE" || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
+  # Not piped into grep -q: that stops at the match, and under pipefail tart's
+  # SIGPIPE would then read as "no template".
+  vms=$(tart list --quiet) || die "tart list failed"
+  grep -qxF -- "$TEMPLATE" <<<"$vms" || die "no template VM $TEMPLATE; run: tart-runner.sh setup"
   log "runner loop for $repo (vm $vm, labels self-hosted,macOS,ARM64,$LABELS)"
 
   while true; do

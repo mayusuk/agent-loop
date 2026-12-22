@@ -34,6 +34,7 @@ type tartEnv struct {
 	t    *testing.T
 	home string
 	bin  string
+	env  []string // added to the script's environment
 }
 
 func newTartEnv(t *testing.T) *tartEnv {
@@ -105,6 +106,7 @@ func (e *tartEnv) try(args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, needBash(e.t), append([]string{tartScript}, args...)...)
 	cmd.Env = []string{"HOME=" + e.home, "USER=tester", "PATH=" + e.bin, "TART_RUNNER_PATH=" + e.bin}
+	cmd.Env = append(cmd.Env, e.env...)
 	// Its own process group, so that nothing it starts can outlive the test.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -478,6 +480,58 @@ func TestI582_RunLoopTakesOneJobInItsOwnVM(t *testing.T) {
 				t.Errorf("%d clones, want 1:\n%s", n, calls)
 			}
 		})
+	}
+}
+
+// The template check once piped the list into grep -q, which stops reading at
+// its match: tart then died of SIGPIPE, and pipefail made that a missing
+// template. This list is longer than a pipe holds, so its writer always
+// outlives such a reader.
+func TestI585_RunFindsTheTemplateInAListLongerThanAPipeHolds(t *testing.T) {
+	e := newTartEnv(t)
+	e.stopLoopAtSleep()
+	e.stub("tart", `if [ "$1" = list ]; then echo gh-runner-template; seq -f 'another-vm-%g' 1 30000; fi`+"\n")
+	e.run("run", "mayusuk/Focus")
+	if calls := e.calls(); !strings.Contains(calls, "registration-token") {
+		t.Errorf("the loop never started:\n%s", calls)
+	}
+}
+
+func TestI585_RunStopsWithoutATemplate(t *testing.T) {
+	for name, tc := range map[string]struct{ template, list string }{
+		"not listed":      {"gh-runner-template", "echo gh-runner-template-new"},
+		"empty list":      {"gh-runner-template", ""},
+		"not a pattern":   {"gh.runner", "echo gh-runner"},
+		"not a grep flag": {"-v", "echo gh-runner"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTartEnv(t)
+			e.env = []string{"TART_RUNNER_TEMPLATE=" + tc.template}
+			e.stopLoopAtSleep()
+			e.stub("tart", tc.list+"\n")
+			out, err := e.try("run", "mayusuk/Focus")
+			if err == nil || !strings.Contains(out, "no template VM "+tc.template+";") {
+				t.Fatalf("err %v, want a failure that names the template:\n%s", err, out)
+			}
+		})
+	}
+}
+
+// A tart that can't list its VMs says nothing about the template: the log shows
+// tart's own error, not the advice to rebuild a template that may be fine.
+func TestI585_RunReportsAFailedListAsSuch(t *testing.T) {
+	e := newTartEnv(t)
+	e.stopLoopAtSleep()
+	e.stub("tart", "echo gh-runner-template; echo 'tart: disk is busy' >&2; exit 1\n")
+	out, err := e.try("run", "mayusuk/Focus")
+	if err == nil || !strings.Contains(out, "tart list failed") || !strings.Contains(out, "tart: disk is busy") {
+		t.Fatalf("err %v, want a failure that shows tart's error:\n%s", err, out)
+	}
+	if strings.Contains(out, "no template VM") || strings.Contains(out, "setup") {
+		t.Errorf("a failed list was reported as a missing template:\n%s", out)
+	}
+	if calls := e.calls(); calls != "" {
+		t.Errorf("the loop went on after the failure:\n%s", calls)
 	}
 }
 
