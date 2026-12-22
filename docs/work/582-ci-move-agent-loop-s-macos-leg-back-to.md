@@ -11,6 +11,7 @@ agent-loop's macOS CI leg runs on GitHub's hosted `macos-latest` again, and the 
 
 ## Context
 
+- The specs don't cover this repository's CI machines; the script's interface is described in `docs/SELF-HOSTED-RUNNER.md`.
 - `ci.yml` reads the repo variable `MACOS_RUNS_ON` and falls back to `macos-latest`. The variable is already deleted on agent-loop and stays set on Focus, so `ci.yml` doesn't change.
 - `scripts/tart-runner.sh` and `docs/SELF-HOSTED-RUNNER.md` came with #580. The VM, LaunchAgent and log are named by repo, `remove_stale_runners` matches runners by the prefix `<vm>-`, and `install` boots out every loop it is given.
 - Second scope: the owner's comment on #582 of 2026-12-21.
@@ -39,7 +40,7 @@ agent-loop's macOS CI leg runs on GitHub's hosted `macos-latest` again, and the 
 
 ## Decisions
 
-None. The specs don't cover this repository's CI machines; the script's interface is described in `docs/SELF-HOSTED-RUNNER.md`.
+None.
 
 ## Verification
 
