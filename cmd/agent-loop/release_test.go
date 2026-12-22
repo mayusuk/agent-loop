@@ -46,6 +46,32 @@ func TestIssue124_ReleaseWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 	}
 }
 
+// TestIssue577_EveryWorkflowPinsActionsToCommitSHAs: ci.yml used tags while
+// the other workflows were pinned.
+func TestIssue577_EveryWorkflowPinsActionsToCommitSHAs(t *testing.T) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses := map[string]int{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses[e.Name()] = strings.Count(string(b), "uses:")
+		if bad := unpinnedUses(string(b)); len(bad) > 0 {
+			t.Errorf("%s: actions not pinned to a commit SHA with a version comment: %q", e.Name(), bad)
+		}
+	}
+	for _, name := range []string{"ci.yml", "release.yml", "release-gate.yml", "base-image.yml"} {
+		if uses[name] == 0 {
+			t.Errorf("%s uses no action: the check is vacuous", name)
+		}
+	}
+}
+
 func TestIssue124_UnpinnedUsesRejectsTagsAndShortSHAs(t *testing.T) {
 	cases := map[string]bool{
 		"      - uses: actions/checkout@v4":                                                            false,
