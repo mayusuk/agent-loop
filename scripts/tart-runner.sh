@@ -117,9 +117,9 @@ cmd_setup() {
   "
   tart stop "$build" --timeout 60 || true
   wait "$pid" 2>/dev/null || true
+  trap - EXIT   # the build is finished: a failed swap must not delete it
   stop_and_delete "$TEMPLATE"
   tart rename "$build" "$TEMPLATE"
-  trap - EXIT
   log "template ready: $TEMPLATE"
 }
 

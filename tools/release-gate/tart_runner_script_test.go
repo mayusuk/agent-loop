@@ -66,6 +66,7 @@ esac
 `)
 	e.stub("tart", `echo "tart $*" >>"$HOME/calls"
 if [ "$1" = exec ] && [ -e "$HOME/fail-build" ]; then case "$*" in *actions-runner*) exit 1 ;; esac; fi
+if [ "$1" = rename ] && [ -e "$HOME/fail-rename" ]; then exit 1; fi
 if [ "$1" = list ]; then printf 'gh-runner-template\nrunner-mayusuk-focus\nrunner-slot2-mayusuk-focus\n'; fi
 `)
 	e.stub("gh", `echo "gh $*" >>"$HOME/calls"
@@ -505,6 +506,23 @@ func TestI582_SetupReplacesTheTemplateOnlyWhenItIsBuilt(t *testing.T) {
 	inOrder(t, calls, "brew install tmux", "tart delete gh-runner-template-new\n")
 	if strings.Contains(calls, swap) || strings.Contains(calls, "tart rename") {
 		t.Errorf("a failed build replaced the template:\n%s", calls)
+	}
+}
+
+// Once the old template is gone, the finished build may be the only one left.
+func TestI582_AFailedSwapKeepsTheFinishedTemplate(t *testing.T) {
+	e := newTartEnv(t)
+	e.file("fail-rename", "")
+	if out, err := e.try("setup"); err == nil {
+		t.Fatalf("a failed rename succeeded:\n%s", out)
+	}
+	calls := e.calls()
+	_, after, ok := strings.Cut(calls, "tart rename gh-runner-template-new gh-runner-template\n")
+	if !ok {
+		t.Fatalf("setup never swapped the template:\n%s", calls)
+	}
+	if strings.Contains(after, "tart delete") {
+		t.Errorf("the finished build was deleted after a failed swap:\n%s", calls)
 	}
 }
 
