@@ -481,6 +481,38 @@ func TestI582_RunLoopTakesOneJobInItsOwnVM(t *testing.T) {
 	}
 }
 
+// The template check once piped the list into grep -q, which stops reading at
+// its match: tart then died of SIGPIPE, and pipefail made that a missing
+// template. This list is longer than a pipe holds, so its writer always
+// outlives such a reader.
+func TestI585_RunFindsTheTemplateInAListLongerThanAPipeHolds(t *testing.T) {
+	e := newTartEnv(t)
+	e.stopLoopAtSleep()
+	e.stub("tart", `if [ "$1" = list ]; then echo gh-runner-template; seq -f 'another-vm-%g' 1 30000; fi`+"\n")
+	e.run("run", "mayusuk/Focus")
+	if calls := e.calls(); !strings.Contains(calls, "registration-token") {
+		t.Errorf("the loop never started:\n%s", calls)
+	}
+}
+
+func TestI585_RunStopsWithoutATemplate(t *testing.T) {
+	for name, list := range map[string]string{
+		"not listed":  "echo gh-runner-template-new",
+		"empty list":  "",
+		"list failed": "exit 1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTartEnv(t)
+			e.stopLoopAtSleep()
+			e.stub("tart", list+"\n")
+			out, err := e.try("run", "mayusuk/Focus")
+			if err == nil || !strings.Contains(out, "no template VM gh-runner-template") {
+				t.Fatalf("err %v, want a failure that names the template:\n%s", err, out)
+			}
+		})
+	}
+}
+
 // A running loop may clone the template at any time during setup.
 func TestI582_SetupReplacesTheTemplateOnlyWhenItIsBuilt(t *testing.T) {
 	const swap = "tart delete gh-runner-template\n"

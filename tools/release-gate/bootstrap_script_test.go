@@ -393,7 +393,7 @@ case "$*" in
 "repo view"*) echo me/agent-loop ;;
 "api user"*) echo 77 ;;
 "api -X PUT"*) cat >/dev/null ;;
-"api repos/"*deployment-branch-policies*) echo main ;;
+"api repos/"*deployment-branch-policies*) echo main; [ -z "${FAKE_GH_POLICIES:-}" ] || seq 1 "$FAKE_GH_POLICIES" ;;
 "auth token") echo ghp_ownertoken ;;
 "secret set"*) cat > "` + bin + `/secret.$3" ;;
 "secret delete"*)
@@ -607,5 +607,24 @@ func TestI304_BotInviteStopsWhenTheOwnerLookupFails(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(log); strings.Contains(string(data), "-X PUT") {
 		t.Fatalf("invited someone after a failed lookup:\n%s", data)
+	}
+}
+
+// The check for the main policy reads the whole list (#585): a grep -q that
+// stopped at main killed gh with SIGPIPE, and pipefail made that a missing
+// policy. This list is longer than a pipe holds, so gh always outlives such a
+// reader.
+func TestI585_ActionsStepFindsTheMainPolicyInALongList(t *testing.T) {
+	bin, log := fakeActionsGH(t)
+	snippet := "FAKE_GH_POLICIES=50000; export FAKE_GH_POLICIES\n" + storeAll + "printf t | put_secret claude_code_oauth_token\nstep_actions"
+	if out, err := runStep(t, t.TempDir(), bin, snippet, "y\n"); err != nil {
+		t.Fatalf("step_actions: %v\n%s", err, out)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "api -X POST") {
+		t.Errorf("the main policy exists and was created again:\n%s", calls)
 	}
 }

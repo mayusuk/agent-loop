@@ -3,7 +3,7 @@
 **Issue:** [#585](https://github.com/mayusuk/agent-loop/issues/585) (bug)
 **Branch:** `issue/585-tart-runner-sh-can-report-its-template`
 **Base:** `origin/main @ ad4cbbf` (its baseline run failed only on this bug)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -27,8 +27,8 @@ Read the whole list into a variable, then grep the variable. `grep -x ... >/dev/
 
 ## Steps
 
-- [ ] Tests that fail on the current scripts: the list's writer has more to write than a pipe holds, so it always outlives `grep -q`
-- [ ] Fix both checks
+- [x] Tests that fail on the current scripts: the list's writer has more to write than a pipe holds, so it always outlives `grep -q`
+- [x] Fix both checks
 
 ## Acceptance criteria
 
@@ -49,4 +49,4 @@ None.
 
 ## Outcome
 
-Pending.
+Done as in Approach. Before the fix the two long-list tests failed 5 out of 5 times; the installed copy on the owner's Mac still has the old line until `install` is run again. No follow-up issues.
