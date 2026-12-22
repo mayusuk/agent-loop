@@ -61,4 +61,6 @@ None for the owner. The open limits that the sources recorded are in TECH Q12 an
 
 ## Outcome
 
+Review round 1 (PR #606): R1, R2 and R3 were valid and led to spec changes (TECH §6.3, §14 and §13). None was pushed back.
+
 Done as in Approach. All 17 source issues are fully folded. No code or spec mismatch was found beyond the two bugs already filed: #553 (a stale read in the test driver's contents write) and #550 (a stuck tracker cursor with no owner notice).
