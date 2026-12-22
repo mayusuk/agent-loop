@@ -126,7 +126,20 @@ type Docker struct {
 	// proxyWait is how long the egress proxy has to start. Zero means
 	// ProxyStartLimit. Tests shorten it.
 	proxyWait time.Duration
+	// after starts the timers of a run's time limit and of its stop. Nil
+	// means time.After. Tests use it to see what the runner waits for.
+	after func(time.Duration) <-chan time.Time
 }
+
+// killWait is how long after SIGKILL the runner waits for the attached
+// docker CLI to end before it kills the CLI itself.
+const killWait = supervisorMargin + 10*time.Second
+
+// pipeWait is how long after a docker CLI ends or is stopped the runner
+// waits for its output to close. A `docker` that is a wrapper script leaves
+// the real CLI holding it when the script is killed, and a hung one would
+// otherwise hold up SIGKILL and the removal.
+const pipeWait = time.Second
 
 // ProxyStartLimit is how long a run's egress proxy has to listen before
 // the run fails (work plan #164 D12).
@@ -314,7 +327,10 @@ func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (s
 	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	cmd.WaitDelay = pipeWait
+	// ErrWaitDelay: the call itself succeeded, but something it started
+	// still holds its output.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", fmt.Errorf("runner: docker %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
@@ -630,6 +646,7 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	cmd := exec.Command(c[0], slices.Concat(c[1:], []string{"start", "--attach", p.name})...)
 	cmd.Env = dockerEnv()
 	cmd.Stdout, cmd.Stderr = log, log
+	cmd.WaitDelay = pipeWait
 
 	out := ports.RunOutcome{ResultPath: s.ResultPath, Started: time.Now()}
 	if err := cmd.Start(); err != nil {
@@ -651,12 +668,10 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	}()
 	defer func() { stopRelay(); relayDone.Wait() }()
 
-	limit := time.NewTimer(s.TimeLimit)
-	defer limit.Stop()
 	var werr, ctxErr error
 	select {
 	case werr = <-done:
-	case <-limit.C:
+	case <-startTimer(d.after, s.TimeLimit):
 		out.TimedOut = true
 		werr = d.stop(p.name, grace, cmd, done)
 	case <-ctx.Done():
@@ -675,23 +690,31 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 }
 
 // stop sends the container SIGTERM, then SIGKILL after grace, and returns
-// the attached CLI's wait error.
+// the attached CLI's wait error. The grace runs from the moment SIGTERM is
+// asked for, and SIGKILL has its own time limit, so a `docker kill` that is
+// slow or never returns can't put SIGKILL off (work plan #547 D1).
 func (d *Docker) stop(name string, grace time.Duration, cmd *exec.Cmd, done <-chan error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), grace+time.Minute)
-	defer cancel()
-	d.docker(ctx, nil, "kill", "--signal", "TERM", name)
-	t := time.NewTimer(grace)
-	defer t.Stop()
+	termCtx, cancelTerm := context.WithCancel(context.Background())
+	termed := make(chan struct{})
+	go func() {
+		defer close(termed)
+		d.docker(termCtx, nil, "kill", "--signal", "TERM", name)
+	}()
+	endTerm := func() { cancelTerm(); <-termed }
 	select {
 	case err := <-done:
+		endTerm()
 		return err
-	case <-t.C:
+	case <-startTimer(d.after, grace):
 	}
-	d.docker(ctx, nil, "kill", name)
+	endTerm()
+	killCtx, cancelKill := context.WithTimeout(context.Background(), time.Minute)
+	defer cancelKill()
+	d.docker(killCtx, nil, "kill", name)
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(supervisorMargin + 10*time.Second):
+	case <-startTimer(d.after, killWait):
 		cmd.Process.Kill()
 		return <-done
 	}
@@ -708,6 +731,7 @@ func (d *Docker) relay(ctx context.Context, name string, answers *credAnswers, l
 	cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive", name, "node", ContainerDir + "/relay.js", containerSock})...)
 	cmd.Env = dockerEnv()
 	cmd.Stderr = log
+	cmd.WaitDelay = pipeWait
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return
@@ -770,6 +794,7 @@ func (d *Docker) tunnel(ctx context.Context, p runPaths, log io.Writer) {
 		cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], []string{"exec", "--interactive"}, args)...)
 		cmd.Env = dockerEnv()
 		cmd.Stderr = log
+		cmd.WaitDelay = pipeWait
 		return cmd
 	}
 	port := strconv.Itoa(EgressPort)
