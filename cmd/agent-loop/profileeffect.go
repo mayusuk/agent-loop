@@ -71,7 +71,8 @@ var profileEffects = map[string]fieldEffect{
 	"Intervals.Poll":       eff(effServer, "intervals.poll"),
 	// The server reads whether a stages.mint.command exists (mint enabled).
 	"Stages.Command": eff(effBoth, "stages.<stage>.command"),
-	// The server reads whether stages.address.contract allows gate fixes.
+	// The server reads whether stages.address.contract allows gate fixes,
+	// and stages.implement.contract and it environment fixes.
 	"Stages.Contract":     eff(effBoth, "stages.<stage>.contract"),
 	"Stages.Capabilities": eff(effServer, "stages.<stage>.capabilities"),
 	"Stages.Runner":       eff(effWorker, "stages.<stage>.runner"),

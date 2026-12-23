@@ -54,7 +54,7 @@ func TestFR14AC1_ProfileStageCapabilitiesMapToWorkerQueues(t *testing.T) {
 		{"x", []string{"core"}},
 		{"x,agent,docker", []string{"core", "cap:agent", "cap:agent+x"}},
 	} {
-		if got := workflows.WorkerQueues(parseCapabilities(c.caps), caps); !reflect.DeepEqual(got, c.want) {
+		if got := workflows.WorkerQueues(parseCapabilities(c.caps), caps, false); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("worker --capabilities %s polls %v, want %v", c.caps, got, c.want)
 		}
 	}
@@ -433,10 +433,10 @@ func TestFR3AC6_EnvironmentReachesThePolicyAndTheInput(t *testing.T) {
 	}
 	p.Environment = profile.Environment{Dockerfile: "agent/Dockerfile", Context: "agent", Check: []string{"x"}, MaxFixes: 3}
 	cfg := projectConfig("w", p)
-	if !cfg.Item.Policy.Environment || cfg.Item.Policy.MaxEnvironmentFixes != 3 {
+	if pol := cfg.Item.Policy; !pol.Environment || pol.MaxEnvironmentFixes != 3 || !slices.Equal(pol.EnvironmentFixStages, []contract.Stage{contract.StageImplement}) {
 		t.Errorf("policy %+v", cfg.Item.Policy)
 	}
-	if got := workflows.ConfigChanges(none, cfg); !slices.Equal(got, []string{"environment.dockerfile", "environment.max_fixes"}) {
+	if got := workflows.ConfigChanges(none, cfg); !slices.Equal(got, []string{"environment.dockerfile", "environment.max_fixes", "stages.implement.contract"}) {
 		t.Errorf("server changes %v", got)
 	}
 	ac := activityConfig("w", p, github.Identities{}, false, "")

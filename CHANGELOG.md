@@ -17,10 +17,17 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   used again while the Dockerfile and the context's files stay the same. A build gets no secret, token
   or registry login, but its steps aren't held to the egress allowlist. A build that fails fails the
   run, with the build's output in the run log. Nothing is built from a commit that didn't pass the
-  trust check: the item escalates instead, and your resume approves the commit. The `check` command isn't run yet (#518).
+  trust check: the item escalates instead, and your resume approves the commit.
+- **The environment check and its fixes** (#518): in a project with `[environment]`, a finished implement
+  or address run goes to the new state `verifying`. The worker builds the environment from the pushed
+  commit and runs `check` in it, and only a pass opens the pull request or posts the replies. A failure
+  goes back to the coder, up to `max_fixes` times, when the stage declares `contract = "1.2"`. Otherwise,
+  and after the last try, the item escalates with `environment_check_failed`. An item that already runs
+  finishes without the check.
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
-  them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
+  them. `agent-loop-claude` speaks 1.2, and `agent-loop init` writes `"1.2"` for its stages (#519). An
+  existing profile keeps its version, and 1.0 and 1.1 still work.
 - **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
   a head between owner resumes, 1 to 10, default 2.
 - **The base image names its version** (#514): `ghcr.io/mayusuk/agent-loop-base` carries the label
@@ -94,11 +101,19 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   for it within its time limit.
 - **A gate fix never runs with the failed gates of an older commit** (#632): when the change's head moved
   before the gate fix started, or the gate fix pushed and then failed or crashed, the loop reads the new
-  head's gates first.
+  head's gates first. With an `[environment]`, the environment check of that head comes before them.
 - **A killed worker's `al-io-*` temporary directories are removed** (#632): the docker runner names a run's
   input and result directory after the worker process, and the sweep removes those of a process that is
   gone. Directories that an earlier version left have no such name: delete them by hand while no
   docker stage runs.
+- **Resuming an item whose review waits for a provider limit starts the review** (#637): the gate check
+  before the review used up the resume, and the item went back to `waiting_limit` until the limit's
+  reset. A gate fix or an address run after a base update had the same fault. The resume now also counts
+  when the branch moved, the daily limit was reached or the environment's image didn't build before the
+  agent started, and no longer counts after an escalation.
+- **A run that waits for a late code host says so** (#638): the worker's log gets one warning with the
+  change and both commits, and the run's log says it too. When the wait takes the whole time limit, the
+  `time_limit` comment now says that no handler ran, and why.
 
 ## 0.5.0
 

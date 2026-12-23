@@ -123,10 +123,10 @@ type Options struct {
 	// Stdout and Stderr receive claude's output, the run log. nil
 	// discards it.
 	Stdout, Stderr io.Writer
-	// withDeadline makes the context that ends at StopAt. Nil means
+	// WithDeadline makes the context that ends at StopAt. Nil means
 	// context.WithDeadline. Tests use it to put the stop time right after
 	// the event they need, however slow the machine is.
-	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
+	WithDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
 // Outcome is what a run reports, whether it succeeded or not.
@@ -149,7 +149,7 @@ func Run(ctx context.Context, opts Options) (Outcome, error) {
 		if !time.Now().Before(opts.StopAt) {
 			return Outcome{}, ErrTimeLimit // work plan D3
 		}
-		withDeadline := opts.withDeadline
+		withDeadline := opts.WithDeadline
 		if withDeadline == nil {
 			withDeadline = context.WithDeadline
 		}

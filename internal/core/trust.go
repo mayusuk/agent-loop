@@ -89,16 +89,21 @@ type TrustRefused struct {
 
 // needsTrust reports whether a stage start needs the pre-stage trust check:
 // implement on an existing change, address, and in a project with an
-// environment also review (FR-13 AC5, TECHNICAL-SPEC §8.3).
+// environment also review, and implement with no change (FR-13 AC5,
+// TECHNICAL-SPEC §8.3).
 func (d *decision) needsTrust(st contract.Stage) bool {
-	return d.s.Change != nil && (st == contract.StageImplement || st == contract.StageAddress ||
+	if d.s.Change == nil {
+		// The environment would be built from a branch that has commits.
+		return st == contract.StageImplement && d.p.Environment
+	}
+	return st == contract.StageImplement || st == contract.StageAddress ||
 		// The review's environment is built from the change itself.
-		st == contract.StageReview && d.p.Environment)
+		st == contract.StageReview && d.p.Environment
 }
 
 func (d *decision) trustRefused(e TrustRefused) {
 	r := d.current(e.RunID)
-	if r == nil || d.s.Change == nil {
+	if r == nil || d.s.Change == nil && r.Stage != contract.StageImplement {
 		return
 	}
 	v := e.Report.Check(d.s.ApprovedCommits)
@@ -109,6 +114,7 @@ func (d *decision) trustRefused(e TrustRefused) {
 		return
 	}
 	d.uncountBaseUpdate()
+	d.keepFix(false)
 	d.escalateUntrusted(v, e.Report.Causes, r.Stage, "FR-13 AC5 untrusted change before "+string(r.Stage))
 }
 

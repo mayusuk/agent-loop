@@ -159,7 +159,7 @@ Pick a small, well-described issue, and give it the labels `ready` and `feature`
 agent-loop board
 ```
 
-You'll see the item move from `implementing` to `checking`, where it waits for your required checks, and then to `in_review`. If the review has findings, it goes to `addressing` and back through `checking` to `in_review`. Then it's `merging`, and once it's merged it leaves the board and the issue closes. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
+You'll see the item move from `implementing` to `checking`, where it waits for your required checks, and then to `in_review`. (With an `[environment]`, §7, it goes through `verifying` before `checking`.) If the review has findings, it goes to `addressing` and back through `checking` to `in_review`. Then it's `merging`, and once it's merged it leaves the board and the issue closes. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
 
 ### Several workers
 
@@ -186,8 +186,10 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 |---|---|
 | The round limit was reached with a blocking finding | Read the findings. Push a fix or explain, then remove `needs-owner` to allow one more round |
 | A required check failed and the coder couldn't fix it (`gate_failed`), after `max_gate_fixes` tries (default 2), or the coder said the failure isn't in the change | Read the failing check and the coder's reason. Fix the check, CI or the code, then remove `needs-owner`: the item checks again, and the coder gets `max_gate_fixes` more tries |
+| The project's environment check failed (`environment_check_failed`), and the coder used its `max_fixes` tries or its handler doesn't support environment fixes | Read the check's log with `agent-loop log <issue>`. Fix the branch or the environment, then remove `needs-owner`: the check runs again on the branch's latest commit, and the coder gets `max_fixes` more tries |
 | The same check also fails on `main` (`base_gate_failed`) | Fix `main` first, then remove `needs-owner` |
 | A required check never reported (`time_limit` in `checking`) | Make sure every required check runs when a pull request is pushed, not only after an approval or in a merge queue, then remove `needs-owner` |
+| The code host didn't show a pushed commit within the stage's time limit (`time_limit`, and the comment says that no handler ran) | Wait until the pull request shows the commit the comment names, for example after a GitHub incident, then remove `needs-owner`. A longer time limit doesn't help |
 | A required check's job never got a runner (`gate_not_started`), so nothing was tested. The loop runs such a job again by itself, up to `max_gate_reruns` times (default 2), if the loop app may (see "Letting the loop rerun CI jobs" above) | Run the job again on GitHub (**Re-run jobs** on the linked run), then remove `needs-owner` |
 | The change conflicts with `main`, or is behind it, and the base updates are used up (`base_update_limit`) | Merge `main` into the pull request's branch first, then remove `needs-owner`. Without the merge, the item comes straight back to you |
 | The agent asked a question | Answer it in the issue, then remove `needs-owner` |
@@ -199,7 +201,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 ### Waits that aren't problems
 
-- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"` or later, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
 - **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
@@ -562,7 +564,7 @@ runner.
 ### Let the coder read another build system
 
 When a required gate fails before a review, agent-loop sends the change back to the coder to fix
-(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"`). The coder
+(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"` or later). The coder
 gets each failed gate's name, result, link, build system and run reference (for a check run,
 GitHub's ID for it), but never its log: it reads the log itself. GitHub Actions needs nothing more, since the run's read-only `GH_TOKEN`
 and the GitHub domains already let it run `gh run view --job <run_ref> --log-failed`.

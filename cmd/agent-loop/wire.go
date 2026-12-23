@@ -180,7 +180,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
 				AddressThreshold: p.AddressThreshold, MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, MaxGateReruns: p.MaxGateReruns, NoGateFixes: !gateFixes(p),
-				Environment: p.Environment.Set(), MaxEnvironmentFixes: p.Environment.MaxFixes,
+				Environment: p.Environment.Set(), MaxEnvironmentFixes: p.Environment.MaxFixes, EnvironmentFixStages: environmentFixStages(p),
 				Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
@@ -360,6 +360,22 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 // runs they record go to the projection.
 func projectActivities(cfg workflows.Config, gh *githubAdapters, db *projection.DB) *workflows.Activities {
 	return &workflows.Activities{Config: cfg, Tracker: gh.Tracker, Host: gh.Host, CoderRuns: gh.Runs, Projection: db}
+}
+
+// environmentFixStages are the coder stages whose handler takes environment
+// fixes: they declare contract 1.2 or later (INTEGRATION-SPEC §2). None for a
+// project with no environment, where nothing asks.
+func environmentFixStages(p *profile.Profile) []contract.Stage {
+	if !p.Environment.Set() {
+		return nil
+	}
+	var out []contract.Stage
+	for _, st := range []contract.Stage{contract.StageImplement, contract.StageAddress} {
+		if s, ok := p.Stages[string(st)]; ok && contract.SupportsEnvironment(s.Contract) {
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 // gateFixes reports whether the address stage takes gate_failed runs: it

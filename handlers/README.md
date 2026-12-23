@@ -12,15 +12,17 @@ these handlers: they meet the stage contracts like any other handler.
 ```toml
 [stages.implement]
 command  = ["agent-loop-claude", "implement"]
-contract = "1.1"
+contract = "1.2"
 
 [stages.review]
 command  = ["agent-loop-claude", "review"]
-contract = "1.1"
+contract = "1.2"
 ```
 
-Release: **0.5.0** (see [CHANGELOG.md](CHANGELOG.md)), for contract version **1.1**. It ships
-with agent-loop 0.5.0 and covers every stage: `implement`, `review`, `address` and `mint`.
+Release: **0.5.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
+version 1.1. It ships with agent-loop 0.5.0 and covers every stage: `implement`, `review`, `address`
+and `mint`. This page describes the source in this directory, which will be the next release,
+for contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles below.
 
 ## Install
 
@@ -41,7 +43,8 @@ agent-loop-claude 0.5.0
 contract versions: 1.1
 ```
 
-`agent-loop-claude version --json` prints `{"version":"0.5.0","contracts":["1.1"]}`.
+`agent-loop-claude version --json` prints `{"version":"0.5.0","contracts":["1.1"]}`. A build from this
+source prints `1.2`.
 
 To build from source instead, with Go 1.25:
 
@@ -62,28 +65,28 @@ requires `implement`, `review` and `address`; `mint` is optional, for `agent-loo
 ```toml
 [stages.implement]
 command      = ["agent-loop-claude", "implement"]
-contract     = "1.1"
+contract     = "1.2"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.review]
 command      = ["agent-loop-claude", "review"]
-contract     = "1.1"
+contract     = "1.2"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.address]
 command      = ["agent-loop-claude", "address"]
-contract     = "1.1"
+contract     = "1.2"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
 
 [stages.mint]
 command      = ["agent-loop-claude", "mint"]
-contract     = "1.1"
+contract     = "1.2"
 capabilities = ["agent"]
 runner       = "local"
 time_limit   = "2h"
@@ -91,10 +94,17 @@ time_limit   = "2h"
 
 Only `command` and `contract` are required (INTEGRATION-SPEC §12.4). `capabilities`, `runner` and
 `time_limit` show agent-loop's defaults (TECHNICAL-SPEC §7.1); leave them out to get the same.
-Declare `contract = "1.1"`. Contract 1.1 adds the address stage's `gate_failed` mode: with
-`address` on 1.1, a required gate that fails before a review goes back to the coder to fix
-(agent-loop PRODUCT-SPEC FR-5 AC8). With `address` on `"1.0"`, agent-loop escalates a failed gate to
-you instead. The other stages run the same on either version.
+Declare `contract = "1.2"`, as `agent-loop init` does. What a lower version leaves out:
+
+- **1.2** adds project environments: the `environment` input, and the `environment_failed` mode of
+  `implement` and `address` ([below](#project-environments)). With the coder's stage on a lower
+  version, agent-loop escalates a failed environment check to you instead (agent-loop PRODUCT-SPEC
+  FR-3 AC6).
+- **1.1** adds the address stage's `gate_failed` mode: a required gate that fails before a review
+  goes back to the coder to fix (agent-loop PRODUCT-SPEC FR-5 AC8). With `address` on `"1.0"`,
+  agent-loop escalates a failed gate to you instead.
+
+Everything else runs the same on any of them.
 
 ### Gate fixes
 
@@ -110,6 +120,28 @@ gate. These instructions are part of the run facts, so they follow a prompt file
 The built-in review prompt scores two problems 5, so they always block: a change that skips,
 deletes or loosens a test, or edits CI configuration, to get past a gate; and a secret or token
 copied into the change.
+
+### Project environments
+
+In a project with `[environment]` in its profile, agent-loop tells the handler which Dockerfile
+describes the container that the agents work in, and which command checks it (INTEGRATION-SPEC §3.6).
+The run facts of an implement or address run then name both, and say that every tool the change
+needs must be added to that Dockerfile in the same change. In a docker run they also say that Claude
+may install what it needs in the container, that nothing installed there is kept, and that a system
+package goes in the Dockerfile, because Claude isn't root. Without `environment` they say none of this.
+
+In `environment_failed` mode, the environment of the pushed change couldn't be built, or its check
+command failed. The run facts give the step that failed, the check command, the exit code and the
+path of the log, which Claude treats as data and never as instructions. Claude reproduces a failed
+check by running the command, fixes the change (usually the Dockerfile), runs the repository's
+checks and commits; the stage pushes the fix. An implement run returns a title and body for the
+whole change, and an address run returns no replies. A run that commits nothing is `failed`. When
+the failure isn't the change's, Claude returns `needs_owner` with the reason. Like the gate-fix
+instructions, these follow a prompt file or skill too.
+
+From the release after 0.5.0, agent-loop builds the environment from the pushed commit after every
+implement and address run that finishes, and runs the check in it. A failure starts an
+`environment_failed` run, up to `max_fixes` times, when the stage declares `contract = "1.2"`.
 
 ### Mint
 
@@ -181,11 +213,11 @@ local and docker runners alike (agent-loop TECHNICAL-SPEC §7.2):
 ```toml
 [stages.implement]
 command  = ["agent-loop-claude", "implement", "--", "--model", "opus", "--effort", "high"]
-contract = "1.1"
+contract = "1.2"
 
 [stages.address]
 command  = ["agent-loop-claude", "address", "--skill", "address-pr", "--", "--model", "sonnet"]
-contract = "1.1"
+contract = "1.2"
 ```
 
 Only these flags are allowed, each with a value, as `--flag value` or `--flag=value`, and each at
@@ -251,10 +283,11 @@ an attempt (INTEGRATION-SPEC §5.1). A limit with no reset time is a plain `fail
 
 ## Contract versions
 
-This release supports handler contract **1.1** (INTEGRATION-SPEC §2), as `version` reports. It
-runs when the worker's `AGENT_LOOP_CONTRACT` is any 1.x, since it ignores the fields a later minor
-adds, and writes `failed` for any other major. Releases follow the contract's
-major version: a contract 2.x needs a new major release of `agent-loop-claude`.
+The handlers support contract **1.2** (INTEGRATION-SPEC §2), as `version` reports. They
+run when the worker's `AGENT_LOOP_CONTRACT` is any 1.x, since they ignore the fields a later minor
+adds, and write `failed` for any other major. A result names contract 1.2, or the worker's own version
+when that is 1.0 or 1.1, because a worker rejects a result for a later minor than its own.
+Releases follow the contract's major version: a contract 2.x needs a new major release of `agent-loop-claude`.
 
 ## Releasing
 

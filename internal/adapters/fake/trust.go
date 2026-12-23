@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -41,8 +42,37 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	if err != nil {
 		return ports.TrustReport{}, err
 	}
-	rep := ports.TrustReport{Head: f.head(c)}
-	own := f.ownCommits(rep.Head)
+	return f.trust(c.branch, c.fork(), f.head(c), time.Time{}), nil
+}
+
+// TrustBranch makes the checks of Trust, except the fork check, for a branch
+// with no change (INTEGRATION-SPEC §9.8 step 3a).
+func (h *Host) TrustBranch(ctx context.Context, branch string, head ports.Commit, since time.Time) (ports.TrustReport, error) {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return ports.TrustReport{}, err
+	}
+	defer f.mu.Unlock()
+	if f.commits[head] == nil {
+		return ports.TrustReport{}, fmt.Errorf("commit %s: %w", head, ports.ErrNotFound)
+	}
+	if since.IsZero() {
+		since = time.Unix(0, 0) // before every ruleset, never trusted
+	}
+	return f.trust(branch, false, head, since), nil
+}
+
+// trust checks the commits of head that aren't on the base branch. With
+// since set, they all count as pushed then.
+func (f *Fake) trust(branch string, fork bool, head ports.Commit, since time.Time) ports.TrustReport {
+	own := f.ownCommits(head)
+	pushed := func(cm *commit) time.Time {
+		if !since.IsZero() {
+			return since
+		}
+		return cm.at
+	}
+	rep := ports.TrustReport{Head: head}
 	seen := map[ports.Commit]bool{}
 	add := func(cause ports.TrustCause, cs []*commit) {
 		if len(cs) == 0 {
@@ -64,10 +94,10 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	}
 	all := func(*commit) bool { return true }
 
-	if c.fork() {
+	if fork {
 		add(ports.TrustFork, own)
 	}
-	if !c.fork() && !strings.HasPrefix(c.branch, f.cfg.BranchPrefix) {
+	if !fork && !strings.HasPrefix(branch, f.cfg.BranchPrefix) {
 		add(ports.TrustBranchOutsidePrefix, own)
 	}
 	missing := false
@@ -90,7 +120,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 			return true
 		}
 		for _, at := range f.rulesetEvents {
-			if cm.at.Before(at) {
+			if pushed(cm).Before(at) {
 				return true
 			}
 		}
@@ -98,7 +128,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	}))
 	add(ports.TrustPushedBeforeRuleset, where(func(cm *commit) bool {
 		for _, iv := range f.loopInactive {
-			if iv.contains(cm.at) {
+			if iv.contains(pushed(cm)) {
 				return true
 			}
 		}
@@ -116,7 +146,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		add(ports.TrustAdminNotOwner, where(func(cm *commit) bool {
 			for _, a := range f.admins {
 				for _, iv := range a.iv {
-					if iv.contains(cm.at) {
+					if iv.contains(pushed(cm)) {
 						return true
 					}
 				}
@@ -129,7 +159,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 			rep.Commits = append(rep.Commits, cm.sha)
 		}
 	}
-	return rep, nil
+	return rep
 }
 
 func (f *Fake) liveRun() bool {

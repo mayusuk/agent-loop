@@ -579,3 +579,26 @@ func TestC17_BypassActorIsAnInstalledAppNotInTheList(t *testing.T) {
 		}
 	}
 }
+
+// TestFR13AC5_TrustBranchDatesEveryCommitAtTheClaim: with no change the feed
+// names no push, so a branch is checked before the first feed read and its
+// commits count as pushed when the item was claimed (§9.8 step 3a).
+func TestFR13AC5_TrustBranchDatesEveryCommitAtTheClaim(t *testing.T) {
+	p := newStub(t, 100)
+	it := p.item(t, actorOf(p.owner))
+	branch := "agent/" + string(it)
+	first := p.coderPush(t, it, branch)
+	head := p.coderPush(t, it, branch)
+	now := p.srv.Now()
+	r, err := p.host.TrustBranch(ctx, branch, head, now)
+	must(t, err)
+	wantTrust(t, "claimed after the rulesets", r, "")
+	r, err = p.host.TrustBranch(ctx, branch, head, now.AddDate(-20, 0, 0))
+	must(t, err)
+	wantTrust(t, "claimed before the rulesets", r, "ruleset_changed,pushed_before_ruleset", first, head)
+	r, err = p.host.TrustBranch(ctx, branch, head, time.Time{})
+	must(t, err)
+	if len(r.Causes) == 0 {
+		t.Error("a branch with no claim time is trusted")
+	}
+}

@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -88,9 +89,20 @@ func CapabilityQueue(caps []string) string {
 // WorkerQueues are the queues a worker with caps polls: core, and every
 // stage queue of the profile whose capability set is a subset of caps
 // (TECHNICAL-SPEC §6.4).
-func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string) []string {
+//
+// environment says that the project has one, so its coder stages' environment
+// checks have queues too.
+func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string, environment bool) []string {
 	out := []string{CoreQueue}
-	for _, sc := range stageCaps {
+	sets := slices.Collect(maps.Values(stageCaps))
+	if environment {
+		for _, st := range []contract.Stage{contract.StageImplement, contract.StageAddress} {
+			if sc, ok := stageCaps[st]; ok {
+				sets = append(sets, environmentCheckCaps(sc))
+			}
+		}
+	}
+	for _, sc := range sets {
 		need := sc
 		if len(need) == 0 {
 			need = []string{"agent"}
@@ -240,9 +252,9 @@ type AdmitRequest struct {
 	// Stage is the stage to start; a provider-limit hold covers it by its
 	// handler's last reported scope (work plan #178 D8).
 	Stage contract.Stage `json:",omitempty"`
-	// Bypass is set by the project, never the item: the owner ended the
-	// item's provider wait, so the hold doesn't refuse this request (work
-	// plan #178 D7).
+	// Bypass: the owner ended the item's provider wait, so the hold doesn't
+	// refuse this request (work plan #178 D7). The item sets it; for an item
+	// on older code, which signals the bypass, the project does.
 	Bypass bool `json:",omitempty"`
 }
 

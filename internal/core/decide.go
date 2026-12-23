@@ -24,8 +24,11 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	if d.s.State != StateWaitingLimit {
 		d.s.LimitWait = nil
 	}
-	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit {
+	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit && d.s.Held == nil {
 		d.s.BaseUpdateFrom = nil
+	}
+	if d.s.Escalation != nil {
+		d.dropBypass() // it was for the wait an earlier resume ended
 	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
@@ -131,6 +134,10 @@ func (d *decision) dispatch(e Event) {
 		d.dayBoundary()
 	case TrustRefused:
 		d.trustRefused(e)
+	case EnvironmentChecked:
+		d.environmentChecked(e)
+	case HeldPosted:
+		d.heldPosted(e)
 	}
 }
 
@@ -144,6 +151,8 @@ func basisOf(s ItemState, p Policy) Basis {
 	}
 	if s.Change != nil {
 		b.Head = s.Change.Head
+	} else if s.Held != nil {
+		b.Head = s.Held.Head
 	}
 	if s.LatestReview != nil {
 		b.ReviewCommit = s.LatestReview.Commit
@@ -166,7 +175,7 @@ func (d *decision) started(e Started) {
 	d.s.RoundsAdded = e.RoundsAdded
 	d.s.ApprovedCommits = slices.Clone(e.ApprovedCommits)
 	d.s.ClosedChanges = e.ClosedChanges
-	d.s.GateFixes = e.GateFixes
+	d.s.GateFixes, d.s.EnvironmentFixes = e.GateFixes, e.EnvironmentFixes
 	d.nextStage(false)
 }
 
@@ -221,6 +230,9 @@ func (d *decision) escalate(e Escalation, rule string) {
 	d.s.UpdatingBase = false
 	d.s.Merge = nil
 	d.s.GateWait = nil
+	if h := d.s.Held; h != nil {
+		h.Check, h.Posting = nil, "" // the result stays held
+	}
 	d.s.Escalation = &e
 	d.s.PendingEscalation = false
 	d.announce(e)
@@ -235,7 +247,8 @@ func (d *decision) announce(e Escalation) {
 		PostStatus{Key: d.key("escalate"), Event: contract.EventEscalate, Reason: e.Reason, Stage: e.Stage,
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
 			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses),
-			Links: slices.Clone(e.Links), RerunStops: slices.Clone(e.RerunStops)},
+			Links: slices.Clone(e.Links), RerunStops: slices.Clone(e.RerunStops),
+			EnvironmentCheck: e.EnvironmentCheck, NoEnvironmentFixes: e.NoEnvironmentFixes, LateHost: e.LateHost},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)
@@ -263,6 +276,7 @@ func (d *decision) resumed() {
 	// (FR-6 AC11, plan #481 D2).
 	d.s.ProviderWaited = 0
 	d.s.GateFixes, d.s.GateReruns = 0, nil
+	d.newFixCount()
 	d.emit(
 		d.marker(MarkerNeedsOwner, false),
 		PostStatus{Key: d.key("resume"), Event: contract.EventResume, Reason: esc.Reason, RoundsAdded: &added},

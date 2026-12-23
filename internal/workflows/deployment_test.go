@@ -66,13 +66,13 @@ func TestFR14AC1_TaskQueues(t *testing.T) {
 		t.Errorf("queue %q", q)
 	}
 	stages := map[contract.Stage][]string{contract.StageImplement: nil, contract.StageReview: {"agent", "gpu"}}
-	if q := WorkerQueues([]string{"agent"}, stages); !slices.Equal(q, []string{CoreQueue, "cap:agent"}) {
+	if q := WorkerQueues([]string{"agent"}, stages, false); !slices.Equal(q, []string{CoreQueue, "cap:agent"}) {
 		t.Errorf("agent worker polls %v", q)
 	}
-	if q := WorkerQueues([]string{"gpu", "agent"}, stages); !slices.Equal(q, []string{CoreQueue, "cap:agent", "cap:agent+gpu"}) {
+	if q := WorkerQueues([]string{"gpu", "agent"}, stages, false); !slices.Equal(q, []string{CoreQueue, "cap:agent", "cap:agent+gpu"}) {
 		t.Errorf("gpu worker polls %v", q)
 	}
-	if q := WorkerQueues(nil, stages); !slices.Equal(q, []string{CoreQueue}) {
+	if q := WorkerQueues(nil, stages, false); !slices.Equal(q, []string{CoreQueue}) {
 		t.Errorf("worker with no capabilities polls %v", q)
 	}
 }

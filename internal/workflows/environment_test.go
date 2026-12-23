@@ -110,8 +110,8 @@ func TestD53_AFailedBuildFailsTheRun(t *testing.T) {
 	}
 	rep := h.run(h.req(h.item(), core.RunStage{Stage: contract.StageImplement}), nil)
 	failedWith(t, h, rep, 0, "the project environment didn't build: docker build failed: exit status 1")
-	if rep.LogPath == "" || len(h.sec.issued) != 0 || len(h.coder) != 0 {
-		t.Errorf("log %q, %d tokens, coder runs %v", rep.LogPath, len(h.sec.issued), h.coder)
+	if rep.LogPath == "" || len(h.sec.issued) != 0 || len(h.coder) != 0 || !rep.Result.NotStarted {
+		t.Errorf("log %q, %d tokens, coder runs %v, result %+v", rep.LogPath, len(h.sec.issued), h.coder, rep.Result)
 	}
 
 	b.next = func(context.Context, ports.EnvironmentBuild) (string, error) { return "", errors.New("daemon too old") }
@@ -205,16 +205,26 @@ func TestD53_ACommitWithNoDockerfileUsesTheBaseTips(t *testing.T) {
 	}
 }
 
-// TestFR13AC5_NothingIsBuiltFromAnUncheckedCommit: a tree is built only when
-// its commit passed the trust check.
-func TestFR13AC5_NothingIsBuiltFromAnUncheckedCommit(t *testing.T) {
+// TestFR13AC5_ABranchWithNoChangeIsCheckedToo: an implement run whose branch
+// has commits and no change builds from them only when they are trusted.
+func TestFR13AC5_ABranchWithNoChangeIsCheckedToo(t *testing.T) {
 	h, b, _ := envHarness(t)
 	item := h.item()
-	h.pushFiles(fake.Owner, "agent/"+string(item), map[string]string{"x": "y"}) // commits, but no change
-	rep := h.run(h.req(item, core.RunStage{Stage: contract.StageImplement}), nil)
-	failedWith(t, h, rep, 0, "has commits but no change yet")
-	if len(b.asked) != 0 {
-		t.Fatalf("builds = %+v", b.asked)
+	head := h.pushFiles(fake.Owner, "agent/"+string(item), map[string]string{"x": "y"})
+	host := &trustHost{CodeHost: h.a.Host, reps: []ports.TrustReport{changedRuleset(head)}}
+	h.a.Host = host
+	req := h.req(item, core.RunStage{Stage: contract.StageImplement})
+	if rep := h.run(req, nil); rep.Refused == nil || !slices.Equal(rep.Refused.Report.Commits, []string{string(head)}) || len(b.asked) != 0 {
+		t.Fatalf("report = %+v, builds %+v; want refused", rep, b.asked)
+	}
+	req.Run.Head = "h0" // the workflow checked another head
+	if rep := h.run(req, nil); rep.Moved == nil || rep.Moved.Head != string(head) || len(b.asked) != 0 {
+		t.Fatalf("report = %+v, builds %+v; want moved", rep, b.asked)
+	}
+	host.reps, req.Run.Head = []ports.TrustReport{{Head: head}}, string(head)
+	h.run(req, implementer("agent/"+string(item)))
+	if len(b.asked) != 1 || len(h.runs) != 1 {
+		t.Fatalf("%d builds, %d runs of a trusted branch", len(b.asked), len(h.runs))
 	}
 }
 
@@ -698,4 +708,8 @@ func (h *trustHost) Trust(context.Context, ports.ChangeRef) (ports.TrustReport, 
 		return ports.TrustReport{}, h.err
 	}
 	return h.reps[min(h.asked, len(h.reps))-1], nil
+}
+
+func (h *trustHost) TrustBranch(ctx context.Context, _ string, _ ports.Commit, _ time.Time) (ports.TrustReport, error) {
+	return h.Trust(ctx, "")
 }

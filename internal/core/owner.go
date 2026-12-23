@@ -240,6 +240,8 @@ func (d *decision) inFlight() bool {
 		return d.s.Run != nil || d.s.UpdatingBase
 	case StateMerging:
 		return d.s.Merge != nil && d.s.Merge.Calling
+	case StateVerifying:
+		return d.s.Held.inFlight()
 	}
 	return false
 }
@@ -286,7 +288,19 @@ func (d *decision) flight() string {
 	if d.s.Merge != nil {
 		calling = d.s.Merge.Calling
 	}
-	return fmt.Sprintf("%s|%t|%t|%s", run, d.s.UpdatingBase, calling, d.s.BlockedOn)
+	return fmt.Sprintf("%s|%t|%t|%s|%s", run, d.s.UpdatingBase, calling, d.s.BlockedOn, d.heldFlight())
+}
+
+// heldFlight names the held result's check or post in flight.
+func (d *decision) heldFlight() string {
+	switch h := d.s.Held; {
+	case h == nil:
+		return ""
+	case h.Check != nil:
+		return h.Check.RunID
+	default:
+		return h.Posting
+	}
 }
 
 // held decides an event for an item an owner action holds, as if it were
@@ -294,7 +308,7 @@ func (d *decision) flight() string {
 // hold says what else is dropped (work plan #12 D1, D3, D6).
 func (d *decision) held(e Event) {
 	hold, under := d.s.State, d.under()
-	before, hadChange := d.flight(), d.s.Change != nil
+	before, check, hadChange := d.flight(), d.heldFlight(), d.s.Change != nil
 	d.s.State, d.s.Running = under, ""
 	d.holdState, d.holdUnder = hold, under
 	mark := len(d.actions)
@@ -319,6 +333,11 @@ func (d *decision) held(e Event) {
 		// The first implement run opened the change: it is aborted too
 		// (FR-10 AC7).
 		d.emit(d.changeMarker(MarkerAborted, true))
+	}
+	if d.heldUnder(hold, check) {
+		d.s.State, d.s.Running = hold, StateVerifying
+		d.rule += fmt.Sprintf(" (held %s: the held result is settled first)", hold)
+		return
 	}
 	escalated := d.s.State == StateEscalated
 	switch hold {
@@ -361,7 +380,7 @@ func (d *decision) filter(mark int, drop ...func(Action) bool) {
 
 func isStart(a Action) bool {
 	switch a.(type) {
-	case RunStage, CheckMerge, CheckGates, UpdateBase, Merge, Wait:
+	case RunStage, CheckMerge, CheckGates, UpdateBase, Merge, CheckEnvironment, Wait:
 		return true
 	}
 	return false
@@ -418,6 +437,7 @@ func (d *decision) unpause() {
 	// Gate fixes count from the last resume record, and this is one
 	// (TECHNICAL-SPEC §10).
 	d.s.GateFixes, d.s.GateReruns = 0, nil
+	d.newFixCount()
 	switch {
 	case d.s.Escalation != nil:
 		d.s.State = StateEscalated
@@ -457,6 +477,7 @@ func (d *decision) abort() {
 		d.emit(d.changeMarker(MarkerAborted, true))
 	}
 	d.emit(PostStatus{Key: d.key("abort"), Event: contract.EventAbort}, Wait{Reason: "aborted"})
+	d.settleHeld()
 	d.rule = "FR-10 AC7 owner aborted the item"
 }
 
@@ -506,6 +527,14 @@ func (d *decision) release(rule string) {
 		d.rule = rule + " after the running work"
 		return
 	}
+	if h := d.s.Held; h != nil && !h.Answered {
+		d.hold(StateReleased)
+		d.s.Escalation, d.s.PendingEscalation, d.s.BlockedOn = nil, false, ""
+		d.emit(Wait{Reason: "release after the environment check"})
+		d.settleHeld()
+		d.rule = rule + " after the held result is checked (FR-3 AC7)"
+		return
+	}
 	d.finishRelease(rule)
 }
 
@@ -535,6 +564,7 @@ func (d *decision) clearHoldLabels() {
 // leave clears everything the item held in the loop.
 func (d *decision) leave(st State) {
 	d.s.State = st
+	d.s.Held = nil
 	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 	d.s.Escalation, d.s.PendingEscalation, d.s.BlockedOn, d.s.ResumeAddress = nil, false, "", false
 }
@@ -556,6 +586,10 @@ func (d *decision) stop() {
 	if d.s.Run != nil && !d.s.UpdatingBase && (agent(d.s.State) || agent(d.s.Running)) {
 		d.emit(StopRun{RunID: d.s.Run.RunID})
 	}
+	if h := d.s.Held; h != nil && h.Check != nil {
+		d.emit(StopRun{RunID: h.Check.RunID})
+	}
+	d.s.Held = nil
 	d.s.Run, d.s.Merge, d.s.UpdatingBase, d.s.Running, d.s.GateWait = nil, nil, false, "", nil
 }
 
@@ -649,10 +683,10 @@ func (d *decision) adopt(ch Change, reviews []ReviewRecord) {
 	}
 }
 
-// changeReopened adopts a reopened change when the item has none and no
-// work is in flight (FR-12 AC4, work plan #12 D11).
+// changeReopened adopts a reopened change when the item has none, no
+// result is held (its post adopts the change) and no work is in flight (FR-12 AC4, work plan #12 D11).
 func (d *decision) changeReopened(e ChangeReopened) {
-	if !d.s.Claimed() || d.s.Change != nil || d.s.Running != "" || d.inFlight() || e.Change.Ref == "" {
+	if !d.s.Claimed() || d.s.Change != nil || d.s.Held != nil || d.s.Running != "" || d.inFlight() || e.Change.Ref == "" {
 		return
 	}
 	d.adopt(e.Change, e.Reviews)

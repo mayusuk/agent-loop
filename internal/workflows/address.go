@@ -14,7 +14,8 @@ import (
 
 // postAddress applies the address checks that need the repository and the
 // tracker, then posts each reply as the coder identity in its finding's or
-// comment's thread (INTEGRATION-SPEC §5.2 address, §6.4):
+// comment's thread, or keeps them for PostHeld when the result is held
+// (INTEGRATION-SPEC §5.2 address, §6.4, TECHNICAL-SPEC §8.5):
 //
 //   - done.head is the branch's remote head;
 //   - FR-5 AC2 again, where a deferred reply counts only when deferred_to is
@@ -82,6 +83,7 @@ func (r *run) postAddress(ctx context.Context, d *contract.AddressDone) (StageRe
 	after := "after" + strconv.Itoa(st.count)
 	mode := string(r.in.Address.Mode)
 	out := &core.AddressOutcome{Head: d.Head}
+	var replies []heldReply
 	for _, rp := range d.Replies {
 		body, err := readOut(r.outDir, rp.BodyFile)
 		if err != nil {
@@ -91,19 +93,12 @@ func (r *run) postAddress(ctx context.Context, d *contract.AddressDone) (StageRe
 		if !ok {
 			to = ports.ThreadRef(change) // a finding with no thread (I8)
 		}
-		key := r.key("reply", mode, after, rp.Finding)
-		rec, err := record(contract.Record{Type: contract.RecordReply, Key: string(key), Change: string(change),
-			Finding: rp.Finding, Kind: string(rp.Kind), DeferredTo: rp.DeferredTo, Head: d.Head})
-		if err != nil {
-			return StageReport{}, err
-		}
 		if to == ports.ThreadRef(change) {
 			body = fmt.Sprintf("**Reply to %s** (%s)\n\n%s", rp.Finding, rp.Kind, strings.TrimSpace(body))
 		}
-		text := a.text(body)
-		if err := a.retry(ctx, func() error { return a.Host.PostReply(ctx, change, to, rec, text, key) }); err != nil {
-			return StageReport{}, err
-		}
+		replies = append(replies, heldReply{To: to, Body: body, Record: contract.Record{Type: contract.RecordReply,
+			Key: string(r.key("reply", mode, after, rp.Finding)), Change: string(change),
+			Finding: rp.Finding, Kind: string(rp.Kind), DeferredTo: rp.DeferredTo}})
 		out.Replies = append(out.Replies, core.ReplyOutcome{To: rp.Finding, Kind: rp.Kind, Counts: counts(rp.Kind, rp.DeferredTo, deferredOK)})
 	}
 	for _, rp := range d.ManualReplies {
@@ -118,20 +113,20 @@ func (r *run) postAddress(ctx context.Context, d *contract.AddressDone) (StageRe
 			to = ports.ThreadRef(change)
 			body = fmt.Sprintf("**Reply to %s** (%s)\n\n%s", rp.Comment, rp.Kind, strings.TrimSpace(body))
 		}
-		key := r.key("manual_reply", mode, after, rp.Comment)
-		rec, err := record(contract.Record{Type: contract.RecordManualReply, Key: string(key), Change: string(change),
-			Comment: rp.Comment, Kind: string(rp.Kind), DeferredTo: rp.DeferredTo})
-		if err != nil {
-			return StageReport{}, err
-		}
-		text := a.text(body)
-		if err := a.retry(ctx, func() error { return a.Host.PostReply(ctx, change, to, rec, text, key) }); err != nil {
-			return StageReport{}, err
-		}
+		replies = append(replies, heldReply{To: to, Body: body, Record: contract.Record{Type: contract.RecordManualReply,
+			Key: string(r.key("manual_reply", mode, after, rp.Comment)), Change: string(change),
+			Comment: rp.Comment, Kind: string(rp.Kind), DeferredTo: rp.DeferredTo}})
 		out.ManualReplies = append(out.ManualReplies, core.ReplyOutcome{To: rp.Comment, Kind: rp.Kind, Counts: counts(rp.Kind, rp.DeferredTo, deferredOK)})
 	}
 	res := r.result(contract.OutcomeDone)
 	res.Address = out
+	if r.req.Run.Hold {
+		res.Held = true
+		return StageReport{Result: res}, r.hold(heldFile{Replies: replies})
+	}
+	if err := a.postReplies(ctx, change, d.Head, replies); err != nil {
+		return StageReport{}, err
+	}
 	return StageReport{Result: res}, nil
 }
 

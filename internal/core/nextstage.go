@@ -9,6 +9,13 @@ import "github.com/mayusuk/agent-loop/contract"
 func (d *decision) nextStage(roundLimitResume bool) {
 	pending := d.s.Run
 	d.s.Run = nil
+	if d.s.Held != nil {
+		// Nothing is held after a round-limit escalation, so this never
+		// skips rule 1.
+		d.verify()
+		d.rule = "TECHNICAL-SPEC §8.2 rule 1a: a held result: check the environment"
+		return
+	}
 	pl, rule := d.chooseNext(roundLimitResume)
 	if pl.stage == StageMerge {
 		d.enterMerging()

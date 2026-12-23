@@ -38,12 +38,38 @@ func TestFR3AC3_ImplementOpensOneChangeAndRerunAdopts(t *testing.T) {
 	if rep.Result.Outcome != contract.OutcomeDone || rep.Result.Implement.Change != string(ch.Ref) || rep.Result.Implement.Head != string(ch.Head) {
 		t.Fatalf("rerun = %+v", rep.Result)
 	}
-	if len(h.runs) != 1 {
-		t.Fatalf("the rerun ran a handler")
+	if len(h.runs) != 1 || !rep.Result.NotStarted {
+		t.Fatalf("the rerun ran a handler, or doesn't say that none started: %+v", rep.Result)
 	}
 	if got, _ := h.f.Host().ChangeForItem(context.Background(), item); got == nil || got.Ref != ch.Ref {
 		t.Fatalf("ChangeForItem = %+v", got)
 	}
+}
+
+// TestFR16AC5_AResultSaysWhetherItsHandlerStarted: a review whose handler
+// ran, one that was posted by an earlier run, and one that the runner refused.
+func TestFR16AC5_AResultSaysWhetherItsHandlerStarted(t *testing.T) {
+	h := newHarness(t)
+	ch := h.implemented(h.item())
+	req := h.req("1", core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
+		Review: &core.ReviewSpec{Round: 1, Kind: contract.KindRound, Commit: string(ch.Head)}})
+	if rep := h.run(req, reviewer(nil, nil)); rep.Result.Outcome != contract.OutcomeDone || rep.Result.NotStarted {
+		t.Errorf("first run %+v", rep.Result)
+	}
+	if rep := h.run(req, nil); rep.Result.Outcome != contract.OutcomeDone || !rep.Result.NotStarted {
+		t.Errorf("rerun of a posted review %+v", rep.Result)
+	}
+	h.a.Runner = refusingRunner{}
+	req.Run.Review.Round = 2
+	if rep := h.run(req, nil); rep.Result.Outcome != contract.OutcomeFailed || !rep.Result.NotStarted {
+		t.Errorf("refused by the runner %+v", rep.Result)
+	}
+}
+
+type refusingRunner struct{}
+
+func (refusingRunner) Run(context.Context, ports.RunSpec) (ports.RunOutcome, error) {
+	return ports.RunOutcome{}, errors.New("no sandbox")
 }
 
 // TestImplementRunGetsTheProfilesCaches: the profile's cache variables reach

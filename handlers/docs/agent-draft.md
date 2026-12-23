@@ -50,7 +50,7 @@ The built-in prompts tell the agent where to write it and which shapes to use. T
 ```
 
 - `kind` is `fixed`, `explained`, `deferred`, `not_valid` or `needs_info`. A `deferred` reply names `deferred_to`, an open item.
-- In `base_update` mode both lists are empty.
+- In `base_update`, `gate_failed` and `environment_failed` modes both lists are empty.
 
 ### mint `done` and `complete`
 
