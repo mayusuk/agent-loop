@@ -1030,6 +1030,56 @@ func gateFixer(got *[]contract.FailedGate, branch string) handler {
 	}
 }
 
+// TestFR3AC5_EnvironmentGoesOnlyToADockerStageOnContract12: the worker writes
+// the environment field for a docker run of a stage that declares contract
+// 1.2, also when the stage names its own image. A stage on 1.0 or 1.1, a
+// local run and a project without [environment] never get it (INTEGRATION-SPEC
+// §2, §3.6).
+func TestFR3AC5_EnvironmentGoesOnlyToADockerStageOnContract12(t *testing.T) {
+	env := &contract.Environment{Dockerfile: "agent/Dockerfile", Context: "agent", Check: []string{"scripts/check.sh"}}
+	for _, c := range []struct {
+		name, contract, runner string
+		env                    *contract.Environment
+		want                   bool
+	}{
+		{"1.2 in docker", "1.2", "docker", env, true},
+		{"1.1 in docker", "1.1", "docker", env, false},
+		{"1.0 in docker", "1.0", "docker", env, false},
+		{"1.2 on the host", "1.2", "local", env, false},
+		{"no environment", "1.2", "docker", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			sc := h.a.Stages[contract.StageImplement]
+			sc.Runner, sc.Contract, sc.Image = c.runner, c.contract, "ghcr.io/o/r-agent:1"
+			h.a.Stages[contract.StageImplement] = sc
+			h.a.Environment = c.env
+			h.implemented(h.item())
+			data, err := os.ReadFile(h.runs[0].InputPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := contract.ParseInput(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (in.Environment != nil) != c.want || strings.Contains(string(data), "environment") != c.want {
+				t.Fatalf("environment sent: %v, want %v\n%s", in.Environment != nil, c.want, data)
+			}
+			if c.want && (in.Environment.Dockerfile != env.Dockerfile || in.Environment.Context != env.Context || !slices.Equal(in.Environment.Check, env.Check)) {
+				t.Errorf("environment = %+v", in.Environment)
+			}
+			v, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := inputSchema(t).Validate(v); err != nil {
+				t.Errorf("input.json doesn't match the schema: %v", err)
+			}
+		})
+	}
+}
+
 // TestT7_3_GateFixGetsItsConnectors: a gate_failed run whose failed gate
 // is from a connector gets that connector's secrets and domains and its
 // hint, under the local and the docker runner; a connector whose build

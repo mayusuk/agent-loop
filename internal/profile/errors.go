@@ -12,6 +12,9 @@ type Problem struct {
 	File    string
 	Key     string
 	Message string
+	// Code is the problem's own project validate code, empty for the general
+	// "profile" (TECHNICAL-SPEC §11 "Validating the environment").
+	Code string
 }
 
 func (p Problem) String() string {
@@ -42,6 +45,11 @@ type problems struct {
 
 func (ps *problems) add(key, msg string) {
 	ps.list = append(ps.list, Problem{File: ps.file, Key: key, Message: msg})
+}
+
+// addCode is add for a problem with its own validate code.
+func (ps *problems) addCode(code, key, msg string) {
+	ps.list = append(ps.list, Problem{File: ps.file, Key: key, Message: msg, Code: code})
 }
 
 // err returns nil when there are no problems, or an *Error with the problems

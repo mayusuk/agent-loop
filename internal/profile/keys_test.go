@@ -128,22 +128,22 @@ func TestD17_OneProblemPerBadFloat(t *testing.T) {
 		want       []Problem
 	}{
 		{`release_apps = [1.0, 2.0]`, "", []Problem{
-			{testFile, "release_apps[0]", "must be a whole number"},
-			{testFile, "release_apps[1]", "must be a whole number"},
+			{File: testFile, Key: "release_apps[0]", Message: "must be a whole number"},
+			{File: testFile, Key: "release_apps[1]", Message: "must be a whole number"},
 		}},
 		{`release_apps = [1.0, 1.5]`, "", []Problem{
-			{testFile, "release_apps[0]", "must be a whole number"},
-			{testFile, "release_apps[1]", "must be a whole number"},
+			{File: testFile, Key: "release_apps[0]", Message: "must be a whole number"},
+			{File: testFile, Key: "release_apps[1]", Message: "must be a whole number"},
 		}},
 		{`release_apps = [inf, inf]`, "", []Problem{
-			{testFile, "release_apps[0]", "must be a finite number"},
-			{testFile, "release_apps[1]", "must be a finite number"},
+			{File: testFile, Key: "release_apps[0]", Message: "must be a finite number"},
+			{File: testFile, Key: "release_apps[1]", Message: "must be a finite number"},
 		}},
-		{`bogus = 1.5`, "", []Problem{{testFile, "bogus", "unknown key"}}},
-		{`bogus = { a = 1.0 }`, "", []Problem{{testFile, "bogus", "unknown key"}}},
-		{`bogus = nan`, "", []Problem{{testFile, "bogus", "unknown key"}}},
-		{"", "[follow_up]\nready = inf", []Problem{{testFile, "follow_up.ready", "must be a finite number"}}},
-		{"", "[limits]\ndaily_spend = inf", []Problem{{testFile, "limits.daily_spend", "must be a finite number"}}},
+		{`bogus = 1.5`, "", []Problem{{File: testFile, Key: "bogus", Message: "unknown key"}}},
+		{`bogus = { a = 1.0 }`, "", []Problem{{File: testFile, Key: "bogus", Message: "unknown key"}}},
+		{`bogus = nan`, "", []Problem{{File: testFile, Key: "bogus", Message: "unknown key"}}},
+		{"", "[follow_up]\nready = inf", []Problem{{File: testFile, Key: "follow_up.ready", Message: "must be a finite number"}}},
+		{"", "[limits]\ndaily_spend = inf", []Problem{{File: testFile, Key: "limits.daily_spend", Message: "must be a finite number"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.top+c.extra, func(t *testing.T) {
@@ -177,7 +177,7 @@ func TestD17_HugeWholeFloatStillFails(t *testing.T) {
 		t.Run(c.top, func(t *testing.T) {
 			_, err := load(t, c.top, "\n")
 			got := problemsOf(t, err)
-			want := Problem{testFile, c.key, c.msg}
+			want := Problem{File: testFile, Key: c.key, Message: c.msg}
 			if len(got) != 1 || got[0] != want {
 				t.Errorf("got:\n%v\nwant exactly %v", err, want)
 			}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
@@ -417,6 +418,30 @@ func TestFR6AC11_GateFixesFollowTheAddressContract(t *testing.T) {
 		if pol.NoGateFixes != c.no || pol.MaxGateFixes != 4 {
 			t.Errorf("address contract %q (stage %t): NoGateFixes %t, MaxGateFixes %d", c.contract, c.stage, pol.NoGateFixes, pol.MaxGateFixes)
 		}
+	}
+}
+
+// TestFR3AC6_EnvironmentReachesThePolicyAndTheInput: the item policy says
+// whether the project has an environment and how many fixes it allows, and
+// the worker's config holds what a handler's input names (TECHNICAL-SPEC
+// §8.5, §13, INTEGRATION-SPEC §3.6).
+func TestFR3AC6_EnvironmentReachesThePolicyAndTheInput(t *testing.T) {
+	p := &profile.Profile{Location: time.UTC, Stages: map[string]profile.Stage{"implement": {Command: []string{"x"}, Contract: "1.2"}}}
+	none := projectConfig("w", p)
+	if none.Item.Policy.Environment || none.Item.Policy.MaxEnvironmentFixes != 0 || activityConfig("w", p, github.Identities{}, false, "").Environment != nil {
+		t.Errorf("a project with no environment: %+v", none.Item.Policy)
+	}
+	p.Environment = profile.Environment{Dockerfile: "agent/Dockerfile", Context: "agent", Check: []string{"x"}, MaxFixes: 3}
+	cfg := projectConfig("w", p)
+	if !cfg.Item.Policy.Environment || cfg.Item.Policy.MaxEnvironmentFixes != 3 {
+		t.Errorf("policy %+v", cfg.Item.Policy)
+	}
+	if got := workflows.ConfigChanges(none, cfg); !slices.Equal(got, []string{"environment.dockerfile", "environment.max_fixes"}) {
+		t.Errorf("server changes %v", got)
+	}
+	ac := activityConfig("w", p, github.Identities{}, false, "")
+	if e := ac.Environment; e == nil || e.Dockerfile != "agent/Dockerfile" || e.Context != "agent" || !slices.Equal(e.Check, []string{"x"}) || ac.Stages["implement"].Contract != "1.2" {
+		t.Errorf("worker config: environment %+v, stages %+v", ac.Environment, ac.Stages)
 	}
 }
 

@@ -60,9 +60,12 @@ type Connector struct {
 
 // StageConfig is one handler stage's settings from the profile.
 type StageConfig struct {
-	Command   []string
-	Runner    string // "local" (also when empty), "local-unsandboxed" or "docker"
-	Image     string // the container image of a docker stage
+	Command []string
+	Runner  string // "local" (also when empty), "local-unsandboxed" or "docker"
+	Image   string // the container image of a docker stage
+	// Contract is the contract version the stage declares: the 1.2 input
+	// fields go only to a stage that declares it (INTEGRATION-SPEC §2).
+	Contract  string
 	TimeLimit time.Duration
 	// AgentSecrets are the variables the handler gets from the secrets
 	// backend (profile stages.<stage>.agent_secrets).
@@ -86,6 +89,9 @@ type Config struct {
 	MergeMethod     ports.MergeMethod
 	Stages          map[contract.Stage]StageConfig
 	Egress          []string
+	// Environment is the project's environment, nil when the profile has no
+	// [environment] (INTEGRATION-SPEC §3.6).
+	Environment *contract.Environment
 	// Connectors are the profile's build-system connectors, in name order
 	// (TECHNICAL-SPEC §7.3).
 	Connectors []Connector
