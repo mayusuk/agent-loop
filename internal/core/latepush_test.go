@@ -249,6 +249,13 @@ func TestTECH85_AnItemClaimedAgainChecksItsChange(t *testing.T) {
 			return h.do(Started{At: h.at(), WorkflowID: "item/p/42", Item: "42", Claim: 2, ClosedChanges: 1})
 		}
 		always(start().implemented("h1")).checkedThen("h1", contract.KindRound)
+		// Posting a held result found the change, at a head of its own.
+		adopts := func(h *harness) *harness {
+			h.held("h1").env(EnvironmentPassed)
+			return h.do(HeldPosted{At: h.at(), Key: h.s.Held.Posting, Change: "57", Head: "o9"})
+		}
+		always(adopts(start())).checkedThen("o9", contract.KindRound)
+		adopts(newHarness(t, envPolicy()).manual().start(nil)).noCheck().checking(contract.KindRound)
 		h := start().owner(MarkerPaused, true)
 		h.do(StageCrashed{At: h.at(), RunID: h.runID()})
 		h.do(ChangeReopened{At: h.at(), Change: Change{Ref: "57", Head: "h1"}})
