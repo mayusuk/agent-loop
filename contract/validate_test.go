@@ -450,7 +450,7 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 		{name: "address environment_failed with replies", stage: StageAddress, edit: func(in, r doc, _ string) {
 			set(in, "address", environmentFailedAddress())
 			del(r, "done.manual_replies")
-		}, want: "an environment_failed address run must not reply (FR-5 AC9)"},
+		}, want: "an environment_failed address run must not reply (FR-5 AC9); nothing was pushed"},
 		{name: "address environment_failed with manual replies", stage: StageAddress, edit: func(in, r doc, _ string) {
 			set(in, "address", environmentFailedAddress())
 			del(r, "done.replies")

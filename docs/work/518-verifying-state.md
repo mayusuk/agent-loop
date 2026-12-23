@@ -44,18 +44,18 @@ In a project with `[environment]`, a coder's result is held until the project's 
 
 ## Decisions
 
-- **D1** [conflict] INTEGRATION-SPEC §3.6: the worker's reason for an environment fix that replied is "an environment_failed address run must not reply (FR-5 AC9)", without "nothing was pushed". Only the starter handler adds that, because it checks before it pushes. Why: the worker reads the result after the run, which may have pushed. The gate fix's reasons already differ in this way.
+- **D1** [open] INTEGRATION-SPEC §3.6: the worker's reason for an environment fix that replied ends with "nothing was pushed", which is wrong when the run did push: the worker reads the result after the run. The spec sets these words, so they stay until the owner decides (also #517 D11). Proposal: drop the ending in the worker, and keep it in the starter handler, which checks before it pushes.
 - **D2** [gap] TECHNICAL-SPEC §8.5 "What failed means": the build's error carries `docker build`'s exit code, or -1 when `docker build` didn't fail itself (no Dockerfile, no base label). Why: the fix's input and the comments name it.
 - **D3** [gap] TECHNICAL-SPEC §8.5: the held text is kept in the coder run's directory as `held.json`, already redacted. Why: the worker that posts it may have restarted and no longer know the run's tokens.
 - **D4** [ambiguity] TECHNICAL-SPEC §8.5 "Holds": while the item is paused or escalated, a failed check starts no fix and no escalation. The result stays held, and the resume checks it again.
-- **D5** [gap] A check that finds no branch gives no answer. A post that finds none is refused, like any post the code host refuses for good.
-- **D6** [gap] A held result that is lost or refused is made by an ordinary run of the stage, not by an environment fix.
-- **D7** [gap] A fix that a usage limit stopped goes on with its number and gets no second `environment_fix` record. Why: it hasn't been tried, so it mustn't use up `max_fixes` twice.
-- **D8** [gap] The commit that already passed isn't checked again and has no `stage_runs` row. Why: no check started.
+- **D5** [gap] TECHNICAL-SPEC §8.5: a check that finds no branch gives no answer. A post that finds none is refused, like any post the code host refuses for good.
+- **D6** [gap] TECHNICAL-SPEC §8.5: a held result that is lost or refused is made by an ordinary run of the stage, not by an environment fix.
+- **D7** [gap] TECHNICAL-SPEC §8.5: a fix that a usage limit stopped goes on with its number and gets no second `environment_fix` record. Why: it hasn't been tried, so it mustn't use up `max_fixes` twice.
+- **D8** [gap] TECHNICAL-SPEC §8.5: the commit that already passed isn't checked again and has no `stage_runs` row. Why: no check started.
 - **D9** [ambiguity] TECHNICAL-SPEC §8.3: in a project with `[environment]`, every implement run with no change waits for the trust check of its branch, whatever its runner. Why: the core knows only that the project has an environment. A branch that doesn't exist has nothing to check.
 - **D10** [gap] INTEGRATION-SPEC §9.8 step 3a: the case that dates every commit of the branch at the claim is a test of the GitHub adapter, not of the conformance suite. Why: the fake has no ruleset creation time.
 - **D11** [gap] INTEGRATION-SPEC §3.6: if the check's log is gone when the fix starts, the log file says so. Why: the step and the exit code are still known, and a missing file would break the handler.
-- **D12** [gap] A held result whose item got another open change meanwhile adopts that change with the change's own head, as an implement run does.
+- **D12** [gap] TECHNICAL-SPEC §8.5: a held result whose item got another open change meanwhile adopts that change with the change's own head, as an implement run does.
 - **D13** [gap] TECHNICAL-SPEC §8.3: an implement run with no change follows the same rules as #516's D8: its worker checks the tree's commit with `TrustBranch`, an untrusted one escalates, and a moved head starts the run again. This replaces #516's D7. `TrustBranch` gets the commit to check and names it in the report. Why: only that commit is built.
 
 ## Verification
