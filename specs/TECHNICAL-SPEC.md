@@ -397,7 +397,7 @@ These are the rule orders that D17 and D27 moved here from the product spec. Eac
 
 The merger checks the conditions right before merging. When one fails, it acts on the **first** cause in this list that holds. Each run handles one cause, then the conditions are checked again from the top. It never force-pushes.
 
-The head and the trust report are two reads, and a push can land between them. While they name different commits they are read again, 3 times at most. Then the check fails as a transient error and is retried with backoff, and no fact is used until the two agree (#632 D3). The read before an environment check (§8.5) fails as a transient error at the first disagreement, and is retried with the same backoff.
+The head and the trust report are two reads, and a push can land between them. While they name different commits they are read again, up to 3 times in all. Then the check fails as a transient error and is retried with backoff, and no fact is used until the two agree (#632 D3). The read before an environment check (§8.5) fails as a transient error at the first disagreement, and is retried with the same backoff.
 
 1. **Untrusted commit** (FR-13 AC5): escalate.
 2. **Head moved after the review** (FR-7 AC1, AC5): back to `checking` (§8.4), then `in_review`. The kind follows FR-6 AC6 (`owner_push` after an owner push, otherwise `round`). Not escalated.
