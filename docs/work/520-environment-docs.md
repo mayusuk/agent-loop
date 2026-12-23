@@ -1,0 +1,43 @@
+# Work plan: Docs and changelog for project environments
+
+**Issue:** [#520](https://github.com/mayusuk/agent-loop/issues/520) (feature)
+**Branch:** `issue/520-environment-docs`
+**Base:** `origin/main @ 8c4adb3`
+**Status:** In progress: waits for #518 (PR #634) and #519 (PR #631)
+
+## Summary
+
+The guide's "Run stages in a container" starts with a path that works from start to finish for `[environment]`, then gives the details. Owners with docker stages get upgrade steps.
+
+## Context
+
+- Spec: PRODUCT-SPEC FR-3 AC4 to AC7, FR-5 AC9, D53; TECHNICAL-SPEC §7.2 "Project environments", §8.5, §11, §13; INTEGRATION-SPEC §3.6. Plan: `docs/plans/2026-12-20-per-project-container-environments.md`, T8.
+- #518 and #519 are in review. The text describes how their branches behave.
+- The issue's comment lists two leftovers: examples on contract 1.1, and the characters allowed beside a here-document.
+
+## Steps
+
+- [x] `docs/GETTING-STARTED.md`: §1 Docker version, §7 container section, contract versions in the examples, §8 upgrade and downgrade, §9
+- [x] `README.md`: the environment and `environment.max_fixes`
+- [x] A test that runs the guide's Dockerfile and profile through `project check-environment` and `project validate`
+- [ ] Merge `origin/main` once #518 and #519 are in, and check the text and both changelogs again
+
+## Acceptance criteria
+
+- The guide's example profile and Dockerfile pass `project validate` and `project check-environment` (`TestD53_GuideEnvironmentExample`).
+- The guide says plainly that build steps are not limited by the egress allowlist.
+- Both changelogs list the feature and contract 1.2.
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC T10: the example's `FROM` names 0.5.0, whose image has no label and is refused in a run, with a comment that says to use the installed version, later than 0.5.0. Why: `TestIssue451_GuideNamesTheCurrentReleaseBaseImage` ties the guide to the current release, a release changes it (`docs/RELEASING.md`), and the next number isn't decided.
+- **D2** [gap] TECHNICAL-SPEC §6.4, §13 "Takes effect": the guide says to move stages to Docker while no item is in progress. Why: a running item keeps sending its runs to the queue of its old capabilities (`cap:agent`), and a restarted worker polls only the queues of the new profile, so when no stage needs just `agent` any more, nothing takes them. Found by reading `WorkerQueues` and `item.go`, not by a run. Whether the worker should poll the old queues too is for the owner.
+- **D3** [gap] Issue #520, changelogs: the entries for the feature and contract 1.2 come with #516 to #519. This change adds only the pointer to the upgrade steps, so nothing is listed twice.
+
+## Verification
+
+The standard checks. The example Dockerfile was built on a base image built from `images/base` with a label, and each row of the rules table was tried with `project check-environment`.
+
+## Outcome
+
+Written before #518 and #519 merged. Not yet checked against the merged code.

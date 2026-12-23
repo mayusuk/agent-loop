@@ -31,7 +31,8 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - `project validate` reports a docker stage's local `image` that has no `dev.agent-loop.base` label as
   the error `environment_base` (#515). Base images up to 0.5.0 have no label. Until you
   rebuild your image on the base image released with this version, `project reload` is refused too,
-  so no setting of that project can be reloaded.
+  so no setting of that project can be reloaded. The steps are in the guide's §8, "Upgrading from 0.5.0
+  with docker stages" (#520).
 - **A docker run refuses an image without that label** (#516): the run fails before the handler starts,
   with `image <ref> doesn't extend the agent-loop base image`. An image that isn't on the host is pulled
   first, as before.

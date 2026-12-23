@@ -137,3 +137,48 @@ func TestD53_ValidateChecksTheEnvironment(t *testing.T) {
 		})
 	}
 }
+
+// TestD53_GuideEnvironmentExample: the guide's example Dockerfile and profile
+// pass project check-environment and project validate as written (#520).
+func TestD53_GuideEnvironmentExample(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// block returns the guide's first code block of a language that has text.
+	block := func(lang, text string) string {
+		for _, b := range strings.Split(string(data), "```"+lang+"\n")[1:] {
+			if b, _, _ = strings.Cut(b, "\n```"); strings.Contains(b, text) {
+				return b + "\n"
+			}
+		}
+		t.Fatalf("GETTING-STARTED.md has no %s example with %s", lang, text)
+		return ""
+	}
+	dockerfile := block("dockerfile", "FROM "+profile.BaseImage+":")
+	// The example has every required stage, so it replaces the profile's.
+	head, _, _ := strings.Cut(cleanProfile, "[stages.")
+	prof := head + block("toml", "[environment]\n")
+
+	fakeDocker(t, "23.0.0", "x")
+	tp := newTestProject(t, prof)
+	t.Setenv("AGENT_LOOP_SECRET_ANTHROPIC_API_KEY", "sk-test")
+	repo := filepath.Join(tp.dir, "repo")
+	p, err := profile.LoadProfile(filepath.Join(repo, profile.ProfileFileName), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(repo, filepath.FromSlash(p.Environment.Dockerfile))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(dockerfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runCLI("project", "check-environment", repo); code != 0 || !strings.HasPrefix(out, ".agent-loop/Dockerfile: extends "+profile.BaseImage+":") {
+		t.Errorf("check-environment: code %d\n%s%s", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("project", "validate", "--config", tp.cfg, "widgets"); code != 0 || strings.Contains(out, "error   ") || strings.Contains(out, "warning ") {
+		t.Errorf("validate: code %d\n%s%s", code, out, errOut)
+	}
+}
