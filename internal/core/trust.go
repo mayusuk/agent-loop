@@ -79,8 +79,8 @@ func trustReason(causes []string) string {
 
 // TrustRefused: a trust check found the change untrusted, so the handler of
 // the run RunID names didn't start: the workflow's pre-stage check (work plan
-// #11 D2), or the worker's before it builds the project's environment
-// (TECHNICAL-SPEC §8.3).
+// #11 D2), or the worker's before it builds the project's environment or runs
+// a handler on another commit than the checked one (TECHNICAL-SPEC §8.3).
 type TrustRefused struct {
 	At
 	RunID  string

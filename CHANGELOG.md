@@ -89,7 +89,11 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   between two reads, the merge check could use the trust result of another head, and an implement or
   address run could start on a commit that was pushed after its check. Now the merge check reads both
   again until they agree, and a run whose tree is at another commit than the checked one is checked
-  again before its handler starts.
+  again before its handler starts. If the code host still shows the commit before a push, the run waits
+  for it within its time limit.
+- **A gate fix never runs with the failed gates of an older commit** (#632): when the change's head moved
+  before the gate fix started, or the gate fix pushed and then failed or crashed, the loop reads the new
+  head's gates first.
 - **A killed worker's `al-io-*` temporary directories are removed** (#632): the docker runner names a run's
   input and result directory after the worker process, and the sweep removes those of a process that is
   gone. Directories that an earlier version left have no such name: delete them by hand while no

@@ -318,9 +318,9 @@ func TestFR13AC5_OnlyTheCheckedCommitIsBuilt(t *testing.T) {
 	t.Run("a code host that goes on lagging", func(t *testing.T) {
 		h, b, host, _, req := envReview(t)
 		host.reps = []ports.TrustReport{{Head: "before"}}
-		h.next = refuseToReview
-		if rep, err := h.a.RunStage(context.Background(), req); !errors.Is(err, ports.ErrTransient) || !strings.Contains(err.Error(), "checked before") {
-			t.Errorf("report = %+v, err = %v; want a crash, which uses no attempt", rep, err)
+		shortLimit(h, contract.StageReview)
+		if rep := h.run(req, refuseToReview); rep.TimedOut == nil {
+			t.Errorf("report = %+v; want the run's time limit", rep)
 		}
 		notStarted(t, h, b)
 	})
@@ -393,6 +393,55 @@ func TestFR13AC5_AHandlerRunsOnlyOnTheCheckedCommit(t *testing.T) {
 			t.Errorf("report = %+v, %d runs", rep, len(h.runs)-1)
 		}
 	})
+	t.Run("a code host that lags a push for a while", func(t *testing.T) {
+		// More reads than a.retry makes: a push is no fault of the host, so
+		// it must not count as a crash.
+		h, host, ch, req := setup(t)
+		tip := h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+		req.Checked = string(ch.Head)
+		host.reps = append(slices.Repeat([]ports.TrustReport{{Head: ch.Head}}, 6), ports.TrustReport{Head: tip})
+		if rep := h.run(req, failed); rep.Result == nil || len(h.runs) != 2 || host.asked != 7 {
+			t.Errorf("report = %+v, %d runs, %d checks; want one run after the seventh", rep, len(h.runs)-1, host.asked)
+		}
+	})
+	t.Run("a code host that lags to the time limit", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+		req.Checked = string(ch.Head)
+		host.reps = []ports.TrustReport{{Head: ch.Head}}
+		shortLimit(h, contract.StageAddress)
+		beats := make(chan struct{}, 1)
+		h.a.HeartbeatEvery = time.Millisecond
+		h.a.Heartbeat = func(context.Context) {
+			select {
+			case beats <- struct{}{}:
+			default:
+			}
+		}
+		if rep := h.run(req, refuseToReview); rep.TimedOut == nil || rep.TimedOut.RunID != "r" || len(h.runs) != 1 {
+			t.Errorf("report = %+v, %d runs; want the time limit and no handler", rep, len(h.runs)-1)
+		}
+		if len(beats) == 0 {
+			t.Error("the wait sent no heartbeat, so it would end as a lost worker")
+		}
+	})
+	t.Run("a stopped run", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		host.reps = []ports.TrustReport{{Head: "before"}}
+		ctx, cancel := context.WithCancel(context.Background())
+		h.a.Host = &pushedBeforeTrust{CodeHost: host, push: cancel}
+		h.next = refuseToReview
+		if rep, err := h.a.RunStage(ctx, req); !errors.Is(err, context.Canceled) || len(h.runs) != 1 {
+			t.Errorf("report = %+v, err = %v on %s", rep, err, ch.Head)
+		}
+	})
+	t.Run("a check that fails", func(t *testing.T) {
+		h, host, _, req := setup(t)
+		host.err = ports.ErrTransient
+		if _, err := h.a.RunStage(context.Background(), req); !errors.Is(err, ports.ErrTransient) || host.asked != 3 || len(h.runs) != 1 {
+			t.Errorf("err = %v after %d checks; want a fault of the host after 3", err, host.asked)
+		}
+	})
 	t.Run("the head moved again", func(t *testing.T) {
 		h, host, ch, req := setup(t)
 		host.reps = []ports.TrustReport{{Head: "h1"}}
@@ -402,6 +451,95 @@ func TestFR13AC5_AHandlerRunsOnlyOnTheCheckedCommit(t *testing.T) {
 			t.Errorf("report = %+v, want moved to h1", rep)
 		}
 	})
+}
+
+// shortLimit gives the stage a time limit that a test can wait for.
+func shortLimit(h *harness, st contract.Stage) {
+	sc := h.a.Stages[st]
+	sc.TimeLimit = 50 * time.Millisecond
+	h.a.Stages[st] = sc
+}
+
+// TestFR5AC8_AGateFixRunsOnlyOnTheHeadItsGatesFailedOn: whatever commit was
+// checked and whatever the runner, a gate fix whose tree is at another head
+// goes back to the core with no handler started.
+func TestFR5AC8_AGateFixRunsOnlyOnTheHeadItsGatesFailedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		runner, image                        string
+		push                                 bool
+		gatesOnOld, startedOnNew, checkedNew bool
+		moved                                bool
+	}{
+		{name: "the same head", gatesOnOld: true},
+		{name: "a push after the workflow's check", push: true, gatesOnOld: true, moved: true},
+		{name: "a push before the workflow's check", push: true, gatesOnOld: true, checkedNew: true, moved: true},
+		{name: "a rerun that starts on the pushed head", push: true, gatesOnOld: true, startedOnNew: true, checkedNew: true, moved: true},
+		{name: "a stage with its own image", runner: "docker", image: "own", push: true, gatesOnOld: true, checkedNew: true, moved: true},
+		{name: "no recorded head of the gates", push: true, checkedNew: true, moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			ch := h.implemented(h.item())
+			sc := h.a.Stages[contract.StageAddress]
+			sc.Runner, sc.Image = tc.runner, tc.image
+			h.a.Stages[contract.StageAddress] = sc
+			tip := ch.Head
+			if tc.push {
+				tip = h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+			}
+			pick := func(newer bool) string {
+				if newer {
+					return string(tip)
+				}
+				return string(ch.Head)
+			}
+			ad := &core.AddressSpec{Mode: contract.ModeGateFailed, FailedGates: []contract.FailedGate{{Name: "ci"}}}
+			if tc.gatesOnOld {
+				ad.GatesHead = string(ch.Head)
+			}
+			req := h.req("1", core.RunStage{Stage: contract.StageAddress, Change: string(ch.Ref), Head: pick(tc.startedOnNew), Trust: &core.TrustCheck{}, Address: ad})
+			req.Checked = pick(tc.checkedNew)
+			rep := h.run(req, func(_ *harness, in contract.Input, _ string) string {
+				return resultJSON(in, "failed", map[string]any{"reason": "no"})
+			})
+			if !tc.moved {
+				if rep.Moved != nil || len(h.runs) != 2 {
+					t.Fatalf("report = %+v, %d runs; want the handler to run", rep, len(h.runs)-1)
+				}
+				return
+			}
+			if rep.Moved == nil || rep.Moved.Head != string(tip) || rep.Moved.RunID != req.Run.RunID || len(h.runs) != 1 {
+				t.Fatalf("report = %+v, %d runs; want moved to %s and no handler", rep, len(h.runs)-1, tip)
+			}
+		})
+	}
+}
+
+// TestFR5AC8_AGateFixThatPushedAndFailedReadsTheNewGates: with no
+// environment, a gate fix pushes and reports failed. The retry doesn't start
+// with the old head's failed gate: the new head's gates pass, so the review
+// comes next.
+func TestFR5AC8_AGateFixThatPushedAndFailedReadsTheNewGates(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, failingCI(branch))
+	w.handle(contract.StageAddress, func(h *harness, in contract.Input, out string) string {
+		if err := h.f.SetGate(h.push(branch), "ci", ports.GatePass); err != nil {
+			h.t.Errorf("gate: %v", err)
+		}
+		return resultJSON(in, "failed", map[string]any{"reason": "no"})
+	})
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+	want := []core.State{core.StateImplementing, core.StateChecking, core.StateAddressing, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
+	if states := slices.Compact(w.rec.states()); !slices.Equal(states, want) {
+		t.Errorf("states %v, want %v", states, want)
+	}
+	if w.ran[contract.StageAddress] != 1 {
+		t.Errorf("%d gate fixes ran, want 1", w.ran[contract.StageAddress])
+	}
 }
 
 // pushedAfterTrust pushes once, right after a trust report was made.

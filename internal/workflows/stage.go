@@ -46,9 +46,8 @@ type StageReport struct {
 	TimedOut *core.StageTimedOut `json:",omitempty"`
 	// Refused and Moved end a run before its handler starts: the worker may
 	// not build the project's environment from the run's tree or run a
-	// handler on it, because its
-	// commit is untrusted, or because the change's head is another commit
-	// (TECHNICAL-SPEC §8.3).
+	// handler on it, because its commit is untrusted, or because the
+	// change's head is another commit (TECHNICAL-SPEC §8.3).
 	Refused *core.TrustRefused `json:",omitempty"`
 	Moved   *core.RunMoved     `json:",omitempty"`
 	// DetailFile is the redacted text of a needs_owner question or a
@@ -277,6 +276,10 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
 			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
 		}
+	}
+
+	if rep := r.gatesMoved(); rep != nil {
+		return *rep, nil
 	}
 
 	image := sc.Image

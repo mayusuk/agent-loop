@@ -194,6 +194,24 @@ func TestD53_AMovedHeadStartsTheRunAgain(t *testing.T) {
 			t.Errorf("run = %+v", r)
 		}
 	})
+	t.Run("gate fix that pushed", func(t *testing.T) {
+		// The core heard of the push before the run ended. The rerun still
+		// names the head its gates failed on, so the worker can refuse it.
+		for name, end := range map[string]func(*harness) Event{
+			"crashed": func(h *harness) Event { return StageCrashed{At: h.at(), RunID: h.runID()} },
+			"failed": func(h *harness) Event {
+				return StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeFailed}
+			},
+		} {
+			h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+			h.do(HeadMoved{At: h.at(), Commit: "h2"})
+			h.do(end(h)).addressMode(contract.ModeGateFailed)
+			if r := h.runStage(); r.Head != "h2" || r.Address.GatesHead != "h1" {
+				t.Errorf("%s: run = %+v, address = %+v", name, r, r.Address)
+			}
+			h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		}
+	})
 	t.Run("another run", func(t *testing.T) {
 		h := inReview(t, Policy{})
 		h.do(RunMoved{At: h.at(), RunID: "other", Head: "h2"}).noRunStage()

@@ -12,8 +12,9 @@ type plan struct {
 	stage contract.Stage
 	kind  contract.ReviewKind  // review only
 	mode  contract.AddressMode // address only
-	// gates are a gate_failed run's failed gates.
-	gates []contract.FailedGate
+	// gates are a gate_failed run's failed gates, read on gatesHead.
+	gates     []contract.FailedGate
+	gatesHead string
 }
 
 func planOf(r *Run) plan {
@@ -23,7 +24,7 @@ func planOf(r *Run) plan {
 	}
 	if r.Address != nil {
 		p.mode = r.Address.Mode
-		p.gates = r.Address.FailedGates
+		p.gates, p.gatesHead = r.Address.FailedGates, r.Address.GatesHead
 	}
 	return p
 }
@@ -92,7 +93,7 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 		case contract.ModeBaseUpdate:
 		case contract.ModeGateFailed:
 			// Nothing to answer: only the failed gates (FR-5 AC8).
-			spec.FailedGates = slices.Clone(pl.gates)
+			spec.FailedGates, spec.GatesHead = slices.Clone(pl.gates), pl.gatesHead
 		default:
 			spec.AnswerFindings = d.s.UnresolvedFindings()
 			spec.AnswerManual = d.s.answerableManual()
