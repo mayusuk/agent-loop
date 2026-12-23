@@ -502,6 +502,7 @@ Running a second `server start` moves nothing twice and notifies nothing again.
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
 | A stage keeps failing | `agent-loop log <issue>` shows each run's log and result |
 | `project validate` reports `handler_not_sandboxed` | The stage uses your own handler with the default `local` runner. Run it in a container ("Use your own handler" in §7) |
+| `project validate` reports `required_checks_missing` | Your default branch has no required checks. Add them in a new ruleset (or in classic branch protection) with "Require branches to be up to date before merging" on. Don't add them to `agent-loop: base branch`: the loop app bypasses that ruleset, so its merges would skip them |
 | Every agent run fails on Linux | Claude Code's sandbox can't start. Install `bubblewrap` and `socat` (§1), and read the run's log, which `agent-loop log <issue>` names |
 | Stuck in `checking` or `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |

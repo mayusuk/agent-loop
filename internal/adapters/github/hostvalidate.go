@@ -76,7 +76,7 @@ func (h *Host) Validate(ctx context.Context, p ports.ProfileCodeHost) []ports.Pr
 	out = append(out, h.validatePermissions(ctx)...)
 	out = append(out, h.validateRulesets(ctx, base)...)
 	out = append(out, h.validateAdmins(ctx, p.Owners)...)
-	out = append(out, h.validateBaseRules(ctx, base)...)
+	out = append(out, h.validateBaseRules(ctx, base, p.Gates)...)
 	out = append(out, h.validateGates(ctx, p.Gates, base, branch.Commit.SHA)...)
 	return out
 }
@@ -290,6 +290,7 @@ func (h *Host) validateAdmins(ctx context.Context, owners []ports.OwnerAccount) 
 // baseRules are the base branch's merge rules, from its rulesets and
 // classic protection together.
 type baseRules struct {
+	checks                      bool // at least one required status check
 	strict, threads, codeOwners bool
 	approvals                   int
 }
@@ -305,6 +306,9 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 			Approvals  int  `json:"required_approving_review_count"`
 			CodeOwners bool `json:"require_code_owner_review"`
 			Threads    bool `json:"required_review_thread_resolution"`
+			Checks     []struct {
+				Context string `json:"context"`
+			} `json:"required_status_checks"`
 		} `json:"parameters"`
 	}
 	rules, err := List[rule](ctx, h.c, asLoop, h.c.RepoPath("/rules/branches/%s", url.PathEscape(base)), nil)
@@ -315,6 +319,7 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 	for _, r := range rules {
 		switch r.Type {
 		case "required_status_checks":
+			br.checks = br.checks || len(r.Parameters.Checks) > 0
 			br.strict = br.strict || r.Parameters.Strict
 		case "pull_request":
 			br.threads = br.threads || r.Parameters.Threads
@@ -324,7 +329,8 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 	}
 	var classic struct {
 		Checks *struct {
-			Strict bool `json:"strict"`
+			Strict   bool     `json:"strict"`
+			Contexts []string `json:"contexts"`
 		} `json:"required_status_checks"`
 		Reviews *struct {
 			Approvals  int  `json:"required_approving_review_count"`
@@ -342,6 +348,7 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 			Message: fmt.Sprintf("can't read the protection of branch %q: %v", base, err), Hint: "check the loop app has administration: read"}
 	default:
 		if classic.Checks != nil {
+			br.checks = br.checks || len(classic.Checks.Contexts) > 0
 			br.strict = br.strict || classic.Checks.Strict
 		}
 		if classic.Reviews != nil {
@@ -367,8 +374,10 @@ func (h *Host) RequiredApprovals(ctx context.Context) (int, error) {
 }
 
 // validateBaseRules reports the base-branch rules the loop can't meet, and
-// a missing "up to date" rule (§9.7).
-func (h *Host) validateBaseRules(ctx context.Context, base string) []ports.Problem {
+// a missing "up to date" rule (§9.7). With no required checks there is
+// nothing to turn "up to date" on in, and GitHub ignores the setting, so
+// that is a warning of its own; its fix names gates, the profile's (#542).
+func (h *Host) validateBaseRules(ctx context.Context, base string, gates []string) []ports.Problem {
 	var out []ports.Problem
 	add := func(sev ports.Severity, code, msg, hint string) {
 		out = append(out, ports.Problem{Severity: sev, Code: code, Message: msg, Hint: hint})
@@ -382,7 +391,15 @@ func (h *Host) validateBaseRules(ctx context.Context, base string) []ports.Probl
 		add(ports.SeverityError, "conversation_resolution_required", fmt.Sprintf("branch %q requires conversation resolution, which refuses merges the loop makes with open findings below the threshold or manual comments cleared by a ruling", base),
 			"turn off \"Require conversation resolution before merging\" on the base branch (owner decision N4a)")
 	}
-	if !strict {
+	switch {
+	case !br.checks:
+		which := "the checks a merge should wait for"
+		if len(gates) > 0 {
+			which = "the profile's gates (" + strings.Join(gates, ", ") + ")"
+		}
+		add(ports.SeverityWarning, "required_checks_missing", fmt.Sprintf("branch %q has no required status checks, so GitHub can't require branches to be up to date before merging either, and a base that moves during a merge can merge a head without the base tip", base),
+			fmt.Sprintf("require %s, with \"Require branches to be up to date before merging\" on, in a ruleset other than %q or in classic branch protection; the loop app bypasses that ruleset, so a check added there wouldn't apply to its merges", which, RulesetNameBase))
+	case !strict:
 		add(ports.SeverityWarning, "up_to_date_not_required", fmt.Sprintf("branch %q doesn't require branches to be up to date before merging, so a base that moves during a merge can merge a head without the base tip", base),
 			"turn on \"Require branches to be up to date before merging\" in the base branch's required status checks")
 	}
