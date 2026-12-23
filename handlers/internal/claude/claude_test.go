@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -197,6 +198,76 @@ func childPid(t *testing.T, path string) int {
 	return pid
 }
 
+// stopWhen returns an Options.withDeadline whose deadline passes as soon as
+// ready is true, instead of at a fixed time that a busy machine may reach
+// before claude has even started (#615).
+func stopWhen(ready func() bool) func(context.Context, time.Time) (context.Context, context.CancelFunc) {
+	return func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(parent)
+		go cancelWhen(ctx, cancel, ready)
+		return passedDeadline{ctx, parent}, cancel
+	}
+}
+
+// cancelWhen calls cancel once ready is true, or returns when ctx ends.
+func cancelWhen(ctx context.Context, cancel func(), ready func() bool) {
+	for !ready() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+}
+
+// passedDeadline ends with DeadlineExceeded, as context.WithDeadline's
+// context does, unless its parent ended first.
+type passedDeadline struct {
+	context.Context
+	parent context.Context
+}
+
+func (c passedDeadline) Err() error {
+	if c.Context.Err() == nil {
+		return nil
+	}
+	if err := c.parent.Err(); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// hasExited reports whether the fake that writes its record to path has
+// exited and Run has reaped it.
+func hasExited(path string) bool {
+	data, err := os.ReadFile(path)
+	var r record
+	if err != nil || json.Unmarshal(data, &r) != nil || r.Pid == 0 {
+		return false // not started, or the record is half written
+	}
+	return errors.Is(syscall.Kill(r.Pid, 0), syscall.ESRCH)
+}
+
+// TestFR18AC4_StopTimeStopsClaude is the one test of a stop time in real
+// time. It needs nothing of claude but that it is still running.
+func TestFR18AC4_StopTimeStopsClaude(t *testing.T) {
+	_, err := Run(context.Background(), Options{
+		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
+		Env:    env("FAKECLAUDE_SLEEP=60s"),
+		StopAt: time.Now().Add(time.Second),
+		Grace:  500 * time.Millisecond,
+	})
+	if !errors.Is(err, ErrTimeLimit) {
+		t.Fatalf("err = %v, want ErrTimeLimit", err)
+	}
+}
+
 func TestFR18AC4_SleepPastDeadlineStopsGroup(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -207,21 +278,23 @@ func TestFR18AC4_SleepPastDeadlineStopsGroup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pidfile := filepath.Join(t.TempDir(), "child.pid")
-			start := time.Now()
+			// The fake runs its shell step after it started its child and
+			// set up its signals, just before it sleeps.
+			asleep := filepath.Join(t.TempDir(), "asleep")
 			out, err := Run(context.Background(), Options{
 				Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
-				Env:    env(append([]string{"FAKECLAUDE_CHILD_PIDFILE=" + pidfile, "FAKECLAUDE_SLEEP=60s"}, tc.script...)...),
-				StopAt: time.Now().Add(time.Second),
-				Grace:  500 * time.Millisecond,
+				Env:          env(append([]string{"FAKECLAUDE_CHILD_PIDFILE=" + pidfile, "FAKECLAUDE_SHELL=: >" + asleep, "FAKECLAUDE_SLEEP=60s"}, tc.script...)...),
+				StopAt:       time.Now().Add(time.Hour),
+				Grace:        500 * time.Millisecond,
+				withDeadline: stopWhen(func() bool { return exists(asleep) }),
 			})
 			if !errors.Is(err, ErrTimeLimit) {
 				t.Fatalf("err = %v, want ErrTimeLimit", err)
 			}
-			if el := time.Since(start); el > 10*time.Second {
-				t.Errorf("Run took %v", el)
-			}
+			// The fake prints its output after its sleep, so usage would
+			// mean that Run waited for claude instead of stopping it.
 			if out.Usage != nil {
-				t.Errorf("usage = %+v, want none (no output)", out.Usage)
+				t.Errorf("usage = %+v, want none (claude was stopped in its sleep)", out.Usage)
 			}
 			if pid := childPid(t, pidfile); alive(pid) {
 				syscall.Kill(pid, syscall.SIGKILL)
@@ -309,12 +382,19 @@ func TestD6_KilledBySignalIsErrorWithSignal(t *testing.T) {
 	}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 func TestD5_UsageKeptWhenRunTimesOut(t *testing.T) {
+	var printed atomic.Bool
 	out, err := Run(context.Background(), Options{
 		Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
-		Env:    env("FAKECLAUDE_OUTPUT_FIRST=1", "FAKECLAUDE_SLEEP=60s"),
-		StopAt: time.Now().Add(time.Second),
-		Grace:  500 * time.Millisecond,
+		Env:          env("FAKECLAUDE_OUTPUT_FIRST=1", "FAKECLAUDE_SLEEP=60s"),
+		StopAt:       time.Now().Add(time.Hour),
+		Grace:        500 * time.Millisecond,
+		Stdout:       writerFunc(func(p []byte) (int, error) { printed.Store(true); return len(p), nil }),
+		withDeadline: stopWhen(printed.Load),
 	})
 	if !errors.Is(err, ErrTimeLimit) {
 		t.Fatalf("err = %v, want ErrTimeLimit", err)
@@ -342,25 +422,38 @@ func TestFR18AC4_ExitBeforeStopTimeWhilePipesDrainIsNotTimeLimit(t *testing.T) {
 		{"caller cancels, exit 3", "3", 3, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each takes the whole grace period
 			pidfile := filepath.Join(t.TempDir(), "child.pid")
+			rec := filepath.Join(t.TempDir(), "rec.json")
+			// The stop comes once claude has exited, while the child still
+			// holds its stderr open.
+			var stopped atomic.Bool
+			exited := func() bool {
+				if !hasExited(rec) {
+					return false
+				}
+				stopped.Store(true)
+				return true
+			}
 			ctx := context.Background()
 			opts := Options{
 				Bin: fakeBin, Args: Args(nil, "p", ""), Dir: t.TempDir(),
-				Env:    env("FAKECLAUDE_SHELL=sleep 60 >&2 & printf %s $! >"+pidfile, "FAKECLAUDE_EXIT="+tc.exit),
+				Env:    env("FAKECLAUDE_SHELL=sleep 60 >&2 & printf %s $! >"+pidfile, "FAKECLAUDE_EXIT="+tc.exit, "FAKECLAUDE_RECORD="+rec),
 				Stderr: &bytes.Buffer{},
-				Grace:  2 * time.Second,
+				Grace:  5 * time.Second,
 			}
 			if tc.cancel {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				defer cancel()
-				time.AfterFunc(500*time.Millisecond, cancel)
+				go cancelWhen(ctx, cancel, exited)
 			} else {
-				opts.StopAt = time.Now().Add(time.Second)
+				opts.StopAt = time.Now().Add(time.Hour)
+				opts.withDeadline = stopWhen(exited)
 			}
 			out, err := Run(ctx, opts)
-			if tc.cancel && ctx.Err() == nil {
-				t.Fatal("the caller's context was not cancelled during the run")
+			if !stopped.Load() {
+				t.Fatal("the stop did not come during the run")
 			}
 			if errors.Is(err, ErrTimeLimit) || errors.Is(err, context.Canceled) {
 				t.Fatalf("err = %v, want claude's own exit status", err)

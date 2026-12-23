@@ -327,20 +327,32 @@ func TestTimedOutRunHasExitCodeMinusOne(t *testing.T) {
 	}
 }
 
+// TestProcessesLeftBehindAreStoppedWhenTheHandlerExits: the runner stops a
+// process the handler left behind and doesn't wait for it. The process
+// sleeps for an hour and the grace period is longer than the time limit, so
+// a supervisor that waited for either would reach the time limit, and a
+// runner that did would take at least the grace period. A tighter bound
+// would measure how fast the machine starts processes (#614).
 func TestProcessesLeftBehindAreStoppedWhenTheHandlerExits(t *testing.T) {
 	f := newFixture(t)
 	pidfile := filepath.Join(f.dir, "pids")
 	f.spec.Command = f.cmd("background", pidfile)
+	l, w := newLocal(), &waits{}
+	l.KillGrace = 2 * f.spec.TimeLimit
+	l.after = w.after
 	start := time.Now()
-	out, err := newLocal().Run(context.Background(), f.spec)
+	out, err := l.Run(context.Background(), f.spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.TimedOut || out.ExitCode != 0 {
-		t.Errorf("outcome = %+v", out)
+	if took := time.Since(start); took >= l.KillGrace {
+		t.Errorf("Run took %v: it waited out the grace period of %v", took, l.KillGrace)
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Errorf("Run waited %v for a process left behind", took)
+	if out.TimedOut || out.ExitCode != 0 {
+		t.Errorf("outcome = %+v, want exit code 0 without waiting for the process left behind", out)
+	}
+	if want := []time.Duration{f.spec.TimeLimit}; !slices.Equal(w.got(), want) {
+		t.Errorf("the runner waited for %v, want only the time limit %v", w.got(), want)
 	}
 	if pid := readPids(t, pidfile, 1)[0]; !gone(pid) {
 		t.Errorf("process %d left behind still runs", pid)
@@ -361,17 +373,27 @@ func TestNFR7AC1_ProcessesThatLeftTheGroupAreStopped(t *testing.T) {
 			f := newFixture(t)
 			pidfile := filepath.Join(f.dir, "pids")
 			f.spec.Command = f.cmd("setsid", pidfile, mode)
-			f.spec.TimeLimit = 2 * time.Second
-			start := time.Now()
-			out, err := newLocal().Run(context.Background(), f.spec)
+			l, w := newLocal(), &waits{}
+			l.after = w.after
+			want := []time.Duration{f.spec.TimeLimit}
+			if mode == "hang" {
+				f.spec.TimeLimit = 2 * time.Second
+				w.ready = []func() bool{func() bool {
+					b, _ := os.ReadFile(pidfile)
+					return len(strings.Fields(string(b))) == 2
+				}}
+				want = []time.Duration{f.spec.TimeLimit, l.KillGrace + supervisorMargin}
+			}
+			out, err := l.Run(context.Background(), f.spec)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if out.TimedOut != (mode == "hang") {
 				t.Errorf("outcome = %+v", out)
 			}
-			if took := time.Since(start); took > 6*time.Second {
-				t.Errorf("Run took %v", took)
+			// What it waits for, not how long Run took (#614).
+			if !slices.Equal(w.got(), want) {
+				t.Errorf("the runner waited for %v, want %v", w.got(), want)
 			}
 			for _, pid := range readPids(t, pidfile, 2) {
 				if !gone(pid) {
