@@ -32,6 +32,8 @@ Where each plan decision went ("PROD", "INT", "TECH"):
 - **D11:** PROD D53 (k); TECH §7.2 "Tool caches and config", with the owner's ruling.
 - **D12:** TECH §11 `project check-environment`.
 
+The Decisions section below lists only what this work settled beyond those twelve.
+
 PROD D53 records all twelve as the owner's decisions, and INT I18 records contract 1.2. The input is INT §4, but #513 asks for the fields in §3, so a new §3.6 defines them and §4.2 points to it.
 
 No user doc changes: nothing a user can see changes until #514 to #519 are built, and #520 writes the guide and the changelogs.
@@ -52,8 +54,6 @@ No user doc changes: nothing a user can see changes until #514 to #519 are built
 - #521: every entry D1 to D12 is in the spec it cites.
 
 ## Decisions
-
-Plan D1 to D12 are the owner's and aren't repeated. These are the details this work settled, each already written in the spec it cites.
 
 - **D1** [ambiguity] TECHNICAL-SPEC §7.2 "The proxy hint": the proxy a build is pointed at allows any public host, logs it, and refuses local addresses; it doesn't apply the allowlist. Why: apt and similar tools obey the proxy variables, so an allowlisting proxy would refuse the apt mirrors that plan D5 says need no entry, and plan D3 says builds are "contained, not allowlisted". The run's own proxy can't be used: it listens only inside its container.
 - **D2** [gap] INTEGRATION-SPEC §3.6: `environment_check` has a fifth field, `step` (`build` or `check`), beside the four that #517 names. Why: without it a handler can't tell a Dockerfile that doesn't build from a failing check, and would try to reproduce the wrong thing.
