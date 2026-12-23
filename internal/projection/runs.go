@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -302,7 +303,7 @@ func (p *DB) UpsertHost(ctx context.Context, h Host) error {
 		return fmt.Errorf("projection: host: %w", err)
 	}
 	defer tx.Rollback()
-	builds, unknown, err := nextBuilds(ctx, tx, h)
+	builds, unknown, err := p.nextBuilds(ctx, tx, h)
 	if err != nil {
 		return err
 	}
@@ -328,7 +329,7 @@ func (p *DB) UpsertHost(ctx context.Context, h Host) error {
 // build's heartbeat, the last heartbeat came from such a worker, and its
 // time goes to unknown_build_seen before last_seen moves on. It runs in the
 // caller's write transaction, so the read and the write are one step.
-func nextBuilds(ctx context.Context, tx *sql.Tx, h Host) (string, int64, error) {
+func (p *DB) nextBuilds(ctx context.Context, tx *sql.Tx, h Host) (string, int64, error) {
 	var (
 		stored        string
 		seen, unknown int64
@@ -340,9 +341,7 @@ func nextBuilds(ctx context.Context, tx *sql.Tx, h Host) (string, int64, error) 
 	case err != nil:
 		return "", 0, fmt.Errorf("projection: host: %w", err)
 	default:
-		if builds, err = parseBuilds(stored); err != nil {
-			return "", 0, err
-		}
+		builds = p.hostBuilds(h.Name, stored)
 		if seen > newestBuild(builds) {
 			unknown = max(unknown, seen)
 		}
@@ -357,17 +356,27 @@ func nextBuilds(ctx context.Context, tx *sql.Tx, h Host) (string, int64, error) 
 	return string(b), unknown, nil
 }
 
-// parseBuilds reads hosts.build_id. A row written before 0.5.0 holds the
-// column's default, an empty object.
-func parseBuilds(s string) (map[string]int64, error) {
-	out := map[string]int64{}
-	if s == "" {
-		return out, nil
+// hostBuilds reads host's stored hosts.build_id. A row written before 0.5.0
+// holds the column's default, an empty object. A value that isn't an object
+// of builds, after corruption or a hand edit, counts as empty, so that the
+// next heartbeat rewrites it (work plan #596 D4). It is logged once for each
+// process, since the board reads the hosts over and over.
+func (p *DB) hostBuilds(host, stored string) map[string]int64 {
+	var out map[string]int64
+	if stored == "" {
+		return map[string]int64{}
 	}
-	if err := json.Unmarshal([]byte(s), &out); err != nil {
-		return nil, fmt.Errorf("projection: host builds: %w", err)
+	err := json.Unmarshal([]byte(stored), &out)
+	if err == nil && out != nil {
+		return out
 	}
-	return out, nil
+	if err == nil {
+		err = errors.New("not an object")
+	}
+	if old, seen := p.badBuilds.Swap(host, stored); !seen || old != stored {
+		slog.Warn("projection: ignoring a bad hosts.build_id; the host's next heartbeat rewrites it", "host", host, "value", stored, "error", err)
+	}
+	return map[string]int64{}
 }
 
 func newestBuild(builds map[string]int64) int64 {
@@ -399,7 +408,7 @@ func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, 
 		return false, Host{}, fmt.Errorf("projection: host: %w", err)
 	}
 	defer tx.Rollback()
-	builds, unknown, err := nextBuilds(ctx, tx, h)
+	builds, unknown, err := p.nextBuilds(ctx, tx, h)
 	if err != nil {
 		return false, Host{}, err
 	}
@@ -456,10 +465,7 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 		}
 		h.Capabilities = orNil(h.Capabilities)
 		h.LastSeen = fromNanos(seen)
-		builds, err := parseBuilds(stored)
-		if err != nil {
-			return nil, err
-		}
+		builds := p.hostBuilds(h.Name, stored)
 		for b, t := range builds {
 			if h.Builds == nil {
 				h.Builds = map[string]time.Time{}

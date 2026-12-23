@@ -1,9 +1,11 @@
 package projection
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,5 +176,58 @@ func TestFR11AC4_BoardRowCarriesTheItemsWorkflow(t *testing.T) {
 	items, _ := p.FindOnBoard(ctx, "p", rows[0].Item)
 	if len(items) != 1 || items[0].WorkflowID != rows[0].WorkflowID {
 		t.Fatalf("workflow %q, want %+v", rows[0].WorkflowID, items)
+	}
+}
+
+// TestFR11AC4_ABadBuildValueIsLoggedAndRepairedByTheNextHeartbeat: a
+// hosts.build_id that isn't a JSON object of builds, after corruption or a
+// hand edit, counts as empty. The host list still reads, the value is logged
+// once, and the next heartbeat rewrites it (#555).
+func TestFR11AC4_ABadBuildValueIsLoggedAndRepairedByTheNextHeartbeat(t *testing.T) {
+	heartbeats := map[string]func(*testing.T, *DB, time.Time){
+		"claim": func(t *testing.T, p *DB, at time.Time) { claimBuild(t, p, "mac", "0.5.1", at) },
+		"upsert": func(t *testing.T, p *DB, at time.Time) {
+			if err := p.UpsertHost(context.Background(), Host{Name: "mac", Capabilities: []string{"agent"}, BuildID: "0.5.1", LastSeen: at}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for _, bad := range []string{`{"0.5.0":`, `0.5.0`, `[]`, `null`, `{"0.5.0":1,"0.5.2":"x"}`} {
+		for name, beat := range heartbeats {
+			t.Run(name+" "+bad, func(t *testing.T) {
+				var logged bytes.Buffer
+				old := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+				t.Cleanup(func() { slog.SetDefault(old) })
+				p := openTest(t)
+				claimBuild(t, p, "mac", "0.5.0", t0)
+				claimBuild(t, p, "box", "0.5.0", t0)
+				if _, err := p.db.Exec(`UPDATE hosts SET build_id = ? WHERE name = 'mac'`, bad); err != nil {
+					t.Fatal(err)
+				}
+				now := t0.Add(10 * time.Second)
+				// Which builds run there is not known until they heartbeat.
+				if h := hostNamed(t, p, "mac"); len(h.Builds) != 0 || !h.UnknownBuild(now) {
+					t.Errorf("host with a bad value: %+v, want no builds and an unknown one", h)
+				}
+				if h := hostNamed(t, p, "box"); !h.RunsBuild("0.5.0", now) {
+					t.Errorf("the other host: %+v, want 0.5.0 running", h)
+				}
+				if got := logged.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "host=mac") {
+					t.Errorf("logged %q, want one warning that names the host", got)
+				}
+				beat(t, p, now)
+				if h := hostNamed(t, p, "mac"); !h.RunsBuild("0.5.1", now) || len(h.Builds) != 1 {
+					t.Errorf("after a heartbeat: %+v, want 0.5.1 running", h)
+				}
+				var stored string
+				if err := p.db.QueryRow(`SELECT build_id FROM hosts WHERE name = 'mac'`).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				if want := fmt.Sprintf(`{"0.5.1":%d}`, now.UnixNano()); stored != want {
+					t.Errorf("stored %q, want %q", stored, want)
+				}
+			})
+		}
 	}
 }

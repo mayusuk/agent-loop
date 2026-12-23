@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,6 +114,9 @@ type Docker struct {
 	// StateDir holds the instance lock files (work plan #207 D5). Empty
 	// means a per-user state directory.
 	StateDir string
+	// Logger gets the stops and removals that failed. Nil means
+	// slog.Default().
+	Logger *slog.Logger
 
 	mu       sync.Mutex
 	instance string // this process's instance ID, once Worker is set and a run or sweep needs it
@@ -129,6 +133,9 @@ type Docker struct {
 	// after starts the timers of a run's time limit and of its stop. Nil
 	// means time.After. Tests use it to see what the runner waits for.
 	after func(time.Duration) <-chan time.Time
+	// limits is how long a bounded docker call with these arguments may take.
+	// Nil means CallLimit. Tests shorten it for a call that hangs.
+	limits func(args []string) time.Duration
 }
 
 // killWait is how long after SIGKILL the runner waits for the attached
@@ -169,6 +176,7 @@ func DockerImagePresent(ctx context.Context, command []string, image string) boo
 
 // runPaths are one docker run's names and paths.
 type runPaths struct {
+	run                string // the run's ID
 	name, proxy        string
 	ioDir              string // the mounted input and result directory (D3)
 	input, result, out string // in ioDir
@@ -336,11 +344,70 @@ func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (s
 	return strings.TrimSpace(out.String()), nil
 }
 
+// CallLimit is how long one docker call may take that stops or removes a run's
+// containers, or belongs to a sweep. A daemon that never answers then fails
+// that call, and the worker goes on (work plan #596 D1).
+const CallLimit = time.Minute
+
+func (d *Docker) limit(args []string) time.Duration {
+	if d.limits != nil {
+		return d.limits(args)
+	}
+	return CallLimit
+}
+
+// dockerBounded is docker with a time limit of its own, and an error that
+// says so when the limit, and not ctx, ended the call.
+func (d *Docker) dockerBounded(ctx context.Context, args ...string) (string, error) {
+	limit := d.limit(args)
+	lctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	out, err := d.docker(lctx, nil, args...)
+	if err != nil && ctx.Err() == nil && lctx.Err() != nil {
+		return "", noAnswer(args[0], limit)
+	}
+	return out, err
+}
+
+func noAnswer(call string, limit time.Duration) error {
+	return fmt.Errorf("runner: docker %s: no answer within %s", call, limit)
+}
+
+// logFailed logs a stop or removal that failed, with the run and its
+// containers (work plan #596 D2). One that failed only because the
+// containers are gone already, or a kill of one that has stopped, did its job
+// (D3).
+func (d *Docker) logFailed(call, run string, err error, containers ...string) {
+	fine := []string{"No such container"}
+	if strings.HasPrefix(call, "docker kill") {
+		fine = append(fine, "is not running")
+	}
+	if err == nil || onlySays(err, fine...) {
+		return
+	}
+	l := d.Logger
+	if l == nil {
+		l = slog.Default()
+	}
+	l.Warn(call+" failed", "run_id", run, "container", strings.Join(containers, " "), "error", err)
+}
+
+// onlySays reports whether every line of a docker call's error has one of
+// these texts.
+func onlySays(err error, texts ...string) bool {
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if !slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(line, t) }) {
+			return false
+		}
+	}
+	return true
+}
+
 // ioDir makes the run's input and result directory (D3): a copy of
 // input.json, an empty out directory, and the result path.
 func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	name := "al-" + nameRE.ReplaceAllString(s.RunID, "-")
-	p := runPaths{name: name, proxy: name + "-egress"}
+	p := runPaths{run: s.RunID, name: name, proxy: name + "-egress"}
 	dir, err := os.MkdirTemp(d.TempRoot, "al-io-")
 	if err != nil {
 		return p, err
@@ -673,10 +740,10 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	case werr = <-done:
 	case <-startTimer(d.after, s.TimeLimit):
 		out.TimedOut = true
-		werr = d.stop(p.name, grace, cmd, done)
+		werr = d.stop(p, grace, cmd, done)
 	case <-ctx.Done():
 		ctxErr = ctx.Err()
-		werr = d.stop(p.name, grace, cmd, done)
+		werr = d.stop(p, grace, cmd, done)
 	}
 	out.Ended = time.Now()
 	out.ExitCode = exitCode(cmd, werr)
@@ -689,28 +756,42 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 	return out, nil
 }
 
+// errTermEnded is the error of a SIGTERM call that stop itself ended.
+var errTermEnded = errors.New("runner: docker kill: ended")
+
 // stop sends the container SIGTERM, then SIGKILL after grace, and returns
 // the attached CLI's wait error. The grace runs from the moment SIGTERM is
 // asked for, and SIGKILL has its own time limit, so a `docker kill` that is
 // slow or never returns can't put SIGKILL off (work plan #547 D1).
-func (d *Docker) stop(name string, grace time.Duration, cmd *exec.Cmd, done <-chan error) error {
+func (d *Docker) stop(p runPaths, grace time.Duration, cmd *exec.Cmd, done <-chan error) error {
 	termCtx, cancelTerm := context.WithCancel(context.Background())
-	termed := make(chan struct{})
+	termed := make(chan error, 1)
 	go func() {
-		defer close(termed)
-		d.docker(termCtx, nil, "kill", "--signal", "TERM", name)
+		_, err := d.docker(termCtx, nil, "kill", "--signal", "TERM", p.name)
+		if err != nil && termCtx.Err() != nil {
+			err = errTermEnded
+		}
+		termed <- err
 	}()
-	endTerm := func() { cancelTerm(); <-termed }
+	logTerm := func(err error) { d.logFailed("docker kill --signal TERM", p.run, err, p.name) }
 	select {
 	case err := <-done:
-		endTerm()
+		// The container ended, so a call that is still open doesn't matter.
+		cancelTerm()
+		if terr := <-termed; !errors.Is(terr, errTermEnded) {
+			logTerm(terr)
+		}
 		return err
 	case <-startTimer(d.after, grace):
 	}
-	endTerm()
-	killCtx, cancelKill := context.WithTimeout(context.Background(), time.Minute)
-	defer cancelKill()
-	d.docker(killCtx, nil, "kill", name)
+	cancelTerm()
+	terr := <-termed
+	if errors.Is(terr, errTermEnded) {
+		terr = noAnswer("kill", grace)
+	}
+	logTerm(terr)
+	_, kerr := d.dockerBounded(context.Background(), "kill", p.name)
+	d.logFailed("docker kill", p.run, kerr, p.name)
 	select {
 	case err := <-done:
 		return err
@@ -836,9 +917,8 @@ func (d *Docker) tunnel(ctx context.Context, p runPaths, log io.Writer) {
 // remove removes the run's containers, with a context the run's
 // cancellation doesn't end (D8).
 func (d *Docker) remove(p runPaths) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	d.docker(ctx, nil, "rm", "--force", p.name, p.proxy)
+	_, err := d.dockerBounded(context.Background(), "rm", "--force", p.name, p.proxy)
+	d.logFailed("docker rm", p.run, err, p.name, p.proxy)
 }
 
 // copyBack copies the handler's result and out directory to the spec's

@@ -3,6 +3,7 @@ package releasegate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -370,6 +371,39 @@ func TestIssue571_AnUnreadableRunDirIsReported(t *testing.T) {
 	r.keepRunOutputs("tier4-1", "agent-loop-sandbox", nil)
 	if want := "keeping the handler run " + dir + ": "; !strings.Contains(said.String(), want) {
 		t.Errorf("after the run the gate said %q, want %q", said.String(), want)
+	}
+}
+
+// Issue #595: a kept run's result.json or run.log that can't be read is
+// named, and the other file is still kept. One that is simply missing isn't
+// worth a message.
+func TestIssue595_AnUnreadableKeptFileIsReported(t *testing.T) {
+	const dir = "item_agent-loop-sandbox_32_1_implement_1_1"
+	for _, bad := range keptRunFiles {
+		for _, missing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s missing=%v", bad, missing), func(t *testing.T) {
+				var said strings.Builder
+				r := &Runner{Out: &said, RunsDir: t.TempDir(), LogDir: t.TempDir()}
+				writeRunDir(t, r.RunsDir, dir, `{"result":"failed"}`, "failed\n", time.Time{})
+				p := filepath.Join(r.RunsDir, dir, bad)
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				if !missing { // a directory can't be read as a file, even by root
+					if err := os.Mkdir(p, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.keepRunOutputs("tier4-1", "agent-loop-sandbox", nil)
+				want := "keeping " + bad + " of the handler run " + dir + ": "
+				if got := strings.Contains(said.String(), want); got == missing {
+					t.Errorf("the gate said %q; want %q in it: %v", said.String(), want, !missing)
+				}
+				if len(r.logs) != 1 || strings.HasSuffix(r.logs[0], bad) {
+					t.Errorf("kept %q, want only the other file", r.logs)
+				}
+			})
+		}
 	}
 }
 
