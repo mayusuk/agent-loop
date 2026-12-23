@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -681,8 +680,8 @@ func TestI2_InitDeclaresTheCurrentContract(t *testing.T) {
 			profile.StageImplement: {"agent-loop-claude", "implement"}, profile.StageReview: {"agent-loop-claude", "review"},
 			profile.StageAddress: {"agent-loop-claude", "address"},
 		}, nil, map[string]string{})
-	if n := strings.Count(text, "contract = \""+contract.Version+"\"\n"); n != 3 {
-		t.Fatalf("%d stages declare contract %s, want 3:\n%s", n, contract.Version, text)
+	if n := strings.Count(text, "contract = \""+starterContract+"\"\n"); n != 3 {
+		t.Fatalf("%d stages declare contract %s, want 3:\n%s", n, starterContract, text)
 	}
 	if strings.Contains(text, `contract = "1.0"`) {
 		t.Errorf("init still writes contract 1.0:\n%s", text)

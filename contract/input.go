@@ -38,24 +38,56 @@ const (
 	// ModeGateFailed is a gate fix: a required gate failed on the head
 	// (contract 1.1, INTEGRATION-SPEC §4.2, product spec FR-5 AC8).
 	ModeGateFailed AddressMode = "gate_failed"
+	// ModeEnvironmentFailed is an environment fix: the environment check
+	// failed on the head (contract 1.2, INTEGRATION-SPEC §3.6, product spec
+	// FR-5 AC9).
+	ModeEnvironmentFailed AddressMode = "environment_failed"
 )
+
+// ImplementMode is the mode of an implement run (INTEGRATION-SPEC §3.6). An
+// ordinary implement run has none.
+type ImplementMode string
+
+// ImplementEnvironmentFailed is an environment fix by the implement stage
+// (contract 1.2, product spec FR-3 AC5).
+const ImplementEnvironmentFailed ImplementMode = "environment_failed"
+
+// EnvironmentStep is the step of the environment check that failed
+// (INTEGRATION-SPEC §3.6).
+type EnvironmentStep string
+
+// The steps of an environment check.
+const (
+	StepBuild EnvironmentStep = "build"
+	StepCheck EnvironmentStep = "check"
+)
+
+// NoExitCode is environment_check's exit_code when the build step failed
+// but docker build itself didn't (INTEGRATION-SPEC §3.6).
+const NoExitCode = -1
 
 // Input is input.json (INTEGRATION-SPEC §4). It holds references only.
 type Input struct {
-	ContractVersion string        `json:"contract_version"`
-	RunID           string        `json:"run_id"`
-	Stage           Stage         `json:"stage"`
-	Attempt         int           `json:"attempt"`
-	Deadline        string        `json:"deadline"`
-	Identity        string        `json:"identity"`
-	Project         InputProject  `json:"project"`
-	Repo            InputRepo     `json:"repo"`
-	Workspace       Workspace     `json:"workspace"`
-	Item            ItemRef       `json:"item"`
-	Change          *ChangeRef    `json:"change"`
-	Review          *ReviewInput  `json:"review,omitempty"`
-	Address         *AddressInput `json:"address,omitempty"`
-	Mint            *MintInput    `json:"mint,omitempty"`
+	ContractVersion string       `json:"contract_version"`
+	RunID           string       `json:"run_id"`
+	Stage           Stage        `json:"stage"`
+	Attempt         int          `json:"attempt"`
+	Deadline        string       `json:"deadline"`
+	Identity        string       `json:"identity"`
+	Project         InputProject `json:"project"`
+	Repo            InputRepo    `json:"repo"`
+	Workspace       Workspace    `json:"workspace"`
+	Item            ItemRef      `json:"item"`
+	Change          *ChangeRef   `json:"change"`
+	// Environment and EnvironmentCheck are contract 1.2. They go only to a
+	// stage that declares it (SupportsEnvironment).
+	Environment      *Environment      `json:"environment,omitempty"`
+	EnvironmentCheck *EnvironmentCheck `json:"environment_check,omitempty"`
+	// Implement is set only for an environment fix (contract 1.2).
+	Implement *ImplementInput `json:"implement,omitempty"`
+	Review    *ReviewInput    `json:"review,omitempty"`
+	Address   *AddressInput   `json:"address,omitempty"`
+	Mint      *MintInput      `json:"mint,omitempty"`
 }
 
 // InputProject names the project and its adapters.
@@ -91,6 +123,31 @@ type ChangeRef struct {
 	URL     string `json:"url"`
 	Head    string `json:"head"`
 	BaseTip string `json:"base_tip"`
+}
+
+// Environment names the Dockerfile that describes the project's environment,
+// as the profile's [environment] does (INTEGRATION-SPEC §3.6). The paths are
+// relative to the repository root.
+type Environment struct {
+	Dockerfile string   `json:"dockerfile"`
+	Context    string   `json:"context"`
+	Check      []string `json:"check"`
+}
+
+// EnvironmentCheck is the failed environment check an environment_failed run
+// has to fix (INTEGRATION-SPEC §3.6).
+type EnvironmentCheck struct {
+	Head     string          `json:"head"`
+	Step     EnvironmentStep `json:"step"`
+	Command  []string        `json:"command"`
+	ExitCode int             `json:"exit_code"`
+	// Log is the name of a file in the directory that holds input.json.
+	Log string `json:"log"`
+}
+
+// ImplementInput is the implement stage's input for an environment fix.
+type ImplementInput struct {
+	Mode ImplementMode `json:"mode"`
 }
 
 // ReviewInput is the review stage's input.

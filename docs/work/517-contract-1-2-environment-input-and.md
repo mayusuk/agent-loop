@@ -25,8 +25,8 @@ Adds handler contract 1.2 (the `environment` input, the `environment_failed` mod
 
 ## Steps
 
-- [ ] Contract 1.2: types, schema, result rules (#517)
-- [ ] The worker sends `environment` (#517)
+- [x] Contract 1.2: types, schema, result rules (#517)
+- [x] The worker sends `environment` (#517)
 - [ ] `[environment]` in the profile, and the base rule (#515)
 - [ ] Validate codes and `project check-environment` (#515)
 - [ ] Docs and changelog
