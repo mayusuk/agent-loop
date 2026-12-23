@@ -43,6 +43,10 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - **A corrupt `hosts.build_id` in the projection database no longer breaks a worker's heartbeats, the
   `hosts` command and the board** (#555): the value is ignored and logged, and the host's next
   heartbeat rewrites it.
+- **A docker call that never returns no longer stops the worker's sweep** (#596): each docker call of a
+  sweep has 1 minute, a timeout is reported in the worker's log, and the next sweep runs. Before, the
+  containers of crashed runs piled up until you restarted the worker. A `docker kill` or `docker rm`
+  that fails is now logged with its run and container.
 
 ## 0.5.0
 

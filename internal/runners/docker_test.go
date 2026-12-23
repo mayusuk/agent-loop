@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/mayusuk/agent-loop/contract"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -30,7 +31,8 @@ import (
 // environment) in $FAKE_DOCKER_DIR/calls.jsonl and acts as the file
 // $FAKE_DOCKER_DIR/start-mode says when a container is started attached.
 // A call whose arguments start with the text of $FAKE_DOCKER_DIR/fail
-// fails.
+// fails, with the text of $FAKE_DOCKER_DIR/fail-with if there is one, and
+// one that starts with the text of $FAKE_DOCKER_DIR/hangs never returns.
 func fakeDocker(args []string) int {
 	dir := os.Getenv("FAKE_DOCKER_DIR")
 	rec, _ := json.Marshal(map[string]any{"args": args, "env": os.Environ()})
@@ -43,7 +45,11 @@ func fakeDocker(args []string) int {
 		return 2
 	}
 	if fail, err := os.ReadFile(filepath.Join(dir, "fail")); err == nil && strings.HasPrefix(strings.Join(args, " "), string(fail)) {
-		fmt.Fprintln(os.Stderr, "fake docker: failed")
+		msg := "fake docker: failed"
+		if b, err := os.ReadFile(filepath.Join(dir, "fail-with")); err == nil {
+			msg = string(b)
+		}
+		fmt.Fprintln(os.Stderr, msg)
 		return 1
 	}
 	go func() { // a fake left hanging ends with its test, or when released
@@ -52,6 +58,9 @@ func fakeDocker(args []string) int {
 		}
 		os.Exit(1)
 	}()
+	if hangs, err := os.ReadFile(filepath.Join(dir, "hangs")); err == nil && strings.HasPrefix(strings.Join(args, " "), string(hangs)) {
+		time.Sleep(time.Hour)
+	}
 	switch args[0] {
 	case "version":
 		if exists("down") {
@@ -242,6 +251,25 @@ type dockerFixture struct {
 	d        *Docker
 	stateDir string
 	env      map[string]string // the worker's environment for PassEnv
+	logged   lockedBuffer      // what the runner logged for the owner
+}
+
+// lockedBuffer is a buffer safe to read while the runner logs to it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 const fakeContainer = "al-item-p-42-1-implement-1-a"
@@ -261,6 +289,7 @@ func newDockerFixture(t *testing.T) *dockerFixture {
 		StateDir:  f.state(),
 		Getenv:    func(k string) (string, bool) { v, ok := f.env[k]; return v, ok },
 	}
+	f.d.Logger = slog.New(slog.NewTextHandler(&f.logged, nil))
 	f.mode("exit 0")
 	return f
 }
@@ -1593,5 +1622,157 @@ func TestD13_DockerRefusesABlankAgentSecret(t *testing.T) {
 	f.spec.AgentEnv = map[string]string{"ANTHROPIC_API_KEY": " "}
 	if _, err := f.d.Run(context.Background(), f.spec); err == nil {
 		t.Fatal("a blank agent secret was accepted")
+	}
+}
+
+// TestNFR7AC1_ASweepCallThatNeverReturnsIsGivenUpAndTheNextSweepRuns: each
+// docker call of a sweep has its own time limit, whichever call hangs. The
+// timeout is reported, and a later sweep removes what is left (#596 R4).
+func TestNFR7AC1_ASweepCallThatNeverReturnsIsGivenUpAndTheNextSweepRuns(t *testing.T) {
+	for _, tc := range []struct{ name, hangs, call string }{
+		{"container listing", "ps -a --filter label=" + WorkerLabel, "docker ps"},
+		{"network listing", "network ls", "docker network"},
+		{"container removal", "rm --force", "docker rm"},
+		{"lock file check", "ps -a --filter label=" + InstanceLabel, "docker ps"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.d.Worker = "box-1"
+			f.d.sweepLimit = 2 * time.Second
+			me := f.ownInstance()
+			stale := f.lockPath("0123456789abcdef0123456789abcdef")
+			os.WriteFile(stale, nil, 0o600)
+			os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\t"+me+"\n"), 0o600)
+			hangs := filepath.Join(f.fake, "hangs")
+			os.WriteFile(hangs, []byte(tc.hangs), 0o600)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			msgs := make(chan string, 100)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				f.d.SweepEvery(ctx, 10*time.Millisecond, func(m string) {
+					select {
+					case msgs <- m:
+					default:
+					}
+				})
+			}()
+			timeout := time.After(time.Minute)
+			select {
+			case m := <-msgs:
+				if !strings.Contains(m, tc.call+": no answer within 2s") {
+					t.Errorf("report = %q, want the call that timed out", m)
+				}
+			case <-timeout:
+				t.Fatal("a docker call that never returns blocked the sweep")
+			}
+			os.Remove(hangs)
+			for { // a later sweep finishes the work
+				_, err := os.Stat(stale)
+				if os.IsNotExist(err) && f.index("rm", "--force", "c1") >= 0 {
+					break
+				}
+				select {
+				case <-timeout:
+					t.Fatal("no later sweep removed the leftovers")
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+			cancel()
+			<-done
+		})
+	}
+}
+
+// TestNFR7AC1_FailedKillAndRemoveCallsAreLogged: a `docker kill` or `docker
+// rm` that fails is logged with the run and the container (#596 R5).
+func TestNFR7AC1_FailedKillAndRemoveCallsAreLogged(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, fail, msg string
+	}{
+		{"SIGTERM", "ignore-term", "kill --signal TERM", "docker kill --signal TERM failed"},
+		{"SIGKILL", "ignore-term", "kill " + fakeContainer, "docker kill failed"},
+		{"removal", "exit 0", "rm --force", "docker rm failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.mode(tc.mode)
+			os.WriteFile(filepath.Join(f.fake, "fail"), []byte(tc.fail), 0o600)
+			f.spec.TimeLimit = time.Second
+			if tc.mode == "exit 0" {
+				f.spec.TimeLimit = time.Minute
+			}
+			if tc.name == "SIGTERM" {
+				f.d.KillGrace = 5 * time.Second // time for the call itself to fail
+			}
+			f.d.after = func(d time.Duration) <-chan time.Time {
+				if d == killWait {
+					d = 100 * time.Millisecond // the fake CLI then goes, though SIGKILL failed
+				}
+				return time.After(d)
+			}
+			if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+				t.Fatal(err)
+			}
+			got := f.logged.String()
+			for _, want := range []string{tc.msg, "run_id=" + f.spec.RunID, fakeContainer, "fake docker: failed"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("log has no %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+// TestNFR7AC1_ASigtermCallThatNeverReturnsIsLogged: it is given up at the
+// grace, and the log says so (#596 R5).
+func TestNFR7AC1_ASigtermCallThatNeverReturnsIsLogged(t *testing.T) {
+	f := newDockerFixture(t)
+	f.mode("hang")
+	os.WriteFile(filepath.Join(f.fake, "term-hangs"), nil, 0o600)
+	f.spec.TimeLimit = time.Second
+	if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.logged.String(); !strings.Contains(got, "docker kill --signal TERM failed") || !strings.Contains(got, "no answer within 300ms") {
+		t.Errorf("log = %q", got)
+	}
+}
+
+// TestNFR7AC1_StoppingAndRemovingLogsNothingWhenNothingFailed: neither a
+// clean stop, nor a container that is already gone, is a failure.
+func TestNFR7AC1_StoppingAndRemovingLogsNothingWhenNothingFailed(t *testing.T) {
+	t.Run("clean stop", func(t *testing.T) {
+		f := newDockerFixture(t)
+		f.mode("hang")
+		f.spec.TimeLimit = time.Second
+		f.d.KillGrace = time.Minute
+		if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.logged.String(); got != "" {
+			t.Errorf("logged %q", got)
+		}
+	})
+	for _, tc := range []struct {
+		name, stderr string
+		logs         bool
+	}{
+		{"already gone", "Error response from daemon: No such container: a\nError: No such container: b", false},
+		{"one gone, one stuck", "Error: No such container: a\nError: driver failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			os.WriteFile(filepath.Join(f.fake, "fail"), []byte("rm --force"), 0o600)
+			os.WriteFile(filepath.Join(f.fake, "fail-with"), []byte(tc.stderr), 0o600)
+			if _, err := f.d.Run(context.Background(), f.spec); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.logged.String(); (got != "") != tc.logs {
+				t.Errorf("logged %q, want a message: %v", got, tc.logs)
+			}
+		})
 	}
 }
