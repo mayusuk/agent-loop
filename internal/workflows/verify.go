@@ -79,14 +79,18 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 			return plain(e)
 		}
 	}
+	trust := head.Report.Check(a.Approved)
 	switch {
 	case w.onHold():
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentNotStarted})
+	case trust.Fork:
+		// Before cc.Gone: this repository never has a fork's commits.
+		return ev(core.EnvironmentChecked{Answer: core.EnvironmentUntrusted, Head: head.Head, Report: head.Report})
 	case head.Head == "", cc.Gone:
 		return ev(noAnswer) // no branch, or the head was replaced meanwhile
 	case a.OnlyCoders && !cc.Needs:
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentNotNeeded, Head: head.Head})
-	case head.Report.Check(a.Approved).Untrusted:
+	case trust.Untrusted:
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentUntrusted, Head: head.Head, Report: head.Report})
 	case head.Head == a.Passed:
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentPassed, Head: head.Head})

@@ -491,3 +491,25 @@ type goneTree struct{ ports.Workspace }
 func (goneTree) Prepare(context.Context, ports.RepoRef, ports.Branch) (ports.Dir, error) {
 	return ports.Dir{}, ports.ErrNotFound
 }
+
+// TestFR13AC5_AForksHeadMovesWhileItIsChecking (#640, review R15): the item
+// adopted a change from a fork, and a commit is pushed to the fork while the
+// gates are pending. The repository doesn't have that commit. The escalation
+// still names the fork.
+func TestFR13AC5_AForksHeadMovesWhileItIsChecking(t *testing.T) {
+	w, item, _ := envWF(t)
+	w.a.Workspace = goneTree{w.a.Workspace} // the only commits asked for are the fork's
+	branch := fake.Owner.Login + ":patch"
+	w.pushFiles(fake.Owner, branch, nil) // its gate has no result
+	if _, err := w.f.OpenChange(fake.Owner, item, branch); err != nil {
+		t.Fatal(err)
+	}
+	w.env.RegisterDelayedCallback(func() { w.pushFiles(fake.Owner, branch, nil) }, 10*time.Minute)
+	w.closedLater(item)
+	w.runProject()
+	w.wantStates(core.StateChecking, core.StateVerifying, core.StateEscalated, core.StateClosed)
+	esc := eventsOf(statusRecords(t, w.harness, item), contract.EventEscalate)
+	if len(esc) != 1 || string(esc[0].Reason) != core.ReasonForkChange || !slices.Equal(esc[0].TrustCauses, []string{core.CauseFork}) || len(w.checks) != 0 {
+		t.Errorf("escalations %+v, %d checks; want one with fork_change and no check", esc, len(w.checks))
+	}
+}
