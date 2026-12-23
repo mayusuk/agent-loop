@@ -3,7 +3,7 @@
 **Issues:** [#455](https://github.com/mayusuk/agent-loop/issues/455) (feature), [#579](https://github.com/mayusuk/agent-loop/issues/579) (enhancement), [#514](https://github.com/mayusuk/agent-loop/issues/514) (feature)
 **Branch:** `issue/455-ci-build-the-base-image-on-prs-that`
 **Base:** `origin/main @ 4a6a54a` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -55,4 +55,14 @@ Local builds with Docker (linux/arm64, `--no-cache`) before and after the change
 
 ## Outcome
 
-_In progress._
+Done as planned, for all three issues. Local builds of `images/base/Dockerfile` on linux/arm64 with `--no-cache`:
+
+| | Before | After |
+|---|---|---|
+| Image size (bytes) | 306,096,543 | 306,101,392 (+4,849, under 0.002%) |
+| `npm warn using --force` | logged | gone |
+| `/root/.npm` | logs left behind | absent |
+
+Built with `--build-arg AGENT_LOOP_VERSION=0.0.0-test`, the image and one built `FROM` it both have `dev.agent-loop.base=0.0.0-test`; without the argument the label is `dev`. The live test `TestT10_LiveBaseImageBuilds` now checks the label and that it is inherited. linux/amd64 is built by the pull request's `base-image-check` run, not locally. `actionlint` is not installed, so the workflow's syntax is checked by the Go test's YAML parse and by that run.
+
+No change to `docs/GETTING-STARTED.md` or `README.md`: nothing an owner runs or sets changes.
