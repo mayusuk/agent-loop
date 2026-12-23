@@ -389,9 +389,12 @@ The Dockerfile's final stage must be built on the agent-loop base image, pinned 
 (`ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`), a digest, or both. Earlier stages may use any image.
 The final `FROM` may name an earlier stage that ends at the base image, and may use an `ARG` that
 is declared once, before the first `FROM`, with a plain default. A few forms that Docker versions
-read differently are refused, such as `<< EOF` with a space and `# syntax=` with anything but
-`docker/dockerfile` 1.4 or later. So are control characters, and no-break or other Unicode spaces
-where they could change how a line is read. `agent-loop project check-environment [<dir>]` checks the rule from
+read differently are refused, such as `# syntax=` with anything but `docker/dockerfile` 1.4 or later.
+When a line further down starts with `FROM`, an instruction with `<<` must be a plain here-document:
+`<<EOF`, `<<'EOF'` or `<<"EOF"`, with no other quotes, `$` or backslashes in the instruction. The
+here-document's own text can be anything, so a command such as `echo $((1 << 3))` can go there. Also
+refused are control characters, and no-break or other Unicode spaces where they could change how a
+line is read. `agent-loop project check-environment [<dir>]` checks the rule from
 the repository's files alone. It needs no Docker, network or secrets, so you can run it in your CI.
 It exits 1 and names the line when the rule is broken. `project validate` checks it too, with these errors:
 
