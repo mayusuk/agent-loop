@@ -35,7 +35,7 @@ Three follow-ups, in one PR:
 ## Steps
 
 - [x] #542: failing validate tests, then the new warning, the guide and the changelog
-- [ ] #572: a lagging fake host that fails C15, then the wait
+- [x] #572: a lagging fake host that fails C15, then the wait
 - [ ] #553: the A, B, B sequence as a failing test, then the tip check
 
 ## Acceptance criteria
