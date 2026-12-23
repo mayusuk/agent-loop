@@ -30,6 +30,11 @@ type RunStage struct {
 	// before the start (FR-13 AC5, TECHNICAL-SPEC §8.3, work plan #11 D2).
 	// An untrusted change comes back as TrustRefused, and nothing starts.
 	Trust *TrustCheck
+	// Approved are the commits of the change the owner approved, for the
+	// worker's own trust check before it builds the project's environment.
+	// They come with every run on a change, also of an item that started
+	// before the project had an environment (TECHNICAL-SPEC §8.3).
+	Approved []string `json:",omitempty"`
 	// Branch is the implement branch number: 1 for <prefix><key>, n for
 	// <prefix><key>-<n> after n-1 changes were closed without merging (D44,
 	// INTEGRATION-SPEC §3.3). Zero for other stages.

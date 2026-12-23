@@ -98,6 +98,8 @@ func (d *decision) dispatch(e Event) {
 		d.stageResult(e)
 	case StageCrashed:
 		d.crashed(e)
+	case RunMoved:
+		d.runMoved(e)
 	case StageTimedOut:
 		d.timedOut(e)
 	case DailyLimitReached:

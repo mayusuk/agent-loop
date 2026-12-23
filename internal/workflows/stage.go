@@ -36,10 +36,17 @@ type StageRequest struct {
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
-// either a result (FR-18) or a stop at the time limit (FR-18 AC4).
+// a result (FR-18), a stop at the time limit (FR-18 AC4), or a run that
+// didn't start its handler (Refused, Moved).
 type StageReport struct {
 	Result   *core.StageResult   `json:",omitempty"`
 	TimedOut *core.StageTimedOut `json:",omitempty"`
+	// Refused and Moved end a run before its handler starts: the worker may
+	// not build the project's environment from the run's tree, because its
+	// commit is untrusted, or because the change's head is another commit
+	// (TECHNICAL-SPEC §8.3).
+	Refused *core.TrustRefused `json:",omitempty"`
+	Moved   *core.RunMoved     `json:",omitempty"`
 	// DetailFile is the redacted text of a needs_owner question or a
 	// blocked reason, kept on the worker for the status comment that
 	// escalates or blocks the item. It never enters workflow history.
@@ -61,6 +68,12 @@ type StageReport struct {
 func (r StageReport) Event() core.Event {
 	if r.TimedOut != nil {
 		return *r.TimedOut
+	}
+	if r.Refused != nil {
+		return *r.Refused
+	}
+	if r.Moved != nil {
+		return *r.Moved
 	}
 	if r.Result != nil {
 		return *r.Result

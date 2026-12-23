@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,7 @@ func TestD53_ACommitWithNoDockerfileUsesTheBaseTips(t *testing.T) {
 	h, b, trees := envHarness(t)
 	ch := h.implemented(h.item())
 	b.asked = nil
-	review := core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head), Trust: &core.TrustCheck{},
+	review := core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
 		Review: &core.ReviewSpec{Round: 1, Kind: contract.KindRound, Commit: string(ch.Head)}}
 	b.next = func(ctx context.Context, e ports.EnvironmentBuild) (string, error) {
 		if trees[e.Tree] == ch.Head {
@@ -214,51 +215,199 @@ func TestFR13AC5_NothingIsBuiltFromAnUncheckedCommit(t *testing.T) {
 	if len(b.asked) != 0 {
 		t.Fatalf("builds = %+v", b.asked)
 	}
+}
 
+// envReview is a harness with an open change to review in the environment,
+// and a code host whose trust reports the test sets.
+func envReview(t *testing.T) (*harness, *fakeBuilder, *trustHost, ports.Change, StageRequest) {
+	h, b, _ := envHarness(t)
 	ch := h.implemented(h.item())
-	runs := len(h.runs)
+	b.asked = nil
 	host := &trustHost{CodeHost: h.a.Host}
 	h.a.Host = host
-	review := func(tc *core.TrustCheck, head ports.Commit) core.RunStage {
-		return core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(head), Trust: tc,
-			Review: &core.ReviewSpec{Round: 1, Kind: contract.KindRound, Commit: string(ch.Head)}}
-	}
-	refuse := func(*harness, contract.Input, string) string { return "" }
-	for _, c := range []struct {
-		name          string
-		rs            core.RunStage
-		untrusted     bool
-		checked, runs int
-	}{
-		{"checked by the workflow", review(&core.TrustCheck{}, ch.Head), true, 0, 1},
-		{"checked for another head", review(&core.TrustCheck{}, "other"), true, 1, 0},
-		{"not checked, untrusted", review(nil, ch.Head), true, 1, 0},
-		{"not checked, trusted", review(nil, ch.Head), false, 1, 1},
-		{"approved by the owner", review(&core.TrustCheck{Approved: []string{string(ch.Head)}}, "other"), true, 1, 1},
-	} {
-		host.asked, host.rep = 0, ports.TrustReport{}
-		if c.untrusted {
-			host.rep = ports.TrustReport{Causes: []ports.TrustCause{ports.TrustCause(core.CauseRulesetChanged)}, Commits: []ports.Commit{ch.Head}}
-		}
-		b.asked = nil
-		rep := h.run(h.req("1", c.rs), refuse)
-		if host.asked != c.checked || len(b.asked) != c.runs {
-			t.Errorf("%s: %d checks, %d builds", c.name, host.asked, len(b.asked))
-		}
-		runs += c.runs
-		if c.runs == 0 {
-			failedWith(t, h, rep, runs, "untrusted commits")
-		}
+	return h, b, host, ch, h.req("1", core.RunStage{Stage: contract.StageReview, Change: string(ch.Ref), Head: string(ch.Head),
+		Review: &core.ReviewSpec{Round: 1, Kind: contract.KindRound, Commit: string(ch.Head)}})
+}
+
+func refuseToReview(*harness, contract.Input, string) string { return "" }
+
+// notStarted checks that nothing was built and no handler ran after the
+// implement run's.
+func notStarted(t *testing.T, h *harness, b *fakeBuilder) {
+	t.Helper()
+	if len(b.asked) != 0 || len(h.runs) != 1 {
+		t.Errorf("builds %+v, %d runs; want none", b.asked, len(h.runs)-1)
 	}
 }
 
+// TestFR13AC5_AnUntrustedCommitIsRefusedNotFailed: the worker checks the
+// tree's commit before every build, also for a run the workflow asked no
+// check for, and an untrusted one goes back to the core as TrustRefused, so
+// it escalates instead of using attempts (TECHNICAL-SPEC §8.3).
+func TestFR13AC5_AnUntrustedCommitIsRefusedNotFailed(t *testing.T) {
+	h, b, host, ch, req := envReview(t)
+	host.reps = []ports.TrustReport{changedRuleset(ch.Head)}
+	rep := h.run(req, refuseToReview)
+	if rep.Result != nil || rep.Refused == nil || rep.Event().Name() != "trust_refused" {
+		t.Fatalf("report = %+v, want refused", rep)
+	}
+	if r := rep.Refused; r.RunID != req.Run.RunID || !slices.Equal(r.Report.Commits, []string{string(ch.Head)}) || !slices.Equal(r.Report.Causes, []string{core.CauseRulesetChanged}) {
+		t.Errorf("refused = %+v", r)
+	}
+	notStarted(t, h, b)
+
+	// The owner's approval lets the same commit be built, whether or not the
+	// workflow made a check of its own.
+	req.Run.Approved = []string{string(ch.Head)}
+	h.run(req, refuseToReview)
+	if len(b.asked) != 1 || len(h.runs) != 2 {
+		t.Errorf("%d builds, %d runs after the approval", len(b.asked), len(h.runs)-1)
+	}
+	// It covers only that commit.
+	b.asked, h.runs = nil, h.runs[:1]
+	host.reps = []ports.TrustReport{changedRuleset(ch.Head, "other")}
+	if rep := h.run(req, refuseToReview); rep.Refused == nil {
+		t.Errorf("report = %+v", rep)
+	}
+	notStarted(t, h, b)
+
+	// A fork is refused on any head: its branch isn't in the repository.
+	host.reps = []ports.TrustReport{{Head: "forkhead", Causes: []ports.TrustCause{ports.TrustFork}, Commits: []ports.Commit{"forkhead"}}}
+	if rep := h.run(req, refuseToReview); rep.Refused == nil {
+		t.Errorf("fork: report = %+v", rep)
+	}
+	notStarted(t, h, b)
+}
+
+// TestFR13AC5_OnlyTheCheckedCommitIsBuilt: a report about another commit than
+// the tree's never lets the tree be built, whatever it says.
+func TestFR13AC5_OnlyTheCheckedCommitIsBuilt(t *testing.T) {
+	t.Run("the branch was forced back", func(t *testing.T) {
+		// The tree is at h2, and the check reads the clean h1.
+		h, b, host, ch, req := envReview(t)
+		h.heads[ch.Branch] = "h1"
+		host.reps = []ports.TrustReport{{Head: "h1"}}
+		rep := h.run(req, refuseToReview)
+		if rep.Moved == nil || rep.Moved.Head != "h1" || rep.Moved.RunID != req.Run.RunID || rep.Event().Name() != "run_moved" || rep.Result != nil {
+			t.Fatalf("report = %+v, want moved to h1", rep)
+		}
+		notStarted(t, h, b)
+	})
+	t.Run("a push after the workflow's check", func(t *testing.T) {
+		// An address run's tree is at the branch's tip, later than the head
+		// the run was started for.
+		h, b, host, ch, req := envReview(t)
+		tip := h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+		req.Run = core.RunStage{RunID: "r", Attempt: 1, Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head), Trust: &core.TrustCheck{},
+			Address: &core.AddressSpec{Mode: contract.ModeFindings}}
+		rep := h.run(req, refuseToReview)
+		if rep.Moved == nil || rep.Moved.Head != string(tip) || host.asked != 0 {
+			t.Fatalf("report = %+v, want moved to %s", rep, tip)
+		}
+		notStarted(t, h, b)
+	})
+	t.Run("a code host that lags", func(t *testing.T) {
+		h, b, host, ch, req := envReview(t)
+		host.reps = []ports.TrustReport{{Head: "before"}, {Head: ch.Head}}
+		h.run(req, refuseToReview)
+		if host.asked != 2 || len(b.asked) != 1 {
+			t.Errorf("%d checks, %d builds; want the second report to count", host.asked, len(b.asked))
+		}
+	})
+	t.Run("a code host that goes on lagging", func(t *testing.T) {
+		h, b, host, _, req := envReview(t)
+		host.reps = []ports.TrustReport{{Head: "before"}}
+		h.next = refuseToReview
+		if rep, err := h.a.RunStage(context.Background(), req); !errors.Is(err, ports.ErrTransient) || !strings.Contains(err.Error(), "checked before") {
+			t.Errorf("report = %+v, err = %v; want a crash, which uses no attempt", rep, err)
+		}
+		notStarted(t, h, b)
+	})
+	t.Run("a check that fails", func(t *testing.T) {
+		h, b, host, _, req := envReview(t)
+		host.err = ports.ErrPermission
+		if _, err := h.a.RunStage(context.Background(), req); !errors.Is(err, ports.ErrPermission) {
+			t.Errorf("err = %v", err)
+		}
+		notStarted(t, h, b)
+	})
+	t.Run("a branch that is gone", func(t *testing.T) {
+		h, b, host, ch, req := envReview(t)
+		host.reps = []ports.TrustReport{{Head: "before"}}
+		delete(h.heads, ch.Branch)
+		if _, err := h.a.RunStage(context.Background(), req); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("err = %v", err)
+		}
+		notStarted(t, h, b)
+	})
+}
+
+// TestFR13AC6_AnOlderItemInAnEnvironment runs an item whose policy has no
+// environment, as one that started before the project had one: its review is
+// refused by the worker, the item escalates from in_review without using an
+// attempt, and the owner's resume approves the commit, so the review runs and
+// the item merges (TECHNICAL-SPEC §8.3, §8.5 "Older items").
+func TestFR13AC6_AnOlderItemInAnEnvironment(t *testing.T) {
+	s := newScenario(t)
+	for n, c := range s.a.Stages {
+		c.Runner = "docker"
+		s.a.Stages[n] = c
+	}
+	s.a.Environment = &contract.Environment{Dockerfile: "Dockerfile", Context: ".", Check: []string{"true"}}
+	s.a.Environments = &fakeBuilder{h: s.harness}
+	s.a.Host = untrustedChanges{s.a.Host}
+	it := s.newItem("A")
+	s.on(it, contract.StageImplement, s.impl())
+	s.on(it, contract.StageReview, s.clean())
+	s.at(30*time.Minute, func() {
+		if row := s.lastRow(it); row.State != core.StateEscalated {
+			t.Errorf("A is %s, want escalated", row.State)
+		}
+		if n := len(s.stagesOf(it)); n != 1 {
+			t.Errorf("%d handlers ran, want the implement only", n)
+		}
+		s.must(s.f.SetMarker(fake.Owner, it, ports.MarkerNeedsOwner, false))
+	})
+	s.runProject()
+	if states := s.itemStates(it); states[len(states)-1] != core.StateMerged {
+		t.Fatalf("states %v, want merged", states)
+	}
+	if got, want := s.stagesOf(it), []contract.Stage{contract.StageImplement, contract.StageReview}; !slices.Equal(got, want) {
+		t.Errorf("stages %v, want %v", got, want)
+	}
+	if _, results := s.rec.stages(); !slices.Equal(results, []string{"done", "untrusted", "done"}) {
+		t.Errorf("results %v", results)
+	}
+	if n := len(s.rec.starts); n != 3 || s.rec.starts[1].Attempt != 1 || s.rec.starts[2].Attempt != 1 {
+		t.Errorf("starts %+v", s.rec.starts)
+	}
+}
+
+// changedRuleset is an untrusted report on head that names it and more.
+func changedRuleset(head ports.Commit, more ...ports.Commit) ports.TrustReport {
+	return ports.TrustReport{Head: head, Causes: []ports.TrustCause{ports.TrustRulesetChanged}, Commits: append([]ports.Commit{head}, more...)}
+}
+
+// untrustedChanges reports each change's head untrusted.
+type untrustedChanges struct{ ports.CodeHost }
+
+func (h untrustedChanges) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustReport, error) {
+	r, err := h.CodeHost.Trust(ctx, ref)
+	return changedRuleset(r.Head), err
+}
+
+// trustHost answers Trust with reps in turn, the last one from then on.
 type trustHost struct {
 	ports.CodeHost
 	asked int
-	rep   ports.TrustReport
+	reps  []ports.TrustReport
+	err   error
 }
 
 func (h *trustHost) Trust(context.Context, ports.ChangeRef) (ports.TrustReport, error) {
 	h.asked++
-	return h.rep, nil
+	if h.err != nil {
+		return ports.TrustReport{}, h.err
+	}
+	return h.reps[min(h.asked, len(h.reps))-1], nil
 }
