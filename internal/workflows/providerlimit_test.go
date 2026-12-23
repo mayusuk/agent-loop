@@ -1,11 +1,16 @@
 package workflows
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -108,6 +113,13 @@ func count(xs []string, x string) int {
 		}
 	}
 	return n
+}
+
+// beforeBypassAtStage makes the item an item run on code before #637, which
+// signals an owner's bypass to the project.
+func (w *wfHarness) beforeBypassAtStage() {
+	w.env.OnGetVersion(bypassAtStageVersion, workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	w.env.OnGetVersion(mock.Anything, workflow.DefaultVersion, 1).Return(workflow.Version(1))
 }
 
 // closeAt closes items as the owner at d, so their workflows end.
@@ -365,25 +377,119 @@ func TestFR16_ProviderWaitBoundEscalates(t *testing.T) {
 // FR-10 AC2, work plan #178 D7: an owner resume during the wait ends it at
 // once, and the stage starts despite the project's hold.
 func TestFR10AC2_OwnerResumeEndsProviderWait(t *testing.T) {
+	for _, old := range []bool{false, true} { // on code before #637 too
+		w := newWF(t)
+		if old {
+			w.beforeBypassAtStage()
+		}
+		w.cfg.SupervisorInterval = 6 * time.Hour
+		item := w.item()
+		start := w.env.Now()
+		w.handle(contract.StageImplement, limitedThen(1, 3*time.Hour, "claude:me", passing("agent/"+string(item))))
+		w.handle(contract.StageReview, approving())
+		w.env.RegisterDelayedCallback(func() {
+			if err := w.env.SignalWorkflowByID("item/p/"+string(item), SignalEvent,
+				MustSignal(core.OwnerCommand{At: core.At{Time: w.env.Now()}, Command: core.CommandResume})); err != nil {
+				t.Error(err)
+			}
+		}, 30*time.Minute)
+		w.runProject()
+		ts := w.rec.implementStarts(t, item)
+		if len(ts) != 2 || ts[1].After(start.Add(time.Hour)) {
+			t.Fatalf("implement starts %v; want the second right after the resume", ts)
+		}
+		if !slices.Contains(w.rec.states(), core.StateMerged) {
+			t.Fatalf("states %v", w.rec.states())
+		}
+	}
+}
+
+// TestFR16AC5_AnOwnerResumeLetsTheReviewStart: the gate check before a review
+// is no agent stage, so it doesn't use up the resume's bypass (issue #637). An
+// item workflow that already took a resume on older code keeps the old order.
+func TestFR16AC5_AnOwnerResumeLetsTheReviewStart(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprintf("old=%t", old), func(t *testing.T) {
+			w := newWF(t)
+			w.cfg.SupervisorInterval = 6 * time.Hour
+			item := w.item()
+			if old {
+				w.beforeBypassAtStage()
+			}
+			w.handle(contract.StageImplement, passing("agent/"+string(item)))
+			w.handle(contract.StageReview, limitedThen(1, 3*time.Hour, "claude:me", approving()))
+			w.ownerAt(30*time.Minute, item, core.CommandResume)
+			var early []contract.Stage
+			w.env.RegisterDelayedCallback(func() { early, _ = w.rec.stages() }, time.Hour)
+			w.runProject()
+			want := []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageReview}
+			if old {
+				want = want[:2]
+			}
+			if !slices.Equal(early, want) {
+				t.Errorf("runs an hour in: %v, want %v", early, want)
+			}
+			if !slices.Contains(w.rec.states(), core.StateMerged) {
+				t.Errorf("states %v", w.rec.states())
+			}
+		})
+	}
+}
+
+// TestFR16AC5_AFailedImageBuildKeepsTheBypass: no handler started in the
+// resumed review, so its second attempt starts despite the hold too.
+func TestFR16AC5_AFailedImageBuildKeepsTheBypass(t *testing.T) {
 	w := newWF(t)
 	w.cfg.SupervisorInterval = 6 * time.Hour
 	item := w.item()
-	start := w.env.Now()
-	w.handle(contract.StageImplement, limitedThen(1, 3*time.Hour, "claude:me", passing("agent/"+string(item))))
-	w.handle(contract.StageReview, approving())
-	w.env.RegisterDelayedCallback(func() {
-		if err := w.env.SignalWorkflowByID("item/p/"+string(item), SignalEvent,
-			MustSignal(core.OwnerCommand{At: core.At{Time: w.env.Now()}, Command: core.CommandResume})); err != nil {
+	s := w.a.Stages[contract.StageReview]
+	s.Runner = "docker"
+	w.a.Stages[contract.StageReview] = s
+	w.a.Environment = &contract.Environment{Dockerfile: "agent/Dockerfile", Context: "agent"}
+	builds := 0
+	w.a.Environments = &fakeBuilder{h: w.harness, next: func(context.Context, ports.EnvironmentBuild) (string, error) {
+		if builds++; builds == 2 {
+			return "", &ports.EnvironmentError{Reason: "the registry is down"}
+		}
+		return "agent-loop-env/p:0123", nil
+	}}
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, limitedThen(1, 3*time.Hour, "claude:me", approving()))
+	w.ownerAt(30*time.Minute, item, core.CommandResume)
+	var early int
+	w.at(time.Hour, func() { early = w.runs(contract.StageReview) })
+	w.runProject()
+	if builds != 3 || early != 2 {
+		t.Errorf("%d builds, %d reviews an hour in; want 3 and 2", builds, early)
+	}
+}
+
+// TestFR16AC5_AnUntrustedRunLeavesNoBypass: the trust check refuses the
+// resumed address run, so the item escalates. The resume of that escalation is
+// not one of the provider wait, so the hold refuses the next run.
+func TestFR16AC5_AnUntrustedRunLeavesNoBypass(t *testing.T) {
+	w := newWF(t)
+	w.cfg.SupervisorInterval = 6 * time.Hour
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, reviewer(nil, []newF{{score: 4}}))
+	w.handle(contract.StageAddress, limitedThen(1, 3*time.Hour, "claude:me", asking))
+	w.at(20*time.Minute, func() {
+		if err := w.f.SetRuleset(fake.RulesetLoopBranches, fake.RulesetChange); err != nil {
 			t.Error(err)
 		}
-	}, 30*time.Minute)
+	})
+	w.ownerAt(30*time.Minute, item, core.CommandResume)
+	var refused, early []core.State
+	w.at(40*time.Minute, func() { refused = w.rec.states() })
+	w.ownerAt(time.Hour, item, core.CommandResume)
+	w.closeAt(70*time.Minute, func() { early = w.rec.states() }, &item)
 	w.runProject()
-	ts := w.rec.implementStarts(t, item)
-	if len(ts) != 2 || ts[1].After(start.Add(time.Hour)) {
-		t.Fatalf("implement starts %v; want the second right after the resume", ts)
+	if len(refused) == 0 || refused[len(refused)-1] != core.StateEscalated {
+		t.Fatalf("states %v, want the trust check to escalate", refused)
 	}
-	if !slices.Contains(w.rec.states(), core.StateMerged) {
-		t.Fatalf("states %v", w.rec.states())
+	if n := w.runs(contract.StageAddress); n != 1 || early[len(early)-1] != core.StateWaitingLimit {
+		t.Errorf("%d address runs, states %v; want the hold to refuse the second", n, early)
 	}
 }
 

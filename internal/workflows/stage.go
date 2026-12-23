@@ -33,13 +33,23 @@ type StageRequest struct {
 	// (#155 D14, #157 D2). Item, ItemURL, ItemType and Claim are unused.
 	MintID string
 	Run    core.RunStage
+	// Checked is the commit the workflow's trust check was made on, when
+	// Run.Trust asked for one (TECHNICAL-SPEC §8.3).
+	Checked string `json:",omitempty"`
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
-// either a result (FR-18) or a stop at the time limit (FR-18 AC4).
+// a result (FR-18), a stop at the time limit (FR-18 AC4), or a run that
+// didn't start its handler (Refused, Moved).
 type StageReport struct {
 	Result   *core.StageResult   `json:",omitempty"`
 	TimedOut *core.StageTimedOut `json:",omitempty"`
+	// Refused and Moved end a run before its handler starts: the worker may
+	// not build the project's environment from the run's tree or run a
+	// handler on it, because its commit is untrusted, or because the
+	// change's head is another commit (TECHNICAL-SPEC §8.3).
+	Refused *core.TrustRefused `json:",omitempty"`
+	Moved   *core.RunMoved     `json:",omitempty"`
 	// DetailFile is the redacted text of a needs_owner question or a
 	// blocked reason, kept on the worker for the status comment that
 	// escalates or blocks the item. It never enters workflow history.
@@ -61,6 +71,12 @@ type StageReport struct {
 func (r StageReport) Event() core.Event {
 	if r.TimedOut != nil {
 		return *r.TimedOut
+	}
+	if r.Refused != nil {
+		return *r.Refused
+	}
+	if r.Moved != nil {
+		return *r.Moved
 	}
 	if r.Result != nil {
 		return *r.Result
@@ -89,6 +105,12 @@ type run struct {
 	// runner enforces.
 	limit    time.Duration
 	deadline time.Time
+	// inputFiles are the files beside input.json the handler reads too.
+	inputFiles []string
+	// checked is the commit that last passed a trust check.
+	checked ports.Commit
+	// started: the handler started.
+	started bool
 }
 
 // key is a record's idempotency key: <workflow id>#<claim>:<parts...>
@@ -99,7 +121,12 @@ func (r *run) key(parts ...string) ports.IdemKey {
 	if r.stage == contract.StageMint {
 		return ports.IdemKey(fmt.Sprintf("%s#%s:%s", r.req.WorkflowID, r.req.MintID, strings.Join(parts, ":")))
 	}
-	return ports.IdemKey(fmt.Sprintf("%s#%d:%s", r.req.WorkflowID, r.req.Claim, strings.Join(parts, ":")))
+	return recordKey(r.req.WorkflowID, r.req.Claim, parts...)
+}
+
+// recordKey is a record's idempotency key for an item (run.key).
+func recordKey(workflowID string, claim int, parts ...string) ports.IdemKey {
+	return ports.IdemKey(fmt.Sprintf("%s#%d:%s", workflowID, claim, strings.Join(parts, ":")))
 }
 
 // itemBranch is the implement branch: <prefix><item> for n <= 1, otherwise
@@ -113,7 +140,7 @@ func itemBranch(prefix, item string, n int) string {
 }
 
 func (r *run) result(o contract.Outcome) *core.StageResult {
-	return &core.StageResult{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Stage: r.stage, Outcome: o}
+	return &core.StageResult{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Stage: r.stage, Outcome: o, NotStarted: !r.started}
 }
 
 func (r *run) failed(reason string) StageReport {
@@ -167,7 +194,7 @@ func (a *Activities) RunStage(ctx context.Context, req StageRequest) (StageRepor
 }
 
 func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageReport, error) {
-	r := &run{a: a, req: req, stage: req.Run.Stage, branch: itemBranch(a.BranchPrefix, req.Item, req.Run.Branch)}
+	r := &run{a: a, req: req, stage: req.Run.Stage, checked: ports.Commit(req.Checked), branch: itemBranch(a.BranchPrefix, req.Item, req.Run.Branch)}
 	mint := r.stage == contract.StageMint
 	if mint {
 		r.branch = a.BranchPrefix + "plan/" + req.MintID
@@ -242,6 +269,46 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	if mint {
 		runItem = ports.ItemRef(req.MintID)
 	}
+	// The tree and the environment's image come before the tokens: no image
+	// is built while a token of its own run is live (TECHNICAL-SPEC §7.3).
+	b := ports.Branch{Name: r.branch}
+	if r.stage == contract.StageReview {
+		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}
+	}
+	if r.dir, err = a.Workspace.Prepare(ctx, a.Repo, b); err != nil {
+		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
+	}
+	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
+	if rep := r.inputMoved(); rep != nil {
+		return *rep, nil
+	}
+	if mint {
+		// The tip Prepare fetched, which a new plan branch starts from, read
+		// before the handler runs, so it can't move it (#157 D5, review R6).
+		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
+			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
+		}
+	}
+
+	image := sc.Image
+	if sc.Runner == "docker" && image == "" {
+		var rep *StageReport
+		if image, rep, err = r.environmentImage(ctx, logPath); err != nil {
+			return StageReport{}, err
+		} else if rep != nil {
+			return *rep, nil
+		}
+	}
+	// The workflow's trust check covers the commit it was made on only, and
+	// the tree can be at a later one (FR-13 AC5). This also covers the fix of
+	// an environment that didn't build, whose image isn't built from its tree.
+	if req.Run.Trust != nil && r.checked != r.dir.Head {
+		if rep, err := r.refusedTree(ctx, false); err != nil {
+			return StageReport{}, err
+		} else if rep != nil {
+			return *rep, nil
+		}
+	}
 	if coder && a.CoderRuns != nil {
 		if err := a.CoderRuns.Started(ctx, runItem, req.Run.RunID, a.now()); err != nil {
 			return StageReport{}, fmt.Errorf("workflows: coder run: %w", err)
@@ -286,22 +353,6 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		push = a.redacting(l)
 	}
 
-	b := ports.Branch{Name: r.branch}
-	if r.stage == contract.StageReview {
-		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}
-	}
-	if r.dir, err = a.Workspace.Prepare(ctx, a.Repo, b); err != nil {
-		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
-	}
-	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
-	if mint {
-		// The tip Prepare fetched, which a new plan branch starts from, read
-		// before the handler runs, so it can't move it (#157 D5, review R6).
-		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
-			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
-		}
-	}
-
 	// The handler gets what is left of the run's limit once the workspace is
 	// ready, so it stops by the deadline in input.json, which Temporal's
 	// StartToCloseTimeout also counts from the activity's start (#93 R1).
@@ -330,12 +381,13 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		Dir:        r.dir,
 		RepoURL:    a.Repo.URL,
 		InputPath:  inputPath,
+		InputFiles: r.inputFiles,
 		ResultPath: filepath.Join(r.runDir, "result.json"),
 		OutDir:     r.outDir,
 		LogPath:    logPath,
 		TimeLimit:  r.limit,
 		Runner:     sc.Runner,
-		Image:      sc.Image,
+		Image:      image,
 		Egress:     egress,
 		Caches:     a.Caches,
 		AgentEnv:   agentEnv,
@@ -349,6 +401,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	stopBeat := a.heartbeat(ctx)
 	out, runErr := a.Runner.Run(ctx, spec)
 	stopBeat()
+	r.started = runErr == nil || !out.Started.IsZero()
 	// Revoke at once, so nothing the handler left behind can push while the
 	// worker posts (TECHNICAL-SPEC §7.3, INTEGRATION-SPEC §9.8 step 6).
 	revErr := revoke()
@@ -362,7 +415,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		if ctx.Err() != nil {
 			return StageReport{}, runErr
 		}
-		if out.Started.IsZero() {
+		if !r.started {
 			// The handler never started, for example an unsandboxed
 			// handler on the local runner: a failed run (FR-18 AC3).
 			return r.failed("the handler did not start: " + runErr.Error()), nil
@@ -554,6 +607,13 @@ func (r *run) writeInput(ctx context.Context) error {
 		in.Address = &contract.AddressInput{Mode: ad.Mode, AnswerFindings: nonNil(ad.AnswerFindings), AnswerManual: nonNil(ad.AnswerManual),
 			FailedGates: r.a.withHints(ad.FailedGates)}
 	}
+	if rs.EnvironmentCheck != nil {
+		log, err := r.fixInput(&in)
+		if err != nil {
+			return err
+		}
+		r.inputFiles = []string{log}
+	}
 	r.in = in
 	data, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
@@ -692,7 +752,8 @@ func (r *run) branchN() int {
 
 // postImplement checks that done.head is the branch's remote head, then
 // opens the change as the coder identity, linked to the item, or adopts the
-// one that appeared meanwhile (INTEGRATION-SPEC §5.2 implement).
+// one that appeared meanwhile (INTEGRATION-SPEC §5.2 implement). A held
+// result is kept for PostHeld instead (TECHNICAL-SPEC §8.5).
 func (r *run) postImplement(ctx context.Context, d *contract.ImplementDone) (StageReport, error) {
 	a := r.a
 	head, err := a.Git.RemoteHead(ctx, a.Repo, r.branch)
@@ -712,24 +773,16 @@ func (r *run) postImplement(ctx context.Context, d *contract.ImplementDone) (Sta
 	if err != nil {
 		return StageReport{}, err
 	}
-	key := r.key("open_change", r.branch)
-	rec, err := record(contract.Record{Type: contract.RecordChange, Key: string(key), Item: r.req.Item, N: r.branchN()})
-	if err != nil {
-		return StageReport{}, err
-	}
-	n := ports.NewChange{
-		Item: ports.ItemRef(r.req.Item), Branch: r.branch, Base: a.Repo.BaseBranch,
-		Title: a.text(d.Change.Title), Body: a.text(body), Record: rec,
-	}
-	var ref ports.ChangeRef
-	err = a.retry(ctx, func() (err error) {
-		ref, err = a.Host.OpenChange(ctx, n, ports.IdentityCoder, key)
-		return err
-	})
-	if err != nil {
-		return StageReport{}, err
-	}
 	res := r.result(contract.OutcomeDone)
+	if r.req.Run.Hold {
+		res.Held = true
+		res.Implement = &core.ImplementOutcome{Head: d.Head}
+		return StageReport{Result: res}, r.hold(heldFile{Title: d.Change.Title, Body: body})
+	}
+	ref, err := a.openChange(ctx, r.req.Item, r.branch, r.branchN(), r.key("open_change", r.branch), d.Change.Title, body)
+	if err != nil {
+		return StageReport{}, err
+	}
 	res.Implement = &core.ImplementOutcome{Change: string(ref), Head: d.Head}
 	return StageReport{Result: res}, nil
 }

@@ -14,8 +14,8 @@ import (
 // providerWait records a provider-limit wait reported by an item or mint
 // run: the project holds the scope until the latest end reported for it,
 // and the owner is told once when a hold of the scope starts (v0.2 plan
-// D13, work plan #178 D8, D11). An owner resume of an item's wait lets that item's next agent stage start
-// despite the hold, which stays until its end (work plan #178 D7).
+// D13, work plan #178 D8, D11). The signalled bypass comes only from items on
+// code before #637.
 func (p *projectWF) providerWait(s ProviderWaitSignal) {
 	now := workflow.Now(p.ctx)
 	p.pruneHolds(now)

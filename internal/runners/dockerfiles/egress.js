@@ -11,6 +11,11 @@
 // unique-local or otherwise not public, so an allowed name can't lead to
 // the Docker host or the local network (D13); the proxy then connects to
 // the address it checked.
+//
+// For an image build (TECHNICAL-SPEC §7.2 "The proxy hint") the config also
+// has "listen", the address to listen on, and "open": true. Then every name
+// is allowed but the denied ones, local addresses are still refused, and each
+// host asked for is written once to stdout, which goes to the run's log.
 const dns = require('dns');
 const fs = require('fs');
 const http = require('http');
@@ -27,8 +32,17 @@ function matches(list, host) {
 
 function allowed(host) {
   host = String(host || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (cfg.open) note(host);
   if (host === '' || matches(cfg.deny, host)) return false;
+  if (cfg.open) return true;
   return matches(cfg.allow, host);
+}
+
+const noted = new Set();
+function note(host) {
+  if (noted.has(host)) return;
+  noted.add(host);
+  console.log('agent-loop: the build asked for ' + host.slice(0, 255).replace(/[^\x21-\x7e]/g, '?'));
 }
 
 function refuse(host) {
@@ -145,4 +159,4 @@ srv.on('connect', (req, sock, head) => {
   });
 });
 
-srv.listen(cfg.port, '127.0.0.1', () => fs.writeFileSync(cfg.ready, ''));
+srv.listen(cfg.port, cfg.listen || '127.0.0.1', () => fs.writeFileSync(cfg.ready, ''));

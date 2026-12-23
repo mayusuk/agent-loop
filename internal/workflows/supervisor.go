@@ -69,7 +69,7 @@ func (a *Activities) LoadItem(ctx context.Context, req LoadRequest) (core.Starte
 		}
 		events = append(events, r.Event)
 	}
-	st.GateFixes = core.CountGateFixes(events)
+	st.GateFixes, st.EnvironmentFixes = core.CountGateFixes(events), core.CountEnvironmentFixes(events)
 	appr, err := a.Tracker.FindRecords(ctx, ref, ports.RecordApprovedCommits)
 	if err != nil {
 		return st, err

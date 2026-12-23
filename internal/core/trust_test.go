@@ -62,10 +62,6 @@ func TestFR13AC5_TrustIsCheckedBeforeAddressNotReview(t *testing.T) {
 	if h.runStage().Trust != nil {
 		t.Fatal("review asks for no trust check")
 	}
-	h.refuse(untrusted("h1")).state(StateInReview) // not a stage that is checked
-	if h.record().Rule != "ignored" {
-		t.Fatalf("rule = %q", h.record().Rule)
-	}
 	h.reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
 	if h.runStage().Trust == nil {
 		t.Fatal("address asks for the trust check")
@@ -75,6 +71,163 @@ func TestFR13AC5_TrustIsCheckedBeforeAddressNotReview(t *testing.T) {
 	if ps.Stage != contract.StageAddress || !slices.Equal(ps.Commits, []string{"h1"}) {
 		t.Fatalf("status = %+v", ps)
 	}
+}
+
+// TestFR13AC5_TrustIsCheckedBeforeReviewInAnEnvironment: the review's
+// container is built from the change, so an untrusted one escalates from
+// in_review, and the review starts once the owner approves the commit
+// (TECHNICAL-SPEC §8.3).
+func TestFR13AC5_TrustIsCheckedBeforeReviewInAnEnvironment(t *testing.T) {
+	h := inReview(t, Policy{Environment: true})
+	if h.runStage().Trust == nil {
+		t.Fatal("the review asks for no trust check")
+	}
+	h.refuse(untrusted("h1"))
+	ps := h.escalation(ReasonUntrustedCommit)
+	if ps.Stage != contract.StageReview || !slices.Equal(ps.Commits, []string{"h1"}) {
+		t.Fatalf("status = %+v", ps)
+	}
+	h.reviewApproved("h1")
+	if a := h.runStage().Trust; a == nil || !slices.Equal(a.Approved, []string{"h1"}) {
+		t.Fatalf("trust = %+v", a)
+	}
+}
+
+// reviewApproved resumes a trust escalation before a review: the commit is
+// approved, the review starts with it, and a refusal naming only it doesn't
+// stop the run (FR-13 AC6).
+func (h *harness) reviewApproved(commit string) {
+	h.t.Helper()
+	h.do(Resumed{At: h.at()}).reviewKind(contract.KindRound)
+	if a := h.approvals(); len(a) != 1 || !slices.Equal(a[0].Commits, []string{commit}) {
+		h.t.Fatalf("approvals = %+v", a)
+	}
+	id := h.runID()
+	h.refuse(untrusted(commit)).state(StateInReview)
+	if r := h.runStage(); r.RunID != id || r.Stage != contract.StageReview || !slices.Equal(r.Approved, []string{commit}) {
+		h.t.Fatalf("run = %+v", r)
+	}
+}
+
+// TestFR13AC5_AnOlderItemsReviewIsRefusedByTheWorker: the policy of an item
+// that started before the project had an environment asks for no check before
+// a review, but the worker makes one before it builds. Its refusal escalates
+// the item in the same way, and the owner's approval reaches the next run
+// (TECHNICAL-SPEC §8.3).
+func TestFR13AC5_AnOlderItemsReviewIsRefusedByTheWorker(t *testing.T) {
+	h := inReview(t, Policy{})
+	if r := h.runStage(); r.Trust != nil || len(r.Approved) != 0 {
+		t.Fatalf("run = %+v", r)
+	}
+	h.refuse(untrusted("h1"))
+	ps := h.escalation(ReasonUntrustedCommit)
+	if ps.Stage != contract.StageReview || !slices.Equal(ps.Commits, []string{"h1"}) || !slices.Equal(ps.TrustCauses, []string{CauseRulesetChanged}) {
+		t.Fatalf("status = %+v", ps)
+	}
+	h.reviewApproved("h1")
+	if h.runStage().Trust != nil {
+		t.Fatal("the workflow makes no check for an older item's review")
+	}
+}
+
+func TestFR13AC6_EveryRunOnAChangeCarriesTheApprovedCommits(t *testing.T) {
+	h := inReview(t, Policy{})
+	h.s.ApprovedCommits = []string{"h1"}
+	h.reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
+	a := h.runStage()
+	if !slices.Equal(a.Approved, []string{"h1"}) {
+		t.Fatalf("approved = %v", a.Approved)
+	}
+	a.Approved[0] = "x"
+	if h.s.ApprovedCommits[0] != "h1" {
+		t.Fatal("the action shares the state's approvals")
+	}
+}
+
+// TestD53_AMovedHeadStartsTheRunAgain: the worker found the change at another
+// head before it built the environment, so the run starts again with that
+// head and the same attempt (TECHNICAL-SPEC §8.3).
+func TestD53_AMovedHeadStartsTheRunAgain(t *testing.T) {
+	t.Run("address", func(t *testing.T) {
+		h := inReview(t, Policy{}).reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
+		h.result(contract.OutcomeFailed)
+		first := h.runStage()
+		h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).addressMode(contract.ModeFindings)
+		r := h.runStage()
+		if r.Attempt != 2 || first.Attempt != 2 || r.RunID == first.RunID || r.Head != "h2" || h.s.Run.StartHead != "h2" || r.Trust == nil {
+			t.Fatalf("run = %+v after %+v", r, first)
+		}
+		// The feed's own report of the move changes nothing more.
+		h.do(HeadMoved{At: h.at(), Commit: "h2"}).noRunStage()
+	})
+	t.Run("review", func(t *testing.T) {
+		h := inReview(t, Policy{Environment: true}).manual()
+		first := h.runStage()
+		h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).state(StateChecking)
+		if c, ok := h.checkGates(); !ok || c.Head != "h2" {
+			t.Fatalf("check = %+v: the gates of the new head come first", c)
+		}
+		h.gates("h2")
+		if r := h.runStage(); r.Attempt != first.Attempt || r.Head != "h2" || r.Review.Commit != "h2" || r.Review.Kind != first.Review.Kind || r.Review.Round != first.Review.Round {
+			t.Fatalf("run = %+v", r)
+		}
+	})
+	t.Run("gate fix", func(t *testing.T) {
+		// Nobody has read the new head's gates, so the ones that failed on
+		// the old head say nothing about it (FR-5 AC8).
+		h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		if h.s.GateFixes != 1 {
+			t.Errorf("%d gate fixes, want the posted one to stay counted", h.s.GateFixes)
+		}
+		h.gates("h2", pass("test")).reviewKind(contract.KindRound)
+		if r := h.runStage(); r.Attempt != 1 || r.Review.Commit != "h2" {
+			t.Errorf("run = %+v", r)
+		}
+	})
+	t.Run("gate fix, and the gate fails there too", func(t *testing.T) {
+		h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		h.result(contract.OutcomeFailed).addressMode(contract.ModeGateFailed)
+		h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		h.gates("h2", fail("lint")).addressMode(contract.ModeGateFailed)
+		if r := h.runStage(); r.Attempt != 1 || len(r.Address.FailedGates) != 1 || r.Address.FailedGates[0].Name != "lint" || r.Status.Attempt != 2 {
+			t.Errorf("run = %+v", r)
+		}
+	})
+	t.Run("gate fix that pushed", func(t *testing.T) {
+		// The core heard of the push before the run ended. The rerun still
+		// names the head its gates failed on, so the worker can refuse it.
+		for name, end := range map[string]func(*harness) Event{
+			"crashed": func(h *harness) Event { return StageCrashed{At: h.at(), RunID: h.runID()} },
+			"failed": func(h *harness) Event {
+				return StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeFailed}
+			},
+		} {
+			h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+			h.do(HeadMoved{At: h.at(), Commit: "h2"})
+			h.do(end(h)).addressMode(contract.ModeGateFailed)
+			if r := h.runStage(); r.Head != "h2" || r.Address.GatesHead != "h1" {
+				t.Errorf("%s: run = %+v, address = %+v", name, r, r.Address)
+			}
+			h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		}
+	})
+	t.Run("another run", func(t *testing.T) {
+		h := inReview(t, Policy{})
+		h.do(RunMoved{At: h.at(), RunID: "other", Head: "h2"}).noRunStage()
+		if h.s.Change.Head != "h1" || h.record().Rule != "ignored" {
+			t.Fatalf("head %s, rule %q", h.s.Change.Head, h.record().Rule)
+		}
+	})
+	t.Run("paused", func(t *testing.T) {
+		h := inReview(t, Policy{}).reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
+		id := h.runID()
+		h.owner(MarkerPaused, true).state(StatePaused)
+		h.do(RunMoved{At: h.at(), RunID: id, Head: "h2"}).state(StatePaused).noRunStage()
+		if h.s.Change.Head != "h2" || h.s.Run != nil {
+			t.Fatalf("state = %+v", h.s)
+		}
+	})
 }
 
 func TestFR13AC5_TrustIsCheckedBeforeImplementOnAChange(t *testing.T) {

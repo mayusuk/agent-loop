@@ -193,8 +193,8 @@ func (d *decision) backToChecking(pushed bool) bool {
 // checking whose address run a limit, a hold or the trust check stopped on
 // its first start: the next gate read starts the update again.
 func (d *decision) uncountBaseUpdate() {
-	if d.s.BaseUpdateFrom == nil {
-		return
+	if d.s.BaseUpdateFrom == nil || d.s.Held != nil {
+		return // none, or its address run is done and waits for its check
 	}
 	if r := d.s.Run; r == nil || (r.Attempt == 1 && r.Crashes == 0) {
 		d.s.BaseUpdates--
@@ -235,7 +235,7 @@ func (d *decision) gateFailed(e GatesChecked, failed []string) {
 		}
 	}
 	d.s.GateFixes++
-	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates}, 1, 0)
+	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates, gatesHead: e.Head}, 1, 0)
 	if r := d.s.Run; r != nil && d.s.State == StateAddressing {
 		// The record is posted when the run is admitted (RunStage.Status).
 		r.GateFix, r.GateFixKey = d.s.GateFixes, d.key("gate_fix")
@@ -260,12 +260,16 @@ func gateFixStatus(r *Run) *PostStatus {
 // CountGateFixes is the gate fixes since the last resume, from an item's
 // status records in order (TECHNICAL-SPEC §10, plan #481 D6).
 func CountGateFixes(events []contract.StatusEvent) int {
+	return countSinceResume(events, contract.EventGateFix)
+}
+
+func countSinceResume(events []contract.StatusEvent, event contract.StatusEvent) int {
 	n := 0
 	for _, e := range events {
 		switch e {
 		case contract.EventResume:
 			n = 0
-		case contract.EventGateFix:
+		case event:
 			n++
 		}
 	}

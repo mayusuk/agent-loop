@@ -124,8 +124,12 @@ func TestFR18AC4_TimeLimitEscalatesFromEachStage(t *testing.T) {
 		inReview(t, Policy{}),
 		inReview(t, Policy{}).reviewed([]Finding{open4}),
 	} {
-		h.do(StageTimedOut{At: h.at(), RunID: h.runID()})
-		h.escalation(ReasonTimeLimit)
+		// A run that waited for the code host says so (FR-10 AC1).
+		late := &LateHost{Commit: "h2", Shown: "h1"}
+		h.do(StageTimedOut{At: h.at(), RunID: h.runID(), LateHost: late})
+		if ps := h.escalation(ReasonTimeLimit); ps.LateHost != late {
+			t.Errorf("late host %+v", ps.LateHost)
+		}
 	}
 }
 

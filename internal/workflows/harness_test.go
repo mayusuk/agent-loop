@@ -102,6 +102,12 @@ type harness struct {
 	next    handler
 	ends    map[string]func()
 	coder   []string // coder run IDs in order
+	// check answers the environment checks, whose specs are in checks.
+	check  func(context.Context, ports.RunSpec) (ports.RunOutcome, error)
+	checks []ports.RunSpec
+	// replied are the records of the replies posted, for a host with a replyTap.
+	replyMu sync.Mutex
+	replied []contract.Record
 }
 
 func newHarness(t *testing.T) *harness {
@@ -256,8 +262,15 @@ func (w *fakeWS) Release(context.Context, ports.Dir) error { return nil }
 
 type fakeRunner harness
 
-func (r *fakeRunner) Run(_ context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+func (r *fakeRunner) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
 	h := (*harness)(r)
+	if s.Check {
+		h.mu.Lock()
+		h.checks = append(h.checks, s)
+		check := h.check
+		h.mu.Unlock()
+		return check(ctx, s)
+	}
 	data, err := os.ReadFile(s.InputPath)
 	if err != nil {
 		return ports.RunOutcome{}, err

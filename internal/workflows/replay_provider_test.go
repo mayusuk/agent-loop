@@ -128,3 +128,77 @@ func renamed(cfg ProjectConfig, name string) ProjectConfig {
 	cfg.Name = name
 	return cfg
 }
+
+// resumedReviewHistories are an item whose review is limited and which the
+// owner resumes, so a gate check comes before the review. The first was
+// recorded by the code from before issue #637, which told the project of the
+// bypass at the resume. It was recorded once and stays as it was: it covers
+// the old branch of GetVersion("provider-bypass-at-stage"), and the second,
+// which TestFR16AC5_RecordResumedReviewHistory writes, the new one.
+var resumedReviewHistories = []string{"item_resumed_review_pre_change.json", "item_resumed_review.json"}
+
+// TestFR16AC5_RecordResumedReviewHistory writes resumedReviewHistories[1] from
+// a run on a local Temporal dev server. It runs only with AGENT_LOOP_LIVE=1
+// and AGENT_LOOP_RECORD=1.
+func TestFR16AC5_RecordResumedReviewHistory(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" || os.Getenv("AGENT_LOOP_RECORD") != "1" {
+		t.Skip("set AGENT_LOOP_LIVE=1 AGENT_LOOP_RECORD=1 to record histories on a dev server")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{ClientOptions: &client.Options{Identity: historyIdentity}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+
+	w := newWF(t)
+	w.a.Now = time.Now
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, limitedThen(1, time.Second, "claude:me", approving()))
+	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
+		if q == CoreQueue {
+			RegisterWorkflows(wk)
+		}
+		RegisterActivities(wk, w.a)
+		if err := wk.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer wk.Stop()
+	}
+	cfg := w.cfg
+	cfg.PollInterval = time.Second
+	cfg.Item.PollInterval = time.Second
+	cfg.SupervisorInterval = time.Hour
+	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	itemID := core.ClaimFor("p", string(item), 0).WorkflowID
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Minute); !ok(); time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: not within two minutes", what)
+			}
+		}
+	}
+	until("the review is limited", func() bool {
+		var v ItemView
+		r, err := c.QueryWorkflow(ctx, itemID, "", QueryState)
+		return err == nil && r.Get(&v) == nil && v.State.State == core.StateWaitingLimit
+	})
+	if err := c.SignalWorkflow(ctx, itemID, "", SignalEvent, MustSignal(core.OwnerCommand{At: core.At{Time: time.Now()}, Command: core.CommandResume})); err != nil {
+		t.Fatal(err)
+	}
+	until("the item merges", func() bool {
+		it, err := w.f.Tracker().Item(ctx, item)
+		return err == nil && it.CloseReason == ports.CloseCompleted
+	})
+	if err := c.GetWorkflow(ctx, itemID, "").Get(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	saveHistory(t, c, itemID, "", w.a.RunsDir, resumedReviewHistories[1])
+	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}

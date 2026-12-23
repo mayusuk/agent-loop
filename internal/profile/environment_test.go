@@ -133,6 +133,13 @@ func TestD53_CheckTree(t *testing.T) {
 			}
 		}
 	}
+	// Only a path with nothing at it is absent.
+	for dockerfile, want := range map[string]bool{"none": true, "no/Dockerfile": true, "Bad/Dockerfile": true,
+		"dir": false, "link": false, "linkdir/none": false, "out/none": false, "../Dockerfile": false} {
+		if _, probs := (Environment{Dockerfile: dockerfile, Context: "."}).CheckTree(root); len(probs) != 1 || probs[0].Absent != want {
+			t.Errorf("%s: problems %+v, want absent %t", dockerfile, probs, want)
+		}
+	}
 	// The tree's own path may go through a link, as macOS's /tmp does.
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(root, alias); err != nil {

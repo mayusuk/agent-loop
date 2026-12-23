@@ -112,7 +112,7 @@
       "required": ["event"],
       "properties": {
         "item": { "$ref": "#/$defs/ref" },
-        "event": { "enum": ["claim", "escalate", "resume", "pause", "abort", "release", "blocked", "manual_action", "gate_fix"] },
+        "event": { "enum": ["claim", "escalate", "resume", "pause", "abort", "release", "blocked", "manual_action", "gate_fix", "environment_fix"] },
         "reason": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
         "claim": { "type": "integer", "minimum": 1 },
         "finding_ids": { "$ref": "#/$defs/ids" },
@@ -126,8 +126,16 @@
         "attempt": { "type": "integer", "minimum": 1 },
         "gates": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
       },
-      "if": { "properties": { "event": { "const": "gate_fix" } }, "required": ["event"] },
-      "then": { "required": ["attempt", "gates"] }
+      "allOf": [
+        {
+          "if": { "properties": { "event": { "const": "gate_fix" } }, "required": ["event"] },
+          "then": { "required": ["attempt", "gates"] }
+        },
+        {
+          "if": { "properties": { "event": { "const": "environment_fix" } }, "required": ["event"] },
+          "then": { "required": ["attempt", "commits"], "properties": { "commits": { "minItems": 1, "maxItems": 1 } } }
+        }
+      ]
     },
     "approved_commits": {
       "required": ["commits"],

@@ -67,7 +67,17 @@ func fakeDocker(args []string) int {
 			fmt.Fprintln(os.Stderr, "Cannot connect to the Docker daemon")
 			return 1
 		}
+		if b, err := os.ReadFile(filepath.Join(dir, "version")); err == nil {
+			fmt.Println(string(b))
+			return 0
+		}
 		fmt.Println("29.0.0")
+	case "image", "pull", "build":
+		return fakeImages(dir, args)
+	case "rm":
+		for _, n := range args[1:] {
+			os.WriteFile(filepath.Join(dir, "removed-"+n), nil, 0o600)
+		}
 	case "ps", "network", "create":
 		// `ps -a` and `network ls` list the file ps-out or net-out.
 		if args[0] == "ps" || (args[0] == "network" && len(args) > 1 && args[1] == "ls") {
@@ -89,10 +99,30 @@ func fakeDocker(args []string) int {
 		}
 		fmt.Println("0123abcd")
 	case "cp":
+		if args[len(args)-1] == "-" { // out of a container
+			if exists("not-started") {
+				fmt.Fprintln(os.Stderr, "Could not find the file")
+				return 1
+			}
+			return 0
+		}
 		b, _ := io.ReadAll(os.Stdin)
 		container, _, _ := strings.Cut(args[len(args)-1], ":")
 		os.WriteFile(filepath.Join(dir, "cp-"+container+".tar"), b, 0o600)
 	case "inspect":
+		if strings.Contains(strings.Join(args, " "), "IPAddress") {
+			fmt.Println("172.17.0.9")
+			return 0
+		}
+		if strings.Contains(strings.Join(args, " "), "State.Status") {
+			if b, err := os.ReadFile(filepath.Join(dir, "state")); err == nil {
+				fmt.Println(string(b))
+				return 0
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "exited"))
+			fmt.Println("exited " + string(b))
+			return 0
+		}
 		fmt.Println("true")
 	case "exec":
 		if slices.Contains(args, "test") {
@@ -127,7 +157,16 @@ func fakeDocker(args []string) int {
 		if args[1] != "--attach" {
 			return 0
 		}
-		return fakeStart(dir, args[2])
+		if strings.HasSuffix(args[2], "-build-egress") {
+			fmt.Println("agent-loop: the build asked for deb.debian.org")
+			for !exists("removed-" + args[2]) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			return 0
+		}
+		code := fakeStart(dir, args[2])
+		os.WriteFile(filepath.Join(dir, "exited"), []byte(strconv.Itoa(code)), 0o600)
+		return code
 	}
 	return 0
 }
@@ -960,6 +999,12 @@ func TestNFR7AC1_RunsContainersCarryTheWorkersName(t *testing.T) {
 	}
 	if !slices.Contains(f.createArgs(fakeContainer), InstanceLabel+"="+f.d.instance) || f.d.instance == "" {
 		t.Errorf("instance label missing")
+	}
+	// The input and result directory names the instance too, which is what
+	// the sweep relies on.
+	mount := flagValues(f.createArgs(fakeContainer), "--mount")[1]
+	if dir := strings.TrimPrefix(strings.Split(mount, ",")[1], "source="); !strings.HasPrefix(filepath.Base(dir), "al-io-"+f.d.instance+"-") {
+		t.Errorf("the run's directory is %s", dir)
 	}
 	for _, name := range []string{fakeContainer, fakeContainer + "-egress"} {
 		args := f.createArgs(name)

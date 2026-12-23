@@ -47,6 +47,9 @@ const (
 	// EventGateFix is posted before each gate fix (contract 1.1,
 	// INTEGRATION-SPEC §6.5, product spec FR-6 AC11).
 	EventGateFix StatusEvent = "gate_fix"
+	// EventEnvironmentFix is posted before each environment fix
+	// (INTEGRATION-SPEC §6.5, product spec FR-3 AC6).
+	EventEnvironmentFix StatusEvent = "environment_fix"
 )
 
 // Status reason codes the specs name (INTEGRATION-SPEC §6.5, work plan
@@ -65,6 +68,9 @@ const (
 	// ReasonGateNotStarted: a required gate's job never started and the
 	// loop can't run it again (TECHNICAL-SPEC §8.4 rule 4a).
 	ReasonGateNotStarted = "gate_not_started"
+	// ReasonEnvironmentCheckFailed: the environment check failed and no
+	// environment fix is possible (TECHNICAL-SPEC §8.5).
+	ReasonEnvironmentCheckFailed = "environment_check_failed"
 )
 
 // Record is the JSON in a record marker (INTEGRATION-SPEC §6). Type and Key
@@ -109,9 +115,10 @@ type Record struct {
 	// TrustCauses are an untrusted escalation's trust causes (§9.8,
 	// work plan #401 D1). Older records have none.
 	TrustCauses []string `json:"trust_causes,omitempty"`
-	// Attempt is a gate_fix record's attempt number since the item's last
-	// resume, and the count a gate_failed escalation reached; Gates names
-	// the failed gates (contract 1.1, §6.5).
+	// Attempt is a gate_fix or environment_fix record's attempt number since
+	// the item's last resume, and the count that a gate_failed or
+	// environment_check_failed escalation reached. Gates names the failed
+	// gates (§6.5).
 	Attempt int      `json:"attempt,omitempty"`
 	Gates   []string `json:"gates,omitempty"`
 

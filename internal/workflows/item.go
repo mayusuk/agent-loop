@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -34,6 +35,12 @@ const gatesBeforeReviewVersion = "gates-before-review"
 // D50, work plan #564 D7): an item workflow that started before it goes to
 // the coder only for blocking findings, as it did, so its history replays.
 const addressThresholdVersion = "address-threshold"
+
+// bypassAtStageVersion marks the item runs that send the owner's bypass of a
+// provider hold with their agent stages' admission requests. Runs that took
+// such a resume on older code signalled it to the project instead, and their
+// histories must replay (work plan #637 D3).
+const bypassAtStageVersion = "provider-bypass-at-stage"
 
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
@@ -294,6 +301,7 @@ func (w *itemWF) decide(e core.Event) {
 		e = m
 	}
 	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
+	signalBypass := w.oldBypass(&s, actions)
 	changed := s.State != w.s.State
 	w.s = s
 	w.deciding = nil
@@ -322,6 +330,9 @@ func (w *itemWF) decide(e core.Event) {
 			w.deciding = &DecisionRequest{State: w.s, Policy: w.in.Settings.Policy, Record: rd.Record, View: w.view}
 		}
 	}
+	if signalBypass {
+		w.log(signalProviderWait(ctx, w.in.Settings.Project, ProviderWaitSignal{WorkflowID: w.in.WorkflowID, Item: w.in.Item, Bypass: true}))
+	}
 	for _, a := range actions {
 		if err := w.do(a); err != nil {
 			workflow.GetLogger(ctx).Error("action failed", "action", a.Kind(), "error", err)
@@ -330,6 +341,24 @@ func (w *itemWF) decide(e core.Event) {
 	if w.s.State == core.StateMerged && !w.ended {
 		w.mergedByLoop()
 	}
+}
+
+// oldBypass reports whether this decision signals the owner's bypass of a
+// provider hold to the project, as code before #637 did: at the resume, or at
+// the start of an environment fix. It then takes the bypass from the item.
+func (w *itemWF) oldBypass(s *core.ItemState, actions []core.Action) bool {
+	resumed := w.s.Held == nil && w.s.State == core.StateWaitingLimit && w.s.ProviderWaited > 0 && s.ProviderWaited == 0
+	i := slices.IndexFunc(actions, func(a core.Action) bool { r, ok := a.(core.RunStage); return ok && r.Bypass })
+	if !resumed && i < 0 || workflow.GetVersion(w.ctx, bypassAtStageVersion, workflow.DefaultVersion, 1) >= 1 {
+		return false
+	}
+	s.HoldBypass = false
+	if i >= 0 {
+		r := actions[i].(core.RunStage)
+		r.Bypass, s.Run.Bypass = false, false
+		actions[i] = r
+	}
+	return true
 }
 
 // mergedByLoop ends the item after the loop's own merge (#11 D13, work
@@ -367,6 +396,11 @@ func (w *itemWF) do(a core.Action) error {
 	case core.RunStage:
 		dec := w.deciding
 		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec) })
+	case core.CheckEnvironment:
+		dec := w.deciding
+		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.checkEnvironment(ctx, a, dec), "" })
+	case core.PostHeld:
+		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.postHeld(ctx, a), "" })
 	case core.UpdateBase:
 		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.updateBase(ctx, a), "" })
 	case core.CheckMerge:
@@ -412,9 +446,6 @@ func (w *itemWF) do(a core.Action) error {
 	case core.ProviderHold:
 		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
 			Stage: a.Stage, Scope: a.Scope, Until: a.Until})
-	case core.BypassProviderHold:
-		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
-			Bypass: true})
 	case core.Wait:
 	}
 	return nil
@@ -463,18 +494,18 @@ func (w *itemWF) start(id string, f func(workflow.Context) (core.Event, string))
 // admit asks the project to start a stage (TECHNICAL-SPEC §6.3, work plan
 // D4) and waits for its answer. ok is false when the task was stopped.
 func (w *itemWF) admit(ctx workflow.Context, id string, agent bool) (core.Admission, bool) {
-	r, ok := w.admitSlots(ctx, id, "", agent, false)
+	r, ok := w.admitSlots(ctx, AdmitRequest{RunID: id, Agent: agent})
 	return r.Admission, ok
 }
 
 // admitSlots is admit for an agent stage that, with slots set, takes an
 // agent-run slot: a wait_slot answer keeps it waiting in its state (FR-16
 // AC2, work plan #161).
-func (w *itemWF) admitSlots(ctx workflow.Context, id string, stage contract.Stage, agent, slots bool) (AdmissionReply, bool) {
+func (w *itemWF) admitSlots(ctx workflow.Context, req AdmitRequest) (AdmissionReply, bool) {
 	ch := workflow.NewBufferedChannel(ctx, 4)
-	w.waiting[id] = ch
-	defer delete(w.waiting, id)
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent, Slots: slots, Stage: stage}
+	w.waiting[req.RunID] = ch
+	defer delete(w.waiting, req.RunID)
+	req.WorkflowID, req.Item = w.in.WorkflowID, w.in.Item
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
@@ -543,6 +574,7 @@ func stageLimit(p core.Policy, st contract.Stage) time.Duration {
 // with it in one transaction (work plan #255).
 func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest) (core.Event, string) {
 	cctx := w.coreCtx(ctx)
+	checked := ""
 	if a.Trust != nil && a.Change != "" {
 		var tr core.TrustReport
 		if err := workflow.ExecuteActivity(cctx, acts.TrustCheck, a.Change).Get(ctx, &tr); err != nil {
@@ -551,9 +583,22 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		if tr.Check(a.Trust.Approved).Untrusted {
 			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
 		}
+		checked = tr.Head
+	}
+	if a.Trust != nil && a.Change == "" {
+		// The branch of an implement run may have commits already
+		// (TECHNICAL-SPEC §8.3). A branch that isn't there has none.
+		var head BranchHeadReport
+		if err := workflow.ExecuteActivity(cctx, acts.TrustedHead, BranchHeadRequest{Item: w.in.Item, Branch: a.Branch}).Get(ctx, &head); err != nil {
+			return nil, ""
+		}
+		if head.Report.Check(a.Trust.Approved).Untrusted {
+			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: head.Report}, ""
+		}
+		a.Head, checked = head.Head, head.Report.Head
 	}
 	slots := slotsOn(ctx)
-	adm, ok := w.admitSlots(ctx, a.RunID, a.Stage, true, slots)
+	adm, ok := w.admitSlots(ctx, AdmitRequest{RunID: a.RunID, Agent: true, Slots: slots, Stage: a.Stage, Bypass: a.Bypass})
 	if !ok {
 		if slots {
 			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
@@ -564,8 +609,8 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		return adm.event(workflow.Now(ctx)), ""
 	}
 	if a.Status != nil {
-		// A gate fix's gate_fix record, now that the run is admitted
-		// (TECHNICAL-SPEC §8.4 rule 4).
+		// A gate or environment fix's record, now that the run is
+		// admitted (TECHNICAL-SPEC §8.4 rule 4, §8.5 rule 4).
 		w.log(workflow.ExecuteActivity(cctx, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}).Get(ctx, nil))
 	}
 
@@ -575,12 +620,14 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		run.Kind = string(a.Review.Kind)
 	case a.Address != nil:
 		run.Kind = string(a.Address.Mode)
+	case a.EnvironmentCheck != nil:
+		run.Kind = string(contract.ModeEnvironmentFailed)
 	}
 	// The limit counts from the admitted start, so the deadline the core
 	// set when it decided isn't passed on (#12 D17).
 	rs := a
 	rs.Deadline = time.Time{}
-	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs}
+	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs, Checked: checked}
 	e, rep, ok := stageRun(ctx, w.in.Settings, run, req, dec)
 	if slots {
 		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
@@ -643,6 +690,10 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 		e = rep.Event()
 		if rep.TimedOut != nil {
 			end.Result = "timed_out"
+		} else if rep.Refused != nil {
+			end.Result = "untrusted"
+		} else if rep.Moved != nil {
+			end.Result = "head_moved"
 		} else if rep.Result != nil {
 			end.Result = string(rep.Result.Outcome)
 		}

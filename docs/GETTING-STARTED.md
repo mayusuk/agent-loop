@@ -159,7 +159,7 @@ Pick a small, well-described issue, and give it the labels `ready` and `feature`
 agent-loop board
 ```
 
-You'll see the item move from `implementing` to `checking`, where it waits for your required checks, and then to `in_review`. If the review has findings, it goes to `addressing` and back through `checking` to `in_review`. Then it's `merging`, and once it's merged it leaves the board and the issue closes. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
+You'll see the item move from `implementing` to `checking`, where it waits for your required checks, and then to `in_review`. (With an `[environment]`, §7, it goes through `verifying` before `checking`.) If the review has findings, it goes to `addressing` and back through `checking` to `in_review`. Then it's `merging`, and once it's merged it leaves the board and the issue closes. The pull request shows the reviewer's findings, the coder's replies, and a status table in every review.
 
 ### Several workers
 
@@ -186,8 +186,10 @@ The loop never waits silently. When it can't decide something, it adds `needs-ow
 |---|---|
 | The round limit was reached with a blocking finding | Read the findings. Push a fix or explain, then remove `needs-owner` to allow one more round |
 | A required check failed and the coder couldn't fix it (`gate_failed`), after `max_gate_fixes` tries (default 2), or the coder said the failure isn't in the change | Read the failing check and the coder's reason. Fix the check, CI or the code, then remove `needs-owner`: the item checks again, and the coder gets `max_gate_fixes` more tries |
+| The project's environment check failed (`environment_check_failed`), and the coder used its `max_fixes` tries or its handler doesn't support environment fixes | Read the check's log with `agent-loop log <issue>`. Fix the branch or the environment, then remove `needs-owner`: the check runs again on the branch's latest commit, and the coder gets `max_fixes` more tries |
 | The same check also fails on `main` (`base_gate_failed`) | Fix `main` first, then remove `needs-owner` |
 | A required check never reported (`time_limit` in `checking`) | Make sure every required check runs when a pull request is pushed, not only after an approval or in a merge queue, then remove `needs-owner` |
+| The code host didn't show a pushed commit within the stage's time limit (`time_limit`, and the comment says that no handler ran) | Wait until the pull request shows the commit the comment names, for example after a GitHub incident, then remove `needs-owner`. A longer time limit doesn't help |
 | A required check's job never got a runner (`gate_not_started`), so nothing was tested. The loop runs such a job again by itself, up to `max_gate_reruns` times (default 2), if the loop app may (see "Letting the loop rerun CI jobs" above) | Run the job again on GitHub (**Re-run jobs** on the linked run), then remove `needs-owner` |
 | The change conflicts with `main`, or is behind it, and the base updates are used up (`base_update_limit`) | Merge `main` into the pull request's branch first, then remove `needs-owner`. Without the merge, the item comes straight back to you |
 | The agent asked a question | Answer it in the issue, then remove `needs-owner` |
@@ -325,8 +327,9 @@ USER agent
 ```
 
 The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
-release after it, so an image built on one of them gives the error `environment_base` (below). From
-that release on, use the base image of the version you run.
+release after it, so an image built on one of them gives the error `environment_base` (below), and
+its runs fail with `image <ref> doesn't extend the agent-loop base image`. From that release on, use
+the base image of the version you run.
 
 For other tools, switch to `USER root` for `apt-get install`, then back. End it with
 `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
@@ -355,8 +358,8 @@ run however many stages use docker:
   then `project reload` is refused as well, as it is for any error here, but the project's runs go
   on working.
 
-**Describe the environment in the profile (not finished yet).** From the release after 0.5.0 a
-profile can name the project's Dockerfile and the command that checks it:
+**Let agent-loop build the image (not finished yet).** From the release after 0.5.0 a profile can name
+the project's Dockerfile, and the command that checks the environment:
 
 ```toml
 [environment]
@@ -366,9 +369,32 @@ check      = ["go", "test", "./..."]    # run from the repository root, with no 
 max_fixes  = 2                          # 1 to 10, default 2
 ```
 
-Today agent-loop only checks these settings. It doesn't build the image or run `check` yet, so go
-on building the image yourself and naming it in `image`: a docker stage without one passes
-`project validate`, but its runs fail.
+A docker stage without an `image` then runs in this environment. The worker builds it from the commit
+the run works on, as `agent-loop-env/<project>:<hash>`, where the hash covers the Dockerfile and the
+context's files after `.dockerignore`. So the same files are built once on a host, and a branch that
+changes them gets an image of its own.
+
+After every implement and address run that finishes, the item goes to `verifying`: the worker builds
+the environment from the pushed commit and runs `check` in it, in a container with no credentials. The
+pull request opens, or the replies are posted, only once it passes. When the build or the check fails,
+the coder gets its log and exit code and fixes it, up to `max_fixes` times. That needs a stage with
+`contract = "1.2"`; with a lower one the first failure comes to you. The check runs on a worker with
+the stage's capabilities and `docker`, within the stage's time limit, and uses no agent run.
+
+- A mint, and a commit that has no such Dockerfile, use the environment of the base branch.
+- A build that fails fails the run with `the project environment didn't build: <reason>`, and the
+  build's output is in the run log. The build counts against the stage's time limit.
+- **Build steps can reach any host**, not only the egress allowlist's, and can use any image that is
+  already on the worker's host. A build gets no secret, no token and no registry login, so it can't
+  pull a private image. If you need one, build the image yourself and name it in `image`.
+- Before a review in a project with `[environment]`, agent-loop checks who pushed the change's
+  commits, as it does before an address run, because it builds from them. It does the same before an
+  implement run whose branch already has commits, and before every environment check.
+  An untrusted commit escalates the item, and nothing is built from it until you resume the item,
+  which approves it.
+- `.dockerignore` can have at most 1,000 patterns and 256 KiB.
+- agent-loop never deletes these images. To build one again, for example to get newer packages,
+  remove it with `docker image rm`.
 
 The Dockerfile's final stage must be built on the agent-loop base image, pinned to a version
 (`ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`), a digest, or both. Earlier stages may use any image.
@@ -413,7 +439,8 @@ What a docker run needs and refuses:
   after its ID in `~/.local/state/agent-loop/instances` (or under `$XDG_STATE_HOME`). When a
   worker starts, and every 5 minutes, it removes the containers of its own name whose process
   is gone, and those of its own process whose run isn't running. Two workers may share a name:
-  each sweeps only what a dead process left, never the other's live containers.
+  each sweeps only what a dead process left, never the other's live containers. The temporary
+  directories of a dead process (`al-build-<ID>-*` and `al-io-<ID>-*`) go in the same sweep.
 
 For maintainers: GHCR creates a package private on its first publish. After the first release
 that publishes the base image, the repository owner makes `agent-loop-base` public once (the

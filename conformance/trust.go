@@ -34,6 +34,18 @@ func (s *suite) trustNaming(ch ports.ChangeRef, want ...ports.Commit) ports.Trus
 	return settleTrust(s.env().Settle, r, func() ports.TrustReport { return s.trust(ch) }, want)
 }
 
+// trustAt is trust for a case that expects the report to be about head: like
+// trustNaming, on a host that settles it only waits for a head just pushed.
+func (s *suite) trustAt(ch ports.ChangeRef, head ports.Commit) ports.TrustReport {
+	s.t.Helper()
+	r := s.trust(ch)
+	for i := 0; i < settleTries && s.env().Settle > 0 && r.Head != head; i++ {
+		time.Sleep(s.env().Settle)
+		r = s.trust(ch)
+	}
+	return r
+}
+
 // settleTrust asks again, settle apart, while r doesn't name every commit in
 // want, at most settleTries more times, and returns the last report. With
 // settle zero it asks once: it returns r.
@@ -98,7 +110,7 @@ func (s *suite) untrusted(r ports.TrustReport, cause ports.TrustCause, c ports.C
 	}
 }
 
-// c10: Trust reports a fork, a removed or changed ruleset, a new admin who
+// c10: Trust names the head it checked, and reports a fork, a removed or changed ruleset, a new admin who
 // isn't an owner, a branch outside the prefix, and refuses a push by an
 // account outside the bypass list.
 func c10(s *suite) {
@@ -106,6 +118,17 @@ func c10(s *suite) {
 		ch, _ := s.loopChange(s.item())
 		if r := s.trust(ch); len(r.Causes) != 0 || len(r.Commits) != 0 {
 			s.t.Errorf("a coder change on a loop branch is untrusted: %+v", r)
+		}
+	})
+	s.fresh("NamesTheHeadItChecked", func(s *suite) {
+		it := s.item()
+		ch, first := s.loopChange(it)
+		if r := s.trustAt(ch, first); r.Head != first || len(r.Causes) != 0 {
+			s.t.Errorf("Trust = %+v, want a trusted report on %s", r, first)
+		}
+		second := s.coderPush(it, ch)
+		if r := s.trustAt(ch, second); r.Head != second || len(r.Causes) != 0 {
+			s.t.Errorf("after a push, Trust = %+v, want a trusted report on %s", r, second)
 		}
 	})
 	s.fresh("Fork", func(s *suite) {
@@ -118,7 +141,11 @@ func c10(s *suite) {
 		if !s.getChange(ch).Fork {
 			s.t.Error("a change from a fork has Fork false")
 		}
-		s.untrusted(s.trust(ch), ports.TrustFork, head)
+		r := s.trust(ch)
+		s.untrusted(r, ports.TrustFork, head)
+		if r.Head != head {
+			s.t.Errorf("Trust checked %q, want the fork's head %s", r.Head, head)
+		}
 	})
 	for _, c := range []struct {
 		name   string
@@ -132,7 +159,11 @@ func c10(s *suite) {
 		s.fresh(c.name, func(s *suite) {
 			ch, head := s.loopChange(s.item())
 			s.setRuleset(RulesetLoopBranches, c.action)
-			s.untrusted(s.trust(ch), c.cause, head)
+			r := s.trust(ch)
+			s.untrusted(r, c.cause, head)
+			if r.Head != head {
+				s.t.Errorf("Trust checked %q, want the head %s", r.Head, head)
+			}
 		})
 	}
 	s.fresh("RulesetDisabledAndEnabled", func(s *suite) { // I9: strict
@@ -171,6 +202,115 @@ func c10(s *suite) {
 		if r := s.trust(ch); len(r.Causes) != 0 {
 			s.t.Errorf("a refused push made the change untrusted: %+v", r)
 		}
+	})
+	c10Branch(s)
+}
+
+// loopBranch claims the item and pushes its branch as the coder, with no
+// change. It returns the branch, its head and when the item was claimed.
+func (s *suite) loopBranch(item ports.ItemRef) (branch string, head ports.Commit, claimed time.Time) {
+	s.t.Helper()
+	e := s.env()
+	it, err := e.Tracker.Item(s.ctx(), item)
+	s.must(err)
+	_, err = e.Tracker.Claim(s.ctx(), item, it.Version, s.key("claim"))
+	s.must(err)
+	recs, err := e.Tracker.FindRecords(s.ctx(), item, ports.RecordStatus)
+	s.must(err)
+	if len(recs) == 0 || recs[0].At.IsZero() {
+		s.t.Fatalf("the claim record has no time: %+v", recs)
+	}
+	branch = e.BranchPrefix + string(item)
+	s.coderRun(item, func() {
+		head, err = e.Driver.Push(e.Coder, branch)
+		s.must(err)
+	})
+	return branch, head, recs[0].At
+}
+
+func (s *suite) trustBranch(branch string, head ports.Commit, since time.Time) ports.TrustReport {
+	s.t.Helper()
+	r, err := s.env().Host.TrustBranch(s.ctx(), branch, head, since)
+	s.must(err)
+	if r.Head != head {
+		s.t.Errorf("TrustBranch checked %q, want %s", r.Head, head)
+	}
+	return r
+}
+
+// c10Branch: TrustBranch reports the causes of Trust, except the fork, for a
+// branch with no change (INTEGRATION-SPEC §9.8 step 3a).
+func c10Branch(s *suite) {
+	s.fresh("Branch/Trusted", func(s *suite) {
+		branch, head, at := s.loopBranch(s.item())
+		if r := s.trustBranch(branch, head, at); len(r.Causes) != 0 || len(r.Commits) != 0 {
+			s.t.Errorf("a coder branch is untrusted: %+v", r)
+		}
+	})
+	for _, c := range []struct {
+		name   string
+		action RulesetAction
+		cause  ports.TrustCause
+	}{
+		{"Branch/RulesetRemoved", RulesetRemove, ports.TrustRulesetMissing},
+		{"Branch/RulesetDisabled", RulesetDisable, ports.TrustRulesetMissing},
+		{"Branch/RulesetChanged", RulesetChange, ports.TrustRulesetChanged},
+	} {
+		s.fresh(c.name, func(s *suite) {
+			branch, head, at := s.loopBranch(s.item())
+			s.setRuleset(RulesetLoopBranches, c.action)
+			s.untrusted(s.trustBranch(branch, head, at), c.cause, head)
+		})
+	}
+	s.fresh("Branch/AdminNotOwner", func(s *suite) {
+		if s.env().OwnerIsUser {
+			s.t.Log("AdminNotOwner is impossible on a personal account: only the owner can be admin")
+			return
+		}
+		branch, head, at := s.loopBranch(s.item())
+		s.addAdmin(s.env().Human)
+		s.untrusted(s.trustBranch(branch, head, at), ports.TrustAdminNotOwner, head)
+	})
+	// Nothing of a commit is built before its check, so the check must be about
+	// that commit and not the branch's tip (TECHNICAL-SPEC §8.3). The rulesets
+	// change in an environment of their own, since a host may keep what it read
+	// of them for a poll interval (INTEGRATION-SPEC §9.8 step 3).
+	twoCommits := func(s *suite) (branch string, first, second ports.Commit, at time.Time) {
+		it := s.item()
+		branch, first, at = s.loopBranch(it)
+		s.coderRun(it, func() {
+			var err error
+			second, err = s.env().Driver.Push(s.env().Coder, branch)
+			s.must(err)
+		})
+		return branch, first, second, at
+	}
+	s.fresh("Branch/ChecksTheCommitItIsGiven", func(s *suite) {
+		branch, first, second, at := twoCommits(s)
+		for _, head := range []ports.Commit{first, second} {
+			if r := s.trustBranch(branch, head, at); len(r.Causes) != 0 {
+				s.t.Errorf("%s is untrusted: %+v", head, r)
+			}
+		}
+	})
+	s.fresh("Branch/NamesTheCommitsOfTheCommitItIsGiven", func(s *suite) {
+		branch, first, second, at := twoCommits(s)
+		s.setRuleset(RulesetLoopBranches, RulesetRemove)
+		if r := s.trustBranch(branch, first, at); !slices.Equal(r.Commits, []ports.Commit{first}) {
+			s.t.Errorf("commits of the first head = %v, want only %s", r.Commits, first)
+		}
+		r := s.trustBranch(branch, second, at)
+		s.untrusted(r, ports.TrustRulesetMissing, first)
+		s.untrusted(r, ports.TrustRulesetMissing, second)
+		if len(r.Commits) != 2 {
+			s.t.Errorf("commits of the second head = %v, want both", r.Commits)
+		}
+	})
+	s.fresh("Branch/OutsidePrefix", func(s *suite) {
+		_, _, at := s.loopBranch(s.item())
+		head, err := s.env().Driver.Push(s.env().Owner, "conformance-branch")
+		s.must(err)
+		s.untrusted(s.trustBranch("conformance-branch", head, at), ports.TrustBranchOutsidePrefix, head)
 	})
 }
 

@@ -44,6 +44,9 @@ type Started struct {
 	// GateFixes counts the item's gate_fix records after its last resume
 	// record (TECHNICAL-SPEC §10, plan #481 D6).
 	GateFixes int `json:",omitempty"`
+	// EnvironmentFixes counts its environment_fix records the same way
+	// (TECHNICAL-SPEC §8.5).
+	EnvironmentFixes int `json:",omitempty"`
 }
 
 // ReviewRecord is one structured review record (INTEGRATION-SPEC §6.3).
@@ -66,8 +69,11 @@ type StageResult struct {
 	Reason string
 	// RetryAt and Scope are a failed result's retry_at and scope: the run
 	// stopped at its AI provider's limit (v0.2 plan D13).
-	RetryAt   time.Time `json:",omitzero"`
-	Scope     string    `json:",omitempty"`
+	RetryAt time.Time `json:",omitzero"`
+	Scope   string    `json:",omitempty"`
+	// Held: a done of a RunStage with Hold that wasn't posted. Its head is
+	// in Implement or Address; an adopted change isn't held.
+	Held      bool `json:",omitempty"`
 	Implement *ImplementOutcome
 	Review    *ReviewOutcome
 	Address   *AddressOutcome
@@ -79,6 +85,10 @@ type StageResult struct {
 	// the result, such as an escalation naming it (§11.1 step 3, work plan
 	// #25 D3).
 	Manual []ManualCommentChanged `json:",omitempty"`
+	// NotStarted: the run ended without starting its handler, for example
+	// because its environment's image didn't build, or because it adopted an
+	// open change (#637 D1).
+	NotStarted bool `json:",omitempty"`
 }
 
 // ImplementOutcome is a done implement: the change the worker opened or
@@ -146,10 +156,29 @@ type StageCrashed struct {
 	RunID string
 }
 
+// RunMoved: the run's handler didn't start, because the change's head was no
+// longer the run's commit when the worker made its trust check before it
+// built the project's environment or ran the handler (TECHNICAL-SPEC §8.3).
+type RunMoved struct {
+	At
+	RunID string
+	Head  string
+}
+
 // StageTimedOut: the run was stopped at its time limit (FR-18 AC4).
 type StageTimedOut struct {
 	At
 	RunID string
+	// LateHost: the whole limit went to a wait for the code host, and no
+	// handler started.
+	LateHost *LateHost `json:",omitempty"`
+}
+
+// LateHost is a code host that is behind a push: it still shows the head
+// Shown, and the run's tree is at the pushed Commit (TECHNICAL-SPEC §8.3).
+type LateHost struct {
+	Commit string
+	Shown  string
 }
 
 // DailyLimitReached: the project refused the pending agent run because the
@@ -223,6 +252,7 @@ type ProjectResumed struct{ At }
 func (Started) Name() string              { return "started" }
 func (StageResult) Name() string          { return "stage_result" }
 func (StageCrashed) Name() string         { return "stage_crashed" }
+func (RunMoved) Name() string             { return "run_moved" }
 func (StageTimedOut) Name() string        { return "stage_timed_out" }
 func (DailyLimitReached) Name() string    { return "daily_limit_reached" }
 func (HeadMoved) Name() string            { return "head_moved" }

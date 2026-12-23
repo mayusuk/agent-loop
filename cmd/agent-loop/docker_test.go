@@ -22,7 +22,7 @@ func TestFR14AC2_WorkerAdvertisesDockerOnlyWhenTheDaemonAnswers(t *testing.T) {
 	if err != nil || !slices.Equal(caps, []string{"agent", "docker"}) {
 		t.Fatalf("with the daemon up: %q, %v", caps, err)
 	}
-	if !slices.Contains(workflows.WorkerQueues(caps, stages), dockerQueue) {
+	if !slices.Contains(workflows.WorkerQueues(caps, stages, false), dockerQueue) {
 		t.Errorf("a worker with docker doesn't poll %s", dockerQueue)
 	}
 
@@ -30,7 +30,7 @@ func TestFR14AC2_WorkerAdvertisesDockerOnlyWhenTheDaemonAnswers(t *testing.T) {
 	if err != nil || !slices.Equal(caps, []string{"agent"}) {
 		t.Fatalf("with the daemon down: %q, %v", caps, err)
 	}
-	if slices.Contains(workflows.WorkerQueues(caps, stages), dockerQueue) {
+	if slices.Contains(workflows.WorkerQueues(caps, stages, false), dockerQueue) {
 		t.Errorf("a worker without docker polls %s", dockerQueue)
 	}
 

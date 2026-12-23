@@ -18,6 +18,11 @@ type CodeHost interface {
 	SetLabel(ctx context.Context, ref ChangeRef, m Marker, on bool, key IdemKey) error
 
 	Trust(ctx context.Context, ref ChangeRef) (TrustReport, error) // §9.8
+	// TrustBranch is Trust for an item with no change yet: the same checks,
+	// except the fork check, of the commits of head on branch. Every one
+	// counts as pushed at since, when the item was first claimed (§9.8 step
+	// 3a).
+	TrustBranch(ctx context.Context, branch string, head Commit, since time.Time) (TrustReport, error)
 	ContainsBase(ctx context.Context, ref ChangeRef) (bool, error)
 	Gates(ctx context.Context, ref ChangeRef, c Commit) ([]GateResult, error) // required gates only
 	// RerunGate asks the code host to run the job behind a GateNotStarted
@@ -184,6 +189,10 @@ const (
 // that the causes make untrusted. The adapter doesn't apply owner approvals:
 // the core drops approved commits (FR-13 AC6) and never approves a fork.
 type TrustReport struct {
+	// Head is the head the check was made on, from the same read, also when
+	// there are no Causes. The report says nothing about any other commit
+	// that isn't reachable from it (TECHNICAL-SPEC §8.3).
+	Head    Commit
 	Causes  []TrustCause
 	Commits []Commit
 }

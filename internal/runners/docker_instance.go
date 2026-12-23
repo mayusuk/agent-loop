@@ -58,6 +58,13 @@ func (d *Docker) held() (string, error) {
 	return d.instance, nil
 }
 
+// instanceID is the instance ID Open took, "" without one.
+func (d *Docker) instanceID() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.instance
+}
+
 func (d *Docker) ensureInstance() (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -126,8 +133,9 @@ const closeCheckTimeout = 30 * time.Second
 
 // Close releases this process's lock and removes its lock file, but only
 // when no container or network still carries its instance label (work plan
-// #227 D3). Otherwise, or when that can't be checked, the file stays and a
-// later sweep removes the leftovers and then the file. A process that exits
+// #227 D3) and no build or run directory of it is left. Otherwise, or when
+// that can't be checked, the file stays and a later sweep removes the
+// leftovers and then the file. A process that exits
 // without Close leaves the file for a later sweep too.
 func (d *Docker) Close() error {
 	d.mu.Lock()
@@ -139,7 +147,8 @@ func (d *Docker) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), closeCheckTimeout)
 	has, cerr := d.instanceHasResources(ctx, d.instance)
 	cancel()
-	if cerr == nil && !has {
+	dirs, derr := d.dirsLeft(d.instance)
+	if cerr == nil && !has && derr == nil && len(dirs) == 0 {
 		if e := os.Remove(d.lockPath); e != nil && !errors.Is(e, os.ErrNotExist) {
 			err = e
 		}

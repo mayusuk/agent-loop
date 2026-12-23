@@ -38,7 +38,7 @@ var histories = []string{
 	"item_claim_to_merge.json", "project_first_run.json",
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
-	providerHistories[0], providerHistories[1],
+	providerHistories[0], providerHistories[1], resumedReviewHistories[0], resumedReviewHistories[1],
 	itemRunStartHistory, mintRunIDHistory, itemResumeHeadHistory, itemResumePreHeadHistory,
 	scopedItemHistory, configHistories[0], configHistories[1], limitRaiseHistories[0], limitRaiseHistories[1],
 }
