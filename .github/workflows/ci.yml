@@ -1,3 +1,5 @@
+# Actions are pinned to full commit SHAs (version in the comment), as in
+# release.yml.
 name: ci
 on:
   pull_request:
@@ -12,11 +14,11 @@ jobs:
     # runs-on value), else on GitHub's macos-latest. docs/SELF-HOSTED-RUNNER.md
     runs-on: ${{ matrix.os == 'macos-latest' && fromJSON(vars.MACOS_RUNS_ON || '"macos-latest"') || matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Check for Go module
         id: mod
         run: if [ -f go.mod ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         if: steps.mod.outputs.present == 'true'
         with:
           go-version-file: go.mod
