@@ -109,6 +109,8 @@ type run struct {
 	inputFiles []string
 	// checked is the commit that last passed a trust check.
 	checked ports.Commit
+	// started: the handler started.
+	started bool
 }
 
 // key is a record's idempotency key: <workflow id>#<claim>:<parts...>
@@ -138,7 +140,7 @@ func itemBranch(prefix, item string, n int) string {
 }
 
 func (r *run) result(o contract.Outcome) *core.StageResult {
-	return &core.StageResult{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Stage: r.stage, Outcome: o}
+	return &core.StageResult{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Stage: r.stage, Outcome: o, NotStarted: !r.started}
 }
 
 func (r *run) failed(reason string) StageReport {
@@ -399,6 +401,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	stopBeat := a.heartbeat(ctx)
 	out, runErr := a.Runner.Run(ctx, spec)
 	stopBeat()
+	r.started = runErr == nil || !out.Started.IsZero()
 	// Revoke at once, so nothing the handler left behind can push while the
 	// worker posts (TECHNICAL-SPEC §7.3, INTEGRATION-SPEC §9.8 step 6).
 	revErr := revoke()
@@ -412,7 +415,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		if ctx.Err() != nil {
 			return StageReport{}, runErr
 		}
-		if out.Started.IsZero() {
+		if !r.started {
 			// The handler never started, for example an unsandboxed
 			// handler on the local runner: a failed run (FR-18 AC3).
 			return r.failed("the handler did not start: " + runErr.Error()), nil

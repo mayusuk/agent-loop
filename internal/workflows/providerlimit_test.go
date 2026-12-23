@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -432,6 +433,34 @@ func TestFR16AC5_AnOwnerResumeLetsTheReviewStart(t *testing.T) {
 				t.Errorf("states %v", w.rec.states())
 			}
 		})
+	}
+}
+
+// TestFR16AC5_AFailedImageBuildKeepsTheBypass: no handler started in the
+// resumed review, so its second attempt starts despite the hold too.
+func TestFR16AC5_AFailedImageBuildKeepsTheBypass(t *testing.T) {
+	w := newWF(t)
+	w.cfg.SupervisorInterval = 6 * time.Hour
+	item := w.item()
+	s := w.a.Stages[contract.StageReview]
+	s.Runner = "docker"
+	w.a.Stages[contract.StageReview] = s
+	w.a.Environment = &contract.Environment{Dockerfile: "agent/Dockerfile", Context: "agent"}
+	builds := 0
+	w.a.Environments = &fakeBuilder{h: w.harness, next: func(context.Context, ports.EnvironmentBuild) (string, error) {
+		if builds++; builds == 2 {
+			return "", &ports.EnvironmentError{Reason: "the registry is down"}
+		}
+		return "agent-loop-env/p:0123", nil
+	}}
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, limitedThen(1, 3*time.Hour, "claude:me", approving()))
+	w.ownerAt(30*time.Minute, item, core.CommandResume)
+	var early int
+	w.at(time.Hour, func() { early = w.runs(contract.StageReview) })
+	w.runProject()
+	if builds != 3 || early != 2 {
+		t.Errorf("%d builds, %d reviews an hour in; want 3 and 2", builds, early)
 	}
 }
 

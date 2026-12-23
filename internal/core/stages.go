@@ -234,6 +234,9 @@ func (d *decision) stageResult(e StageResult) {
 	}
 	d.result = &ResultRef{Stage: r.Stage, RunID: r.RunID, Outcome: e.Outcome}
 	d.freshManual(e.Manual)
+	if e.NotStarted {
+		d.returnBypass(r)
+	}
 	if e.Stage != r.Stage || !contract.Allowed(r.Stage, e.Outcome) {
 		d.failed("FR-18 AC3 result not allowed for the stage: failed")
 		return
@@ -410,7 +413,9 @@ func (d *decision) implementDone(o *ImplementOutcome, held bool) {
 		return
 	}
 	d.s.Change = &Change{Ref: o.Change, Head: o.Head}
+	bypass := d.takeBypass()     // given back by an adoption, for the next stage
 	d.s.Run, d.s.Held = nil, nil // an adopted change replaces a held result
+	d.s.HoldBypass = bypass
 	d.nextStage(false)
 }
 

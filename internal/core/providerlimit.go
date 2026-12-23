@@ -68,7 +68,8 @@ func (ProviderHold) isAction()    {}
 // #637 D1, D2). The owner's resume of a provider-limit wait gives it to the
 // item's next agent stage, whose run asks for admission with it
 // (RunStage.Bypass). It is used up when a handler starts, or may have: a run
-// that ends before its handler gives it back (returnBypass). An escalation
+// that ends before its handler gives it back (returnBypass), except to an
+// environment check that then passes (#518 D14). An escalation
 // drops it (Decide). Only the item keeps it; the project keeps the hold, for
 // every other item.
 

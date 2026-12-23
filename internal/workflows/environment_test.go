@@ -110,8 +110,8 @@ func TestD53_AFailedBuildFailsTheRun(t *testing.T) {
 	}
 	rep := h.run(h.req(h.item(), core.RunStage{Stage: contract.StageImplement}), nil)
 	failedWith(t, h, rep, 0, "the project environment didn't build: docker build failed: exit status 1")
-	if rep.LogPath == "" || len(h.sec.issued) != 0 || len(h.coder) != 0 {
-		t.Errorf("log %q, %d tokens, coder runs %v", rep.LogPath, len(h.sec.issued), h.coder)
+	if rep.LogPath == "" || len(h.sec.issued) != 0 || len(h.coder) != 0 || !rep.Result.NotStarted {
+		t.Errorf("log %q, %d tokens, coder runs %v, result %+v", rep.LogPath, len(h.sec.issued), h.coder, rep.Result)
 	}
 
 	b.next = func(context.Context, ports.EnvironmentBuild) (string, error) { return "", errors.New("daemon too old") }

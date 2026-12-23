@@ -321,6 +321,11 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 		h.manualGates = false
 		return h
 	}
+	envGateFix := func(t *testing.T) *harness {
+		h := gateFix(t)
+		h.p.Environment = true
+		return h
+	}
 	checking := func(t *testing.T) *harness { // no stage yet
 		h := checkingH1(t, Policy{}).gates("h1", pass("test")).limited(retry, "").cmd(CommandResume)
 		return h.state(StateChecking)
@@ -334,6 +339,19 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 		return h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).state(StateWaitingLimit)
 	}
 	nextDay := func(h *harness) *harness { return h.do(DayBoundary{At: h.at()}) }
+	// ended is a result of a run that ended before its handler.
+	ended := func(h *harness, res StageResult) *harness {
+		res.At, res.RunID, res.Stage, res.NotStarted = h.at(), h.s.Run.RunID, h.s.Run.Stage, true
+		return h.do(res)
+	}
+	noImage := func(h *harness) *harness { return ended(h, StageResult{Outcome: contract.OutcomeFailed}) }
+	adopted := func(h *harness) *harness {
+		ended(h, StageResult{Outcome: contract.OutcomeDone, Implement: &ImplementOutcome{Change: "57", Head: "h1"}})
+		return h.state(StateInReview)
+	}
+	implement := func(t *testing.T) *harness {
+		return newHarness(t, Policy{}).start(nil).limited(retry, "").cmd(CommandResume).wantBypass(true)
+	}
 	late := func(h *harness) *harness {
 		return h.do(StageTimedOut{At: h.at(), RunID: h.runID(), LateHost: &LateHost{Commit: "h2", Shown: "h1"}})
 	}
@@ -352,6 +370,12 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 		{"review, head moved", review, moved, true},
 		{"address, head moved", address, moved, true},
 		{"gate fix, head moved", gateFix, moved, true},
+		{"gate fix, head moved, then the environment check passes", envGateFix, func(h *harness) *harness {
+			return moved(h).state(StateVerifying).env(EnvironmentPassed).posted()
+		}, true},
+		{"environment fix, head moved, then the check passes", fix, func(h *harness) *harness {
+			return moved(h).env(EnvironmentPassed).posted()
+		}, false},
 		{"environment fix, head moved", fix, func(h *harness) *harness { return moved(h).state(StateVerifying).env(EnvironmentFailed) }, true},
 		{"review, daily limit", review, func(h *harness) *harness { return nextDay(daily(h)) }, true},
 		{"address, daily limit", address, func(h *harness) *harness { return nextDay(daily(h)) }, true},
@@ -370,7 +394,23 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 			h.s.ApprovedCommits = []string{"h1"}
 			return h.refuse(untrusted("h1")).state(StateAddressing)
 		}, true},
+		{"review, image not built", review, noImage, true},
+		{"address, image not built", address, noImage, true},
+		{"gate fix, image not built", gateFix, noImage, true},
+		{"environment fix, image not built", fix, noImage, true},
+		{"image not built under a pause", review, func(h *harness) *harness {
+			return noImage(h.cmd(CommandPause)).state(StatePaused).cmd(CommandResume)
+		}, true},
+		{"implement adopts an open change", implement, adopted, true},
+		{"environment fix adopts an open change", fix, adopted, true},
+		{"review was posted before a crash", review, func(h *harness) *harness {
+			ended(h, StageResult{Outcome: contract.OutcomeDone, Review: &ReviewOutcome{Commit: "h1", Kind: contract.KindRound, Findings: []Finding{open4}}})
+			return h.state(StateAddressing)
+		}, true},
 		// The item escalated.
+		{"image not built, attempts used up", review, func(h *harness) *harness {
+			return resolved(noImage(noImage(h)))
+		}, false},
 		{"untrusted address", address, func(h *harness) *harness { return resolved(h.refuse(untrusted("h1"))) }, false},
 		{"untrusted environment fix", fix, func(h *harness) *harness { return resolved(h.refuse(untrusted("h1"))).env(EnvironmentFailed) }, false},
 		{"late code host", address, func(h *harness) *harness { return resolved(late(h)) }, false},
@@ -391,6 +431,7 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 		}, false},
 		// A handler ran, or may have.
 		{"crash", review, func(h *harness) *harness { return h.do(StageCrashed{At: h.at(), RunID: h.runID()}) }, false},
+		{"implement done", implement, func(h *harness) *harness { return h.implemented("h1").state(StateInReview) }, false},
 		{"failed", review, func(h *harness) *harness { return h.result(contract.OutcomeFailed) }, false},
 		{"failed environment fix", fix, func(h *harness) *harness { return h.result(contract.OutcomeFailed) }, false},
 	} {
