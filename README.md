@@ -36,7 +36,7 @@ You can board at any stop. Leave a review comment on the pull request and it won
 | **No time to review what agents write** | Every change the loop writes gets an independent review, with scored findings you can read on the pull request. |
 | **A usage limit that runs out mid-afternoon** | When Claude Code reports when its limit resets, work waits until then and carries on by itself. |
 | **Your own prompts, skills or agents** | Swap the prompt, the model or the whole agent, [one stage at a time](#bring-your-own-agent). |
-| **A project with its own toolchain** | Run stages [in a container](docs/GETTING-STARTED.md#run-stages-in-a-container-v02) built from your image. |
+| **A project with its own toolchain** | Run stages [in a container](docs/GETTING-STARTED.md#run-stages-in-a-container-v02) built from your Dockerfile, which agent-loop builds and checks. |
 
 It's the wrong line if your issues are still open questions, if the repository has no tests to act as checks, or if the work is mostly in `.github/workflows/`, which the coder isn't allowed to change.
 
@@ -90,6 +90,7 @@ Every loop is bounded. These are the defaults, and each one is a line in your pr
 |---|---|---|
 | Review rounds per issue | 3 | `max_rounds` |
 | Tries at fixing a failed check | 2 | `max_gate_fixes` |
+| Tries at fixing a failed [environment check](docs/GETTING-STARTED.md#what-the-environment-check-does) | 2 | `environment.max_fixes` |
 | Issues in progress at once | 2 | `wip` |
 | Agents running at once | 2 | `limits.agent_runs` |
 | Agent runs per day | 20 | `limits.daily_agent_runs` |

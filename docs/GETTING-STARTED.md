@@ -29,7 +29,7 @@ This guide takes a GitHub repository to its first merged pull request in about 3
 - macOS or Linux.
 - Admin rights on the GitHub repository, checked out with a GitHub `origin` remote. Private repositories need a GitHub plan that supports rulesets.
 - The [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). `agent-loop init` uses its token to set up the repository (or pass `--oauth-client-id` to log in with an OAuth App's device flow instead).
-- Docker, to run Temporal, the workflow engine agent-loop uses.
+- Docker, to run Temporal, the workflow engine agent-loop uses. Any version works, unless your project describes [its own container environment](#run-stages-in-a-container-v02): that needs Docker Engine 23.0 or later.
 - The [Claude Code](https://docs.anthropic.com/claude-code) CLI, logged in (`claude` works in your terminal). This is only needed for the starter handlers.
 - On Linux, the `bubblewrap` and `socat` packages, which Claude Code's sandbox needs (`sudo apt-get install bubblewrap socat` on Debian or Ubuntu). agent-loop runs the starter handlers in that sandbox, and a run fails if it can't start. Some Ubuntu versions also need an [AppArmor profile for bubblewrap](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap). macOS needs nothing extra.
 - At least one required check on your default branch, for example your CI tests, that runs whenever a pull request is pushed. agent-loop never merges past a failing check. Without a required check, merges wait only for the review.
@@ -170,7 +170,7 @@ A stage runs only on a worker whose capabilities include all the stage's. By def
 ```toml
 [stages.review]
 command      = ["agent-loop-claude", "review"]
-contract     = "1.1"
+contract     = "1.2"   # "1.1" with 0.5.0 and older
 capabilities = ["x", "agent"]
 ```
 
@@ -230,7 +230,7 @@ source_of_truth = ["specs/PRODUCT-SPEC.md", "specs/TECHNICAL-SPEC.md"]
 
 [stages.mint]
 command  = ["agent-loop-claude", "mint"]
-contract = "1.1"
+contract = "1.2"   # "1.1" with 0.5.0 and older
 ```
 
 Without both settings the minter is off. A handler of your own works too (`specs/INTEGRATION-SPEC.md` §5.2). `agent-loop-claude mint` runs Claude Code on the plan branch: it reads the spec files in their order, your existing plans and the open issues, writes the next plan and commits it. Before it pushes, it checks the plan with the same task-list rules as `agent-loop plan validate`; if they fail, Claude gets one more pass to fix the listed problems, and a plan that is still invalid fails the run with nothing pushed. You can replace its prompt with `.agent-loop/prompts/mint.md` or a skill, as for the other stages (`handlers/README.md`).
@@ -285,7 +285,7 @@ The command is looked up in the image; [Run stages in a container](#run-stages-i
 
 The server and the workers read `.agent-loop.toml` when they start; nothing watches the file. After you edit it:
 
-- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, and whether the address stage's `contract` allows gate fixes) apply with a server restart, or without one:
+- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, whether the address stage's `contract` allows gate fixes, whether the project has an `[environment]`, and its `max_fixes`) apply with a server restart, or without one:
 
   ```sh
   agent-loop project reload <project>
@@ -297,7 +297,7 @@ The server and the workers read `.agent-loop.toml` when they start; nothing watc
 
   `agent-loop board` shows the config each project runs with on its project line, as `config <hash> applied <time>`: the hash changes when a restart or reload applies different settings, and the time is when it did.
 
-- **Worker settings** (a stage's `command`, runner or image, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
+- **Worker settings** (a stage's `command`, runner or image, the environment's `dockerfile`, `context` and `check`, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
 
 An item, mint or plan that is already running keeps the settings it started with until it ends; new ones get the new settings. For example, an item in its third review round keeps `max_rounds = 3` after you raise it to 5.
 
@@ -305,128 +305,286 @@ Which review findings go back to the coder is a server setting too. While an ite
 
 ### Run stages in a container (v0.2)
 
-With `runner = "docker"`, a stage runs in a container instead of the local sandbox. The worker
-that runs it needs Docker: it adds the `docker` capability when the daemon answers, and only such a
-worker polls the stage's queue, so a docker stage waits like any other stage that needs a
-capability if no worker has it. The stage's command is looked up in the image, not on your machine.
+By default agents run on your machine, in Claude Code's sandbox. With `runner = "docker"` a stage runs in
+a container instead, with the tools your project needs. You describe that container in one Dockerfile
+in your repository, the project's **environment**. agent-loop builds it, and runs your project's checks
+in it before it shows you a coder's work. This needs the release after 0.5.0.
 
-agent-loop publishes a base image for each release, `ghcr.io/mayusuk/agent-loop-base:<version>`
-(for example `0.5.0`), for linux/amd64 and linux/arm64, after that release's workflow succeeds.
-It has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`, and runs as the
-non-root user `agent` in `/workspace`. It holds no credentials: agent-loop hands a run its
-credentials when it starts the container. `agent-loop-claude` is there so the default stage
-commands work; your stages can run your own command instead.
+#### Set up an environment
 
-Your project extends it with its own toolchain. Add a Dockerfile, for example
-`.agent-loop/Dockerfile`. This one copies a current Go toolchain from the official Go image
-rather than installing Debian's older `golang-go`:
+> **Items in progress go on after you move stages to Docker**, once you restart the workers: a worker with
+> Docker takes their next runs, in the container. If you move only some stages and also run a worker without
+> Docker, let the items in progress finish first (`agent-loop board` shows none). That worker can still take
+> such an item's moved stage, and the run then fails ([#650](https://github.com/mayusuk/agent-loop/issues/650)).
+
+**1. Check Docker** on the machine that runs the worker. An environment needs Docker Engine 23.0 or later:
+
+```bash
+docker version --format '{{.Server.Version}}'
+```
+
+**2. Write the Dockerfile**, for example `.agent-loop/Dockerfile`. This one adds tmux and Go. Leave out
+what you don't need:
 
 ```dockerfile
+# Use the version that `agent-loop version` prints. It must be later than 0.5.0.
 FROM ghcr.io/mayusuk/agent-loop-base:0.5.0
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 USER agent
 ```
 
-The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
-release after it, so an image built on one of them gives the error `environment_base` (below), and
-its runs fail with `image <ref> doesn't extend the agent-loop base image`. From that release on, use
-the base image of the version you run.
+The base image has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`. End with
+`USER agent`, and never put a token or key in the file. Base images up to 0.5.0 don't work: a run refuses
+them. `check-environment` and `project validate` can't tell, because for an environment they read only the
+Dockerfile. Step 4 shows how to find out.
 
-For other tools, switch to `USER root` for `apt-get install`, then back. End it with
-`USER agent`, and don't put tokens or keys in it. Build it where the worker runs
-(`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`) or push it to a registry the
-worker can pull from, then name it on each docker stage:
-
-```toml
-[stages.implement]
-command  = ["agent-loop-claude", "implement"]
-contract = "1.1"
-runner   = "docker"
-image    = "widgets-agent:1"
-```
-
-`agent-loop project validate` rejects a docker stage with neither an `image` nor the project's
-`[environment]` (below) as `environment_missing`, and an `image` on a stage that doesn't use `runner = "docker"`. It also checks Docker on the host, asking the daemon once per
-run however many stages use docker:
-
-- `docker_unreachable` (error): the Docker daemon doesn't answer. Start Docker, or run the stage
-  on a host where it is available.
-- `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
-  it. Run `docker pull <image>` to fetch it ahead of time.
-- `environment_base` (error): the stage's image is on this host and has no `dev.agent-loop.base`
-  label, so it doesn't extend an agent-loop base image that carries one. The base images up to
-  0.5.0 don't. Rebuild yours on the base image released with the agent-loop version you run. Until
-  then `project reload` is refused as well, as it is for any error here, but the project's runs go
-  on working.
-
-**Let agent-loop build the image (not finished yet).** From the release after 0.5.0 a profile can name
-the project's Dockerfile, and the command that checks the environment:
+**3. Add the environment to `.agent-loop.toml`**, and change your stages to use it:
 
 ```toml
 [environment]
 dockerfile = ".agent-loop/Dockerfile"   # a path in the repository
-context    = "."                        # default: the Dockerfile's directory
-check      = ["go", "test", "./..."]    # run from the repository root, with no shell
-max_fixes  = 2                          # 1 to 10, default 2
+check      = ["go", "test", "./..."]    # your project's checks, run from the repository root with no shell
+
+[stages.implement]
+command       = ["agent-loop-claude", "implement"]
+contract      = "1.2"
+runner        = "docker"
+agent_secrets = ["ANTHROPIC_API_KEY"]
+
+[stages.review]
+command       = ["agent-loop-claude", "review"]
+contract      = "1.2"
+runner        = "docker"
+agent_secrets = ["ANTHROPIC_API_KEY"]
+
+[stages.address]
+command       = ["agent-loop-claude", "address"]
+contract      = "1.2"
+runner        = "docker"
+agent_secrets = ["ANTHROPIC_API_KEY"]
 ```
 
-A docker stage without an `image` then runs in this environment. The worker builds it from the commit
-the run works on, as `agent-loop-env/<project>:<hash>`, where the hash covers the Dockerfile and the
-context's files after `.dockerignore`. So the same files are built once on a host, and a branch that
-changes them gets an image of its own.
+A container can't use the Claude login on your machine, so each stage needs a key or a subscription
+token. [Store it once](#give-a-stage-its-agents-api-key-or-subscription-token).
 
-After every implement and address run that finishes, the item goes to `verifying`: the worker builds
-the environment from the pushed commit and runs `check` in it, in a container with no credentials. The
-pull request opens, or the replies are posted, only once it passes. When the build or the check fails,
-the coder gets its log and exit code and fixes it, up to `max_fixes` times. That needs a stage with
-`contract = "1.2"`; with a lower one the first failure comes to you. The check runs on a worker with
-the stage's capabilities and `docker`, within the stage's time limit, and uses no agent run.
+**4. Check it**, in the repository. Building the image once yourself shows a mistake now and not in a run:
 
-The same check runs before a review when the pull request can have a commit of the coder that never
-passed it:
+```bash
+agent-loop project check-environment     # prints: .agent-loop/Dockerfile: extends ghcr.io/...
+agent-loop project validate my-project
+docker build -t my-project-env -f .agent-loop/Dockerfile .agent-loop
+docker image inspect --format '{{index .Config.Labels "dev.agent-loop.base"}}' my-project-env
+```
 
-- a coder run pushed, and a limit, a pause, a crash or another failure cut it short. When you push on
-  top of that commit, your commit is checked with it. Your pushes are not checked otherwise.
-- you released the item and it was claimed again, and no review covers the pull request's latest
-  commit. That includes a pull request you opened yourself.
+The last command must print a version. An empty line means that the base image is 0.5.0 or older, and every
+run would be refused.
 
-- A mint, and a commit that has no such Dockerfile, use the environment of the base branch.
-- A build that fails fails the run with `the project environment didn't build: <reason>`, and the
-  build's output is in the run log. The build counts against the stage's time limit.
-- **Build steps can reach any host**, not only the egress allowlist's, and can use any image that is
-  already on the worker's host. A build gets no secret, no token and no registry login, so it can't
-  pull a private image. If you need one, build the image yourself and name it in `image`.
-- Before a review in a project with `[environment]`, agent-loop checks who pushed the change's
-  commits, as it does before an address run, because it builds from them. It does the same before an
-  implement run whose branch already has commits, and before every environment check.
-  An untrusted commit escalates the item, and nothing is built from it until you resume the item,
-  which approves it.
-- `.dockerignore` can have at most 1,000 patterns and 256 KiB.
-- agent-loop never deletes these images. To build one again, for example to get newer packages,
-  remove it with `docker image rm`.
+`check-environment` reads only the repository's files. It exits 1 and names the line when something is wrong.
+It needs no Docker, network or secrets, so you can also
+[run it in your CI](#check-the-dockerfile-in-your-ci).
 
-The Dockerfile's final stage must be built on the agent-loop base image, pinned to a version
-(`ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`), a digest, or both. Earlier stages may use any image.
-The final `FROM` may name an earlier stage that ends at the base image, and may use an `ARG` that
-is declared once, before the first `FROM`, with a plain default. A few forms that Docker versions
-read differently are refused, such as `# syntax=` with anything but `docker/dockerfile` 1.4 or later.
-When a line further down starts with `FROM`, an instruction with `<<` must be a plain here-document:
-`<<EOF`, `<<'EOF'` or `<<"EOF"`, with no other quotes, `$` or backslashes in the instruction. The
-here-document's own text can be anything, so a command such as `echo $((1 << 3))` can go there. Also
-refused are control characters, and no-break or other Unicode spaces where they could change how a
-line is read. `agent-loop project check-environment [<dir>]` checks the rule from
-the repository's files alone. It needs no Docker, network or secrets, so you can run it in your CI.
-It exits 1 and names the line when the rule is broken. `project validate` checks it too, with these errors:
+**5. Merge both files into your default branch**, and pull it where the server and the worker run. Reload
+the profile, then restart the workers:
 
-- `environment_base`: the Dockerfile breaks the rule, on the line it names.
-- `dockerfile_missing`: the Dockerfile or the context isn't in the repository, or is reached
-  through a symbolic link.
-- `docker_unreachable`, `docker_too_old`: an environment needs Docker Engine 23.0 or later on the
-  host, whatever runner the stages use.
+```bash
+agent-loop project reload my-project
+```
 
-What a docker run needs and refuses:
+The next issue runs in the environment. An item that was already running finishes without the environment
+check, but its next runs use the container. The first build takes a few minutes. After that the image is used
+again until the Dockerfile or its context changes.
 
+The other two settings are optional:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `context` | the Dockerfile's directory | The directory whose files the build can `COPY`. Use `"."` for the whole repository, with a `.dockerignore` (at most 1,000 patterns and 256 KiB): a change to any file in it means a new image |
+| `max_fixes` | `2` | How often the coder may try to fix a failed environment check, 1 to 10 |
+
+#### Check the Dockerfile in your CI
+
+Agents can change the Dockerfile, so a CI step that checks its rules finds a mistake on the pull request. For
+GitHub Actions on an `ubuntu-latest` runner, add this after the step that checks out the repository:
+
+```yaml
+- name: Check the agent-loop environment
+  env:
+    VERSION: X.Y.Z   # what `agent-loop version` prints; later than 0.5.0
+  run: |
+    cd "$RUNNER_TEMP"
+    file="agent-loop_${VERSION}_linux_amd64.tar.gz"
+    url="https://github.com/mayusuk/agent-loop/releases/download/v${VERSION}"
+    curl -fsSLO "$url/$file"
+    curl -fsSLO "$url/checksums.txt"
+    grep " $file\$" checksums.txt | sha256sum --check -
+    tar -xzf "$file" agent-loop
+    ./agent-loop project check-environment "$GITHUB_WORKSPACE"
+```
+
+It doesn't build the image. Change `VERSION` when you upgrade agent-loop.
+
+#### What the environment check does
+
+Agents may install tools while they work, but the container is thrown away after the run. So whatever
+the change needs has to be in the Dockerfile, and agent-loop proves it. When an implement or address run
+finishes its work, the item goes to `verifying`. The worker builds the environment from the pushed commit and
+runs `check` in a fresh container, with no agent, no credentials and the same network limits as a run.
+This happens for every project with `[environment]`, even if its stages use the local runner, so it always
+needs a worker with Docker. The check itself uses no agent run.
+
+- **It passes** (exit code 0): the pull request opens, or the replies are posted, and the item goes on to
+  `checking`.
+- **The build or the check fails**: the coder gets the log and the exit code, and fixes the change,
+  usually by adding a tool to the Dockerfile. Then the check runs again. You don't need to do anything:
+  a comment on the issue says what failed and which fix it is. Each fix counts as an agent run in the daily limit, but
+  not as a review round.
+- **It still fails after `max_fixes` fixes**, or the stage's `contract` is below `"1.2"`: the item stops with
+  `needs-owner` and the reason `environment_check_failed`. The comment says whether the build or the check
+  command failed, and how. Read the log that `agent-loop log <issue>` names, push a fix to the issue's branch, or fix what is
+  wrong outside it, and remove `needs-owner`. The check runs again, and the coder gets `max_fixes` more tries.
+
+- **It gives no answer**, for example because Docker stopped: it runs again, up to 3 times, and then the item
+  stops with `worker_lost`. If it reaches the stage's time limit, its build included, the item stops with
+  `time_limit`. Neither starts a fix.
+
+`agent-loop init` writes `contract = "1.2"` from the release after 0.5.0. A profile you already have keeps its
+version, so change it in `[stages.implement]` and `[stages.address]` to get the fixes.
+
+The same check runs before a review when the pull request can have a commit of the coder that never passed it:
+
+- A coder run pushed, and a limit, a pause, a crash or another failure cut it short. If you push on top of that
+  commit, the check covers your commit too. Otherwise your own pushes aren't checked.
+- You released the item, it was claimed again, and no review covers the pull request's latest commit. That
+  includes a pull request you opened yourself.
+
+If a commit on the branch came from someone else, nothing is built from it until you approve it (§6).
+
+A stage whose image doesn't build fails with `the project environment didn't build: <reason>`, and the
+build's output is in the run log. A mint, a run on a branch that has no such Dockerfile yet, and a fix of a
+failed build use the environment of the default branch. The environment check never does: a branch without
+the Dockerfile fails it.
+
+#### Rules for the Dockerfile
+
+The last stage must be built on the agent-loop base image, at a fixed version. Earlier stages may use any
+public image. `project check-environment` and `project validate` report a broken rule as
+`environment_base`, with the line:
+
+| Refused | Do this |
+|---|---|
+| A last `FROM` with another image, `latest` or no version | Write `ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`, `@sha256:<digest>`, or both |
+| A last `FROM` with a variable that has no plain default, is declared twice, or is set by Docker (such as `TARGETARCH`) | Write the version out, or declare one `ARG` with a plain default before the first `FROM` |
+| A last `FROM` that names an earlier stage by its number, or by a name that two stages have | Give that stage its own name with `AS`, and use it. It must be built on the base image too |
+| `# syntax=` with anything but `docker/dockerfile` with no tag, `latest`, `1`, or `1.4` and later | Remove the line |
+| A file that starts with `#!`, `//` or `{` | Start with a comment or an instruction |
+| `<<` in an instruction that isn't in the plain form, when a later line starts with `FROM` | See [Here-documents](#here-documents) below |
+| `# escape=` after another directive such as `# check=`, or a backslash or backtick in a `FROM` of a file with ``# escape=` `` | Put `# escape=` first, or remove it |
+| Text that isn't UTF-8, control characters except tab, and no-break or other unusual spaces where they could change how a line is read. In a `FROM`, anything but ASCII | Type the line again with plain characters |
+
+##### Here-documents
+
+This rule matters most in a file with several stages, because it applies to every `<<` that has a line
+starting with `FROM` anywhere after it. Such an instruction must be a `RUN`, `COPY` or `ADD` with only:
+
+- `<<EOF`, `<<'EOF'` or `<<"EOF"` (or `<<-`), with a space before and after. The name can have letters, digits and `_`.
+- words of letters, digits and `_ . / : = , @ % + - & | ; >`.
+
+**Every other character is refused** beside the `<<`: `~`, `$`, quotes, backslashes, `*`, `?`, `!`, `#`, `<`,
+brackets, braces, parentheses and anything that isn't ASCII. So these are refused in an earlier stage, though
+Docker accepts them:
+
+```text
+RUN cat > ~/.npmrc <<EOF
+COPY <<EOF ${D}/app.conf
+COPY <<EOF "/etc/app.conf"
+```
+
+Write the path out (`COPY <<EOF /etc/app.conf`), or move the command into the here-document, whose own text can
+be anything:
+
+```dockerfile
+RUN <<'EOF'
+echo "prefix=$HOME/.npm" > ~/.npmrc
+EOF
+```
+
+The search for `FROM` ignores case and looks inside here-documents too, so a Python line `from os import path`
+counts. Docker also reads a shell shift with spaces, such as `$((1 << 3))`, as a here-document in any file. Write it
+inside one as well.
+
+Three more errors from `project validate`:
+
+- `dockerfile_missing`: the Dockerfile or the context isn't in the repository, or is reached through a
+  symbolic link. Fix the path, or put the real file there.
+- `docker_unreachable`: Docker doesn't answer on this machine. Start it.
+- `docker_too_old`: update Docker to Engine 23.0 or later.
+
+#### What a build can reach
+
+**Build steps are not limited by the network allowlist.** A `RUN` step can reach any host, your local network
+included, while an agent's run and the environment check reach only the allowlist. Agents can edit the
+Dockerfile, so keep this in mind:
+
+- A build gets no secret, no token and no registry login. **A private image therefore doesn't work as a base**,
+  in an earlier stage or in `COPY --from`, unless it is already on the machine. If you need one, build the
+  image yourself (below).
+- A build can use every image that is already on the machine, private ones included. If you keep private
+  images there, use a separate Docker for agent-loop.
+- A host that only the build needs, such as a package mirror, doesn't have to be in `egress.allow`. One that
+  `check` needs does.
+
+#### Keep the environment up to date
+
+- **Base version:** agent-loop never edits your Dockerfile. When you upgrade agent-loop, change the version
+  in `FROM` in a pull request of your own. Until then, runs keep the older Claude Code and
+  `agent-loop-claude` of that image.
+- **Newer packages**, for example for a security update: an image isn't built again while its files stay the
+  same. Removing the image doesn't help, because Docker then takes the unchanged steps from its build cache,
+  with the old packages. Put a date above the install step, after the `FROM` of the same stage, and change it
+  in a pull request whenever you want newer packages. If several stages install packages, each needs its own:
+
+  ```dockerfile
+  ARG PACKAGES_FROM=2026-12-23
+  RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*
+  ```
+
+  A new value makes Docker run every `RUN` step below it again, on every machine. A changed comment doesn't.
+  For a tool you copy from another image, such as Go, name a newer version of that image.
+- **Disk space:** agent-loop never deletes old images. `docker image ls 'agent-loop-env/*'` lists them, and
+  `docker image rm <image>` removes one.
+
+#### Use an image you built yourself
+
+Instead of `[environment]`, a docker stage can name a ready-made image. It must be built on the base image
+as well, and it gets no environment check:
+
+```toml
+[stages.implement]
+command       = ["agent-loop-claude", "implement"]
+contract      = "1.2"
+runner        = "docker"
+image         = "widgets-agent:1"
+agent_secrets = ["ANTHROPIC_API_KEY"]
+```
+
+Build it where the worker runs (`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`), or push it to
+a registry that the worker's Docker is logged in to. Any Docker version works for this. With both
+`[environment]` and an `image`, the stage runs in its `image` and the check runs in the environment.
+
+`project validate` can report:
+
+- `environment_missing` (error): a docker stage has neither an `image` nor an `[environment]`.
+- `environment_base` (error): the image isn't built on a base image later than 0.5.0. See
+  [Upgrading from 0.5.0 with docker stages](#upgrading-from-050-with-docker-stages).
+- `image_not_local` (warning): the first run pulls the image. Run `docker pull <image>` to do it now.
+
+#### What a docker run needs and refuses
+
+- The worker needs Docker. It adds the `docker` capability itself when Docker answers, and a docker stage
+  waits until such a worker runs. The stage's command is looked up in the image, not on your machine.
 - The image must have `sh` and `node` on its `PATH` (the base image does). agent-loop runs its
   own entry script and egress proxy in it, so the image's `ENTRYPOINT` and `CMD` are ignored.
 - The worker must not run as root: a docker run as uid 0 is refused.
@@ -439,7 +597,7 @@ What a docker run needs and refuses:
   nothing on your machine or in Docker Desktop's VM is reachable from it. Its only way out
   is `HTTPS_PROXY` / `HTTP_PROXY` (`http://127.0.0.1:3128`), a tunnel to the run's egress
   proxy, which lets through only the allowlist's hosts. git, npm and Claude Code use these
-  variables; a tool that ignores them has no network. Any Docker version works.
+  variables; a tool that ignores them has no network.
 - A host whose name resolves to a loopback, private or link-local address is refused, so a
   server on your own network can't be used from a docker stage. Pulling a missing image
   counts against the stage's time limit.
@@ -472,7 +630,7 @@ pbpaste | agent-loop secrets set ANTHROPIC_API_KEY   # the value is read from st
 ```toml
 [stages.implement]
 command       = ["agent-loop-claude", "implement"]
-contract      = "1.1"
+contract      = "1.2"   # "1.1" with 0.5.0 and older
 agent_secrets = ["ANTHROPIC_API_KEY"]
 ```
 
@@ -574,14 +732,32 @@ A worker from before 0.5.0 doesn't record its version, so while one runs, the bo
 
 Running a second `server start` moves nothing twice and notifies nothing again.
 
+### Upgrading from 0.5.0 with docker stages
+
+The release after 0.5.0 refuses an image that isn't built on a labelled agent-loop base image, and the base
+images up to 0.5.0 have no label. If a stage names an `image`, do this after step 2 above, before you
+start the server and the workers again:
+
+1. In your Dockerfile, change `FROM` to the base image of the version you now run. An image built on base 0.5.0
+   or older can't be used again, so it has to be rebuilt.
+2. Build the image under a new tag, and name that tag in each stage's `image`. Or let agent-loop build it:
+   [set up an environment](#set-up-an-environment) and remove `image`.
+3. Run `agent-loop project validate <project>` until it reports no `environment_base`. It checks the base
+   version only of an `image` that is on this machine. For an environment, use the `docker image inspect`
+   command in step 4 of [Set up an environment](#set-up-an-environment).
+
+Until you do, every run in the old image fails with `image <ref> doesn't extend the agent-loop base image`,
+and `project reload` refuses the profile.
+
 ### Going back to 0.5.0
 
-Going back isn't tested, so do it only if you must. A release after 0.5.0 adds two things that 0.5.0
+Going back isn't tested, so do it only if you must. A release after 0.5.0 adds things that 0.5.0
 doesn't accept:
 
 1. Stop the server and every worker.
-2. Remove `max_gate_reruns` from `.agent-loop.toml` if you set it. 0.5.0 refuses a profile with a key
-   it doesn't know.
+2. In `.agent-loop.toml`, remove `max_gate_reruns` and `[environment]` if you set them: 0.5.0 refuses a
+   profile with a key it doesn't know. A docker stage then needs an `image` that you build yourself. Set
+   every `contract = "1.2"` back to `"1.1"`.
 3. If you gave the loop app the Actions permission ("Letting the loop rerun CI jobs" in §3), set it
    back to **No access**. Otherwise 0.5.0's `agent-loop project validate` reports it as an error. The
    loop itself still runs.
@@ -601,6 +777,7 @@ can't take over waits as `build <newer version>` until a worker of that version 
 | A stage keeps failing | `agent-loop log <issue>` shows each run's log and result |
 | `project validate` reports `handler_not_sandboxed` | The stage uses your own handler with the default `local` runner. Run it in a container ("Use your own handler" in §7) |
 | `project validate` reports `required_checks_missing` | Your default branch has no required checks. Add them in a new ruleset (or in classic branch protection) with "Require branches to be up to date before merging" on. Don't add them to `agent-loop: base branch`: the loop app bypasses that ruleset, so its merges would skip them |
+| Docker runs fail with `doesn't extend the agent-loop base image`, or `project validate` or `project reload` reports `environment_base` | The image or Dockerfile isn't built on a base image later than 0.5.0, or breaks a rule on the line it names (§7, "Rules for the Dockerfile"; §8, "Upgrading from 0.5.0 with docker stages") |
 | Every agent run fails on Linux | Claude Code's sandbox can't start. Install `bubblewrap` and `socat` (§1), and read the run's log, which `agent-loop log <issue>` names |
 | Stuck in `checking` or `merging` | A required check hasn't reported on the head commit. `agent-loop board` shows the item waiting on `required gate pending`; the pull request's checks show which one |
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |

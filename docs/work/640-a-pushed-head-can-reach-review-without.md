@@ -78,4 +78,4 @@ Review round 2: the owner ruled on D3, D7 and D11 on 2026-12-23. D3 and D7 are b
 
 A cut-short coder run's commit is read from the branch by the item workflow, kept in the item state and checked before its gates are read. Workers add the queues of waiting runs on each heartbeat. The worker's wording changed; `handlers/` didn't.
 
-The environment guide in `docs/GETTING-STARTED.md` is left to #520: its workaround for #639 goes away.
+The environment guide came with #520. Its workaround for #639 is replaced by what #650 leaves.
