@@ -115,6 +115,12 @@ func TestFR1AC5_RequiredChecksOfferNotTaken(t *testing.T) {
 			if code != 1 || !strings.Contains(out, offerChecks) || !strings.Contains(out, tc.says) || !strings.Contains(out, "required_checks_missing") {
 				t.Errorf("code %d\n%s", code, out)
 			}
+			// Step 7 doesn't say that merges wait only on review: the loop
+			// waits for the gates.
+			if !strings.Contains(out, "GitHub doesn't hold merges to any check") || !strings.Contains(out, "the loop waits for the profile's gates: test") ||
+				strings.Contains(out, "merges wait only on review") {
+				t.Errorf("step 7 in\n%s", out)
+			}
 			if w := writes(e.srv, from); len(w) != 0 {
 				t.Errorf("writes %v", w)
 			}

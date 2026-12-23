@@ -456,12 +456,16 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 
 	// 7. Gates.
 	o.step(7, "Gates")
-	if len(checks.Checks) > 0 {
+	hasGates := prof != nil && len(prof.Gates) > 0
+	switch {
+	case len(checks.Checks) > 0:
 		o.note("required checks on %s: %s", baseOf(prof, info), strings.Join(checks.Checks, ", "))
-	} else {
+	case hasGates:
+		o.warn("the base branch has no required checks, so GitHub doesn't hold merges to any check")
+	default:
 		o.warn("the base branch has no required checks, so merges wait only on review")
 	}
-	if prof != nil && len(prof.Gates) > 0 {
+	if hasGates {
 		o.note("the loop waits for the profile's gates: %s", strings.Join(prof.Gates, ", "))
 	}
 

@@ -271,6 +271,35 @@ func TestFR1AC2_I612_RequiredGateNeverReported(t *testing.T) {
 			p.srv.AddCheckRun(string(head), name, "completed", "failure")
 		}
 	}
+	// pull opens a pull request from its own branch into base, on whose head
+	// the check name, if any, has reported.
+	pull := func(t *testing.T, p *stubProject, branch, base, name string) int {
+		t.Helper()
+		head, err := p.driver.Push(actorOf(p.owner), branch)
+		must(t, err)
+		var pr struct {
+			Number int `json:"number"`
+		}
+		must(t, p.driver.Call(actorOf(p.owner), "POST", "/pulls", map[string]any{"title": branch, "head": branch, "base": base}, &pr))
+		if name != "" {
+			p.srv.AddCheckRun(string(head), name, "completed", "success")
+		}
+		return pr.Number
+	}
+	closePull := func(t *testing.T, p *stubProject, n int) {
+		t.Helper()
+		must(t, p.driverCall("PATCH", "/pulls/"+itoa(int64(n)), map[string]any{"state": "closed"}))
+	}
+	// closedThenNewer closes a pull request where biuld reported, then opens
+	// newer ones without it.
+	closedThenNewer := func(newer int) func(*testing.T, *stubProject) {
+		return func(t *testing.T, p *stubProject) {
+			closePull(t, p, pull(t, p, "agent/1-x", "main", "biuld"))
+			for i := range newer {
+				pull(t, p, fmt.Sprintf("agent/%d-y", i+2), "main", "")
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		setup []func(*testing.T, *stubProject)
@@ -280,6 +309,22 @@ func TestFR1AC2_I612_RequiredGateNeverReported(t *testing.T) {
 		{"Classic", []func(*testing.T, *stubProject){byClassic, onTip("build")}, "warning:gate_unknown"},
 		{"OthersReportedOnPullOnly", []func(*testing.T, *stubProject){byRuleset, onPull("build")}, "warning:gate_unknown"},
 		{"ReportedOnPull", []func(*testing.T, *stubProject){byRuleset, onTip("build"), onPull("biuld")}, ""},
+		// Known from the 5 pull requests into the base branch, open or
+		// closed, that were updated last.
+		{"ReportedOnFifthPullClosed", []func(*testing.T, *stubProject){byRuleset, onTip("build"), closedThenNewer(4)}, ""},
+		{"ReportedOnSixthPull", []func(*testing.T, *stubProject){byRuleset, onTip("build"), closedThenNewer(5)}, "warning:gate_unknown"},
+		{"ReportedOnOldPullUpdatedLast", []func(*testing.T, *stubProject){byRuleset, onTip("build"), func(t *testing.T, p *stubProject) {
+			old := pull(t, p, "agent/1-x", "main", "biuld")
+			for i := range 5 {
+				pull(t, p, fmt.Sprintf("agent/%d-y", i+2), "main", "")
+			}
+			closePull(t, p, old)
+		}}, ""},
+		{"ReportedOnPullIntoOtherBranch", []func(*testing.T, *stubProject){byRuleset, onTip("build"), func(t *testing.T, p *stubProject) {
+			_, err := p.driver.Push(actorOf(p.owner), "release")
+			must(t, err)
+			pull(t, p, "agent/1-x", "release", "biuld")
+		}}, "warning:gate_unknown"},
 		{"NothingReportedYet", []func(*testing.T, *stubProject){byRuleset}, ""},
 		{"NothingReportedYetNotRequired", []func(*testing.T, *stubProject){func(_ *testing.T, p *stubProject) {
 			p.srv.AddRuleset(requiringRuleset("ci", nil, "build"))
@@ -363,8 +408,13 @@ func TestFR1AC2_I612_GatesDifferFromRequiredChecks(t *testing.T) {
 				t.Fatalf("got %q, want %q: %+v", got, tc.want, ps)
 			}
 			for i, n := range tc.names {
-				if !strings.Contains(ps[i].Message, fmt.Sprintf("%q", n)) || ps[i].Hint == "" {
-					t.Errorf("problem %+v doesn't name %s and a fix", ps[i], n)
+				if !strings.Contains(ps[i].Message, fmt.Sprintf("%q", n)) {
+					t.Errorf("problem %+v doesn't name %s", ps[i], n)
+				}
+				// The hint also fits an owner who differs on purpose.
+				keep := map[string]string{"required_check_not_in_gates": "if it runs on every push to a pull request", "gate_not_required": "if only the loop should wait for it"}[ps[i].Code]
+				if !strings.Contains(ps[i].Hint, keep) {
+					t.Errorf("hint %q doesn't say %q", ps[i].Hint, keep)
 				}
 			}
 		})

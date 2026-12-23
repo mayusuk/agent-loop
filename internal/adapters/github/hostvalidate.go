@@ -163,7 +163,7 @@ func (h *Host) gateDifferences(ctx context.Context, gates []string, base string,
 		reported[c.name] = true
 		out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "required_check_not_in_gates",
 			Message: fmt.Sprintf("branch %q requires the check %q, which isn't in the profile's gates: the loop doesn't wait for it, and GitHub refuses the loop's merges until it passes", base, c.name),
-			Hint:    "add it to gates, or remove it from the ruleset or branch protection that requires it"})
+			Hint:    "add it to gates if it runs on every push to a pull request, or remove it from the ruleset or branch protection that requires it; a check that runs only later, such as after an approval, must stay out of gates, or every item waits for it until the time limit"})
 	}
 	if !fromInit {
 		return out
@@ -172,7 +172,7 @@ func (h *Host) gateDifferences(ctx context.Context, gates []string, base string,
 		if !names[g] {
 			out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "gate_not_required",
 				Message: fmt.Sprintf("ruleset %q doesn't require the gate %q on branch %q, so only the loop waits for it, not GitHub", RulesetNameChecks, g, base),
-				Hint:    fmt.Sprintf("add it to the ruleset's checks on GitHub (agent-loop init never changes them), or delete ruleset %q and run agent-loop init again", RulesetNameChecks)})
+				Hint:    fmt.Sprintf("add it to the ruleset's checks on GitHub (agent-loop init never changes them), or delete ruleset %q and run agent-loop init again; if only the loop should wait for it, ignore this warning", RulesetNameChecks)})
 		}
 	}
 	return out
