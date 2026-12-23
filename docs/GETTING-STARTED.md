@@ -201,7 +201,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 ### Waits that aren't problems
 
-- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"`, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"` or later, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
 - **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
@@ -487,7 +487,7 @@ runner.
 ### Let the coder read another build system
 
 When a required gate fails before a review, agent-loop sends the change back to the coder to fix
-(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"`). The coder
+(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"` or later). The coder
 gets each failed gate's name, result, link, build system and run reference (for a check run,
 GitHub's ID for it), but never its log: it reads the log itself. GitHub Actions needs nothing more, since the run's read-only `GH_TOKEN`
 and the GitHub domains already let it run `gh run view --job <run_ref> --log-failed`.

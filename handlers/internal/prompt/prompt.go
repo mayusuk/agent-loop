@@ -9,13 +9,16 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -72,7 +75,18 @@ var templates = template.Must(template.New("").Funcs(template.FuncMap{
 		return strings.Join(ids, ", ")
 	},
 	"deref": func(p *int) int { return *p },
+	"json":  jsonList,
 }).ParseFS(builtin, "builtin/*.tmpl"))
+
+// jsonList is a command as one line of JSON, so its arguments can't be
+// misread, with <, > and & left as they are.
+func jsonList(args []string) (string, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(args)
+	return strings.TrimSpace(b.String()), err
+}
 
 // Source is where a prompt's stage part came from.
 type Source string
@@ -96,6 +110,9 @@ type Options struct {
 	Skill string
 	// Dir is the git workspace; empty means Input.Workspace.Path.
 	Dir string
+	// InContainer is true in a docker run (AGENT_LOOP_SANDBOX), where the
+	// agent may install tools (INTEGRATION-SPEC §3.6).
+	InContainer bool
 	// Logf logs to the run log; nil discards.
 	Logf func(format string, a ...any)
 	// Problems, when not empty, makes this a fix pass: a section that
@@ -137,6 +154,9 @@ func Build(ctx context.Context, opts Options) (Prompt, error) {
 	}
 	if stage == contract.StageMint && in.Mint == nil {
 		return Prompt{}, errors.New("the input has no mint object")
+	}
+	if err := CheckEnvironmentFix(in); err != nil {
+		return Prompt{}, err
 	}
 	dir := opts.Dir
 	if dir == "" {
@@ -254,6 +274,13 @@ type facts struct {
 	Mint          *contract.MintInput
 	PlansDir      string
 	DraftPath     string
+	// Environment is set for implement and address when the input has it,
+	// and EnvironmentCheck and EnvironmentLog, the log's path, in an
+	// environment fix (INTEGRATION-SPEC §3.6, §12.4).
+	Environment      *contract.Environment
+	EnvironmentCheck *contract.EnvironmentCheck
+	EnvironmentLog   string
+	InContainer      bool
 }
 
 func newFacts(opts Options) facts {
@@ -285,7 +312,46 @@ func newFacts(opts Options) facts {
 		f.Mint = in.Mint
 		f.PlansDir = in.Mint.PlansDir
 	}
+	if in.Stage == contract.StageImplement || in.Stage == contract.StageAddress {
+		f.Environment, f.InContainer = in.Environment, opts.InContainer
+		if EnvironmentFix(in) && in.EnvironmentCheck != nil {
+			f.EnvironmentCheck = in.EnvironmentCheck
+			f.EnvironmentLog = filepath.Join(filepath.Dir(opts.InputPath), in.EnvironmentCheck.Log)
+		}
+	}
 	return f
+}
+
+// EnvironmentFix reports whether the run is in environment_failed mode
+// (INTEGRATION-SPEC §3.6).
+func EnvironmentFix(in contract.Input) bool {
+	switch in.Stage {
+	case contract.StageImplement:
+		return in.Implement != nil && in.Implement.Mode == contract.ImplementEnvironmentFailed
+	case contract.StageAddress:
+		return in.Address != nil && in.Address.Mode == contract.ModeEnvironmentFailed
+	}
+	return false
+}
+
+// CheckEnvironmentFix checks that an environment_failed run has the fields
+// its prompt needs. The log must be a plain file name beside input.json, so
+// the prompt never points the agent anywhere else (INTEGRATION-SPEC §3.6).
+// It can't hold a backtick or an unprintable character such as a newline
+// either: the run facts give it between backticks, and the rest of such a
+// name would read as part of the prompt.
+func CheckEnvironmentFix(in contract.Input) error {
+	if !EnvironmentFix(in) {
+		return nil
+	}
+	if in.Environment == nil || in.EnvironmentCheck == nil {
+		return errors.New("an environment_failed run needs environment and environment_check")
+	}
+	unprintable := func(r rune) bool { return !unicode.IsPrint(r) }
+	if l := in.EnvironmentCheck.Log; l == "" || l == "." || l == ".." || strings.ContainsAny(l, "/\\`") || strings.ContainsFunc(l, unprintable) {
+		return fmt.Errorf("environment_check.log %q is not a file name", l)
+	}
+	return nil
 }
 
 func render(name string, data any) (string, error) {

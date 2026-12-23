@@ -775,8 +775,9 @@ func profileText(repo, base string, refs map[ports.Identity]string, owners []pro
 		fmt.Fprintf(&b, "{ login = %q, id = %s }", ow.Login, ow.ID)
 	}
 	b.WriteString("]\n")
-	// The contract the starter handler speaks, so address takes gate_failed
-	// runs (work plan #489 D1).
+	// The contract the starter handler speaks, so implement and
+	// address take environment_failed runs, and address gate_failed ones
+	// (work plan #489 D1, INTEGRATION-SPEC §12.4).
 	for _, st := range []string{profile.StageImplement, profile.StageReview, profile.StageAddress} {
 		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = %q\n", st, tomlList(stages[st]), starterContract)
 	}
@@ -785,9 +786,9 @@ func profileText(repo, base string, refs map[ports.Identity]string, owners []pro
 
 // starterContract is the contract version init declares for the stages it
 // writes, which run the starter handler. It is the version that handler
-// reports, which can be lower than the core's: a stage that declares 1.2 is
-// sent environment_failed runs (INTEGRATION-SPEC §12.4, work plan #517 D1).
-const starterContract = "1.1"
+// reports, which can be lower than the core's (INTEGRATION-SPEC §12.4, work
+// plan #517 D1). handlers/cmd/agent-loop-claude's tests keep the two the same.
+const starterContract = "1.2"
 
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 

@@ -672,18 +672,16 @@ func TestFR1AC5_ReadyMarkerOfferNotMadeUnderCheckOrExistingProfile(t *testing.T)
 }
 
 // TestI2_InitDeclaresTheCurrentContract: the profile init writes declares
-// the core's contract version on every stage, so the starter handler's
-// address stage takes gate_failed runs (work plan #489 D1).
+// the starter handler's contract version, 1.2, on every stage, so its stages
+// take gate_failed and environment_failed runs (work plan #489 D1,
+// INTEGRATION-SPEC §12.4).
 func TestI2_InitDeclaresTheCurrentContract(t *testing.T) {
 	text := profileText("o/r", "main", map[ports.Identity]string{ports.IdentityCoder: "c", ports.IdentityReviewer: "r", ports.IdentityLoop: "l"},
 		[]profile.Owner{{Login: "o", ID: "1"}}, map[string][]string{
 			profile.StageImplement: {"agent-loop-claude", "implement"}, profile.StageReview: {"agent-loop-claude", "review"},
 			profile.StageAddress: {"agent-loop-claude", "address"},
 		}, nil, map[string]string{})
-	if n := strings.Count(text, "contract = \""+starterContract+"\"\n"); n != 3 {
-		t.Fatalf("%d stages declare contract %s, want 3:\n%s", n, starterContract, text)
-	}
-	if strings.Contains(text, `contract = "1.0"`) {
-		t.Errorf("init still writes contract 1.0:\n%s", text)
+	if n := strings.Count(text, "contract = \"1.2\"\n"); n != 3 {
+		t.Fatalf("%d stages declare contract 1.2, want 3:\n%s", n, text)
 	}
 }
