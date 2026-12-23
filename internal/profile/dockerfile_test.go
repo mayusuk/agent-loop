@@ -2,6 +2,7 @@ package profile
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,17 @@ func TestFR3AC4_BaseRuleAccepts(t *testing.T) {
 		"escape directive":              {"# escape=`\nFROM " + good + "\nRUN echo `\nFROM evil\nRUN dir C:\\\nRUN true\n", good},
 		"FROM in a here-document":       {"FROM " + good + "\nRUN <<EOF\nFROM evil\nEOF\nRUN true\n", good},
 		"quoted here-document":          {"FROM " + good + "\nCOPY <<'EOF' <<-\"END\" /etc/\nFROM evil\nEOF\nFROM evil\n\tEND\n", good},
-		"here-document with variables":  {"FROM " + good + "\nRUN cat <<EOF > ${HOME:-/tmp}/x\nFROM evil\nEOF\n", good},
+		"plain words by a here-doc":     {"FROM " + good + "\nRUN --mount=type=cache,target=/x a && cat <<EOF >/x | sh; b\nfrom os import path\nEOF\n", good},
+		"continued here-document":       {"FROM alpine\nRUN --mount=type=cache,target=/x \\\n  # x\n  sh <<EOF\nFROM evil\nEOF\nFROM " + good, good},
+		"plain here-doc in ONBUILD":     {"FROM alpine\nONBUILD RUN <<EOF\nFROM evil\nEOF\nFROM " + good, good},
+		"FROM after a plain here-doc":   {"FROM alpine\nCOPY --chmod=644 <<-'A' <<\"B\" /x/\nFROM evil\n\tA\nFROM evil\nB\nFROM " + good, good},
+		"any text in a plain here-doc":  {"FROM alpine\nRUN <<'EOF'\ncat << X <<< \"${V%y}\" \\\nEOF\nFROM " + good, good},
+		"other instructions with <<":    {"FROM alpine\nENV A=\"1 << 2\"\nLABEL b=<<EOF\nCMD cat << EOF\nFROM " + good, good},
+		"other languages by a here-doc": {"FROM " + good + "\nRUN echo é <<EOF\nà\u00a0b\nEOF\n", good},
+		"odd here-doc with variables":   {"FROM " + good + "\nRUN cat <<EOF > \"${HOME%/}/x\"\n# FROM evil\nfromage FROM\nEOF\n", good},
+		"odd here-doc name":             {"FROM " + good + "\nRUN <<EOF;true\nx\nEOF;true\n", good},
+		"here-string":                   {"FROM " + good + "\nRUN grep x <<< \"abc\"\nRUN grep x <<<\"abc\"\nRUN true\n", good},
+		"shift in an earlier RUN":       {"FROM alpine\nRUN <<EOF\necho $((1 << 3))\nEOF\nFROM " + good + "\nRUN echo \"$((1 << 3))\"\n", good},
 		"shift in quotes":               {"FROM " + good + "\nRUN python3 -c 'print(1 << 3)'\n", good},
 		"shift in a JSON list":          {"FROM " + good + "\nRUN [\"python3\", \"-c\", \"print(1 << 3)\"]\n", good},
 		"syntax":                        {"# syntax=docker/dockerfile\nFROM " + good, good},
@@ -54,7 +65,6 @@ func TestFR3AC4_BaseRuleAccepts(t *testing.T) {
 		"syntax then escape and check":  {"# syntax=docker/dockerfile:1-labs\n# escape=`\n# check=skip=all\nFROM " + good, good},
 		"other languages in comments":   {"# Développé=ici, 基础镜像\nFROM " + good + "\n# été\u00a0: déjà vu\nRUN a \\\n# été\u00a0!\n b\n", good},
 		"other languages in RUN":        {"FROM " + good + "\nRUN echo 'à\u00a0la carte 👨\u200d👩\u200d👧 你好'\nLABEL a=\"é\u3000è\"\n", good},
-		"other languages by a here-doc": {"FROM " + good + "\nRUN echo é <<EOF\nFROM à\u00a0evil\nEOF\n", good},
 		"non-ASCII check directive":     {"# check=skip=é\nFROM " + good, good},
 		"syntax in a later comment":     {"# The base image.\n# syntax=evil/frontend\nFROM " + good, good},
 	}
@@ -77,6 +87,7 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		want       string
 	}
 	const wrong, unclear = "not on the agent-loop base image", "can't tell what FROM"
+	const odd = "Docker versions can read this << differently"
 	const ascii, space, control = "only ASCII characters", "unusual space", "control character"
 	cases := []tc{
 		{"empty file", "", 1, ""},
@@ -105,13 +116,13 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		{"FROM after an escaped backslash", "FROM " + good + "\nRUN a \\\\\nFROM evil\n", 3, wrong},
 		{"backslash with escape=`", "# escape=`\nFROM " + good + "\nRUN dir C:\\\nFROM evil\n", 4, wrong},
 		{"continued FROM", "FROM " + good + "\nFR\\\nOM evil\n", 2, wrong},
-		{"unterminated here-document", "FROM " + good + "\nRUN <<EOF\nFROM evil\n", 2, "can't read"},
-		{"here-document with a space", "FROM evil\nRUN << EOF\ntrue\nEOF\nFROM " + good, 2, "a space after <<"},
-		{"here-document that only older versions see", "FROM evil\nRUN << <<EOF\nFROM " + good + "\nEOF\n", 2, "a space after <<"},
-		{"here-document hidden by a variable form", "FROM " + good + "\nRUN <<EOF ${X%y}\nFROM evil\nRUN true \\\nEOF\n", 2, "a ${...} form"},
-		{"here-document hidden by a JSON list", "FROM " + good + "\nRUN [\"a\"] <<EOF\nFROM evil\nRUN true \\\nEOF\n", 2, "a JSON list"},
-		{"here-document name with an escape", "FROM " + good + "\nRUN <<\"E\\\"F\"\nFROM evil\nE\"F\nE\\\"F\n", 2, "plain word"},
-		{"here-document name with a separator", "FROM " + good + "\nRUN <<EOF;true\nx\nEOF;true\n", 2, "plain word"},
+		{"unterminated here-document", "FROM " + good + "\nRUN <<EOF\nFROM evil\n", 2, "end the here-document with a line"},
+		{"here-document with a space", "FROM evil\nRUN << EOF\ntrue\nEOF\nFROM " + good, 2, odd},
+		{"here-document that only older versions see", "FROM evil\nRUN << <<EOF\nFROM " + good + "\nEOF\n", 2, odd},
+		{"here-document hidden by a variable form", "FROM " + good + "\nRUN <<EOF ${X%y}\nFROM evil\nRUN true \\\nEOF\n", 2, odd},
+		{"here-document hidden by a JSON list", "FROM " + good + "\nRUN [\"a\"] <<EOF\nFROM evil\nRUN true \\\nEOF\n", 2, odd},
+		{"here-document name with an escape", "FROM " + good + "\nRUN <<\"E\\\"F\"\nFROM evil\nE\"F\nE\\\"F\n", 2, odd},
+		{"here-document name with a separator", "FROM " + good + "\nRUN <<EOF;true\nFROM evil\nEOF;true\n", 2, odd},
 		{"unknown instruction", "FROM " + good + "\nINCLUDE evil\n", 2, "isn't a Dockerfile instruction"},
 		{"text before FROM", "hello\nFROM " + good, 1, "isn't a Dockerfile instruction"},
 
@@ -169,6 +180,10 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		if name == "U+00A0" || name == "U+2003" || name == "U+3000" {
 			want = space
 		}
+		doc := want
+		if want == space {
+			doc = odd
+		}
 		hidden := "FROM scratch\nMAINTAINER a `\nFROM " + good
 		for at, dir := range map[string]string{"after #": "#" + sp + "escape=`", "after # and a space": "# " + sp + "escape=`", "before #": sp + "# escape=`",
 			"before =": "# escape" + sp + "=`", "at the end": "# escape=`" + sp, "in an unknown directive": "#" + sp + "x=y"} {
@@ -183,8 +198,8 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 			tc{name + " before a comment in a continuation", "FROM " + good + "\nRUN a \\\n" + sp + "# b\n c", 3, want},
 			tc{name + " alone in a continuation", "FROM " + good + "\nRUN a \\\n" + sp + "\n c", 3, want},
 			tc{name + " in an ARG before FROM", "ARG A=1" + sp + "V=0.4.0\nFROM " + BaseImage + ":$V", 1, want},
-			tc{name + " beside a here-document", "FROM " + good + "\nRUN a" + sp + "<<EOF\nFROM evil\nEOF", 2, want},
-			tc{name + " in a here-document's name", "FROM " + good + "\nRUN <<" + sp + "EOF\nFROM evil\nEOF", 2, want},
+			tc{name + " beside a here-document", "FROM " + good + "\nRUN a" + sp + "<<EOF\nFROM evil\nEOF", 2, doc},
+			tc{name + " in a here-document's name", "FROM " + good + "\nRUN <<" + sp + "EOF\nFROM evil\nEOF", 2, doc},
 			tc{name + " after a here-document's end", "FROM " + good + "\nRUN <<EOF\nEOF" + sp + "\nFROM evil\nEOF", 3, want})
 		from := want
 		if want == space {
@@ -254,22 +269,61 @@ func TestFR3AC4_EscapeDirectiveAgreesWithTheParser(t *testing.T) {
 	}
 }
 
-// TestFR3AC4_HeredocRefusalSaysHowToFixIt: an agent fixes the file from the
-// message, so each reason has its own advice (review R3 of PR #626).
-func TestFR3AC4_HeredocRefusalSaysHowToFixIt(t *testing.T) {
-	for line, want := range map[string]string{
-		"RUN cat << EOF":              "remove the space",
-		"RUN cat <<EOF > /x/${N%.gz}": "move it to another instruction or into the here-document",
-		"RUN [\"a\"] <<EOF":           "move the list to another instruction",
-		"RUN cat <<E.O;F":             "write it as <<NAME",
+// TestFR3AC4_OddHeredocBeforeFROM: when << isn't in the plain form, no FROM
+// may come after it, whatever the reason and however that FROM is written.
+// The first files were built on alpine, or could be, and passed an earlier
+// version of the check (reviews R1 to R4 of PR #626).
+func TestFR3AC4_OddHeredocBeforeFROM(t *testing.T) {
+	refused := func(name, file string, line, from int) {
+		t.Helper()
+		got, err := CheckDockerfile([]byte(file))
+		var re *BaseRuleError
+		if !errors.As(err, &re) || re.Line != line || !strings.Contains(re.Message, "can read this << differently") ||
+			!strings.Contains(re.Message, fmt.Sprintf("line %d starts with FROM", from)) {
+			t.Errorf("%s: %q, %v; want line %d refused for the FROM on line %d\n%s", name, got, err, line, from, file)
+		}
+	}
+	nested := `"${V:-'"'}"`
+	end := "\nFROM " + good + "\nUSER agent\n"
+	refused("quote nested in ${...}", "FROM alpine:latest\nRUN exec true # "+nested+" << <<'USER agent'"+end, 2, 3)
+	refused("the same with # syntax=", "# syntax=docker/dockerfile:1.4\nFROM alpine:latest\nRUN exec true # "+nested+" << <<'USER agent'"+end, 3, 4)
+	refused("the same with a plain name", "FROM alpine:latest\nRUN exec true # "+nested+" << <<RUN\nFROM "+good+"\nRUN\n", 2, 3)
+
+	for _, line := range []string{
+		"RUN << EOF", "RUN <<", "RUN cat <<<EOF", "RUN cat <<< EOF", "RUN cat<<EOF", "RUN 3<<EOF", "RUN <<EOF<<EOF", "RUN <<EOF >x<y",
+		"RUN <<E'O'F", "RUN <<'EOF\"", "RUN <<'E F'", "RUN <<''", "RUN <<E.F", "RUN <<1", "RUN <<$X", "RUN <<EOF;true", "RUN <<\\EOF",
+		"RUN 'a' <<EOF", "RUN \"a\" <<EOF", "RUN $X <<EOF", "RUN ${X} <<EOF", "RUN ` <<EOF", "RUN \\a <<EOF", "RUN # <<EOF", "RUN é <<EOF",
+		"RUN [] <<EOF", "RUN [\"a <<EOF\"]", "RUN --x=[ <<EOF", "RUN echo \"a << b\"", "RUN echo $((1<<3))",
+		"COPY << EOF /x", "ADD <<<EOF /x", "ONBUILD RUN << EOF", "ONBUILD RUN 'a' <<EOF", "ONBUILD CMD a <<EOF", "ONBUILD ONBUILD RUN <<EOF", "ONBUILD --x RUN <<EOF",
+		"run << EOF", "RUN a \\\n<\\\n< EOF",
 	} {
-		_, err := CheckDockerfile([]byte("FROM " + good + "\n" + line + "\nx\nEOF\nE.O;F\n"))
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v, want %q", line, err, want)
+		file := "FROM alpine\n" + line + "\nEOF\nE F\nE.F\n1\n$X\nEOF;true\nFROM " + good + "\n"
+		refused(line, file, 2, strings.Count(file, "\n"))
+	}
+	for _, from := range []string{
+		"from evil", " \tFrOm evil", "FROM", "FROM\tevil", "FROM\\\n evil", "FR\\\nOM evil", "FR` \t\nOM evil", "F\\\nR\\\n\\\nO\\\nM evil",
+		"F\\\n\n \n # c \\\n\t#\nROM evil", "FR\\\r\n\r\n#\r\nOM evil", "FR\\\n  OM evil",
+	} {
+		refused(from, "FROM "+good+"\nRUN cat <<EOF 'x'\n\n"+from+"\nEOF\n", 2, 4)
+	}
+	refused("a FROM in the instruction itself", "FROM "+good+"\nRUN a \\\nFROM << b\nb\n", 2, 3)
+}
+
+// TestFR3AC4_HeredocRefusalSaysHowToFixIt: an agent fixes the file from the
+// message alone (review R3 of PR #626), and the fixes it names work.
+func TestFR3AC4_HeredocRefusalSaysHowToFixIt(t *testing.T) {
+	tail := "\nFROM " + good + "\n"
+	_, err := CheckDockerfile([]byte("FROM alpine\nRUN echo \"$((1 << 3))\" > /x" + tail))
+	if err == nil {
+		t.Fatal("accepted")
+	}
+	for _, want := range []string{"line 2: ", "line 3 starts with FROM", "<<NAME, <<'NAME' or <<\"NAME\"", "RUN <<'EOF'", "a line with only EOF"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: want %q", err, want)
 		}
-		if err != nil && want != "write it as <<NAME" && strings.Contains(err.Error(), "write it as") {
-			t.Errorf("%s: %v: advice for another case", line, err)
-		}
+	}
+	if got, err := CheckDockerfile([]byte("FROM alpine\nRUN <<'EOF'\necho \"$((1 << 3))\" > /x\nEOF" + tail)); err != nil || got != good {
+		t.Errorf("fixed file: %q, %v", got, err)
 	}
 }
 
