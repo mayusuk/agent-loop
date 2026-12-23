@@ -3,7 +3,7 @@
 **Issues:** [#614](https://github.com/mayusuk/agent-loop/issues/614), [#615](https://github.com/mayusuk/agent-loop/issues/615) (bugs)
 **Branch:** `issue/614-flaky-under-load`
 **Base:** `origin/main @ e05127b` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -25,7 +25,7 @@ Tests of the local runner (#614) and of the starter handler's `claude` package (
 ## Steps
 
 - [x] #614: local runner tests
-- [ ] #615: `claude` package tests
+- [x] #615: `claude` package tests
 
 ## Acceptance criteria
 
@@ -49,4 +49,4 @@ None.
 
 ## Outcome
 
-_Pending._
+Done as planned. The failures were in the tests, not the product: the only product change is the unexported `Options.withDeadline` hook. No user-visible change, so no user docs change. No follow-up issues.
