@@ -171,7 +171,7 @@ func (d *Docker) lockBuild(ctx context.Context, image string) (func(), error) {
 // build runs one `docker build` of the image from a private copy of the
 // files that were hashed, with the proxy hint.
 func (d *Docker) build(ctx context.Context, b ports.EnvironmentBuild, env profile.Environment, image, sum string, log io.Writer) error {
-	tmp, err := os.MkdirTemp(d.TempRoot, buildDirs(d.instanceID())+"*")
+	tmp, err := os.MkdirTemp(d.TempRoot, instanceDirs(buildDirs, d.instanceID())+"*")
 	if err != nil {
 		return err
 	}
@@ -226,18 +226,25 @@ func (d *Docker) build(ctx context.Context, b ports.EnvironmentBuild, env profil
 	return err
 }
 
-// buildDirs is the start of the names of an instance's private build
-// directories. The instance is what lets a sweep remove those of a worker
-// that was killed.
-func buildDirs(instance string) string {
+// The kinds of private directories in the temp root: a build's copy, and a
+// run's input and result directory.
+const (
+	buildDirs = "al-build-"
+	runDirs   = "al-io-"
+)
+
+// instanceDirs is the start of the names of an instance's private
+// directories of a kind. The instance is what lets a sweep remove those of a
+// worker that was killed.
+func instanceDirs(kind, instance string) string {
 	if instance == "" {
-		return "al-build-" // no worker name, so nothing is swept
+		return kind // no worker name, so nothing is swept
 	}
-	return "al-build-" + instance + "-"
+	return kind + instance + "-"
 }
 
-// buildDirsLeft lists the private build directories of an instance.
-func (d *Docker) buildDirsLeft(instance string) ([]string, error) {
+// dirsLeft lists the private directories of an instance.
+func (d *Docker) dirsLeft(instance string) ([]string, error) {
 	root := d.TempRoot
 	if root == "" {
 		root = os.TempDir()
@@ -248,17 +255,18 @@ func (d *Docker) buildDirsLeft(instance string) ([]string, error) {
 	}
 	var out []string
 	for _, e := range entries {
-		if instance != "" && e.IsDir() && strings.HasPrefix(e.Name(), buildDirs(instance)) {
+		if instance != "" && e.IsDir() && (strings.HasPrefix(e.Name(), instanceDirs(buildDirs, instance)) ||
+			strings.HasPrefix(e.Name(), instanceDirs(runDirs, instance))) {
 			out = append(out, filepath.Join(root, e.Name()))
 		}
 	}
 	return out, nil
 }
 
-// removeBuildDirs removes what a dead instance left. The caller holds the
+// removeDirs removes what a dead instance left. The caller holds the
 // instance's lock, which proves that its process is gone.
-func (d *Docker) removeBuildDirs(instance string) error {
-	dirs, err := d.buildDirsLeft(instance)
+func (d *Docker) removeDirs(instance string) error {
+	dirs, err := d.dirsLeft(instance)
 	errs := []error{err}
 	for _, p := range dirs {
 		errs = append(errs, removeRunDir(p))

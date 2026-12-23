@@ -275,6 +275,10 @@ type AddressSpec struct {
 	// FailedGates are a gate_failed run's failed gates (INTEGRATION-SPEC
 	// §4.2).
 	FailedGates []contract.FailedGate `json:",omitempty"`
+	// GatesHead is the head FailedGates were read on, which can be older
+	// than the head a retry starts on. The worker runs the gate fix on no
+	// other (FR-5 AC8). A run recorded before this field existed has none.
+	GatesHead string `json:",omitempty"`
 }
 
 // Finding is one finding's current state. Comment is the code-host ID of

@@ -46,8 +46,9 @@ func (d *Docker) isActive(runID string) bool {
 // #164 D11, #207). It returns how many it removed. Resources of other live
 // processes, unlabelled ones and ones it can't read are never touched. Each
 // docker call has a time limit (CallLimit). It also removes the private build
-// directories of every process on this host whose lock file proves it gone,
-// which hold a copy of a context (TECHNICAL-SPEC §7.2).
+// and run directories of every process on this host whose lock file proves
+// it gone, which hold a copy of a context, or a run's input and result
+// (TECHNICAL-SPEC §7.2).
 func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	if d.Worker == "" {
 		return 0, nil
@@ -105,7 +106,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 		removed += len(ids)
 	}
 	for inst, l := range dead {
-		if err := d.removeBuildDirs(inst); err != nil {
+		if err := d.removeDirs(inst); err != nil {
 			errs, failed[inst] = append(errs, err), true
 		}
 		if err := l.release(!failed[inst] && len(errs) == 0); err != nil {
@@ -148,7 +149,7 @@ func (d *Docker) sweepLockFiles(ctx context.Context, self string, seen map[strin
 			if err != nil {
 				errs = append(errs, err)
 			}
-			if rerr := d.removeBuildDirs(id); rerr != nil {
+			if rerr := d.removeDirs(id); rerr != nil {
 				errs, err = append(errs, rerr), rerr
 			}
 			// On an error keep the file: when in doubt, keep.

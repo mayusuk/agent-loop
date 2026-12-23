@@ -1000,6 +1000,12 @@ func TestNFR7AC1_RunsContainersCarryTheWorkersName(t *testing.T) {
 	if !slices.Contains(f.createArgs(fakeContainer), InstanceLabel+"="+f.d.instance) || f.d.instance == "" {
 		t.Errorf("instance label missing")
 	}
+	// The input and result directory names the instance too, which is what
+	// the sweep relies on.
+	mount := flagValues(f.createArgs(fakeContainer), "--mount")[1]
+	if dir := strings.TrimPrefix(strings.Split(mount, ",")[1], "source="); !strings.HasPrefix(filepath.Base(dir), "al-io-"+f.d.instance+"-") {
+		t.Errorf("the run's directory is %s", dir)
+	}
 	for _, name := range []string{fakeContainer, fakeContainer + "-egress"} {
 		args := f.createArgs(name)
 		if !slices.Contains(args, WorkerLabel+"=box-1") || !slices.Contains(args, RunLabel+"="+f.spec.RunID) {

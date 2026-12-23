@@ -395,17 +395,6 @@ func writeCheckLog(runLog string, from int64, to string) error {
 	return os.WriteFile(to, b, 0o600)
 }
 
-// checkMoved ends an environment fix whose tree isn't at the head its check
-// failed on, for any runner and before anything is built: the core checks the
-// new head first (TECHNICAL-SPEC §8.5). Nil for other runs.
-func (r *run) checkMoved() *StageReport {
-	c := r.req.Run.EnvironmentCheck
-	if c == nil || string(r.dir.Head) == c.Head {
-		return nil
-	}
-	return &StageReport{Moved: &core.RunMoved{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Head: string(r.dir.Head)}}
-}
-
 // fixInput fills in the input of an environment fix and puts the check's log
 // beside input.json (INTEGRATION-SPEC §3.6). It returns the log's path.
 func (r *run) fixInput(in *contract.Input) (string, error) {

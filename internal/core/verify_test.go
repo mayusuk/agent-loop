@@ -395,6 +395,43 @@ func TestTECH85_AFixWhoseHeadMovedIsCheckedAgain(t *testing.T) {
 	}
 }
 
+// TestFR5AC9_AGateFixsMovedHeadIsCheckedBeforeItsGates: a gate fix pushed and
+// then failed. In a project with an environment nobody has checked that head,
+// so the environment check comes before its gates are read (FR-6 AC11).
+func TestFR5AC9_AGateFixsMovedHeadIsCheckedBeforeItsGates(t *testing.T) {
+	moved := func(t *testing.T) *harness {
+		h := checkingH1(t, envPolicy()).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		h.result(contract.OutcomeFailed).addressMode(contract.ModeGateFailed)
+		h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).state(StateVerifying).noRunStage()
+		if _, ok := h.checkGates(); ok || h.s.Held.Head != "h2" || h.s.GateFixes != 1 {
+			t.Fatalf("actions %v, held %+v, %d gate fixes", h.record().Actions, h.s.Held, h.s.GateFixes)
+		}
+		return h
+	}
+	t.Run("pass", func(t *testing.T) {
+		h := moved(t).env(EnvironmentPassed).posted().nothingHeld().checking(contract.KindRound)
+		if c, ok := h.checkGates(); !ok || c.Head != "h2" {
+			t.Fatalf("gates of %+v, want h2", c)
+		}
+	})
+	t.Run("fail", func(t *testing.T) {
+		h := moved(t).env(EnvironmentFailed).addressMode(contract.ModeEnvironmentFailed)
+		if a := h.runStage(); a.EnvironmentCheck == nil || a.EnvironmentCheck.Head != "h2" || a.Attempt != 1 || len(a.Address.FailedGates) != 0 {
+			t.Fatalf("fix %+v", a)
+		}
+		h.held("h3").env(EnvironmentPassed).posted().nothingHeld().checking(contract.KindRound)
+	})
+	t.Run("under a pause", func(t *testing.T) {
+		h := checkingH1(t, envPolicy()).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		run := h.runID()
+		h.owner(MarkerPaused, true).do(RunMoved{At: h.at(), RunID: run, Head: "h2"}).state(StatePaused).noCheck().noRunStage()
+		if h.s.Held == nil {
+			t.Fatal("the pushed head is not held for its check")
+		}
+		h.owner(MarkerPaused, false).state(StateVerifying)
+	})
+}
+
 // TestFR16AC5_TheBypassIsForTheFix: the project hears of an owner's resume of
 // a provider wait right before the fix asks for admission, and not at all
 // when the check passes.
@@ -587,7 +624,11 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 						res.Implement = &ImplementOutcome{Head: head}
 					}
 					e = res
-					if s.Run.EnvironmentCheck != nil && r.Intn(5) == 0 {
+					gateFix := s.Run.Address != nil && s.Run.Address.Mode == contract.ModeGateFailed
+					if gateFix {
+						seen["gate fix"]++
+					}
+					if (s.Run.EnvironmentCheck != nil || gateFix) && r.Intn(5) == 0 {
 						e = RunMoved{At: at, RunID: s.Run.RunID, Head: head}
 					}
 				case h != nil && h.Check != nil:
@@ -644,7 +685,7 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			s = next
 		}
 	}
-	for _, k := range []string{"post", "fix", "check in verifying", "check in aborted", "check in released"} {
+	for _, k := range []string{"post", "fix", "gate fix", "check in verifying", "check in aborted", "check in released"} {
 		if seen[k] == 0 {
 			t.Errorf("the events never reach %q: %v", k, seen)
 		}

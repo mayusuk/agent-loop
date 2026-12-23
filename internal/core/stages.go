@@ -12,8 +12,9 @@ type plan struct {
 	stage contract.Stage
 	kind  contract.ReviewKind  // review only
 	mode  contract.AddressMode // address only
-	// gates are a gate_failed run's failed gates.
-	gates []contract.FailedGate
+	// gates are a gate_failed run's failed gates, read on gatesHead.
+	gates     []contract.FailedGate
+	gatesHead string
 	// check makes the run an environment fix.
 	check *FailedCheck
 }
@@ -25,7 +26,7 @@ func planOf(r *Run) plan {
 	}
 	if r.Address != nil {
 		p.mode = r.Address.Mode
-		p.gates = r.Address.FailedGates
+		p.gates, p.gatesHead = r.Address.FailedGates, r.Address.GatesHead
 	}
 	return p
 }
@@ -95,7 +96,7 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 			// Nothing to answer (FR-5 AC9).
 		case contract.ModeGateFailed:
 			// Nothing to answer: only the failed gates (FR-5 AC8).
-			spec.FailedGates = slices.Clone(pl.gates)
+			spec.FailedGates, spec.GatesHead = slices.Clone(pl.gates), pl.gatesHead
 		default:
 			spec.AnswerFindings = d.s.UnresolvedFindings()
 			spec.AnswerManual = d.s.answerableManual()
@@ -294,7 +295,9 @@ func (d *decision) rerunCrashed(rule string) {
 
 // runMoved starts the run again on the head its worker found, with the same
 // attempt (TECHNICAL-SPEC §8.3). A review goes through checking first, since
-// no gate was read on that head, and an environment fix back to verifying.
+// no gate was read on that head. So does a gate fix, with the kept review:
+// the gates that failed on the old head say nothing about the new one. An
+// environment fix goes back to verifying.
 func (d *decision) runMoved(e RunMoved) {
 	r := d.current(e.RunID)
 	switch {
@@ -309,9 +312,24 @@ func (d *decision) runMoved(e RunMoved) {
 		d.fixMoved(e.Head)
 		return
 	}
+	if r.Address != nil && r.Address.Mode == contract.ModeGateFailed {
+		if d.p.Environment {
+			// An earlier attempt of the gate fix pushed the head, so the
+			// environment check comes first, as after a gate fix that is
+			// done (FR-6 AC11). It has no reply to post.
+			d.holdResult(e.Head, &AddressOutcome{Head: e.Head})
+			d.rule = "FR-5 AC9 the head moved before the gate fix started: check the environment on the new head"
+			return
+		}
+		d.start(plan{stage: contract.StageReview, kind: d.reviewKind()}, 1, 0)
+		if d.s.State != StateEscalated {
+			d.rule = "FR-5 AC8 the head moved before the gate fix started: check the gates again for the kept review"
+		}
+		return
+	}
 	d.start(planOf(r), r.Attempt, r.Crashes)
 	if d.s.State != StateEscalated {
-		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the environment was built: start again with it, same attempt"
+		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the run's handler started: start again with it, same attempt"
 	}
 }
 

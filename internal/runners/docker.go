@@ -503,7 +503,7 @@ func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	if s.Check {
 		return p, nil // it has no input and no result
 	}
-	dir, err := os.MkdirTemp(d.TempRoot, "al-io-")
+	dir, err := os.MkdirTemp(d.TempRoot, instanceDirs(runDirs, d.instanceID())+"*")
 	if err != nil {
 		return p, err
 	}

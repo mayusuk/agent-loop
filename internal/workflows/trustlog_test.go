@@ -37,6 +37,7 @@ func TestFR13AC5_TrustActivitiesLogTheUntrustedCauses(t *testing.T) {
 		var s testsuite.WorkflowTestSuite
 		s.SetLogger(log.NewStructuredLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 		env := s.NewTestActivityEnvironment()
+		rep.Head = ch.Head
 		h.a.Host = untrustedHost{CodeHost: real, rep: rep}
 		defer func() { h.a.Host = real }()
 		if err := act(env, h.a); err != nil {

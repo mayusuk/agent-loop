@@ -438,7 +438,8 @@ What a docker run needs and refuses:
   after its ID in `~/.local/state/agent-loop/instances` (or under `$XDG_STATE_HOME`). When a
   worker starts, and every 5 minutes, it removes the containers of its own name whose process
   is gone, and those of its own process whose run isn't running. Two workers may share a name:
-  each sweeps only what a dead process left, never the other's live containers.
+  each sweeps only what a dead process left, never the other's live containers. The temporary
+  directories of a dead process (`al-build-<ID>-*` and `al-io-<ID>-*`) go in the same sweep.
 
 For maintainers: GHCR creates a package private on its first publish. After the first release
 that publishes the base image, the repository owner makes `agent-loop-base` public once (the

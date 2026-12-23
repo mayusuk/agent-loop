@@ -534,6 +534,77 @@ func TestTECH85_AFixOnAnotherTreeStartsNothing(t *testing.T) {
 	}
 }
 
+// TestFR5AC9_AGateFixThatPushedAndFailedIsCheckedFirst: with an environment, a
+// gate fix pushes and reports failed. The retry doesn't start with the old
+// head's failed gate, and the new head passes the environment check before
+// its gates are read.
+func TestFR5AC9_AGateFixThatPushedAndFailedIsCheckedFirst(t *testing.T) {
+	w, item, _ := envWF(t)
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, failingCI(branch))
+	w.handle(contract.StageAddress, func(h *harness, in contract.Input, _ string) string {
+		if err := h.f.SetGate(h.push(branch), "ci", ports.GatePass); err != nil {
+			t.Errorf("gate: %v", err)
+		}
+		return resultJSON(in, "failed", map[string]any{"reason": "no"})
+	})
+	w.runProject()
+	want := []core.State{core.StateImplementing, core.StateVerifying, core.StateChecking, core.StateAddressing, core.StateVerifying,
+		core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged}
+	if got := slices.Compact(w.rec.states()); !slices.Equal(got, want) {
+		t.Errorf("states %v, want %v", got, want)
+	}
+	if n := w.runs(contract.StageAddress); n != 1 || len(w.checks) != 2 {
+		t.Errorf("%d gate fixes, %d checks; want 1 and 2", n, len(w.checks))
+	}
+}
+
+// TestFR13AC5_ARunWithNoChangeStartsOnlyOnACheckedCommit: the worker checks
+// the branch's commit itself when the workflow's check wasn't made on it,
+// also for the fix of an environment that didn't build, whose image doesn't
+// come from that commit.
+func TestFR13AC5_ARunWithNoChangeStartsOnlyOnACheckedCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name, runner       string
+		fix                bool
+		checked, untrusted bool
+		asked              int
+	}{
+		{name: "fix of a build, unchecked", runner: "docker", fix: true, untrusted: true, asked: 1},
+		{name: "fix of a build, trusted by the worker", runner: "docker", fix: true, asked: 1},
+		{name: "fix of a build, checked by the workflow", runner: "docker", fix: true, checked: true},
+		{name: "local run, unchecked", runner: "local", untrusted: true, asked: 1},
+		{name: "local run, checked by the workflow", runner: "local", checked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := envHarness(t)
+			for n, s := range h.a.Stages {
+				s.Runner = tc.runner
+				h.a.Stages[n] = s
+			}
+			item := h.item()
+			head := h.coderPush(item)
+			host := &trustHost{CodeHost: h.a.Host, reps: []ports.TrustReport{{Head: head}}}
+			if tc.untrusted {
+				host.reps[0] = changedRuleset(head)
+			}
+			h.a.Host = host
+			rs := core.RunStage{Stage: contract.StageImplement, Hold: true, Trust: &core.TrustCheck{}, Head: string(head)}
+			if tc.fix {
+				rs.EnvironmentCheck = &core.FailedCheck{RunID: "c1", Head: string(head), Step: contract.StepBuild, ExitCode: 1}
+			}
+			req := h.req(item, rs)
+			if tc.checked {
+				req.Checked = string(head)
+			}
+			rep := h.run(req, implementer("agent/"+string(item)))
+			if (rep.Refused != nil) != tc.untrusted || (len(h.runs) == 0) != tc.untrusted || host.asked != tc.asked {
+				t.Errorf("report %+v, %d runs, %d checks; want untrusted %t after %d", rep, len(h.runs), host.asked, tc.untrusted, tc.asked)
+			}
+		})
+	}
+}
+
 // ownerAt gives the owner's command on the item at d.
 func (w *wfHarness) ownerAt(d time.Duration, item ports.ItemRef, c core.Command) {
 	w.env.RegisterDelayedCallback(func() {
