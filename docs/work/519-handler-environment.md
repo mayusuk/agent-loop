@@ -12,7 +12,7 @@
 ## Context
 
 - INTEGRATION-SPEC §3.6 and §12.4 "Project environments" say what the input holds, what the prompts say and the words of the failures. TECHNICAL-SPEC §7.2 says what an agent can install in its container.
-- The contract types, schemas and the worker's checks come from #517. The worker doesn't build environments or start fixes until #516 and #518.
+- The contract types, schemas and the worker's checks come from #517. The worker's builds and fixes come from #516 and #518, which merged while this branch was in review.
 - `gate_failed` (#487) is the pattern: instructions in the run facts, which follow every prompt, and checks before the push.
 - #624, root cause: the stop time was a fixed time (about 5 s after the start), and the fake had to start and commit before it. A comment on the issue names the same fault in the `setsid` test of `internal/runners/local_test.go`, whose fake handler gave its child 5 s to start.
 
@@ -39,7 +39,7 @@
 
 ## Decisions
 
-- **D1** [ambiguity] INTEGRATION-SPEC §12.4 "Contract versions": a result names the worker's `AGENT_LOOP_CONTRACT` version when that is a lower 1.x than the handler's, not always `run.Version`. Why: §12.4 says results use `run.Version` and that any 1.x input still runs, but a worker refuses a result for a minor above its own (§2), so every run under an older agent-loop would fail.
+- **D1** [conflict] INTEGRATION-SPEC §12.4 "Contract versions": a result names the worker's `AGENT_LOOP_CONTRACT` version when that is a lower 1.x than the handler's, not always `run.Version`. Why: §12.4 says results use `run.Version` and that any 1.x input still runs, but a worker refuses a result for a minor above its own (§2), so every run under an older agent-loop would fail. Owner: approved (2026-12-23): "the handler answers with the older contract version when it runs under an older agent-loop". §12.4 is corrected in this PR.
 - **D2** [gap] INTEGRATION-SPEC §3.6: an `environment_failed` run without `environment` or `environment_check`, or whose `log` isn't a plain file name, is `failed` before Claude starts. A name with a backtick or an unprintable character, such as a newline, is refused too, though the schema's pattern allows it. Why: the handler reads the input without its schema, the prompt must not point Claude at another file, and the rest of such a name would read as part of the prompt.
 - **D3** [gap] INTEGRATION-SPEC §12.4: between releases, `handlers/CHANGELOG.md` has an `Unreleased` section that names the contract versions, and the handlers' README says which version the last release speaks. Why: 0.5.0 speaks 1.1, so its section can't say 1.2.
 - **D4** [gap] INTEGRATION-SPEC §12.4: the run facts also tell the agent to keep the Dockerfile's final stage on the base image, which they name, pinned to a version, a digest or both (TECHNICAL-SPEC §7.2), and that a digest pin stays a digest pin. Why: a fix that breaks the base rule fails the next check, and a missing Dockerfile has no `FROM` line to copy.
@@ -57,10 +57,12 @@
 
 ## Risks and open questions
 
-- The handlers' README says that agent-loop starts no environment fixes yet. #518 has to remove that.
+- None open. #518 merged first, so this branch removed the README's note that agent-loop starts no environment fixes yet.
 
 ## Outcome
 
 Done as planned. The project-environment guide is #520. No follow-up issues besides the spec one.
 
-Review round 1: R3 and R6 added tests, R4 made the log-name check stricter (D2), R5 made the prompt name the base image and its pins (D4), and R7 moved the root README's example to contract 1.2. R1 (D1 departs from §12.4) waits for the owner's ruling. R2 was pending CI.
+Review round 1: R3 and R6 added tests, R4 made the log-name check stricter (D2), R5 made the prompt name the base image and its pins (D4), and R7 moved the root README's example to contract 1.2. R1 (D1 departs from §12.4): the owner approved D1 on 2026-12-23, so the code stays, D1 is a `[conflict]` with the ruling, and §12.4 "Contract versions" says what the handler does. R2 was pending CI.
+
+After #516 and #518 merged, the handlers' README says that agent-loop builds the environment and runs the check. The inputs that the worker sends for an environment fix match what the handler reads.

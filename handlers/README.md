@@ -139,8 +139,9 @@ whole change, and an address run returns no replies. A run that commits nothing 
 the failure isn't the change's, Claude returns `needs_owner` with the reason. Like the gate-fix
 instructions, these follow a prompt file or skill too.
 
-agent-loop doesn't build environments or run the check yet, so it starts no `environment_failed` run
-so far.
+From the release after 0.5.0, agent-loop builds the environment from the pushed commit after every
+implement and address run that finishes, and runs the check in it. A failure starts an
+`environment_failed` run, up to `max_fixes` times, when the stage declares `contract = "1.2"`.
 
 ### Mint
 
