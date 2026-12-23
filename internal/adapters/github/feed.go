@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -30,7 +31,7 @@ func (c cursor) String() string {
 
 func parseCursor(s ports.Cursor) (cursor, error) {
 	parts := strings.Split(string(s), ":")
-	bad := fmt.Errorf("github: bad tracker cursor %q: %w", s, ports.ErrConflict)
+	bad := fmt.Errorf("github: bad tracker cursor %q: %w", s, ports.ErrCursorLost)
 	if len(parts) != 4 || parts[0] != cursorVersion {
 		return cursor{}, bad
 	}
@@ -163,11 +164,17 @@ func (t *Tracker) feedEnd(ctx context.Context) (cursor, error) {
 
 // eventsAfter reads the repository's issue events, newest first, until the
 // event after; it returns the newer ones oldest first. If after is set and
-// no longer in the feed, events were lost: ErrConflict (work plan D5).
+// no longer in the feed, events were lost: ErrCursorLost (work plan D5).
+//
+// When the first page doesn't reach after, it reads the feed's last page
+// next. GitHub's feed is up to 300 pages, and walking them all to find the
+// cursor gone can take longer than a poll may (work plan #550 D6).
 func (t *Tracker) eventsAfter(ctx context.Context, after int64) ([]issueEvent, error) {
 	var newer []issueEvent
-	found := after == 0
-	err := t.c.Pages(ctx, asLoop, t.c.RepoPath("/issues/events"), nil, func(page json.RawMessage) (bool, error) {
+	found, first := after == 0, true
+	path := t.c.RepoPath("/issues/events")
+	lost := fmt.Errorf("github: tracker cursor event %d is no longer in the events feed: %w", after, ports.ErrCursorLost)
+	err := t.c.linkedPages(ctx, asLoop, path, nil, func(page json.RawMessage, link string) (bool, error) {
 		var evs []issueEvent
 		if err := decode(page, &evs, "/issues/events"); err != nil {
 			return false, err
@@ -179,13 +186,27 @@ func (t *Tracker) eventsAfter(ctx context.Context, after int64) ([]issueEvent, e
 			}
 			newer = append(newer, e)
 		}
+		if last := lastLink(link); first && after != 0 && last != "" && last != nextLink(link) {
+			body, _, err := t.c.doURL(ctx, asLoop, http.MethodGet, last, path, nil)
+			if err != nil {
+				return false, err
+			}
+			var oldest []issueEvent
+			if err := decode(body, &oldest, "/issues/events"); err != nil {
+				return false, err
+			}
+			if n := len(oldest); n > 0 && oldest[n-1].ID > after {
+				return false, lost
+			}
+		}
+		first = false
 		return true, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("github: tracker cursor event %d is no longer in the events feed: %w", after, ports.ErrConflict)
+		return nil, lost
 	}
 	sort.Slice(newer, func(i, j int) bool { return newer[i].ID < newer[j].ID })
 	return newer, nil

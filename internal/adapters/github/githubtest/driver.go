@@ -405,12 +405,12 @@ func (d *Driver) Push(as ports.Actor, branch string) (ports.Commit, error) {
 		_, n, _ := strings.Cut(d.Repo, "/")
 		repo, branch = owner+"/"+n, name
 	}
-	if _, err := d.tipIn(as, repo, branch); err != nil {
-		base, err := d.tipIn(as, repo, d.base())
-		if err != nil {
+	tip, err := d.tipIn(as, repo, branch)
+	if err != nil {
+		if tip, err = d.tipIn(as, repo, d.base()); err != nil {
 			return "", err
 		}
-		if err := d.createRef(as, repo, "refs/heads/"+branch, base); err != nil {
+		if err := d.createRef(as, repo, "refs/heads/"+branch, tip); err != nil {
 			return "", err
 		}
 	}
@@ -424,19 +424,19 @@ func (d *Driver) Push(as ports.Actor, branch string) (ports.Commit, error) {
 	// cases anchor their findings (#339 D9). The push is numbered once, so
 	// a retried write adds the same line.
 	line := fmt.Sprintf("push %d by %s\n", d.pushes, as.Login)
-	return d.writeContents(as, repo, branch, file, "conformance push", func(old string) string { return line + old })
+	return d.writeContents(as, repo, branch, tip, file, "conformance push", func(old string) string { return line + old })
 }
 
 // PushFiles commits each of files to branch through the contents API, one
 // commit per file in path order, creating the branch from the base tip if
 // it doesn't exist. It returns the last commit. Forks aren't supported.
 func (d *Driver) PushFiles(as ports.Actor, branch string, files map[string]string) (ports.Commit, error) {
-	if _, err := d.tip(as, branch); err != nil {
-		base, err := d.tip(as, d.base())
-		if err != nil {
+	tip, err := d.tip(as, branch)
+	if err != nil {
+		if tip, err = d.tip(as, d.base()); err != nil {
 			return "", err
 		}
-		if err := d.createRef(as, d.Repo, "refs/heads/"+branch, base); err != nil {
+		if err := d.createRef(as, d.Repo, "refs/heads/"+branch, tip); err != nil {
 			return "", err
 		}
 	}
@@ -448,11 +448,11 @@ func (d *Driver) PushFiles(as ports.Actor, branch string, files map[string]strin
 	var last ports.Commit
 	for _, p := range paths {
 		content := files[p]
-		c, err := d.writeContents(as, d.Repo, branch, p, "conformance push "+p, func(string) string { return content })
+		c, err := d.writeContents(as, d.Repo, branch, tip, p, "conformance push "+p, func(string) string { return content })
 		if err != nil {
 			return "", err
 		}
-		last = c
+		last, tip = c, string(c)
 	}
 	return last, nil
 }
@@ -460,20 +460,22 @@ func (d *Driver) PushFiles(as ports.Actor, branch string, files map[string]strin
 // contentsWriteTries bounds the tries of one contents write (#509 D1).
 const contentsWriteTries = 4
 
-// writeContents writes path on branch of repo through the contents API,
-// with the content build makes from the file's current content ("" when
-// there is none), and returns the commit. Right after a push GitHub can
+// writeContents writes path on branch of repo, whose tip is before, through
+// the contents API, with the content build makes from the file's current
+// content ("" when there is none), and returns the commit. Right after a push GitHub can
 // still serve the file's old blob, so the PUT is refused with 409 "does
 // not match", and the contents API answers a 5xx now and then: either is
 // tried again, up to contentsWriteTries times with the read retry's
 // waits, reading the file afresh first. A PUT carries the blob SHA it
 // replaces, so a repeat of a write that landed is refused, not applied;
 // and when a later read of the file holds what a PUT that got a 5xx or no
-// answer sent, that write landed and the branch tip is returned without
-// writing again, even if a stale read and a 409 came in between (#509
-// D2, D3); a PUT that would not change the file is never taken as landed.
-// Any other error is returned at once.
-func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message string, build func(old string) string) (ports.Commit, error) {
+// answer sent, and the branch's tip has moved from before, that write landed
+// and the tip is returned without writing again, even if a stale read and a
+// 409 came in between (#509 D2, D3). If the tip has not moved, the file held
+// that content already, because the read the PUT was built from was stale:
+// the same content is written again (#553). A PUT that would not change the
+// file is never taken as landed. Any other error is returned at once.
+func (d *Driver) writeContents(as ports.Actor, repo, branch, before, path, message string, build func(old string) string) (ports.Commit, error) {
 	step := d.ReadRetryStep
 	if step <= 0 {
 		step = time.Second
@@ -498,12 +500,19 @@ func (d *Driver) writeContents(as ports.Actor, repo, branch, path, message strin
 			raw, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
 			old = string(raw)
 			in["sha"] = cur.SHA
-			if lost[old] {
-				tip, terr := d.tipIn(as, repo, branch)
+		}
+		sent := ""
+		if lost[old] {
+			tip, terr := d.tipIn(as, repo, branch)
+			if terr != nil || tip != before {
 				return ports.Commit(tip), terr
 			}
+			// Not build(old): if the tip read is the stale one, the write
+			// did land, and building on it would add a Push's line twice.
+			sent = old
+		} else {
+			sent = build(old)
 		}
-		sent := build(old)
 		in["content"] = base64.StdEncoding.EncodeToString([]byte(sent))
 		var out struct {
 			Commit struct {

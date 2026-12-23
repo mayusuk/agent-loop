@@ -9,7 +9,7 @@ There are three live tiers. Run them in this order, since each needs what the on
 | Tier | Test | Needs |
 | --- | --- | --- |
 | Temporal | `TestLiveTemporal_DevServer`, `TestLiveTemporal_ComposeStack`, `TestLiveTemporal_CapableHostWait`, `TestLiveTemporal_Upgrade`, `TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild` (`internal/workflows`) | Network for the dev server download, or Docker for Compose; the previous release's tag (`git fetch --tags`) for `_Upgrade` |
-| GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C25 | A sandbox repository, three apps, three accounts |
+| GitHub adapter | `TestLiveConformance` (`internal/adapters/github`), C1–C28 (C28 can't be scripted on GitHub and checks nothing there) | A sandbox repository, three apps, three accounts |
 | Scenario | `TestScenario11_1_Live`, `TestScenario11_1_Live_Step9`, `TestScenario11_2_Live`, `TestScenario_GateFix_Live` (`cmd/agent-loop`) | A sandbox set up with `agent-loop init`, a running server, the scripted handler |
 
 ## 0. One-time setup for the release gate

@@ -2,6 +2,7 @@ package ports
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -14,6 +15,10 @@ var (
 	// ErrConflict: a precondition failed, for example the item changed
 	// since it was read (Claim).
 	ErrConflict = errors.New("conflict")
+	// ErrCursorLost: a change feed can't continue from the cursor, because
+	// its position is gone or it can't be read, so events may have been
+	// missed. It is a kind of ErrConflict (WorkTracker.Changes only).
+	ErrCursorLost = fmt.Errorf("cursor lost: %w", ErrConflict)
 	// ErrRateLimited: the service refused the call for its rate limit.
 	// Errors of this class are *RateLimitError, which carries the retry time.
 	ErrRateLimited = errors.New("rate limited")

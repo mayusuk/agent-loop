@@ -2,7 +2,9 @@ package github_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -90,7 +92,7 @@ func TestChangesAssigneeHuman(t *testing.T) {
 }
 
 // TestChangesCursor: an empty cursor is the current end; a bad cursor or one
-// whose event is gone is ErrConflict (fake D2, D8, work plan D5).
+// whose event is gone is ErrCursorLost, a kind of ErrConflict (#550; fake D2, D8, work plan D5).
 func TestChangesCursor(t *testing.T) {
 	p := newStub(t, 100)
 	// An empty repository: the cursor still works once events arrive.
@@ -109,12 +111,12 @@ func TestChangesCursor(t *testing.T) {
 		t.Error("an empty cursor returned events")
 	}
 	for _, bad := range []ports.Cursor{"x", "gh1:1:2", "gh2:1:2:3", "gh1:a:0:0", "gh1:-1:0:0"} {
-		if _, _, err := p.tracker.Changes(ctx, bad); !errors.Is(err, ports.ErrConflict) {
-			t.Errorf("cursor %q: %v, want ErrConflict", bad, err)
+		if _, _, err := p.tracker.Changes(ctx, bad); !errors.Is(err, ports.ErrCursorLost) || !errors.Is(err, ports.ErrConflict) {
+			t.Errorf("cursor %q: %v, want ErrCursorLost", bad, err)
 		}
 	}
-	if _, _, err := p.tracker.Changes(ctx, "gh1:5:0:0"); !errors.Is(err, ports.ErrConflict) {
-		t.Errorf("cursor before the feed's oldest event: %v, want ErrConflict", err)
+	if _, _, err := p.tracker.Changes(ctx, "gh1:5:0:0"); !errors.Is(err, ports.ErrCursorLost) {
+		t.Errorf("cursor before the feed's oldest event: %v, want ErrCursorLost", err)
 	}
 	// Nothing new: the polls are answered 304.
 	before := len(p.srv.Requests())
@@ -125,6 +127,55 @@ func TestChangesCursor(t *testing.T) {
 		if r.Status != http.StatusNotModified {
 			t.Errorf("%s %s?%s answered %d, want 304", r.Method, r.Path, r.Query, r.Status)
 		}
+	}
+}
+
+// TestChangesFindsALostCursorInTwoReads: a cursor older than the feed's last
+// page is lost without walking the feed (#550), and one that is still in the
+// feed, on any page, loses nothing.
+func TestChangesFindsALostCursorInTwoReads(t *testing.T) {
+	p := newStub(t, 1000)
+	owner := actorOf(p.owner)
+	it := p.item(t, owner)
+	_, start := feed(t, p, "")
+	const n = 350 // four pages of 100
+	for i := 0; i < n; i++ {
+		must(t, p.driver.SetMarker(owner, it, ports.MarkerPaused, i%2 == 0))
+	}
+	eventReads := func(from int) int {
+		reads := 0
+		for _, r := range p.srv.Requests()[from:] {
+			if strings.HasSuffix(r.Path, "/issues/events") {
+				reads++
+			}
+		}
+		return reads
+	}
+	before := len(p.srv.Requests())
+	if _, _, err := p.tracker.Changes(ctx, "gh1:5:0:0"); !errors.Is(err, ports.ErrCursorLost) {
+		t.Errorf("lost cursor: %v, want ErrCursorLost", err)
+	}
+	if got := eventReads(before); got != 2 {
+		t.Errorf("a lost cursor took %d reads of the events feed, want 2", got)
+	}
+	evs, end, err := p.tracker.Changes(ctx, start)
+	must(t, err)
+	if len(evs) != n {
+		t.Errorf("a cursor on the last page: %d events, want %d", len(evs), n)
+	}
+	// A failed read of the last page isn't a lost cursor.
+	p2 := newStub(t, 1000)
+	p2.srv.Fail("GET", `/issues/events$`, http.StatusOK, http.Header{"Link": {fmt.Sprintf(`<%s/repos/acme/widgets/issues/events?page=2>; rel="next", <%s/gone>; rel="last"`, p2.srv.URL, p2.srv.URL)}},
+		`[{"id":999999}]`, 1)
+	if _, _, err := p2.tracker.Changes(ctx, "gh1:5:0:0"); err == nil || errors.Is(err, ports.ErrCursorLost) {
+		t.Errorf("last page unreadable: %v, want an error other than ErrCursorLost", err)
+	}
+	// A poll that is up to date still reads only the first page.
+	before = len(p.srv.Requests())
+	_, _, err = p.tracker.Changes(ctx, end)
+	must(t, err)
+	if got := eventReads(before); got != 1 {
+		t.Errorf("an up-to-date poll took %d reads of the events feed, want 1", got)
 	}
 }
 

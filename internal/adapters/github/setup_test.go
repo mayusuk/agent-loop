@@ -605,6 +605,37 @@ func TestFR1AC5_UpToDateWhereChecksAreDefined(t *testing.T) {
 			t.Error("classic strict not set")
 		}
 	})
+	// "Up to date" on a rule with no checks has no effect, so the change is
+	// still offered on the rule that has them (#542 D2).
+	strictEmpty := githubtest.Ruleset{Name: "empty", Target: "branch", Include: []string{"~DEFAULT_BRANCH"}, Rules: []string{"required_status_checks"},
+		Params: map[string]map[string]any{"required_status_checks": {"strict_required_status_checks_policy": true, "required_status_checks": []any{}}}}
+	t.Run("StrictRulesetWithoutChecks", func(t *testing.T) {
+		srv, _, c := setupStub(t)
+		srv.AddRuleset(strictEmpty)
+		srv.RequireClassicChecks("build")
+		s := newSetup(t, c)
+		bc, err := s.UpToDate(context.Background())
+		if err != nil || bc.UpToDate || bc.Change == nil || !strings.Contains(bc.Change.Summary, "classic protection") {
+			t.Fatalf("%+v %v", bc, err)
+		}
+		apply(t, []github.SetupChange{*bc.Change})
+		if bc, err = s.UpToDate(context.Background()); err != nil || bc.Change != nil || !bc.UpToDate {
+			t.Errorf("second run: %+v %v", bc, err)
+		}
+	})
+	t.Run("StrictClassicWithoutChecks", func(t *testing.T) {
+		srv, _, c := setupStub(t)
+		rs := strictEmpty
+		rs.Name = "ci"
+		rs.Params = map[string]map[string]any{"required_status_checks": {"strict_required_status_checks_policy": false,
+			"required_status_checks": []any{map[string]any{"context": "test"}}}}
+		srv.AddRuleset(rs)
+		srv.Fail("GET", `/branches/main/protection/required_status_checks$`, 200, nil, `{"strict":true,"contexts":[]}`, 0)
+		bc, err := newSetup(t, c).UpToDate(context.Background())
+		if err != nil || bc.UpToDate || bc.Change == nil || !strings.Contains(bc.Change.Summary, `ruleset "ci"`) {
+			t.Errorf("%+v %v", bc, err)
+		}
+	})
 	t.Run("NoChecks", func(t *testing.T) {
 		_, _, c := setupStub(t)
 		bc, err := newSetup(t, c).UpToDate(context.Background())
