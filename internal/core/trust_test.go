@@ -172,6 +172,28 @@ func TestD53_AMovedHeadStartsTheRunAgain(t *testing.T) {
 			t.Fatalf("run = %+v", r)
 		}
 	})
+	t.Run("gate fix", func(t *testing.T) {
+		// Nobody has read the new head's gates, so the ones that failed on
+		// the old head say nothing about it (FR-5 AC8).
+		h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		if h.s.GateFixes != 1 {
+			t.Errorf("%d gate fixes, want the posted one to stay counted", h.s.GateFixes)
+		}
+		h.gates("h2", pass("test")).reviewKind(contract.KindRound)
+		if r := h.runStage(); r.Attempt != 1 || r.Review.Commit != "h2" {
+			t.Errorf("run = %+v", r)
+		}
+	})
+	t.Run("gate fix, and the gate fails there too", func(t *testing.T) {
+		h := checkingH1(t, Policy{}).gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		h.result(contract.OutcomeFailed).addressMode(contract.ModeGateFailed)
+		h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).checking(contract.KindRound)
+		h.gates("h2", fail("lint")).addressMode(contract.ModeGateFailed)
+		if r := h.runStage(); r.Attempt != 1 || len(r.Address.FailedGates) != 1 || r.Address.FailedGates[0].Name != "lint" || r.Status.Attempt != 2 {
+			t.Errorf("run = %+v", r)
+		}
+	})
 	t.Run("another run", func(t *testing.T) {
 		h := inReview(t, Policy{})
 		h.do(RunMoved{At: h.at(), RunID: "other", Head: "h2"}).noRunStage()

@@ -278,16 +278,24 @@ func (d *decision) crashed(e StageCrashed) {
 
 // runMoved starts the run again on the head its worker found, with the same
 // attempt (TECHNICAL-SPEC §8.3). A review goes through checking first, since
-// no gate was read on that head.
+// no gate was read on that head. So does a gate fix, with the kept review:
+// the gates that failed on the old head say nothing about the new one.
 func (d *decision) runMoved(e RunMoved) {
 	r := d.current(e.RunID)
 	if r == nil || d.s.Change == nil {
 		return
 	}
 	d.headMoved(HeadMoved{At: e.At, Commit: e.Head})
+	if r.Address != nil && r.Address.Mode == contract.ModeGateFailed {
+		d.start(plan{stage: contract.StageReview, kind: d.reviewKind()}, 1, 0)
+		if d.s.State != StateEscalated {
+			d.rule = "FR-5 AC8 the head moved before the gate fix started: check the gates again for the kept review"
+		}
+		return
+	}
 	d.start(planOf(r), r.Attempt, r.Crashes)
 	if d.s.State != StateEscalated {
-		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the environment was built: start again with it, same attempt"
+		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the run's handler started: start again with it, same attempt"
 	}
 }
 
