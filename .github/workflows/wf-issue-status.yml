@@ -64,13 +64,32 @@ jobs:
               numbers=$n
             fi
           fi
+          # A failed call doesn't stop the other issues, but it fails the run (#594).
+          failed=
+          err=$(mktemp)
           for n in $numbers; do
             # gh issue view also answers for a pull request, which a branch name can give.
-            state=$(gh issue view "$n" --json state,url --jq 'select(.url | test("/pull/[0-9]+$") | not) | .state' 2>/dev/null) || state=
-            [ -n "$state" ] || { echo "#$n is not an issue"; continue; }
-            gh issue edit "$n" --add-label status:done --remove-label status:ready,status:in-progress,status:in-review,status:blocked || true
-            if [ "$state" = OPEN ]; then
-              gh issue close "$n" --comment "Merged in $PR_URL."
+            if ! state=$(gh issue view "$n" --json state,url --jq 'select(.url | test("/pull/[0-9]+$") | not) | .state' 2>"$err"); then
+              # Only a number that doesn't exist may be skipped; any other error is a failure.
+              if ! grep -q "Could not resolve to an issue or pull request with the number of $n\b" "$err"; then
+                cat "$err" >&2
+                echo "#$n could not be looked up" >&2
+                failed="$failed #$n"
+                continue
+              fi
+              state=
             fi
-            echo "#$n done"
+            [ -n "$state" ] || { echo "#$n is not an issue"; continue; }
+            ok=1
+            gh issue edit "$n" --add-label status:done --remove-label status:ready,status:in-progress,status:in-review,status:blocked || ok=0
+            if [ "$state" = OPEN ]; then
+              gh issue close "$n" --comment "Merged in $PR_URL." || ok=0
+            fi
+            if [ "$ok" = 1 ]; then
+              echo "#$n done"
+            else
+              echo "#$n could not be updated" >&2
+              failed="$failed #$n"
+            fi
           done
+          [ -z "$failed" ] || { echo "update these issues by hand, or run this job again:$failed" >&2; exit 1; }
