@@ -583,11 +583,11 @@ Some commands don't need the server. `init`, `project validate`, `plan validate`
 | Code | Severity | When |
 |---|---|---|
 | `environment_base` | error | The Dockerfile breaks the base rule, on `environment.dockerfile`, naming the line. Also a stage's pre-built `image` that is on this host and lacks the `dev.agent-loop.base` label, on `stages.<stage>.image` |
-| `docker_too_old` | error | A docker stage uses `[environment]`, and the Docker daemon on this host is older than Docker Engine 23.0 (§7.2 "The frontend") |
+| `docker_too_old` | error | The profile has `[environment]`, and the Docker daemon on this host is older than Docker Engine 23.0 (§7.2 "The frontend") |
 | `environment_missing` | error | A stage has `runner = "docker"` and no `image`, and the profile has no `[environment]`. It replaces the error that `image` is required |
 | `dockerfile_missing` | error | `environment.dockerfile` isn't a regular file, or `environment.context` isn't a directory, in the repository (§7.2) |
 
-A project with `[environment]` needs Docker whatever runner its stages use, so `docker_unreachable` applies to it as to a docker stage. `image_not_local` is only for a stage's `image`: validate builds nothing and doesn't say whether the environment is built yet.
+A project with `[environment]` needs Docker whatever runner its stages use, so `docker_unreachable` applies to it as to a docker stage, and so does `docker_too_old`. `image_not_local` is only for a stage's `image`: validate builds nothing and doesn't say whether the environment is built yet.
 
 **Project reload** (#525, #532):
 
