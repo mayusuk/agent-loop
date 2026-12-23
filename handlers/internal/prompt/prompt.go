@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -336,6 +337,9 @@ func EnvironmentFix(in contract.Input) bool {
 // CheckEnvironmentFix checks that an environment_failed run has the fields
 // its prompt needs. The log must be a plain file name beside input.json, so
 // the prompt never points the agent anywhere else (INTEGRATION-SPEC §3.6).
+// It can't hold a backtick or an unprintable character such as a newline
+// either: the run facts give it between backticks, and the rest of such a
+// name would read as part of the prompt.
 func CheckEnvironmentFix(in contract.Input) error {
 	if !EnvironmentFix(in) {
 		return nil
@@ -343,7 +347,8 @@ func CheckEnvironmentFix(in contract.Input) error {
 	if in.Environment == nil || in.EnvironmentCheck == nil {
 		return errors.New("an environment_failed run needs environment and environment_check")
 	}
-	if l := in.EnvironmentCheck.Log; l == "" || l == "." || l == ".." || strings.ContainsAny(l, `/\`) {
+	unprintable := func(r rune) bool { return !unicode.IsPrint(r) }
+	if l := in.EnvironmentCheck.Log; l == "" || l == "." || l == ".." || strings.ContainsAny(l, "/\\`") || strings.ContainsFunc(l, unprintable) {
 		return fmt.Errorf("environment_check.log %q is not a file name", l)
 	}
 	return nil

@@ -40,9 +40,9 @@
 ## Decisions
 
 - **D1** [ambiguity] INTEGRATION-SPEC §12.4 "Contract versions": a result names the worker's `AGENT_LOOP_CONTRACT` version when that is a lower 1.x than the handler's, not always `run.Version`. Why: §12.4 says results use `run.Version` and that any 1.x input still runs, but a worker refuses a result for a minor above its own (§2), so every run under an older agent-loop would fail.
-- **D2** [gap] INTEGRATION-SPEC §3.6: an `environment_failed` run without `environment` or `environment_check`, or whose `log` isn't a plain file name, is `failed` before Claude starts. Why: the handler reads the input without its schema, and the prompt must not point Claude at another file.
+- **D2** [gap] INTEGRATION-SPEC §3.6: an `environment_failed` run without `environment` or `environment_check`, or whose `log` isn't a plain file name, is `failed` before Claude starts. A name with a backtick or an unprintable character, such as a newline, is refused too, though the schema's pattern allows it. Why: the handler reads the input without its schema, the prompt must not point Claude at another file, and the rest of such a name would read as part of the prompt.
 - **D3** [gap] INTEGRATION-SPEC §12.4: between releases, `handlers/CHANGELOG.md` has an `Unreleased` section that names the contract versions, and the handlers' README says which version the last release speaks. Why: 0.5.0 speaks 1.1, so its section can't say 1.2.
-- **D4** [gap] INTEGRATION-SPEC §12.4: the run facts also tell the agent to keep the Dockerfile's final stage on a pinned version of the base image. Why: a fix that breaks the base rule fails the next check.
+- **D4** [gap] INTEGRATION-SPEC §12.4: the run facts also tell the agent to keep the Dockerfile's final stage on the base image, which they name, pinned to a version, a digest or both (TECHNICAL-SPEC §7.2), and that a digest pin stays a digest pin. Why: a fix that breaks the base rule fails the next check, and a missing Dockerfile has no `FROM` line to copy.
 - **D5** [open] INTEGRATION-SPEC §12.4: review and mint prompts say nothing about the environment. §3.6 says a tool missing from the environment is a review finding, but §12.4 gives the run facts only to implement and address runs.
 - **D6** [open] INTEGRATION-SPEC §12.2, §12.4: the text on `init` (step 6), the profile example and the note on `TestI12_4_ReadmeProfileHasMint` still say contract `"1.1"`. They are now 1.2, as §12.4 "Project environments" says.
 
@@ -62,3 +62,5 @@
 ## Outcome
 
 Done as planned. The project-environment guide is #520. No follow-up issues besides the spec one.
+
+Review round 1: R3 and R6 added tests, R4 made the log-name check stricter (D2), R5 made the prompt name the base image and its pins (D4), and R7 moved the root README's example to contract 1.2. R1 (D1 departs from §12.4) waits for the owner's ruling. R2 was pending CI.

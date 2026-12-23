@@ -42,7 +42,7 @@ These rules come from the handler that started you, and they hold whatever the p
 - Environment check log: `/run/environment-check.log`
 - Draft file: `/run/tmp/agent-draft.json`
 
-The project's environment is the container image that `agent/Dockerfile` builds. Every tool the change needs must be added to that Dockerfile in the same change: after the handler pushes, agent-loop builds the environment from it and runs the check command in a fresh container, where nothing you installed by hand exists. Keep its final stage built on a pinned version of the agent-loop base image. You run in a container, so you may install whatever you need in it to do the work, but none of it is kept. You aren't root, so you can't install a system package here: add it to the Dockerfile.
+The project's environment is the container image that `agent/Dockerfile` builds. Every tool the change needs must be added to that Dockerfile in the same change: after the handler pushes, agent-loop builds the environment from it and runs the check command in a fresh container, where nothing you installed by hand exists. Keep its final stage built on the agent-loop base image, `ghcr.io/mayusuk/agent-loop-base`, pinned to an exact version (`:<X.Y.Z>`), a digest (`@sha256:<...>`) or both, never `latest`. A digest pin stays a digest pin. You run in a container, so you may install whatever you need in it to do the work, but none of it is kept. You aren't root, so you can't install a system package here: add it to the Dockerfile.
 
 This is an environment fix. The change was already made and pushed by an earlier run, but its environment couldn't be built. Fix that, and nothing else: don't start the work again. There are no findings or comments to answer.
 
