@@ -351,6 +351,8 @@ type Escalation struct {
 	// NoEnvironmentFixes: its coder stage's contract has none.
 	EnvironmentCheck   *FailedCheck `json:",omitempty"`
 	NoEnvironmentFixes bool         `json:",omitempty"`
+	// LateHost: a time_limit escalation's run waited for the code host.
+	LateHost *LateHost `json:",omitempty"`
 	// Trust marks an untrusted-change escalation, which a resume approves
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool

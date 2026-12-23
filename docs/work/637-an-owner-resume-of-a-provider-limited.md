@@ -3,7 +3,7 @@
 **Issue:** [#637](https://github.com/mayusuk/agent-loop/issues/637) (bug), with [#638](https://github.com/mayusuk/agent-loop/issues/638) (bug)
 **Branch:** `issue/637-an-owner-resume-of-a-provider-limited`
 **Base:** `origin/main @ 4eefec0` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -24,8 +24,8 @@ Two small bugs found in the reviews of #634 and #636. An owner's resume of a pro
 
 - [x] #637: failing workflow test, then the core and the version gate
 - [x] #637: record the item's history on the old and the new code, and replay both
-- [ ] #638: failing tests, then the warning, the run's log and the escalation's text
-- [ ] Changelog and guide
+- [x] #638: failing tests, then the warning, the run's log and the escalation's text
+- [x] Changelog and guide
 
 ## Acceptance criteria
 
@@ -39,6 +39,9 @@ Two small bugs found in the reviews of #634 and #636. An owner's resume of a pro
 - **D1** [ambiguity] TECHNICAL-SPEC §6.3: the bypass that a resume of a provider-limit wait gives is "used up by the item's next admission". That now means the next agent stage: a gate check, a base update or a merge check before it doesn't use it up, and a pause before it keeps it. Why: FR-16 AC5 lets the item's stage start despite the hold, and none of those is an agent stage. #518 D14 reads it the same way for the environment check.
 - **D2** [gap] TECHNICAL-SPEC §6.3: when the item escalates before that agent stage starts, the resume of that escalation drops the bypass. Why: that resume is of something else, and the bypass was for the wait that the owner ended.
 - **D3** [gap] TECHNICAL-SPEC §6.3: an item workflow run that already took such a resume on older code keeps the old behaviour until it continues as new. Why: its recorded history must replay.
+- **D4** [gap] PRODUCT-SPEC FR-10 AC1, TECHNICAL-SPEC §6.5: a run whose wait for a late code host (#632 D6) reaches the time limit still escalates as `time_limit`. The comment adds that no handler ran, the pushed commit, the head the code host showed and what to do; the status record and the notification stay as they are. Why: FR-10 AC1 asks for the cause and the next step, and a new reason code would change the record's contract.
+- **D5** [gap] TECHNICAL-SPEC §6.5: that wait ends a tenth of the time left before the time limit, at most 10 seconds. Why: a worker's activity reaches its own deadline a little before the run's, and Temporal then ends it with no report, so the comment couldn't say why.
+- **D6** [gap] TECHNICAL-SPEC §8.3: the warning is logged once in a run, at the first late check, also when the code host catches up later. Why: a wait can last hours, and checks up to 30 seconds apart would fill the log.
 
 ## Verification
 
@@ -50,4 +53,4 @@ Beyond the standard checks: `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=
 
 ## Outcome
 
-_Filled in before shipping._
+As planned. The history from before #637 was recorded by running the new recorder on the old code. The fix of a late wait that reported nothing on a real worker (D5) came up while writing the test for #638.

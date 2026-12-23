@@ -342,7 +342,7 @@ func (d *decision) timedOut(e StageTimedOut) {
 	if r == nil {
 		return
 	}
-	d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: r.Stage}, "FR-18 AC4 time limit")
+	d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: r.Stage, LateHost: e.LateHost}, "FR-18 AC4 time limit")
 }
 
 // dailyLimit moves the item to waiting_limit, keeping the refused run

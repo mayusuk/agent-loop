@@ -165,6 +165,16 @@ type RunMoved struct {
 type StageTimedOut struct {
 	At
 	RunID string
+	// LateHost: the whole limit went to a wait for the code host, and no
+	// handler started.
+	LateHost *LateHost `json:",omitempty"`
+}
+
+// LateHost is a code host that is behind a push: it still shows the head
+// Shown, and the run's tree is at the pushed Commit (TECHNICAL-SPEC §8.3).
+type LateHost struct {
+	Commit string
+	Shown  string
 }
 
 // DailyLimitReached: the project refused the pending agent run because the

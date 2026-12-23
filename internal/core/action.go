@@ -178,6 +178,9 @@ type PostStatus struct {
 	// record doesn't have them (INTEGRATION-SPEC §6.5).
 	EnvironmentCheck   *FailedCheck `json:",omitempty"`
 	NoEnvironmentFixes bool         `json:",omitempty"`
+	// LateHost is for the text of a time_limit escalation of a run that
+	// waited for the code host. The record doesn't have it.
+	LateHost *LateHost `json:",omitempty"`
 }
 
 // Notify notifies the owner (FR-11 AC3).

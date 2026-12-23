@@ -245,7 +245,7 @@ func (d *decision) announce(e Escalation) {
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
 			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses),
 			Links: slices.Clone(e.Links), RerunStops: slices.Clone(e.RerunStops),
-			EnvironmentCheck: e.EnvironmentCheck, NoEnvironmentFixes: e.NoEnvironmentFixes},
+			EnvironmentCheck: e.EnvironmentCheck, NoEnvironmentFixes: e.NoEnvironmentFixes, LateHost: e.LateHost},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)

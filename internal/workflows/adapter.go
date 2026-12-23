@@ -219,6 +219,10 @@ func (a *Activities) statusText(item string, act core.PostStatus) string {
 		}
 		b.WriteString("\n\nThe check's log is on the worker: `agent-loop log " + item + "`.")
 	}
+	if l := act.LateHost; l != nil {
+		fmt.Fprintf(&b, "\n\nNo handler ran. The whole limit went to a wait for the code host, which didn't show the pushed commit %s: it still showed %s. A longer time limit doesn't help. Resume once the code host shows that commit on the change.", l.Commit, l.Shown)
+		b.WriteString("\n\nThe run's log is on the worker: `agent-loop log " + item + "`.")
+	}
 	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateNotStarted {
 		list("Jobs that never started", act.Links)
 		if act.Attempt > 0 {
