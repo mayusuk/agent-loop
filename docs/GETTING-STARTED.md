@@ -389,6 +389,9 @@ the stage's capabilities and `docker`, within the stage's time limit, and uses n
 - Before a review in a project with `[environment]`, agent-loop checks who pushed the change's
   commits, as it does before an address run, because it builds from them. It does the same before an
   implement run whose branch already has commits, and before every environment check.
+  An untrusted commit escalates the item, and nothing is built from it until you resume the item,
+  which approves it.
+- `.dockerignore` can have at most 1,000 patterns and 256 KiB.
 - agent-loop never deletes these images. To build one again, for example to get newer packages,
   remove it with `docker image rm`.
 

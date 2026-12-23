@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -35,11 +36,8 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	c := r.req.Run.EnvironmentCheck
 	broken := c != nil && c.Step == contract.StepBuild
 	if !mint && !broken && r.dir.Head != tip {
-		if cause, err := r.untrustedTree(ctx); err != nil {
-			return "", nil, err
-		} else if cause != "" {
-			rep := r.failed("the project environment wasn't built: " + cause)
-			return "", &rep, nil
+		if rep, err := r.refusedTree(ctx); err != nil || rep != nil {
+			return "", rep, err
 		}
 	}
 
@@ -99,33 +97,58 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	return "", nil, fmt.Errorf("workflows: project environment: %w", err)
 }
 
-// untrustedTree says why nothing may be built from the run's tree, or ""
-// when its commit passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The
-// workflow made that check for the head it knew; a tree at another head, or
-// a run it made no check for, is checked here, after the tree was made.
-func (r *run) untrustedTree(ctx context.Context) (string, error) {
-	rs := r.req.Run
-	if rs.Trust != nil && rs.Head != "" && string(r.dir.Head) == rs.Head {
-		return "", nil
+// refusedTree says why nothing may be built from the run's tree, or nil when
+// its commit passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The check is
+// made here, after the tree was made, for every build: only a report about
+// the tree's own commit lets it be built, whatever the workflow checked
+// before. An untrusted commit is the owner's to approve, and a head that
+// moved starts the run again, so neither uses an attempt.
+func (r *run) refusedTree(ctx context.Context) (*StageReport, error) {
+	a, rs, at := r.a, r.req.Run, core.At{Time: r.a.now()}
+	moved := func(head ports.Commit) *StageReport {
+		return &StageReport{Moved: &core.RunMoved{At: at, RunID: rs.RunID, Head: string(head)}}
 	}
-	what := "the change"
-	var tr ports.TrustReport
-	var err error
-	if rs.Change == "" {
-		what = "branch " + r.branch
-		tr, err = r.a.trustBranch(ctx, r.req.Item, r.branch, r.dir.Head)
-	} else if tr, err = r.a.Host.Trust(ctx, ports.ChangeRef(rs.Change)); err == nil {
-		logUntrusted(ctx, rs.Change, tr)
+	if rs.Head != "" && string(r.dir.Head) != rs.Head {
+		return moved(r.dir.Head), nil
 	}
+	var rep *StageReport
+	what := rs.Change
+	err := a.retry(ctx, func() error {
+		var tr ports.TrustReport
+		var err error
+		if rs.Change == "" {
+			what = r.branch
+			tr, err = a.trustBranch(ctx, r.req.Item, r.branch, r.dir.Head)
+		} else {
+			tr, err = a.Host.Trust(ctx, ports.ChangeRef(rs.Change))
+		}
+		if err != nil {
+			return err
+		}
+		// A fork is never trusted, on any head, and its branch isn't here.
+		fork := slices.Contains(tr.Causes, ports.TrustFork)
+		if tr.Head != r.dir.Head && !fork {
+			// The report is about another commit. The branch's tip says
+			// whether the head moved, or the code host still shows the one
+			// before a push (as movedFrom).
+			tip, err := a.Git.RemoteHead(ctx, a.Repo, r.branch)
+			if err != nil {
+				return err
+			}
+			if tip != r.dir.Head {
+				rep = moved(tip)
+				return nil
+			}
+			return fmt.Errorf("%w: the code host checked %s, not the run's commit %s", ports.ErrTransient, tr.Head, r.dir.Head)
+		}
+		if cr := trustReport(tr); cr.Check(rs.Approved).Untrusted {
+			logUntrusted(ctx, what, tr)
+			rep = &StageReport{Refused: &core.TrustRefused{At: at, RunID: rs.RunID, Report: cr}}
+		}
+		return nil
+	})
 	if err != nil {
-		return "", fmt.Errorf("workflows: trust check: %w", err)
+		return nil, fmt.Errorf("workflows: trust check: %w", err)
 	}
-	var approved []string
-	if rs.Trust != nil {
-		approved = rs.Trust.Approved
-	}
-	if trustReport(tr).Check(approved).Untrusted {
-		return what + " has untrusted commits", nil
-	}
-	return "", nil
+	return rep, nil
 }

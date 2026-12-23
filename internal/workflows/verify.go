@@ -168,8 +168,12 @@ func (a *Activities) TrustedHead(ctx context.Context, req BranchHeadRequest) (Br
 		}
 		out.Head = head
 		tr, err := a.trustBranch(ctx, req.Item, out.Branch, ports.Commit(head))
+		if err != nil {
+			return out, err
+		}
+		logUntrusted(ctx, out.Branch, tr)
 		out.Report = trustReport(tr)
-		return out, err
+		return out, nil
 	}
 	ref := ports.ChangeRef(req.Change)
 	ch, err := a.Host.Change(ctx, ref)
@@ -181,15 +185,15 @@ func (a *Activities) TrustedHead(ctx context.Context, req BranchHeadRequest) (Br
 		if out.Head, err = a.BranchHead(ctx, ch.Branch); err != nil || out.Head == "" {
 			return out, err
 		}
-		if out.Head != string(ch.Head) {
-			// Trust reads the change's commits, so they must be the head's:
-			// GitHub's pull request can still show the head before a push.
-			return BranchHeadReport{}, fmt.Errorf("workflows: change %s doesn't show the head %s of its branch yet: %w", ref, out.Head, ports.ErrTransient)
-		}
 	}
 	tr, err := a.Host.Trust(ctx, ref)
 	if err != nil {
 		return BranchHeadReport{}, err
+	}
+	if !ch.Fork && string(tr.Head) != out.Head {
+		// The report must be about the branch's head: GitHub's pull request
+		// can still show the one before a push.
+		return BranchHeadReport{}, fmt.Errorf("workflows: the code host checked %s of change %s, not its branch's head %s: %w", tr.Head, ref, out.Head, ports.ErrTransient)
 	}
 	logUntrusted(ctx, req.Change, tr)
 	out.Report = trustReport(tr)
@@ -211,11 +215,7 @@ func (a *Activities) trustBranch(ctx context.Context, item, branch string, head 
 			claimed = r.At
 		}
 	}
-	tr, err := a.Host.TrustBranch(ctx, branch, head, claimed)
-	if err == nil {
-		logUntrusted(ctx, branch, tr)
-	}
-	return tr, err
+	return a.Host.TrustBranch(ctx, branch, head, claimed)
 }
 
 // BranchHead is the branch's remote head, empty when it has none.

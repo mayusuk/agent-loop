@@ -22,6 +22,7 @@ A docker stage with no `image` runs in the project's environment: the worker bui
 - `internal/runners/docker.go`: the label check before every run.
 - `internal/workflows/environment.go`: which commit a stage's environment is built from, before the run's tokens are issued.
 - `internal/core/trust.go`: a review in a project with an environment asks for the trust check.
+- `internal/ports`, both adapters: `TrustReport.Head`, the head the check was made on (conformance C10).
 
 ## Steps
 
@@ -46,9 +47,13 @@ A docker stage with no `image` runs in the project's environment: the worker bui
 - **D4** [gap] TECHNICAL-SPEC §7.2 "The label check": containers are created with `--pull never`, and an `agent-loop-env/...` image that is gone is never pulled. Why: `docker create` would otherwise pull an image whose label nobody read, and a public registry could hold someone else's image of that name.
 - **D5** [gap] TECHNICAL-SPEC §6.5: a handler run whose build meets a fault of the host counts as a crash, so it is made again with the same attempt, up to 3 times. Why: §7.2 calls it a fault of the host, not of the change, and §8.5 treats the environment check's the same way.
 - **D6** [gap] TECHNICAL-SPEC §8.3: a review asks for the trust check in every project with `[environment]`, also when its stage runs elsewhere. Why: the core knows only that the project has an environment. The check costs one read, and an untrusted commit would stop the item before its merge anyway.
-- **D7** [open] TECHNICAL-SPEC §8.3: an implement run whose branch has commits but no change is `failed`, and nothing is built. Why: the check for such a branch is `CodeHost.TrustBranch`, which INTEGRATION-SPEC §9.8 gives to #518, and nothing may be built from an unchecked commit. #518 replaces the refusal in `untrustedTree`.
-- **D8** [gap] TECHNICAL-SPEC §8.3: the worker makes the trust check itself, after the tree is ready, when the workflow made none or made it for another head. If that one finds untrusted commits, the run is `failed`. Why: it covers a head that moved, and an item that started before the project had an environment.
+- **D7** [open] TECHNICAL-SPEC §8.3: an implement run whose branch has commits but no change is `failed`, and nothing is built. Why: the check for such a branch is `CodeHost.TrustBranch`, which INTEGRATION-SPEC §9.8 gives to #518, and nothing may be built from an unchecked commit. #518 replaces the refusal in `refusedTree`.
+- **D8** [gap] TECHNICAL-SPEC §8.3: the worker makes the trust check itself, after the tree is ready, before every environment build, whatever the workflow checked. The report names the head it checked (`TrustReport.Head`), and only a report on the tree's own commit lets it be built. An untrusted commit goes to the core as `TrustRefused` and escalates the item, also when the item's policy has no environment, so every run on a change carries the owner's approved commits. When the change's head is another commit than the tree's, the run ends with the new event `RunMoved` and starts again with that head and the same attempt; a review reads that head's gates first. When the code host still reports an older head than the branch's tip, the check is made up to 3 times, and then the run counts as a crash. Why: §8.3 says what must happen but not how the worker learns which commit was checked, or what a late code host means.
 - **D9** [gap] TECHNICAL-SPEC §7.2 "The proxy hint": the proxy writes each host to the log once, not once per request. Why: a build can make thousands of requests to one mirror.
+- **D10** [gap] TECHNICAL-SPEC §7.2 "The context": an ignore file may have at most 256 KiB and 1,000 patterns. A larger one fails the build as the change's fault. Why: every pattern is matched against every path, in the worker that serves all projects, so a small file could use up its memory and time.
+- **D11** [gap] TECHNICAL-SPEC §7.2 "The context": two names of a commit that are one name on the worker's file system, such as `a` and `A` where case doesn't count, fail the build as the change's fault. Why: the build would get other files than the ones hashed, and one of the names could be a symbolic link that leads out of the private copy.
+- **D12** [gap] TECHNICAL-SPEC §7.2 "How it is built": a build's private directory has the worker's instance ID in its name. The sweep removes those of an instance whose lock file proves its process gone, and that lock file goes only after them. Why: §7.2 says the Docker config directory is deleted afterwards, which a killed worker can't do itself.
+- **D13** [gap] TECHNICAL-SPEC §10 (`stage_runs`): a run that ended before its handler because of D8 has the result `untrusted` or `head_moved`. Why: `worker_lost` would be wrong, since the worker answered.
 
 ## Verification
 
@@ -61,5 +66,7 @@ Beyond the standard checks: `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=dar
 ## Outcome
 
 As planned. The tree is now prepared before a run's tokens are issued, for every stage: the workspace uses its own token.
+
+Review round 1 (PR #629): R1 to R9 led to changes: the checked head in the trust report (R1), refusals and moved heads that follow §8.3 instead of failing the run (R2, R3, D8 rewritten), the copy's names (R4, D11), the ignore file's limits (R5, D10), the tests that were missing (R6, R7), the sweep of build directories (R8, D12) and a linked path that counted as no Dockerfile (R9). R10 needed no change. Directories named `al-io-*`, which every docker run makes, still stay after a killed worker; that is older than this change.
 
 For #518: call `Activities.Environments.BuildEnvironment` with the fresh tree and the check's log path. `errors.As` to `*ports.EnvironmentError` is a failed check with step `build`; any other error is no answer.

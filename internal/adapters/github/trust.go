@@ -577,20 +577,20 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	}
 	own := cmp.Commits
 	if len(own) == 0 {
-		return ports.TrustReport{}, nil
+		return ports.TrustReport{Head: ports.Commit(p.Head.SHA)}, nil
 	}
 	v, err := h.view(ctx, p)
 	if err != nil {
 		return ports.TrustReport{}, err
 	}
 	if v.Fork {
-		rep := ports.TrustReport{Causes: []ports.TrustCause{ports.TrustFork}}
+		rep := ports.TrustReport{Head: ports.Commit(p.Head.SHA), Causes: []ports.TrustCause{ports.TrustFork}}
 		for _, c := range own {
 			rep.Commits = append(rep.Commits, ports.Commit(c.SHA))
 		}
 		return rep, nil
 	}
-	return h.trustCommits(ctx, p.Head.Ref, own, time.Time{})
+	return h.trustCommits(ctx, p.Head.Ref, ports.Commit(p.Head.SHA), own, time.Time{})
 }
 
 // TrustBranch makes the checks of Trust, except the fork check, for a branch
@@ -598,20 +598,23 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 // count as pushed at since (INTEGRATION-SPEC §9.8 step 3a).
 func (h *Host) TrustBranch(ctx context.Context, branch string, head ports.Commit, since time.Time) (ports.TrustReport, error) {
 	cmp, err := h.compare(ctx, h.base, string(head))
-	if err != nil || len(cmp.Commits) == 0 {
+	if err != nil {
 		return ports.TrustReport{}, err
+	}
+	if len(cmp.Commits) == 0 {
+		return ports.TrustReport{Head: head}, nil
 	}
 	if since.IsZero() {
 		since = time.Unix(0, 0) // before every ruleset, never trusted
 	}
-	return h.trustCommits(ctx, branch, cmp.Commits, since)
+	return h.trustCommits(ctx, branch, head, cmp.Commits, since)
 }
 
-// trustCommits checks the commits own, which aren't on the base branch, oldest
+// trustCommits checks the commits own of head, which aren't on the base branch, oldest
 // first. With since set they all count as pushed then; otherwise the change
 // feed dates them.
-func (h *Host) trustCommits(ctx context.Context, branch string, own []compareCommit, since time.Time) (ports.TrustReport, error) {
-	var rep ports.TrustReport
+func (h *Host) trustCommits(ctx context.Context, branch string, head ports.Commit, own []compareCommit, since time.Time) (ports.TrustReport, error) {
+	rep := ports.TrustReport{Head: head}
 	named := map[string]bool{}
 	add := func(cause ports.TrustCause, pred func(i int) bool) {
 		hit := false

@@ -189,6 +189,10 @@ const (
 // that the causes make untrusted. The adapter doesn't apply owner approvals:
 // the core drops approved commits (FR-13 AC6) and never approves a fork.
 type TrustReport struct {
+	// Head is the head the check was made on, from the same read, also when
+	// there are no Causes. The report says nothing about any other commit
+	// that isn't reachable from it (TECHNICAL-SPEC §8.3).
+	Head    Commit
 	Causes  []TrustCause
 	Commits []Commit
 }

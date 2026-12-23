@@ -3,7 +3,7 @@
 **Issue:** [#518](https://github.com/mayusuk/agent-loop/issues/518) (feature)
 **Branch:** `issue/518-verifying-state`
 **Base:** `origin/main`, with `issue/516-environment-image` (which holds PR #626's branch) merged in
-**Status:** In progress
+**Status:** Done, waiting for #516
 
 ## Summary
 
@@ -56,3 +56,13 @@ In a project with `[environment]`, a coder's result is held until the project's 
 - **D10** [gap] INTEGRATION-SPEC §9.8 step 3a: the case that dates every commit of the branch at the claim is a test of the GitHub adapter, not of the conformance suite. Why: the fake has no ruleset creation time.
 - **D11** [gap] INTEGRATION-SPEC §3.6: if the check's log is gone when the fix starts, the log file says so. Why: the step and the exit code are still known, and a missing file would break the handler.
 - **D12** [gap] A held result whose item got another open change meanwhile adopts that change with the change's own head, as an implement run does.
+- **D13** [gap] TECHNICAL-SPEC §8.3: an implement run with no change follows the same rules as #516's D8: its worker checks the tree's commit with `TrustBranch`, an untrusted one escalates, and a moved head starts the run again. This replaces #516's D7. `TrustBranch` gets the commit to check and names it in the report. Why: only that commit is built.
+
+## Verification
+
+The standard checks, `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=darwin go build ./...`, and `AGENT_LOOP_LIVE=1 go test -run TestLiveD53_EnvironmentCheck ./internal/runners`, which runs checks in real containers.
+
+## Outcome
+
+- Built as planned. The acceptance criteria are proved in `internal/workflows/verify_test.go` and `internal/core/verify_test.go`. The replay tests pass with no version guard.
+- The user guide has only what this change made wrong; #520 writes the rest.

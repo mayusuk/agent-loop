@@ -272,6 +272,24 @@ func TestFR13AC5_AnUntrustedHeadEscalatesAndStaysHeld(t *testing.T) {
 	}
 }
 
+// TestFR13AC5_TheWorkersCheckOfABranchWithNoChange: an implement run whose
+// branch has commits and no change never gets stuck on what its worker finds
+// before the build (TECHNICAL-SPEC §8.3).
+func TestFR13AC5_TheWorkersCheckOfABranchWithNoChange(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).state(StateImplementing)
+	first := h.runStage()
+	h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).state(StateImplementing)
+	again := h.runStage()
+	if again.RunID == first.RunID || again.Attempt != first.Attempt || again.EnvironmentCheck == nil || again.Status != nil || h.s.EnvironmentFixes != 1 {
+		t.Fatalf("run %+v after %+v, %d fixes", again, first, h.s.EnvironmentFixes)
+	}
+	h.do(TrustRefused{At: h.at(), RunID: again.RunID, Report: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}}).state(StateEscalated)
+	h.owner(MarkerNeedsOwner, false)
+	if !slices.Equal(h.s.ApprovedCommits, []string{"h2"}) || h.s.State == StateEscalated {
+		t.Fatalf("after the resume: %s, approved %v", h.s.State, h.s.ApprovedCommits)
+	}
+}
+
 func TestFR16AC1_ChecksWithNoAnswerAreRerunThreeTimes(t *testing.T) {
 	h := newHarness(t, envPolicy()).start(nil).held("h1")
 	for range MaxCrashReruns {

@@ -662,6 +662,10 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 		e = rep.Event()
 		if rep.TimedOut != nil {
 			end.Result = "timed_out"
+		} else if rep.Refused != nil {
+			end.Result = "untrusted"
+		} else if rep.Moved != nil {
+			end.Result = "head_moved"
 		} else if rep.Result != nil {
 			end.Result = string(rep.Result.Outcome)
 		}

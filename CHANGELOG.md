@@ -16,7 +16,8 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   runs in the image of `[environment]`, built on the worker's host the first time a commit needs it and
   used again while the Dockerfile and the context's files stay the same. A build gets no secret, token
   or registry login, but its steps aren't held to the egress allowlist. A build that fails fails the
-  run, with the build's output in the run log.
+  run, with the build's output in the run log. Nothing is built from a commit that didn't pass the
+  trust check: the item escalates instead, and your resume approves the commit.
 - **The environment check and its fixes** (#518): in a project with `[environment]`, a finished implement
   or address run goes to the new state `verifying`. The worker builds the environment from the pushed
   commit and runs `check` in it, and only a pass opens the pull request or posts the replies. A failure

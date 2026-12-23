@@ -34,6 +34,18 @@ func (s *suite) trustNaming(ch ports.ChangeRef, want ...ports.Commit) ports.Trus
 	return settleTrust(s.env().Settle, r, func() ports.TrustReport { return s.trust(ch) }, want)
 }
 
+// trustAt is trust for a case that expects the report to be about head: like
+// trustNaming, on a host that settles it only waits for a head just pushed.
+func (s *suite) trustAt(ch ports.ChangeRef, head ports.Commit) ports.TrustReport {
+	s.t.Helper()
+	r := s.trust(ch)
+	for i := 0; i < settleTries && s.env().Settle > 0 && r.Head != head; i++ {
+		time.Sleep(s.env().Settle)
+		r = s.trust(ch)
+	}
+	return r
+}
+
 // settleTrust asks again, settle apart, while r doesn't name every commit in
 // want, at most settleTries more times, and returns the last report. With
 // settle zero it asks once: it returns r.
@@ -98,7 +110,7 @@ func (s *suite) untrusted(r ports.TrustReport, cause ports.TrustCause, c ports.C
 	}
 }
 
-// c10: Trust reports a fork, a removed or changed ruleset, a new admin who
+// c10: Trust names the head it checked, and reports a fork, a removed or changed ruleset, a new admin who
 // isn't an owner, a branch outside the prefix, and refuses a push by an
 // account outside the bypass list.
 func c10(s *suite) {
@@ -106,6 +118,17 @@ func c10(s *suite) {
 		ch, _ := s.loopChange(s.item())
 		if r := s.trust(ch); len(r.Causes) != 0 || len(r.Commits) != 0 {
 			s.t.Errorf("a coder change on a loop branch is untrusted: %+v", r)
+		}
+	})
+	s.fresh("NamesTheHeadItChecked", func(s *suite) {
+		it := s.item()
+		ch, first := s.loopChange(it)
+		if r := s.trustAt(ch, first); r.Head != first || len(r.Causes) != 0 {
+			s.t.Errorf("Trust = %+v, want a trusted report on %s", r, first)
+		}
+		second := s.coderPush(it, ch)
+		if r := s.trustAt(ch, second); r.Head != second || len(r.Causes) != 0 {
+			s.t.Errorf("after a push, Trust = %+v, want a trusted report on %s", r, second)
 		}
 	})
 	s.fresh("Fork", func(s *suite) {
@@ -118,7 +141,11 @@ func c10(s *suite) {
 		if !s.getChange(ch).Fork {
 			s.t.Error("a change from a fork has Fork false")
 		}
-		s.untrusted(s.trust(ch), ports.TrustFork, head)
+		r := s.trust(ch)
+		s.untrusted(r, ports.TrustFork, head)
+		if r.Head != head {
+			s.t.Errorf("Trust checked %q, want the fork's head %s", r.Head, head)
+		}
 	})
 	for _, c := range []struct {
 		name   string
@@ -132,7 +159,11 @@ func c10(s *suite) {
 		s.fresh(c.name, func(s *suite) {
 			ch, head := s.loopChange(s.item())
 			s.setRuleset(RulesetLoopBranches, c.action)
-			s.untrusted(s.trust(ch), c.cause, head)
+			r := s.trust(ch)
+			s.untrusted(r, c.cause, head)
+			if r.Head != head {
+				s.t.Errorf("Trust checked %q, want the head %s", r.Head, head)
+			}
 		})
 	}
 	s.fresh("RulesetDisabledAndEnabled", func(s *suite) { // I9: strict
@@ -201,6 +232,9 @@ func (s *suite) trustBranch(branch string, head ports.Commit, since time.Time) p
 	s.t.Helper()
 	r, err := s.env().Host.TrustBranch(s.ctx(), branch, head, since)
 	s.must(err)
+	if r.Head != head {
+		s.t.Errorf("TrustBranch checked %q, want %s", r.Head, head)
+	}
 	return r
 }
 

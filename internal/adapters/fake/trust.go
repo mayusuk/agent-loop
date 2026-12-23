@@ -72,7 +72,7 @@ func (f *Fake) trust(branch string, fork bool, head ports.Commit, since time.Tim
 		}
 		return cm.at
 	}
-	var rep ports.TrustReport
+	rep := ports.TrustReport{Head: head}
 	seen := map[ports.Commit]bool{}
 	add := func(cause ports.TrustCause, cs []*commit) {
 		if len(cs) == 0 {

@@ -37,6 +37,10 @@ func fakeImages(dir string, args []string) int {
 	switch args[0] {
 	case "pull":
 		fmt.Println("Pulling " + ref)
+		if read("pull-mode") == "daemon-dies" {
+			os.WriteFile(filepath.Join(dir, "down"), nil, 0o600)
+			return 1
+		}
 		os.WriteFile(file(ref), []byte(read("pulled-label")), 0o600)
 		return 0
 	case "image":
@@ -420,6 +424,145 @@ func TestD53_IgnoreFiles(t *testing.T) {
 	}
 }
 
+// TestD53_IgnoreFileLimits: a file at the limits still works, and the walk
+// keeps the match results of the directories above its place only.
+func TestD53_IgnoreFileLimits(t *testing.T) {
+	f := newBuildFixture(t)
+	f.write("a.log", "x")
+	f.write(".dockerignore", strings.Repeat("*.none\n", maxIgnorePatterns-1)+"*.log\n")
+	f.must()
+	if _, err := os.Stat(filepath.Join(f.fake, "built-1/context/a.log")); !os.IsNotExist(err) {
+		t.Errorf("a.log: %v, want it ignored", err)
+	}
+
+	var ps ignoredParents
+	for _, p := range []string{"a", "a/b", "a/b/c", "a/d", "e", "e/f"} {
+		ps.of(p)
+		ps = append(ps, ignoredParent{dir: p})
+	}
+	if ps.of("e/f/x"); len(ps) != 2 || ps[0].dir != "e" || ps[1].dir != "e/f" {
+		t.Errorf("kept %+v, want e and e/f", ps)
+	}
+	if ps.of("g"); len(ps) != 0 {
+		t.Errorf("kept %+v in the root", ps)
+	}
+}
+
+// TestD53_TheCopyNeverWritesThroughALink: where case doesn't count, the
+// commit's link A and directory a are one name. The copy refuses the second
+// one, whatever it is, so nothing is written outside it and nothing but the
+// hashed names is built (TECHNICAL-SPEC §7.2 "The context").
+func TestD53_TheCopyNeverWritesThroughALink(t *testing.T) {
+	outside := t.TempDir()
+	dir := t.TempDir()
+	c, err := newBuildCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.root.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(c.link("context/a", outside))
+	must(c.file("context/f", []byte("one"), 0o644))
+	must(c.file("context/sub/f", nil, 0o644))
+	delete(c.made, "context/sub") // the directory of another name, such as Sub
+	for name, err := range map[string]error{
+		"a file under the link":        c.file("context/a/evil", []byte("x"), 0o644),
+		"a link under the link":        c.link("context/a/evil", "/etc"),
+		"a file at the link":           c.file("context/a", []byte("x"), 0o644),
+		"a file at a file":             c.file("context/f", []byte("two"), 0o644),
+		"a link at a file":             c.link("context/f", outside),
+		"a file in another name's dir": c.file("context/sub/g", nil, 0o644),
+	} {
+		var ee *ports.EnvironmentError
+		if !errors.As(err, &ee) || !strings.HasPrefix(ee.Reason, "the context has two names that are the same on the worker's host: ") {
+			t.Errorf("%s: err = %v, want the change's fault", name, err)
+		}
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 {
+		t.Errorf("written outside the copy: %v", left)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "context/f")); string(b) != "one" {
+		t.Errorf("f = %q", b)
+	}
+	if err := c.file("../x", nil, 0o644); err == nil {
+		t.Error("a name outside the copy was written")
+	}
+}
+
+// TestD53_SweepRemovesAKilledWorkersBuildDirectories: only those of an
+// instance whose lock file proves it gone, and before that file goes.
+func TestD53_SweepRemovesAKilledWorkersBuildDirectories(t *testing.T) {
+	f := newDockerFixture(t)
+	f.d.Worker = "box-1"
+	f.d.TempRoot = t.TempDir()
+	me := f.ownInstance()
+	_, alive := f.otherProcess()
+	mk := func(name string) string {
+		p := filepath.Join(f.d.TempRoot, name)
+		if err := os.MkdirAll(filepath.Join(p, "context", "ro"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(p, "context", "ro", "f"), nil, 0o600)
+		os.Chmod(filepath.Join(p, "context", "ro"), 0o500)
+		t.Cleanup(func() { removeRunDir(p) })
+		return p
+	}
+	dead := func(id string) string {
+		os.WriteFile(f.lockPath(id), nil, 0o600) // no process holds it
+		return mk("al-build-" + id + "-1")
+	}
+	// One dead worker left a container too, and the other only files.
+	gone := []string{dead("dead1"), dead("dead2"), mk("al-build-dead2-2")}
+	kept := []string{mk("al-build-" + me + "-1"), mk("al-build-" + alive + "-1"), mk("al-build-nolock-1"), mk("al-build-123"), mk("al-io-dead1-1")}
+	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\tdead1\n"), 0o600)
+	if _, err := f.d.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range gone {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s stayed: %v", filepath.Base(p), err)
+		}
+	}
+	for _, p := range kept {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s went: %v", filepath.Base(p), err)
+		}
+	}
+	for _, id := range []string{"dead1", "dead2"} {
+		if _, err := os.Stat(f.lockPath(id)); !os.IsNotExist(err) {
+			t.Errorf("%s's lock file stayed: %v", id, err)
+		}
+	}
+
+	// A process that ends during a build keeps its lock file, or no sweep
+	// could tell that the directory is a dead one's.
+	f.d.Close()
+	if _, err := os.Stat(f.lockPath(me)); err != nil {
+		t.Errorf("the lock file went before the build directory: %v", err)
+	}
+}
+
+// TestD53_ABuildsDirectoryNamesItsInstance is what the sweep relies on.
+func TestD53_ABuildsDirectoryNamesItsInstance(t *testing.T) {
+	f := newBuildFixture(t)
+	f.d.Worker = "box-1"
+	me := f.ownInstance()
+	f.must()
+	for _, c := range f.calls() {
+		if c.Args[0] == "build" {
+			if p := c.Args[len(c.Args)-1]; !strings.HasPrefix(filepath.Base(filepath.Dir(p)), "al-build-"+me+"-") {
+				t.Errorf("built from %s", p)
+			}
+		}
+	}
+	f.clean()
+}
+
 // TestD53_WhatTheChangeBroke: each fault of the change is an
 // EnvironmentError, and what docker build didn't say itself ends the log.
 func TestD53_WhatTheChangeBroke(t *testing.T) {
@@ -435,9 +578,23 @@ func TestD53_WhatTheChangeBroke(t *testing.T) {
 			os.Remove(filepath.Join(f.b.Tree, "agent/Dockerfile"))
 			os.Symlink("/etc/hosts", filepath.Join(f.b.Tree, "agent/Dockerfile"))
 		}, "agent/Dockerfile is a symbolic link: it must be in the repository itself", false, 0},
+		{"a Dockerfile behind a link to a directory without it", func(f *buildFixture) {
+			os.RemoveAll(filepath.Join(f.b.Tree, "agent"))
+			os.Symlink(f.t.TempDir(), filepath.Join(f.b.Tree, "agent"))
+		}, "agent is a symbolic link: it must be in the repository itself", false, 0},
+		{"a Dockerfile behind a file", func(f *buildFixture) { f.b.Dockerfile = "tool.sh/Dockerfile" }, "tool.sh/Dockerfile doesn't exist in the repository: tool.sh isn't a directory", true, 0},
 		{"no context", func(f *buildFixture) { f.b.Context = "nope" }, "nope doesn't exist in the repository", false, 0},
 		{"another base", func(f *buildFixture) { f.write("agent/Dockerfile", "ARG X\nFROM ubuntu:24.04\n") }, "agent/Dockerfile:2: ", false, 0},
 		{"a bad ignore pattern", func(f *buildFixture) { f.write(".dockerignore", "[\n") }, ".dockerignore: ", false, 0},
+		{"a linked ignore file", func(f *buildFixture) {
+			f.write("rules", "*.log\n")
+			os.Symlink("rules", filepath.Join(f.b.Tree, ".dockerignore"))
+		}, ".dockerignore isn't a regular file", false, 0},
+		{"a large ignore file", func(f *buildFixture) {
+			f.write("agent/Dockerfile.dockerignore", strings.Repeat("#", maxIgnoreBytes+1))
+		}, "agent/Dockerfile.dockerignore is larger than 256 KiB", false, 0},
+		{"too many ignore patterns", func(f *buildFixture) { f.write(".dockerignore", strings.Repeat("*.log\n", maxIgnorePatterns+1)) },
+			".dockerignore has 1001 patterns, more than 1000", false, 0},
 		{"no base image", func(f *buildFixture) {
 			f.set("missing", "")
 			f.set("fail", "pull")
@@ -493,6 +650,7 @@ func TestD53_HostFaultsAreNotTheChanges(t *testing.T) {
 		{"an old daemon", func(f *buildFixture) { f.set("version", "20.10.24") }, "environment builds need Docker Engine 23.0 or later; this daemon is 20.10.24"},
 		{"no daemon", func(f *buildFixture) { f.set("down", "") }, "the Docker daemon doesn't answer"},
 		{"a daemon that ends during the build", func(f *buildFixture) { f.set("build-mode", "daemon-dies") }, "the Docker daemon doesn't answer"},
+		{"a daemon that ends during the pull of the base image", func(f *buildFixture) { f.set("missing", ""); f.set("pull-mode", "daemon-dies") }, "the Docker daemon doesn't answer"},
 		{"no buildx", func(f *buildFixture) { f.set("fail", "buildx") }, "buildx plugin"},
 		{"a proxy that isn't made", func(f *buildFixture) { f.set("fail", "create") }, "docker create"},
 		{"a proxy that doesn't listen", func(f *buildFixture) { f.set("fail", "exec"); f.d.proxyWait = 50 * time.Millisecond }, "the egress proxy didn't start"},
@@ -597,6 +755,17 @@ func TestD53_LabelCheckBeforeEveryRun(t *testing.T) {
 		}
 		if p, c := f.index("pull", "ghcr.io/o/project:1"), f.index("create"); p < 0 || p > c {
 			t.Errorf("pull at %d, create at %d", p, c)
+		}
+	})
+	t.Run("pulled with no label", func(t *testing.T) {
+		f := newDockerFixture(t)
+		os.WriteFile(filepath.Join(f.fake, "missing"), nil, 0o600)
+		_, err := f.d.Run(context.Background(), f.spec)
+		if err == nil || err.Error() != "image ghcr.io/o/project:1 doesn't extend the agent-loop base image" {
+			t.Fatalf("err = %v", err)
+		}
+		if f.index("pull", "ghcr.io/o/project:1") < 0 || f.index("create") >= 0 {
+			t.Error("want a pull and no container")
 		}
 	})
 	t.Run("a lost environment", func(t *testing.T) {
