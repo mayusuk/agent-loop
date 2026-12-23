@@ -39,6 +39,7 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - **A `base_update` review is told about every base merge since the last review** (#539): when the base
   was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the
   reviewed commit's own merge.
+- **The release gate says when it can't read a kept handler run's `result.json` or `run.log`** (#595).
 
 ## 0.5.0
 
