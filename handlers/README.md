@@ -285,8 +285,8 @@ an attempt (INTEGRATION-SPEC §5.1). A limit with no reset time is a plain `fail
 The handlers support contract **1.2** (INTEGRATION-SPEC §2), as `version` reports. They
 run when the worker's `AGENT_LOOP_CONTRACT` is any 1.x, since they ignore the fields a later minor
 adds, and write `failed` for any other major. A result names contract 1.2, or the worker's own version
-when that is 1.0 or 1.1, because a worker rejects a result for a later minor than its own. Releases follow the contract's
-major version: a contract 2.x needs a new major release of `agent-loop-claude`.
+when that is 1.0 or 1.1, because a worker rejects a result for a later minor than its own.
+Releases follow the contract's major version: a contract 2.x needs a new major release of `agent-loop-claude`.
 
 ## Releasing
 
