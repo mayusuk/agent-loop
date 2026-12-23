@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,19 +23,41 @@ func (h *Host) requiredGates(ctx context.Context, base string) ([]string, error)
 	return h.branchRequiredChecks(ctx, base)
 }
 
-// branchRequiredChecks returns the required checks of the base branch's
-// rules and classic protection.
+// branchRequiredChecks returns the names of the base branch's required
+// checks, each once.
 func (h *Host) branchRequiredChecks(ctx context.Context, base string) ([]string, error) {
+	checks, err := h.baseRequiredChecks(ctx, base)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	seen := map[string]bool{}
-	add := func(name string) {
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+	for _, c := range checks {
+		if !slices.Contains(out, c.name) {
+			out = append(out, c.name)
+		}
+	}
+	return out, nil
+}
+
+// requiredCheck is a check that a ruleset requires, or classic protection
+// (ruleset 0).
+type requiredCheck struct {
+	name    string
+	ruleset int64
+}
+
+// baseRequiredChecks returns the required checks of the base branch's
+// rules and classic protection. A name can come from more than one.
+func (h *Host) baseRequiredChecks(ctx context.Context, base string) ([]requiredCheck, error) {
+	var out []requiredCheck
+	add := func(name string, ruleset int64) {
+		if name != "" {
+			out = append(out, requiredCheck{name, ruleset})
 		}
 	}
 	type rule struct {
 		Type       string `json:"type"`
+		RulesetID  int64  `json:"ruleset_id"`
 		Parameters struct {
 			Checks []struct {
 				Context string `json:"context"`
@@ -48,7 +71,7 @@ func (h *Host) branchRequiredChecks(ctx context.Context, base string) ([]string,
 	for _, r := range rules {
 		if r.Type == "required_status_checks" {
 			for _, c := range r.Parameters.Checks {
-				add(c.Context)
+				add(c.Context, r.RulesetID)
 			}
 		}
 	}
@@ -65,10 +88,10 @@ func (h *Host) branchRequiredChecks(ctx context.Context, base string) ([]string,
 		return nil, err
 	default:
 		for _, c := range classic.Contexts {
-			add(c)
+			add(c, 0)
 		}
 		for _, c := range classic.Checks {
-			add(c.Context)
+			add(c.Context, 0)
 		}
 	}
 	return out, nil

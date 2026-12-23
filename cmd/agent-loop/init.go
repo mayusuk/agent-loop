@@ -379,7 +379,13 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		if len(req) == 0 {
 			o.note("the three rulesets are in place")
 		} else if o.confirm("Make these changes?", summaries(req)) {
+			// Repairing the base ruleset can take required checks out of
+			// it, so they are read again, also when a later change failed
+			// (work plan #612 D5).
 			o.apply(ctx, red, req)
+			if checks, err = setup.UpToDate(ctx); err != nil {
+				return 0, errors.New(red.Redact(err.Error()))
+			}
 		}
 		if len(other) > 0 && o.confirm("Create it?", summaries(other)) {
 			o.apply(ctx, red, other)
@@ -394,6 +400,21 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		o.warn("%s", checks.Note)
 	case checks.UpToDate:
 		o.note("branches must be up to date before merging")
+	case len(checks.Checks) == 0 && prof != nil:
+		offer, err := setup.RequireGates(ctx, prof.Gates)
+		if err != nil {
+			return 0, errors.New(red.Redact(err.Error()))
+		}
+		if offer.Note != "" {
+			o.warn("%s", offer.Note)
+		}
+		if len(offer.Unseen) > 0 {
+			o.warn("no check run or status on the tip of %s or its latest pull requests is named %s: check the spelling before you require it, because a required check that never reports blocks every merge (one that just hasn't run yet is fine)",
+				baseOf(prof, info), strings.Join(offer.Unseen, ", "))
+		}
+		if offer.Change != nil && o.confirm("Create it?", []string{offer.Change.Summary}) && o.apply(ctx, red, []github.SetupChange{*offer.Change}) {
+			checks.Checks, checks.UpToDate = slices.Sorted(slices.Values(prof.Gates)), true
+		}
 	}
 	for _, p := range setup.BaseRuleProblems(ctx) {
 		o.warn("%s (fix: %s)", p.Message, p.Hint)
@@ -435,13 +456,17 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 
 	// 7. Gates.
 	o.step(7, "Gates")
-	if len(checks.Checks) > 0 {
+	hasGates := prof != nil && len(prof.Gates) > 0
+	switch {
+	case len(checks.Checks) > 0:
 		o.note("required checks on %s: %s", baseOf(prof, info), strings.Join(checks.Checks, ", "))
-	} else {
+	case hasGates:
+		o.warn("the base branch has no required checks, so GitHub doesn't hold merges to any check")
+	default:
 		o.warn("the base branch has no required checks, so merges wait only on review")
 	}
-	if prof != nil && prof.Gates != nil {
-		o.note("the profile's gates replace them: %s", strings.Join(prof.Gates, ", "))
+	if hasGates {
+		o.note("the loop waits for the profile's gates: %s", strings.Join(prof.Gates, ", "))
 	}
 
 	// 8. Validate.

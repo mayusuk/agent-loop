@@ -276,6 +276,10 @@ const (
 	RulesetNameBase  = "agent-loop: base branch"
 	RulesetNameTags  = "agent-loop: tags"
 	RulesetNameOther = "agent-loop: other branches"
+	// RulesetNameChecks holds the base branch's required checks (work plan
+	// #612 D2). It is apart from RulesetNameBase, which the loop app
+	// bypasses, so that the checks bind the loop's merges.
+	RulesetNameChecks = "agent-loop: required checks"
 )
 
 func (s *Setup) wantRuleset(k rulesetKind) (target string, include, exclude, rules []string, bypass []map[string]any) {
@@ -612,6 +616,66 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 	}
 	out.Note = fmt.Sprintf("the required checks of branch %q come from an organisation ruleset, which init can't change: turn on \"require branches to be up to date\" there", s.base)
 	return out, nil
+}
+
+// GatesOffer is step 5's offer to require the profile's gates on a base
+// branch that has no required checks (§9.7).
+type GatesOffer struct {
+	// Change creates the ruleset RulesetNameChecks; nil when there is
+	// nothing to offer.
+	Change *SetupChange
+	// Unseen are the gates with no check run or status on the base tip or
+	// its latest pull requests. A required check that never reports blocks
+	// every merge.
+	Unseen []string
+	// Note says why nothing is offered, when a ruleset of that name exists.
+	Note string
+}
+
+// RequireGates returns the offer for gates. Call it only when UpToDate
+// found no required checks. A ruleset named RulesetNameChecks that exists
+// but requires nothing on the base branch was changed by the owner, so it
+// is reported, never repaired or duplicated (work plan #612 D6).
+func (s *Setup) RequireGates(ctx context.Context, gates []string) (GatesOffer, error) {
+	if len(gates) == 0 {
+		return GatesOffer{}, nil
+	}
+	have, err := List[rulesetSummary](ctx, s.c, AsOwner, s.c.RepoPath("/rulesets"), nil)
+	if err != nil {
+		return GatesOffer{}, fmt.Errorf("reading the rulesets of %s: %w", s.c.Repo(), err)
+	}
+	for _, d := range have {
+		if d.Name == RulesetNameChecks && (d.SourceType == "" || d.SourceType == "Repository") {
+			return GatesOffer{Note: fmt.Sprintf("ruleset %q exists (enforcement: %s) but requires no check on branch %q; init doesn't change it (fix: correct it on GitHub, or delete it and run init again)", d.Name, d.Enforcement, s.base)}, nil
+		}
+	}
+	var branch struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := s.c.Get(ctx, AsOwner, s.c.RepoPath("/branches/%s", url.PathEscape(s.base)), nil, &branch); err != nil {
+		return GatesOffer{}, fmt.Errorf("reading branch %q: %w", s.base, err)
+	}
+	unseen, _, err := s.h.unseenGates(ctx, gates, s.base, branch.Commit.SHA)
+	if err != nil {
+		return GatesOffer{}, fmt.Errorf("reading the checks reported on branch %q: %w", s.base, err)
+	}
+	checks := make([]any, len(gates))
+	for i, g := range gates {
+		checks[i] = map[string]any{"context": g}
+	}
+	include := s.h.includes(rulesetBase, s.base)
+	rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{
+		"strict_required_status_checks_policy": true, "required_status_checks": checks}}}
+	admin := []map[string]any{{"actor_type": "RepositoryRole", "actor_id": adminRole, "bypass_mode": "always"}}
+	return GatesOffer{Unseen: unseen, Change: &SetupChange{
+		Summary: fmt.Sprintf("create ruleset %q on %s: require the profile's gates (%s), with \"require branches to be up to date before merging\" on, bypassed only by repository admins, so it binds the loop app's merges",
+			RulesetNameChecks, strings.Join(include, ", "), strings.Join(gates, ", ")),
+		Apply: func(ctx context.Context) error {
+			return s.c.Send(ctx, AsOwner, http.MethodPost, s.c.RepoPath("/rulesets"),
+				rulesetBody(RulesetNameChecks, "branch", include, nil, rules, admin), nil)
+		}}}, nil
 }
 
 // BaseRuleProblems are the base-branch rules the loop can't meet (§9.7),

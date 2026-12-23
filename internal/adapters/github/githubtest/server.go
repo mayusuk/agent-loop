@@ -1061,25 +1061,42 @@ func (s *Server) listLabels(_ *User, _ []string, _ url.Values, _ map[string]any)
 	return response{list: list}
 }
 
+// listPulls sorts by creation unless asked for "updated". Like GitHub, it
+// lists newest first by default, but oldest first when sort is "updated".
 func (s *Server) listPulls(_ *User, _ []string, q url.Values, _ map[string]any) response {
 	state := q.Get("state")
 	if state == "" {
 		state = "open"
 	}
-	var nums []int
-	for n, it := range s.issues {
+	var its []*issue
+	for _, it := range s.issues {
 		if !it.pull || (state != "all" && it.state != state) || s.lagged(it.createdAt) {
 			continue
 		}
 		if h := q.Get("head"); h != "" && h != s.Owner+":"+it.head {
 			continue
 		}
-		nums = append(nums, n)
+		if b := q.Get("base"); b != "" && b != it.pr.base {
+			continue
+		}
+		its = append(its, it)
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(nums)))
+	updated, dir := q.Get("sort") == "updated", q.Get("direction")
+	asc := dir == "asc" || (dir == "" && updated)
+	sort.Slice(its, func(i, j int) bool {
+		a, b := its[i], its[j]
+		if !asc {
+			a, b = b, a
+		}
+		at, bt := a.createdAt, b.createdAt
+		if updated {
+			at, bt = a.updatedAt, b.updatedAt
+		}
+		return at.Before(bt) || (at.Equal(bt) && a.number < b.number)
+	})
 	list := []any{}
-	for _, n := range nums {
-		list = append(list, s.pullJSON(s.issues[n]))
+	for _, it := range its {
+		list = append(list, s.pullJSON(it))
 	}
 	return response{list: list}
 }
