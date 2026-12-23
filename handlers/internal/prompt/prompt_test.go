@@ -946,6 +946,7 @@ func TestI12_4_EnvironmentPromptsGolden(t *testing.T) {
 		"implement-environment_failed":       environmentInput(contract.StageImplement, true),
 		"address-environment_failed":         environmentInput(contract.StageAddress, true),
 		"address-environment_failed-nobuild": buildFailed,
+		"review-environment":                 environmentInput(contract.StageReview, false),
 	} {
 		t.Run(name, func(t *testing.T) { golden(t, name, build(t, r, in, true)) })
 	}
@@ -979,6 +980,61 @@ func TestI12_4_InstallAndRecordRule(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestI12_4_ReviewReportsMissingTools: a review prompt with environment names
+// the Dockerfile and asks for a finding when the change needs a tool it
+// lacks, also after a project's prompt file or a skill. It never tells the
+// reviewer to change the Dockerfile or to install tools. A mint prompt is the
+// same with and without environment (#630 D5).
+func TestI12_4_ReviewReportsMissingTools(t *testing.T) {
+	const heading = "The project's environment is"
+	want := []string{
+		"- Project environment: Dockerfile `agent/Dockerfile`, build context `agent`, check command `[\"scripts/check.sh\",\"--only=a && b\"]`\n",
+		"the container image that `agent/Dockerfile` builds",
+		"report a new finding that names the tool and the Dockerfile",
+		"Do not edit the Dockerfile yourself.",
+	}
+	check := func(t *testing.T, text string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				t.Errorf("the prompt lacks %q", w)
+			}
+		}
+		for _, no := range []string{recordRule, installRule, baseRule, fixHeading} {
+			if strings.Contains(text, no) {
+				t.Errorf("the prompt has %q", no)
+			}
+		}
+	}
+	r := newRepo(t)
+	for _, container := range []bool{true, false} {
+		check(t, build(t, r, environmentInput(contract.StageReview, false), container))
+		if text := build(t, r, input(contract.StageReview), container); strings.Contains(text, heading) || strings.Contains(text, "Project environment:") {
+			t.Errorf("container %t: a review without environment is told about one", container)
+		}
+		if build(t, r, environmentInput(contract.StageMint, false), container) != build(t, r, input(contract.StageMint), container) {
+			t.Errorf("container %t: environment changes the mint prompt", container)
+		}
+	}
+	var log []string
+	o := opts(r, environmentInput(contract.StageReview, false), &log)
+	o.Skill = "review-pr"
+	p, err := Build(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(t, p.Text)
+	r.pushOverride(contract.StageReview, "# Our review prompt\n")
+	p, err = Build(context.Background(), opts(r, environmentInput(contract.StageReview, false), &log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Source != SourceOverride {
+		t.Errorf("source = %s, want override", p.Source)
+	}
+	check(t, p.Text)
 }
 
 // TestFR3AC5_EnvironmentFixPrompt: an environment_failed prompt names the

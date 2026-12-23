@@ -58,7 +58,10 @@
 
 The branch may already hold commits from an interrupted run of this stage. Build on them.
 {{- end}}
-{{- if .Environment}}
+{{- if and .Environment (eq (print .Stage) "review")}}
+
+The project's environment is the container image that `{{.Environment.Dockerfile}}` builds. When the change needs a tool that this environment lacks, report a new finding that names the tool and the Dockerfile: the coder must add the tool there in the same change. Judge by the Dockerfile at the reviewed commit and the base image it builds on: a tool that you installed in this run doesn't count as being in the environment. Do not edit the Dockerfile yourself.
+{{- else if .Environment}}
 
 The project's environment is the container image that `{{.Environment.Dockerfile}}` builds. Every tool the change needs must be added to that Dockerfile in the same change: after the handler pushes, agent-loop builds the environment from it and runs the check command in a fresh container, where nothing you installed by hand exists. Keep its final stage built on the agent-loop base image, `ghcr.io/mayusuk/agent-loop-base`, pinned to an exact version (`:<X.Y.Z>`), a digest (`@sha256:<...>`) or both, never `latest`. A digest pin stays a digest pin.
 {{- if .InContainer}} You run in a container, so you may install whatever you need in it to do the work, but none of it is kept. You aren't root, so you can't install a system package here: add it to the Dockerfile.
