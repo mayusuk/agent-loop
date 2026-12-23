@@ -218,6 +218,11 @@ func (c *Client) Send(ctx context.Context, id ports.Identity, method, path strin
 // Pages calls fn with each page of a list GET, in order, following the Link
 // header. fn returns false to stop early.
 func (c *Client) Pages(ctx context.Context, id ports.Identity, path string, q url.Values, fn func(page json.RawMessage) (more bool, err error)) error {
+	return c.linkedPages(ctx, id, path, q, func(page json.RawMessage, _ string) (bool, error) { return fn(page) })
+}
+
+// linkedPages is Pages with each page's Link header.
+func (c *Client) linkedPages(ctx context.Context, id ports.Identity, path string, q url.Values, fn func(page json.RawMessage, link string) (more bool, err error)) error {
 	q = cloneValues(q)
 	if q.Get("per_page") == "" {
 		q.Set("per_page", "100")
@@ -235,7 +240,7 @@ func (c *Client) Pages(ctx context.Context, id ports.Identity, path string, q ur
 		if err != nil {
 			return err
 		}
-		more, err := fn(body)
+		more, err := fn(body, link)
 		if err != nil || !more {
 			return err
 		}
@@ -488,10 +493,16 @@ func decode(body []byte, out any, path string) error {
 	return nil
 }
 
-var linkNext = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+var (
+	linkNext = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+	linkLast = regexp.MustCompile(`<([^>]+)>;\s*rel="last"`)
+)
 
-func nextLink(link string) string {
-	if m := linkNext.FindStringSubmatch(link); m != nil {
+func nextLink(link string) string { return linkURL(linkNext, link) }
+func lastLink(link string) string { return linkURL(linkLast, link) }
+
+func linkURL(rel *regexp.Regexp, link string) string {
+	if m := rel.FindStringSubmatch(link); m != nil {
 		return m[1]
 	}
 	return ""
