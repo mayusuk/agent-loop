@@ -84,19 +84,14 @@ func (d *Docker) BuildEnvironment(ctx context.Context, b ports.EnvironmentBuild)
 	var failed *dockerBuildError
 	if errors.As(err, &failed) {
 		// docker build's own last lines end the log.
-		code := contract.NoExitCode
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() > 0 {
-			code = exit.ExitCode()
-		}
-		return "", &ports.EnvironmentError{Reason: failed.Error(), ExitCode: code}
+		return "", &ports.EnvironmentError{Reason: failed.Error(), ExitCode: failed.err.ExitCode()}
 	}
 	fmt.Fprintf(log, "agent-loop: %v\n", err)
 	return "", err
 }
 
 // dockerBuildError is a `docker build` that ran and failed.
-type dockerBuildError struct{ err error }
+type dockerBuildError struct{ err *exec.ExitError }
 
 func (e *dockerBuildError) Error() string { return "docker build failed: " + e.err.Error() }
 
@@ -222,7 +217,10 @@ func (d *Docker) build(ctx context.Context, b ports.EnvironmentBuild, env profil
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return &dockerBuildError{err}
+			if !exit.Exited() {
+				return fmt.Errorf("runner: docker build was killed: %w", err) // by the host
+			}
+			return &dockerBuildError{exit}
 		}
 	}
 	return err

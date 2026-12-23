@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
@@ -72,6 +73,11 @@ func fakeImages(dir string, args []string) int {
 	case "fail":
 		fmt.Fprintln(os.Stderr, "ERROR: make: no such command")
 		return 1
+	case "fail-17":
+		return 17
+	case "killed":
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		select {}
 	case "daemon-dies":
 		os.WriteFile(filepath.Join(dir, "down"), nil, 0o600)
 		return 1
@@ -608,8 +614,8 @@ func TestD53_WhatTheChangeBroke(t *testing.T) {
 			c.setup(f)
 			_, err := f.build()
 			var ee *ports.EnvironmentError
-			if !errors.As(err, &ee) || !strings.HasPrefix(ee.Reason, c.reason) || ee.NoDockerfile != c.noFile {
-				t.Fatalf("err = %#v, want the reason %q", err, c.reason)
+			if !errors.As(err, &ee) || !strings.HasPrefix(ee.Reason, c.reason) || ee.NoDockerfile != c.noFile || ee.ExitCode != contract.NoExitCode {
+				t.Fatalf("err = %#v, want the reason %q and no exit code", err, c.reason)
 			}
 			if n := f.count("build"); n != c.builds {
 				t.Errorf("%d builds, want %d", n, c.builds)
@@ -619,6 +625,20 @@ func TestD53_WhatTheChangeBroke(t *testing.T) {
 			}
 			f.clean()
 		})
+	}
+}
+
+// TestINT36_AFailedBuildHasDockerBuildsExitCode: exit_code is docker build's
+// own (INTEGRATION-SPEC §3.6).
+func TestINT36_AFailedBuildHasDockerBuildsExitCode(t *testing.T) {
+	for mode, code := range map[string]int{"fail": 1, "fail-17": 17} {
+		f := newBuildFixture(t)
+		f.set("build-mode", mode)
+		_, err := f.build()
+		var ee *ports.EnvironmentError
+		if !errors.As(err, &ee) || ee.ExitCode != code {
+			t.Errorf("%s: err = %#v, want exit code %d", mode, err, code)
+		}
 	}
 }
 
@@ -651,6 +671,7 @@ func TestD53_HostFaultsAreNotTheChanges(t *testing.T) {
 		{"no daemon", func(f *buildFixture) { f.set("down", "") }, "the Docker daemon doesn't answer"},
 		{"a daemon that ends during the build", func(f *buildFixture) { f.set("build-mode", "daemon-dies") }, "the Docker daemon doesn't answer"},
 		{"a daemon that ends during the pull of the base image", func(f *buildFixture) { f.set("missing", ""); f.set("pull-mode", "daemon-dies") }, "the Docker daemon doesn't answer"},
+		{"a docker build that is killed", func(f *buildFixture) { f.set("build-mode", "killed") }, "docker build was killed: signal: killed"},
 		{"no buildx", func(f *buildFixture) { f.set("fail", "buildx") }, "buildx plugin"},
 		{"a proxy that isn't made", func(f *buildFixture) { f.set("fail", "create") }, "docker create"},
 		{"a proxy that doesn't listen", func(f *buildFixture) { f.set("fail", "exec"); f.d.proxyWait = 50 * time.Millisecond }, "the egress proxy didn't start"},
@@ -667,7 +688,7 @@ func TestD53_HostFaultsAreNotTheChanges(t *testing.T) {
 			if !strings.Contains(f.log(), c.want) {
 				t.Errorf("log = %q", f.log())
 			}
-			if c.name != "a daemon that ends during the build" && f.count("build") != 0 {
+			if c.name != "a daemon that ends during the build" && c.name != "a docker build that is killed" && f.count("build") != 0 {
 				t.Error("docker build ran")
 			}
 			f.clean()
