@@ -29,6 +29,12 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
 - **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
   a head between owner resumes, 1 to 10, default 2.
+- **`agent-loop init` offers to require your gates on GitHub** (#612): when the default branch has no
+  required checks and the profile lists `gates`, it offers a separate ruleset, `agent-loop: required
+  checks`, with those checks and "Require branches to be up to date before merging". Only repository
+  admins bypass it, so it binds the loop's own merges. `init` creates it once, never
+  changes its list of checks, and makes no offer for a branch that already has required checks. `--yes` accepts the offer, and `--check`
+  counts it as a change to make.
 - **The base image names its version** (#514): `ghcr.io/mayusuk/agent-loop-base` carries the label
   `dev.agent-loop.base=<version>`, and an image that extends it inherits the label.
 
