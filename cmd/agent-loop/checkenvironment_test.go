@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,23 +139,61 @@ func TestD53_ValidateChecksTheEnvironment(t *testing.T) {
 	}
 }
 
+// guideBlock returns the guide's first code block of a language that has text.
+func guideBlock(t *testing.T, guide, lang, text string) string {
+	t.Helper()
+	for _, b := range strings.Split(guide, "```"+lang+"\n")[1:] {
+		if b, _, _ = strings.Cut(b, "\n```"); strings.Contains(b, text) {
+			return b + "\n"
+		}
+	}
+	t.Fatalf("GETTING-STARTED.md has no %s example with %s", lang, text)
+	return ""
+}
+
+// TestD53_GuideHereDocuments: the base rule refuses each here-document the
+// guide calls refused, and accepts the two it offers instead (#520).
+func TestD53_GuideHereDocuments(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(data)
+	const accepted = "COPY <<EOF /etc/app.conf"
+	if !strings.Contains(guide, "`"+accepted+"`") {
+		t.Fatalf("GETTING-STARTED.md doesn't offer %s", accepted)
+	}
+	// Each is in an earlier stage, so a FROM line follows it.
+	check := func(instruction string) error {
+		_, err := profile.CheckDockerfile([]byte("FROM alpine AS x\n" + instruction + "\nFROM " + testBase + "\n"))
+		return err
+	}
+	refused := strings.Split(strings.TrimSpace(guideBlock(t, guide, "text", "<<EOF")), "\n")
+	if len(refused) != 3 {
+		t.Errorf("%d refused examples, want 3: %q", len(refused), refused)
+	}
+	for _, r := range refused {
+		var re *profile.BaseRuleError
+		if err := check(r + "\ntext\nEOF"); !errors.As(err, &re) || re.Line != 2 {
+			t.Errorf("%s: got %v, want a refusal on line 2", r, err)
+		}
+	}
+	for _, a := range []string{accepted + "\ntext\nEOF", strings.TrimSpace(guideBlock(t, guide, "dockerfile", "RUN <<'EOF'"))} {
+		if err := check(a); err != nil {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+}
+
 // TestD53_GuideEnvironmentExample: the guide's example Dockerfile and profile
-// pass project check-environment and project validate as written (#520).
+// pass project check-environment and project validate as written, and every
+// stage runs in the environment, gets its fixes and has a key (#520).
 func TestD53_GuideEnvironmentExample(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "GETTING-STARTED.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// block returns the guide's first code block of a language that has text.
-	block := func(lang, text string) string {
-		for _, b := range strings.Split(string(data), "```"+lang+"\n")[1:] {
-			if b, _, _ = strings.Cut(b, "\n```"); strings.Contains(b, text) {
-				return b + "\n"
-			}
-		}
-		t.Fatalf("GETTING-STARTED.md has no %s example with %s", lang, text)
-		return ""
-	}
+	block := func(lang, text string) string { return guideBlock(t, string(data), lang, text) }
 	dockerfile := block("dockerfile", "FROM "+profile.BaseImage+":")
 	// The example has every required stage, so it replaces the profile's.
 	head, _, _ := strings.Cut(cleanProfile, "[stages.")
@@ -167,6 +206,16 @@ func TestD53_GuideEnvironmentExample(t *testing.T) {
 	p, err := profile.LoadProfile(filepath.Join(repo, profile.ProfileFileName), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !p.Environment.Set() {
+		t.Fatal("the example has no [environment]")
+	}
+	for _, name := range []string{"implement", "review", "address"} {
+		s, ok := p.Stages[name]
+		if !ok || s.Runner != profile.RunnerDocker || s.Image != "" || s.Contract != "1.2" || len(s.AgentSecrets) == 0 {
+			t.Errorf("stages.%s: runner %q, image %q, contract %q, %d agent secret(s); want docker, no image, 1.2 and at least one",
+				name, s.Runner, s.Image, s.Contract, len(s.AgentSecrets))
+		}
 	}
 	path := filepath.Join(repo, filepath.FromSlash(p.Environment.Dockerfile))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

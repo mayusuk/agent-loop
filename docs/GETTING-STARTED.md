@@ -335,7 +335,8 @@ USER agent
 
 The base image has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`. End with
 `USER agent`, and never put a token or key in the file. Base images up to 0.5.0 don't work: a run refuses
-them, and `check-environment` (step 4) can't tell, because it reads only the Dockerfile.
+them. `check-environment` and `project validate` can't tell, because for an environment they read only the
+Dockerfile. Step 4 shows how to find out.
 
 **3. Add the environment to `.agent-loop.toml`**, and change your stages to use it:
 
@@ -366,27 +367,32 @@ agent_secrets = ["ANTHROPIC_API_KEY"]
 A container can't use the Claude login on your machine, so each stage needs a key or a subscription
 token. [Store it once](#give-a-stage-its-agents-api-key-or-subscription-token).
 
-**4. Check it**, in the repository. The second command builds the image once yourself, so a mistake
-shows up now and not in a run:
+**4. Check it**, in the repository. Building the image once yourself shows a mistake now and not in a run:
 
 ```bash
 agent-loop project check-environment     # prints: .agent-loop/Dockerfile: extends ghcr.io/...
-docker build -f .agent-loop/Dockerfile .agent-loop
 agent-loop project validate my-project
+docker build -t my-project-env -f .agent-loop/Dockerfile .agent-loop
+docker image inspect --format '{{index .Config.Labels "dev.agent-loop.base"}}' my-project-env
 ```
 
-`check-environment` reads only the repository's files. It needs no Docker, network or secrets, so you
-can also run it in your CI. It exits 1 and names the line when something is wrong.
+The last command must print a version. An empty line means that the base image is 0.5.0 or older, and every
+run would be refused.
 
-**5. Merge both files into your default branch**, and pull it where the server and the worker run. Then
-restart the workers and reload the profile:
+`check-environment` reads only the repository's files. It exits 1 and names the line when something is wrong.
+It needs no Docker, network or secrets, so you can also
+[run it in your CI](#check-the-dockerfile-in-your-ci).
+
+**5. Merge both files into your default branch**, and pull it where the server and the worker run. Reload
+the profile, then restart the workers:
 
 ```bash
 agent-loop project reload my-project
 ```
 
-The next issue runs in the environment. An item that was already running finishes without it. The first build takes a few minutes. After that the image is
-used again until the Dockerfile or its context changes.
+The next issue runs in the environment. An item that was already running finishes without the environment
+check, but its next runs use the container. The first build takes a few minutes. After that the image is used
+again until the Dockerfile or its context changes.
 
 The other two settings are optional:
 
@@ -394,6 +400,28 @@ The other two settings are optional:
 |---|---|---|
 | `context` | the Dockerfile's directory | The directory whose files the build can `COPY`. Use `"."` for the whole repository, with a `.dockerignore` (at most 1,000 patterns and 256 KiB): a change to any file in it means a new image |
 | `max_fixes` | `2` | How often the coder may try to fix a failed environment check, 1 to 10 |
+
+#### Check the Dockerfile in your CI
+
+Agents can change the Dockerfile, so a CI step that checks its rules finds a mistake on the pull request. For
+GitHub Actions on an `ubuntu-latest` runner, add this after the step that checks out the repository:
+
+```yaml
+- name: Check the agent-loop environment
+  env:
+    VERSION: X.Y.Z   # what `agent-loop version` prints; later than 0.5.0
+  run: |
+    cd "$RUNNER_TEMP"
+    file="agent-loop_${VERSION}_linux_amd64.tar.gz"
+    url="https://github.com/mayusuk/agent-loop/releases/download/v${VERSION}"
+    curl -fsSLO "$url/$file"
+    curl -fsSLO "$url/checksums.txt"
+    grep " $file\$" checksums.txt | sha256sum --check -
+    tar -xzf "$file" agent-loop
+    ./agent-loop project check-environment "$GITHUB_WORKSPACE"
+```
+
+It doesn't build the image. Change `VERSION` when you upgrade agent-loop.
 
 #### What the environment check does
 
@@ -503,9 +531,20 @@ Dockerfile, so keep this in mind:
 - **Base version:** agent-loop never edits your Dockerfile. When you upgrade agent-loop, change the version
   in `FROM` in a pull request of your own. Until then, runs keep the older Claude Code and
   `agent-loop-claude` of that image.
-- **Newer packages:** an image isn't built again while its files stay the same. Remove it to force a build:
-  `docker image ls 'agent-loop-env/*'` lists the images, and `docker image rm` removes one. agent-loop never
-  deletes old ones.
+- **Newer packages**, for example for a security update: an image isn't built again while its files stay the
+  same. Removing the image doesn't help, because Docker then takes the unchanged steps from its build cache,
+  with the old packages. Put a date above the install step, after the last `FROM`, and change it in a pull
+  request whenever you want newer packages:
+
+  ```dockerfile
+  ARG PACKAGES_FROM=2026-12-23
+  RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*
+  ```
+
+  A new value makes Docker run every `RUN` step below it again, on every machine. A changed comment doesn't.
+  For a tool you copy from another image, such as Go, name a newer version of that image.
+- **Disk space:** agent-loop never deletes old images. `docker image ls 'agent-loop-env/*'` lists them, and
+  `docker image rm <image>` removes one.
 
 #### Use an image you built yourself
 
@@ -693,7 +732,9 @@ start the server and the workers again:
    or older can't be used again, so it has to be rebuilt.
 2. Build the image under a new tag, and name that tag in each stage's `image`. Or let agent-loop build it:
    [set up an environment](#set-up-an-environment) and remove `image`.
-3. Run `agent-loop project validate <project>` until it reports no `environment_base`.
+3. Run `agent-loop project validate <project>` until it reports no `environment_base`. It checks the base
+   version only of an `image` that is on this machine. For an environment, use the `docker image inspect`
+   command in step 4 of [Set up an environment](#set-up-an-environment).
 
 Until you do, every run in the old image fails with `image <ref> doesn't extend the agent-loop base image`,
 and `project reload` refuses the profile.
