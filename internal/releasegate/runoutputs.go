@@ -100,6 +100,9 @@ func (r *Runner) keepRunOutputs(name, project string, before map[string]time.Tim
 		for _, f := range keptRunFiles {
 			data, cut, err := readTail(filepath.Join(r.RunsDir, d, f), keptLogCap+tailMargin)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					r.say("keeping %s of the handler run %s: %v", f, d, err)
+				}
 				continue
 			}
 			if err := os.WriteFile(filepath.Join(dst, f), []byte(redactTail(string(data), keptLogCap, cut, r.Scrub)), 0o644); err != nil {
