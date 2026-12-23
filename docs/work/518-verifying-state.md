@@ -2,8 +2,8 @@
 
 **Issue:** [#518](https://github.com/mayusuk/agent-loop/issues/518) (feature)
 **Branch:** `issue/518-verifying-state`
-**Base:** `origin/main`, with `issue/516-environment-image` (which holds PR #626's branch) merged in
-**Status:** Done, waiting for #516
+**Base:** `origin/main @ 839d95b`
+**Status:** Done
 
 ## Summary
 
