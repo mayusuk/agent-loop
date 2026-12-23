@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/worker"
+
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -30,6 +32,11 @@ func TestMain(m *testing.M) {
 			os.Exit(dumpHandler())
 		}
 	}
+	// Without a checksum the SDK hashes this whole binary when a workflow
+	// first schedules an activity. The test environment does that inside the
+	// workflow task, where a busy machine can take longer than the deadlock
+	// detector's second (#651). A real worker hashes it before it takes tasks.
+	worker.SetBinaryChecksum("workflows-test")
 	os.Exit(m.Run())
 }
 

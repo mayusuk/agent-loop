@@ -26,8 +26,8 @@ The first workflow test in `internal/workflows` failed on a busy machine because
 
 ## Steps
 
-- [ ] A test that fails because the SDK reads the test binary in a workflow task
-- [ ] Set the checksum in `TestMain`
+- [x] A test that fails because the SDK reads the test binary in a workflow task
+- [x] Set the checksum in `TestMain`
 - [ ] TECHNICAL-SPEC: the contract the release gate's profiles declare
 
 ## Acceptance criteria
