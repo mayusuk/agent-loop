@@ -44,6 +44,9 @@ type Started struct {
 	// GateFixes counts the item's gate_fix records after its last resume
 	// record (TECHNICAL-SPEC §10, plan #481 D6).
 	GateFixes int `json:",omitempty"`
+	// EnvironmentFixes counts its environment_fix records the same way
+	// (TECHNICAL-SPEC §8.5).
+	EnvironmentFixes int `json:",omitempty"`
 }
 
 // ReviewRecord is one structured review record (INTEGRATION-SPEC §6.3).
@@ -66,8 +69,11 @@ type StageResult struct {
 	Reason string
 	// RetryAt and Scope are a failed result's retry_at and scope: the run
 	// stopped at its AI provider's limit (v0.2 plan D13).
-	RetryAt   time.Time `json:",omitzero"`
-	Scope     string    `json:",omitempty"`
+	RetryAt time.Time `json:",omitzero"`
+	Scope   string    `json:",omitempty"`
+	// Held: a done of a RunStage with Hold that wasn't posted. Its head is
+	// in Implement or Address; an adopted change isn't held.
+	Held      bool `json:",omitempty"`
 	Implement *ImplementOutcome
 	Review    *ReviewOutcome
 	Address   *AddressOutcome

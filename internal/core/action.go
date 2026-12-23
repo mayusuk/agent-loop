@@ -35,9 +35,15 @@ type RunStage struct {
 	// INTEGRATION-SPEC §3.3). Zero for other stages.
 	Branch int
 	// Status, when set, is posted once the run is admitted and before it
-	// starts: a gate fix's gate_fix record, so a run the daily limit
+	// starts: a gate or environment fix's record, so a run the daily limit
 	// refuses posts none (TECHNICAL-SPEC §8.4 rule 4).
 	Status *PostStatus `json:",omitempty"`
+	// Hold: a valid done isn't posted. Its result is held for the
+	// environment check (TECHNICAL-SPEC §8.5).
+	Hold bool `json:",omitempty"`
+	// EnvironmentCheck, when set, makes the run an environment fix, in
+	// environment_failed mode.
+	EnvironmentCheck *FailedCheck `json:",omitempty"`
 }
 
 // TrustCheck is what the workflow needs for the pre-stage trust check: the
@@ -151,8 +157,9 @@ type PostStatus struct {
 	Dependency string
 	Commits    []string
 	Gates      []string
-	// Attempt is a gate_fix record's attempt, or the gate fixes a
-	// gate_failed escalation reached (INTEGRATION-SPEC §6.5).
+	// Attempt is a gate_fix or environment_fix record's attempt, or the
+	// fixes a gate_failed or environment_check_failed escalation reached
+	// (INTEGRATION-SPEC §6.5).
 	Attempt     int
 	RoundsAdded *int
 	// Links and RerunStops are a gate_not_started escalation's job URLs
@@ -161,6 +168,11 @@ type PostStatus struct {
 	RerunStops []RerunStop `json:",omitempty"`
 	// TrustCauses are an untrusted escalation's trust causes (§8.3).
 	TrustCauses []string
+	// EnvironmentCheck and NoEnvironmentFixes are for the text of an
+	// environment_fix comment and an environment_check_failed one. The
+	// record doesn't have them (INTEGRATION-SPEC §6.5).
+	EnvironmentCheck   *FailedCheck `json:",omitempty"`
+	NoEnvironmentFixes bool         `json:",omitempty"`
 }
 
 // Notify notifies the owner (FR-11 AC3).

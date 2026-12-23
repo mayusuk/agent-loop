@@ -1,0 +1,494 @@
+package core
+
+import (
+	"math/rand"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mayusuk/agent-loop/contract"
+)
+
+func envPolicy() Policy {
+	return Policy{Environment: true, MaxEnvironmentFixes: 2,
+		EnvironmentFixStages: []contract.Stage{contract.StageImplement, contract.StageAddress}}
+}
+
+// held ends the running coder run with a result held at head. An address run
+// answers everything it was asked to.
+func (h *harness) held(head string) *harness {
+	h.t.Helper()
+	res := StageResult{At: h.at(), RunID: h.runID(), Stage: h.s.Run.Stage, Outcome: contract.OutcomeDone, Held: true}
+	if a := h.s.Run.Address; a != nil {
+		res.Address = &AddressOutcome{Head: head}
+		for _, id := range a.AnswerFindings {
+			res.Address.Replies = append(res.Address.Replies, ReplyOutcome{To: id, Kind: contract.ReplyFixed, Counts: true})
+		}
+		for _, id := range a.AnswerManual {
+			res.Address.ManualReplies = append(res.Address.ManualReplies, ReplyOutcome{To: id, Kind: contract.ReplyExplained, Counts: true})
+		}
+	} else {
+		res.Implement = &ImplementOutcome{Head: head}
+	}
+	return h.do(res)
+}
+
+func (h *harness) env(a EnvironmentAnswer) *harness {
+	h.t.Helper()
+	if h.s.Held == nil || h.s.Held.Check == nil {
+		h.t.Fatalf("no check runs in state %s", h.s.State)
+	}
+	e := EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: h.s.Held.Head, Answer: a}
+	switch a {
+	case EnvironmentFailed:
+		e.Step, e.ExitCode = contract.StepCheck, 1
+	case EnvironmentUntrusted:
+		e.Report = TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{e.Head}}
+	}
+	return h.do(e)
+}
+
+func (h *harness) posted() *harness {
+	h.t.Helper()
+	e := HeldPosted{At: h.at(), Key: h.s.Held.Posting}
+	if h.s.Held.Stage == contract.StageImplement {
+		e.Change = "57"
+	}
+	return h.do(e)
+}
+
+func action[T Action](h *harness) (T, bool) {
+	for _, a := range h.acts {
+		if x, ok := a.(T); ok {
+			return x, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+func (h *harness) nothingHeld() *harness {
+	h.t.Helper()
+	if h.s.Held != nil {
+		h.t.Fatalf("still held in %s: %+v", h.s.State, h.s.Held)
+	}
+	return h
+}
+
+func (h *harness) noCheck() *harness {
+	h.t.Helper()
+	if a, ok := action[CheckEnvironment](h); ok {
+		h.t.Fatalf("unexpected check %+v", a)
+	}
+	return h
+}
+
+func TestFR3AC4_TheChangeOpensOnlyAfterTheCheckPasses(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil)
+	if a := h.runStage(); !a.Hold || a.Trust == nil || a.Branch != 1 {
+		t.Fatalf("implement = %+v, want Hold and a trust check", a)
+	}
+	h.held("h1").state(StateVerifying)
+	c, ok := action[CheckEnvironment](h)
+	if !ok || c.Stage != contract.StageImplement || c.Branch != 1 || c.Change != "" || !strings.Contains(c.RunID, ":environment_check:1:") {
+		t.Fatalf("check = %+v", c)
+	}
+	h.env(EnvironmentPassed).state(StateVerifying)
+	p, ok := action[PostHeld](h)
+	if !ok || p.Head != "h1" || p.Stage != contract.StageImplement {
+		t.Fatalf("post = %+v", p)
+	}
+	h.posted().nothingHeld().reviewKind(contract.KindRound)
+	if h.s.Change.Ref != "57" || h.s.Change.Head != "h1" {
+		t.Errorf("change = %+v", h.s.Change)
+	}
+	if a := h.runStage(); a.Hold {
+		t.Error("a review's result is held")
+	}
+}
+
+func TestFR3AC4_WithoutAnEnvironmentNothingIsHeld(t *testing.T) {
+	h := newHarness(t, Policy{}).start(nil)
+	if a := h.runStage(); a.Hold || a.Trust != nil {
+		t.Fatalf("implement = %+v", a)
+	}
+	h.implemented("h1").nothingHeld().state(StateInReview)
+}
+
+func TestFR3AC4_AnAdoptedChangeIsNotChecked(t *testing.T) {
+	newHarness(t, envPolicy()).start(nil).implemented("h1").nothingHeld().noCheck().state(StateInReview)
+}
+
+func TestFR3AC5_AFailedCheckStartsAnEnvironmentFix(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1")
+	check := h.s.Held.Check.RunID
+	h.env(EnvironmentFailed).state(StateImplementing)
+	a := h.runStage()
+	if c := a.EnvironmentCheck; c == nil || c.Head != "h1" || c.ExitCode != 1 || c.Step != contract.StepCheck || c.RunID != check {
+		t.Fatalf("fix input = %+v", a.EnvironmentCheck)
+	}
+	if s := a.Status; s == nil || s.Event != contract.EventEnvironmentFix || s.Attempt != 1 || !slices.Equal(s.Commits, []string{"h1"}) || s.Stage != contract.StageImplement {
+		t.Fatalf("record = %+v", a.Status)
+	}
+	// A retry is the same fix: same input, no record.
+	h.result(contract.OutcomeFailed).state(StateImplementing)
+	if a := h.runStage(); a.Status != nil || a.EnvironmentCheck == nil || a.Attempt != 2 || h.s.EnvironmentFixes != 1 {
+		t.Fatalf("retry = %+v, %d fixes", a, h.s.EnvironmentFixes)
+	}
+	fix := h.runID()
+	h.held("h2").env(EnvironmentPassed)
+	// The fix's result replaced the held one.
+	if p, _ := action[PostHeld](h); p.RunID != fix || p.Head != "h2" {
+		t.Fatalf("post = %+v, want run %s", p, fix)
+	}
+	h.posted().reviewKind(contract.KindRound)
+}
+
+func TestFR3AC5_AFixThatPushedNothingFails(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
+	h.held("h1").state(StateImplementing).noCheck()
+	if a := h.runStage(); a.Attempt != 2 {
+		t.Errorf("attempt %d", a.Attempt)
+	}
+}
+
+func TestFR5AC9_AnAddressFixKeepsTheHeldReplies(t *testing.T) {
+	h := inReview(t, envPolicy())
+	h.do(ManualCommentChanged{At: h.at(), Comment: "MC-1"})
+	h.reviewed([]Finding{open4}).addressMode(contract.ModeFindings)
+	first := h.runID()
+	h.held("h2").state(StateVerifying)
+	if len(h.s.PendingRulings) != 0 {
+		t.Error("held replies already wait for a ruling")
+	}
+	h.env(EnvironmentFailed).addressMode(contract.ModeEnvironmentFailed)
+	if a := h.runStage().Address; len(a.AnswerFindings)+len(a.AnswerManual)+len(a.FailedGates) != 0 {
+		t.Errorf("fix has something to answer: %+v", a)
+	}
+	h.held("h3").env(EnvironmentPassed)
+	if p, _ := action[PostHeld](h); p.RunID != first || p.Head != "h3" || p.Mode != contract.ModeFindings || p.Change != "57" {
+		t.Fatalf("post = %+v", p)
+	}
+	h.posted().reviewKind(contract.KindRound)
+	if !slices.Equal(h.s.PendingRulings, []string{"MC-1"}) || h.s.Change.Head != "h3" {
+		t.Errorf("rulings %v, head %s", h.s.PendingRulings, h.s.Change.Head)
+	}
+}
+
+func TestFR3AC6_MaxFixesThenEscalateAndAResumeStartsAgain(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1")
+	h.env(EnvironmentFailed).held("h2").env(EnvironmentFailed)
+	if s := h.runStage().Status; s == nil || s.Attempt != 2 {
+		t.Fatalf("second record = %+v", s)
+	}
+	h.held("h3").env(EnvironmentFailed)
+	ps := h.escalation(ReasonEnvironmentCheckFailed)
+	if ps.Attempt != 2 || !slices.Equal(ps.Commits, []string{"h3"}) || ps.Stage != contract.StageImplement || ps.EnvironmentCheck == nil || ps.NoEnvironmentFixes {
+		t.Errorf("escalation = %+v", ps)
+	}
+	h.do(Resumed{At: h.at()}).state(StateVerifying)
+	if h.s.EnvironmentFixes != 0 {
+		t.Errorf("%d fixes after a resume", h.s.EnvironmentFixes)
+	}
+	h.env(EnvironmentFailed).state(StateImplementing)
+	if s := h.runStage().Status; s == nil || s.Attempt != 1 {
+		t.Errorf("record after a resume = %+v", s)
+	}
+}
+
+func TestFR3AC6_FixesAreCountedForBothStagesTogether(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).held("h2").env(EnvironmentPassed).posted()
+	h.reviewed([]Finding{open4}).held("h3").env(EnvironmentFailed)
+	if s := h.runStage().Status; s == nil || s.Attempt != 2 || s.Stage != contract.StageAddress {
+		t.Fatalf("record = %+v", s)
+	}
+	h.held("h4").env(EnvironmentFailed).escalation(ReasonEnvironmentCheckFailed)
+}
+
+func TestFR3AC6_TheCountComesFromTheRecords(t *testing.T) {
+	n := CountEnvironmentFixes([]contract.StatusEvent{contract.EventEnvironmentFix, contract.EventResume,
+		contract.EventEnvironmentFix, contract.EventGateFix, contract.EventEnvironmentFix})
+	if n != 2 {
+		t.Fatalf("count = %d, want 2", n)
+	}
+	h := newHarness(t, envPolicy())
+	h.do(Started{At: h.at(), WorkflowID: "item/p/42", Item: "42", Claim: 1, EnvironmentFixes: n})
+	h.held("h1").env(EnvironmentFailed).escalation(ReasonEnvironmentCheckFailed)
+}
+
+func TestFR3AC5_AnOlderContractEscalatesWithNoRun(t *testing.T) {
+	p := envPolicy()
+	p.EnvironmentFixStages = []contract.Stage{contract.StageAddress}
+	h := newHarness(t, p).start(nil).held("h1").env(EnvironmentFailed)
+	h.noRunStage()
+	if ps := h.escalation(ReasonEnvironmentCheckFailed); !ps.NoEnvironmentFixes || ps.Attempt != 0 {
+		t.Errorf("escalation = %+v", ps)
+	}
+}
+
+func TestFR3AC6_AFixRefusedByTheDailyLimitIsNotCounted(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
+	h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).state(StateWaitingLimit)
+	if h.s.EnvironmentFixes != 0 {
+		t.Fatalf("%d fixes", h.s.EnvironmentFixes)
+	}
+	h.do(DayBoundary{At: h.at()}).state(StateVerifying)
+	h.env(EnvironmentFailed)
+	if s := h.runStage().Status; s == nil || s.Attempt != 1 {
+		t.Errorf("record = %+v", s)
+	}
+	// The retry has its record: refused, it goes on as the same fix.
+	h.result(contract.OutcomeFailed)
+	h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).do(DayBoundary{At: h.at()}).env(EnvironmentFailed)
+	if a := h.runStage(); a.Status != nil || a.Attempt != 2 || h.s.EnvironmentFixes != 1 {
+		t.Errorf("retry after the limit = %+v, %d fixes", a, h.s.EnvironmentFixes)
+	}
+}
+
+func TestFR3AC4_AMovedHeadIsCheckedAgain(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1")
+	h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h1", Moved: "h2", Answer: EnvironmentPassed}).state(StateVerifying)
+	if _, ok := action[PostHeld](h); ok || h.s.PassedHead != "" {
+		t.Fatal("a dropped answer was used")
+	}
+	h.env(EnvironmentPassed)
+	h.do(HeldPosted{At: h.at(), Key: h.s.Held.Posting, Moved: "h3"}).state(StateVerifying)
+	if c, ok := action[CheckEnvironment](h); !ok || c.Passed != "h2" {
+		t.Fatalf("check = %+v", c)
+	}
+	h.env(EnvironmentPassed).posted()
+	if h.s.Change.Head != "h3" {
+		t.Errorf("head = %s", h.s.Change.Head)
+	}
+}
+
+func TestFR13AC5_AnUntrustedHeadEscalatesAndStaysHeld(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentUntrusted)
+	h.escalation(ReasonUntrustedCommit)
+	h.do(Resumed{At: h.at()}).state(StateVerifying)
+	if c, _ := action[CheckEnvironment](h); !slices.Equal(c.Approved, []string{"h1"}) {
+		t.Errorf("approved = %v", c.Approved)
+	}
+}
+
+func TestFR16AC1_ChecksWithNoAnswerAreRerunThreeTimes(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1")
+	for range MaxCrashReruns {
+		h.env(EnvironmentNoAnswer).state(StateVerifying)
+	}
+	h.env(EnvironmentNoAnswer).escalation(ReasonWorkerLost)
+	h.do(Resumed{At: h.at()}).env(EnvironmentTimedOut).escalation(ReasonTimeLimit)
+	if h.s.Held == nil {
+		t.Error("the held result is gone")
+	}
+}
+
+func TestFR3AC4_ALostOrRefusedResultRunsTheStageAgain(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).held("h2").env(EnvironmentPassed)
+	h.do(HeldPosted{At: h.at(), Key: h.s.Held.Posting, Lost: true}).nothingHeld().state(StateImplementing)
+	if a := h.runStage(); a.Attempt != 1 || a.EnvironmentCheck != nil || h.s.Run.Crashes != 1 {
+		t.Errorf("rerun = %+v", a)
+	}
+	h.held("h3").env(EnvironmentPassed)
+	h.do(HeldPosted{At: h.at(), Key: h.s.Held.Posting, Refused: "no"}).nothingHeld().state(StateImplementing)
+	if a := h.runStage(); a.Attempt != 2 {
+		t.Errorf("retry = %+v", a)
+	}
+}
+
+func TestFR3AC7_APauseFinishesTheCheckAndStartsNoFix(t *testing.T) {
+	pause := func(t *testing.T) *harness {
+		h := newHarness(t, envPolicy()).start(nil).held("h1")
+		return h.do(OwnerCommand{At: h.at(), Command: CommandPause}).state(StatePaused)
+	}
+	t.Run("pass", func(t *testing.T) {
+		h := pause(t).env(EnvironmentPassed).state(StatePaused).posted().state(StatePaused).nothingHeld()
+		if h.s.Change == nil || h.s.Running != "" {
+			t.Errorf("change %+v, running %q", h.s.Change, h.s.Running)
+		}
+	})
+	t.Run("fail", func(t *testing.T) {
+		h := pause(t).env(EnvironmentFailed).state(StatePaused)
+		h.noRunStage()
+		if h.s.Held == nil || h.s.EnvironmentFixes != 0 || h.s.Escalation != nil {
+			t.Fatalf("state = %+v", h.s)
+		}
+		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).state(StateVerifying).env(EnvironmentFailed).state(StateImplementing)
+	})
+	t.Run("moved", func(t *testing.T) {
+		h := pause(t)
+		h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h1", Moved: "h2", Answer: EnvironmentPassed}).noCheck()
+		h.do(OwnerCommand{At: h.at(), Command: CommandAbort}).state(StateAborted)
+		if _, ok := action[CheckEnvironment](h); !ok {
+			t.Error("an unanswered held result isn't checked on abort")
+		}
+	})
+	t.Run("time limit", func(t *testing.T) {
+		h := pause(t).env(EnvironmentTimedOut).state(StatePaused)
+		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).escalation(ReasonTimeLimit)
+	})
+}
+
+func TestFR3AC7_AbortAndReleaseSettleTheHeldResult(t *testing.T) {
+	end := map[string]func(*harness){
+		"abort": func(h *harness) {
+			h.do(OwnerCommand{At: h.at(), Command: CommandAbort}).state(StateAborted)
+		},
+		"release": func(h *harness) { h.do(Assigned{At: h.at(), By: RoleOther}).state(StateReleased) },
+	}
+	for name, stop := range end {
+		t.Run(name+"/coder run", func(t *testing.T) {
+			h := newHarness(t, envPolicy()).start(nil)
+			stop(h)
+			h.held("h1")
+			if _, ok := action[CheckEnvironment](h); !ok || h.s.Running != StateVerifying {
+				t.Fatalf("not checked: %v", h.record().Actions)
+			}
+			h.env(EnvironmentNoAnswer).env(EnvironmentPassed).posted().nothingHeld().noRunStage()
+			if h.s.Running != "" || h.s.Change != nil && name == "release" && h.s.State != StateReleased {
+				t.Fatalf("state = %+v", h.s)
+			}
+			marked := false
+			for _, a := range h.acts {
+				if m, ok := a.(SetMarker); ok && m.OnChange && m.Marker == MarkerAborted && m.On {
+					marked = true
+				}
+			}
+			_, ended := action[EndItem](h)
+			if marked != (name == "abort") || ended != (name == "release") {
+				t.Errorf("marked %t, ended %t", marked, ended)
+			}
+		})
+		for _, a := range []EnvironmentAnswer{EnvironmentFailed, EnvironmentTimedOut, EnvironmentUntrusted} {
+			t.Run(name+"/"+string(a), func(t *testing.T) {
+				h := newHarness(t, envPolicy()).start(nil).held("h1")
+				stop(h)
+				h.env(a).nothingHeld().noRunStage()
+				if h.s.Escalation != nil || h.s.Running != "" {
+					t.Errorf("state = %+v", h.s)
+				}
+			})
+		}
+		t.Run(name+"/answered", func(t *testing.T) {
+			h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentTimedOut)
+			stop(h)
+			h.nothingHeld().noCheck()
+		})
+	}
+}
+
+func TestFR3AC7_ClosingStopsTheCheck(t *testing.T) {
+	h := newHarness(t, envPolicy()).start(nil).held("h1")
+	id := h.s.Held.Check.RunID
+	h.do(ItemClosed{At: h.at(), By: RoleOwner}).state(StateClosed).nothingHeld()
+	if s, ok := action[StopRun](h); !ok || s.RunID != id {
+		t.Errorf("stop = %+v", s)
+	}
+	h = inReview(t, envPolicy()).reviewed([]Finding{open4}).held("h2")
+	id = h.s.Held.Check.RunID
+	h.do(ChangeClosed{At: h.at(), By: RoleOwner, Change: "57"}).escalation(ReasonChangeClosed)
+	if s, ok := action[StopRun](h.nothingHeld()); !ok || s.RunID != id {
+		t.Errorf("stop = %+v", s)
+	}
+}
+
+func TestTECH85_AFixOfABaseUpdateFromCheckingKeepsTheReview(t *testing.T) {
+	h := newHarness(t, envPolicy())
+	h.manualGates = true
+	h.start(nil).held("h1").env(EnvironmentPassed).posted().state(StateChecking)
+	h.do(GatesChecked{At: h.at(), Head: "h1", Gates: []Gate{{Name: "test", State: GateMissing}}, Conflicts: true})
+	h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate)
+	h.held("h2").env(EnvironmentFailed).addressMode(contract.ModeEnvironmentFailed)
+	h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).do(DayBoundary{At: h.at()}).env(EnvironmentPassed).posted().state(StateChecking)
+	if h.s.GateWait.Kind != contract.KindRound || h.s.BaseUpdates != 1 || h.s.BaseUpdateFrom != nil {
+		t.Errorf("wait %+v, %d base updates", h.s.GateWait, h.s.BaseUpdates)
+	}
+}
+
+// Whatever happens, a check or post in flight is one the item waits for, no
+// item waits in verifying for nothing, a result is posted only for a head that
+// passed, and the fixes stay within max_fixes (TECHNICAL-SPEC §8.5).
+func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
+	seen := map[string]int{}
+	for seed := int64(1); seed <= 4000; seed++ {
+		r := rand.New(rand.NewSource(seed))
+		p := envPolicy()
+		p.MaxRounds, p.MaxEnvironmentFixes = 4, 1+r.Intn(2)
+		s := ItemState{}
+		for i := range 80 {
+			e := randomEvent(r, s, i)
+			at := At{t0.Add(time.Duration(i) * time.Minute)}
+			head := []string{"h1", "h2", "h3", "h4"}[r.Intn(4)]
+			if r.Intn(4) > 0 {
+				switch h := s.Held; {
+				case s.State == StateNone:
+					e = Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
+				case s.Run != nil && (s.Run.Stage == contract.StageImplement || s.Run.Stage == contract.StageAddress):
+					res := StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeDone, Held: true}
+					if s.Run.Address != nil {
+						res.Address = &AddressOutcome{Head: head}
+					} else {
+						res.Implement = &ImplementOutcome{Head: head}
+					}
+					e = res
+				case h != nil && h.Check != nil:
+					e = EnvironmentChecked{At: at, RunID: h.Check.RunID, Head: h.Head, Moved: []string{"", "", "", head}[r.Intn(4)],
+						Answer: []EnvironmentAnswer{EnvironmentPassed, EnvironmentPassed, EnvironmentFailed, EnvironmentFailed, EnvironmentTimedOut, EnvironmentNoAnswer, EnvironmentUntrusted}[r.Intn(7)],
+						Report: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{h.Head}}}
+				case h != nil && h.Posting != "":
+					e = HeldPosted{At: at, Key: h.Posting, Change: "57", Moved: []string{"", "", "", head}[r.Intn(4)], Lost: r.Intn(6) == 0}
+				case s.State == StateInReview && s.Run != nil:
+					e = StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeDone,
+						Review: &ReviewOutcome{Commit: s.Change.Head, Kind: s.Run.Review.Kind, Findings: []Finding{open4}}}
+				}
+			}
+			before := s.Clone()
+			next, acts := Decide(s, e, p)
+			if !equalStates(before, s) {
+				t.Fatalf("seed %d event %d %s: Decide changed its input", seed, i, e.Name())
+			}
+			fail := func(what string) {
+				t.Fatalf("seed %d event %d %s (%s -> %s/%s): %s; %s; held %+v", seed, i, e.Name(), s.State, next.State, next.Running,
+					what, acts[len(acts)-1].(RecordDecision).Record.Rule, next.Held)
+			}
+			waits := next.State == StateVerifying || next.Running == StateVerifying
+			if waits != next.Held.inFlight() {
+				fail("a check or post in flight that nothing waits for, or a wait for nothing")
+			}
+			if next.EnvironmentFixes < 0 || next.EnvironmentFixes > p.MaxEnvironmentFixes {
+				fail("fix count out of range")
+			}
+			if next.Held != nil && (!next.Claimed() && next.State != StateReleased || next.State == StateReleased && next.Running == "") {
+				fail("an item that ended still holds a result")
+			}
+			if next.Held != nil && next.State == StateAborted && next.Running == "" {
+				fail("an aborted item holds a result it never settles")
+			}
+			for _, a := range acts {
+				switch a := a.(type) {
+				case PostHeld:
+					seen["post"]++
+					if a.Head != next.PassedHead {
+						fail("posts a head that didn't pass")
+					}
+				case CheckEnvironment:
+					seen["check in "+string(next.State)]++
+					if next.State == StatePaused || next.State == StateEscalated {
+						fail("a new check under a hold")
+					}
+				case RunStage:
+					if a.EnvironmentCheck != nil {
+						seen["fix"]++
+					}
+				}
+			}
+			s = next
+		}
+	}
+	for _, k := range []string{"post", "fix", "check in verifying", "check in aborted", "check in released"} {
+		if seen[k] == 0 {
+			t.Errorf("the events never reach %q: %v", k, seen)
+		}
+	}
+}

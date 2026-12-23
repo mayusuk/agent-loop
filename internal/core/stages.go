@@ -14,10 +14,12 @@ type plan struct {
 	mode  contract.AddressMode // address only
 	// gates are a gate_failed run's failed gates.
 	gates []contract.FailedGate
+	// check makes the run an environment fix.
+	check *FailedCheck
 }
 
 func planOf(r *Run) plan {
-	p := plan{stage: r.Stage}
+	p := plan{stage: r.Stage, check: r.EnvironmentCheck}
 	if r.Review != nil {
 		p.kind = r.Review.Kind
 	}
@@ -65,7 +67,7 @@ func (d *decision) start(pl plan, attempt, crashes int) {
 // escalated (FR-6 AC8). The second check, the daily limit, is the
 // workflow's when it acts on RunStage (work plan D12).
 func (d *decision) run(pl plan, attempt, crashes int) {
-	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes}
+	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check}
 	switch pl.stage {
 	case contract.StageReview:
 		// The chosen kind is kept for every rerun until a non-stale review
@@ -89,7 +91,8 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 	case contract.StageAddress:
 		spec := &AddressSpec{Mode: pl.mode}
 		switch pl.mode {
-		case contract.ModeBaseUpdate:
+		case contract.ModeBaseUpdate, contract.ModeEnvironmentFailed:
+			// Nothing to answer (FR-5 AC9).
 		case contract.ModeGateFailed:
 			// Nothing to answer: only the failed gates (FR-5 AC8).
 			spec.FailedGates = slices.Clone(pl.gates)
@@ -124,6 +127,14 @@ func (d *decision) runStageAction(r *Run) RunStage {
 		a.Branch = d.s.ClosedChanges + 1
 	}
 	a.Status = gateFixStatus(r)
+	if a.Status == nil {
+		a.Status = environmentFixStatus(r)
+	}
+	a.Hold = d.p.Environment && (r.Stage == contract.StageImplement || r.Stage == contract.StageAddress)
+	if r.EnvironmentCheck != nil {
+		c := *r.EnvironmentCheck
+		a.EnvironmentCheck = &c
+	}
 	if a.Review != nil {
 		rv := *a.Review
 		rv.RuleFindings, rv.RuleManual = slices.Clone(rv.RuleFindings), slices.Clone(rv.RuleManual)
@@ -237,11 +248,11 @@ func (d *decision) stageResult(e StageResult) {
 	case contract.OutcomeDone:
 		switch r.Stage {
 		case contract.StageImplement:
-			d.implementDone(e.Implement)
+			d.implementDone(e.Implement, e.Held)
 		case contract.StageReview:
 			d.reviewDone(e.Review)
 		case contract.StageAddress:
-			d.addressDone(e.Address)
+			d.addressDone(e.Address, e.Held)
 		}
 	}
 }
@@ -267,12 +278,17 @@ func (d *decision) crashed(e StageCrashed) {
 	if r == nil {
 		return
 	}
+	d.rerunCrashed("FR-16 AC1 crash rerun with the same attempt (D42)")
+}
+
+func (d *decision) rerunCrashed(rule string) {
+	r := d.s.Run
 	if r.Crashes >= MaxCrashReruns {
 		d.escalate(Escalation{Reason: ReasonWorkerLost, Stage: r.Stage}, "FR-16 AC1 fourth crash of one attempt (D42)")
 		return
 	}
 	d.run(planOf(r), r.Attempt, r.Crashes+1)
-	d.rule = "FR-16 AC1 crash rerun with the same attempt (D42)"
+	d.rule = rule
 }
 
 func (d *decision) timedOut(e StageTimedOut) {
@@ -296,6 +312,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 		d.s.GateFixes--
 		r.GateFix, r.GateFixKey = 0, ""
 	}
+	d.keepFix(false)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitDailyLimit}
@@ -328,13 +345,25 @@ func (d *decision) blocked(b *BlockedOutcome) {
 	}
 }
 
-func (d *decision) implementDone(o *ImplementOutcome) {
+func (d *decision) implementDone(o *ImplementOutcome, held bool) {
+	if held {
+		c := d.s.Run.EnvironmentCheck
+		switch {
+		case o == nil || o.Head == "":
+			d.failed("FR-18 AC2 implement done without a head: failed")
+		case c != nil && o.Head == c.Head:
+			d.failed("FR-3 AC5 environment fix did not move the head: failed")
+		default:
+			d.holdResult(o.Head, nil)
+		}
+		return
+	}
 	if o == nil || o.Change == "" || o.Head == "" {
 		d.failed("FR-18 AC2 implement done without a change: failed")
 		return
 	}
 	d.s.Change = &Change{Ref: o.Change, Head: o.Head}
-	d.s.Run = nil
+	d.s.Run, d.s.Held = nil, nil // an adopted change replaces a held result
 	d.nextStage(false)
 }
 
@@ -420,7 +449,7 @@ func reviewKindAfter(m contract.AddressMode) contract.ReviewKind {
 	return contract.KindRound
 }
 
-func (d *decision) addressDone(o *AddressOutcome) {
+func (d *decision) addressDone(o *AddressOutcome, held bool) {
 	r := d.s.Run
 	if o == nil {
 		d.failed("FR-18 AC2 address done without replies: failed")
@@ -439,6 +468,11 @@ func (d *decision) addressDone(o *AddressOutcome) {
 			d.failed("FR-5 AC8 gate_failed run did not move the head: failed")
 			return
 		}
+	case contract.ModeEnvironmentFailed:
+		if !held || d.s.Held == nil || o.Head == "" || r.EnvironmentCheck == nil || o.Head == r.EnvironmentCheck.Head {
+			d.failed("FR-5 AC9 environment_failed run did not move the head: failed")
+			return
+		}
 	default:
 		replied := func(rs []ReplyOutcome, want []string) bool {
 			for _, id := range want {
@@ -452,14 +486,30 @@ func (d *decision) addressDone(o *AddressOutcome) {
 			d.failed("FR-5 AC2 head didn't move and a reply is missing: failed")
 			return
 		}
+	}
+	if held {
+		head := o.Head
+		if head == "" {
+			head = d.s.Change.Head
+		}
+		d.holdResult(head, o)
+		return
+	}
+	if moved {
+		d.s.Change.Head = o.Head
+	}
+	d.addressPosted(spec, o)
+}
+
+// addressPosted goes on from an address run's posted result: its manual
+// replies wait for a ruling, and the review the run was for comes next.
+func (d *decision) addressPosted(spec *AddressSpec, o *AddressOutcome) {
+	if spec.Mode != contract.ModeBaseUpdate && spec.Mode != contract.ModeGateFailed {
 		for _, mr := range o.ManualReplies {
 			if mr.Counts && slices.Contains(spec.AnswerManual, mr.To) && !slices.Contains(d.s.PendingRulings, mr.To) {
 				d.s.PendingRulings = append(d.s.PendingRulings, mr.To)
 			}
 		}
-	}
-	if moved {
-		d.s.Change.Head = o.Head
 	}
 	d.s.Run = nil
 	if spec.Mode == contract.ModeBaseUpdate && d.backToChecking(true) {

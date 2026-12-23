@@ -16,7 +16,10 @@ const (
 	StateImplementing State = "implementing"
 	// StateChecking: the item waits for the head's required gates before a
 	// review (TECHNICAL-SPEC §8.4, product spec FR-6 AC10).
-	StateChecking     State = "checking"
+	StateChecking State = "checking"
+	// StateVerifying: a coder run's result is held until its head passes the
+	// environment check (TECHNICAL-SPEC §8.5, product spec FR-3 AC4).
+	StateVerifying    State = "verifying"
 	StateInReview     State = "in_review"
 	StateAddressing   State = "addressing"
 	StateMerging      State = "merging"
@@ -46,6 +49,8 @@ const (
 	ReasonBlockedNoDependency = "blocked_no_dependency"
 	ReasonDependencyNotDone   = "dependency_not_done"
 	ReasonBaseUpdateLimit     = "base_update_limit"
+	// ReasonEnvironmentCheckFailed: TECHNICAL-SPEC §8.5 rule 3.
+	ReasonEnvironmentCheckFailed = contract.ReasonEnvironmentCheckFailed
 
 	// Merge and trust escalations (FR-7 AC6, FR-13 AC5, work plan #11 D4,
 	// D7, D10).
@@ -111,6 +116,13 @@ type ItemState struct {
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
 	GateFixes int `json:",omitempty"`
+	// EnvironmentFixes counts the environment fixes since the item's last
+	// resume, for both coder stages (FR-3 AC6, TECHNICAL-SPEC §8.5).
+	EnvironmentFixes int `json:",omitempty"`
+	// Held is the coder result that waits for the environment check, and
+	// PassedHead the last head that passed one (TECHNICAL-SPEC §8.5).
+	Held       *Held  `json:",omitempty"`
+	PassedHead string `json:",omitempty"`
 	// GateReruns are the reruns of never-started gate jobs on one head
 	// since the item's last resume (TECHNICAL-SPEC §8.4 rule 4a).
 	GateReruns *GateReruns `json:",omitempty"`
@@ -207,6 +219,34 @@ type Run struct {
 	// run is admitted (TECHNICAL-SPEC §8.4 rule 4).
 	GateFix    int    `json:",omitempty"`
 	GateFixKey string `json:",omitempty"`
+	// EnvironmentCheck is the failed check an environment fix answers: its
+	// run is in environment_failed mode. EnvironmentFix and
+	// EnvironmentFixKey are as GateFix and GateFixKey (TECHNICAL-SPEC §8.5
+	// rule 4).
+	EnvironmentCheck  *FailedCheck `json:",omitempty"`
+	EnvironmentFix    int          `json:",omitempty"`
+	EnvironmentFixKey string       `json:",omitempty"`
+}
+
+func (r Run) clone() Run {
+	if r.Review != nil {
+		rv := *r.Review
+		rv.RuleFindings = slices.Clone(rv.RuleFindings)
+		rv.RuleManual = slices.Clone(rv.RuleManual)
+		r.Review = &rv
+	}
+	if r.Address != nil {
+		a := *r.Address
+		a.AnswerFindings = slices.Clone(a.AnswerFindings)
+		a.AnswerManual = slices.Clone(a.AnswerManual)
+		a.FailedGates = slices.Clone(a.FailedGates)
+		r.Address = &a
+	}
+	if r.EnvironmentCheck != nil {
+		c := *r.EnvironmentCheck
+		r.EnvironmentCheck = &c
+	}
+	return r
 }
 
 // ReviewSpec is what the core tells a review run (INTEGRATION-SPEC §4.2).
@@ -288,14 +328,19 @@ type Escalation struct {
 	// the failed gates a gate escalation names.
 	Commits []string
 	Gates   []string
-	// Attempt is the gate fixes a gate_failed escalation reached
-	// (INTEGRATION-SPEC §6.5).
+	// Attempt is the gate fixes a gate_failed escalation reached, or the
+	// environment fixes of an environment_check_failed one (INTEGRATION-SPEC
+	// §6.5).
 	Attempt int `json:",omitempty"`
 	// Links and RerunStops belong to a gate_not_started escalation: the
 	// jobs' URLs, and why the loop doesn't run them again. Its Attempt is
 	// the most reruns a gate had.
 	Links      []string    `json:",omitempty"`
 	RerunStops []RerunStop `json:",omitempty"`
+	// EnvironmentCheck is an environment_check_failed escalation's check.
+	// NoEnvironmentFixes: its coder stage's contract has none.
+	EnvironmentCheck   *FailedCheck `json:",omitempty"`
+	NoEnvironmentFixes bool         `json:",omitempty"`
 	// Trust marks an untrusted-change escalation, which a resume approves
 	// unless the change is from a fork (FR-13 AC6).
 	Trust bool
@@ -386,22 +431,10 @@ func (s ItemState) Clone() ItemState {
 		c.Change = &ch
 	}
 	if s.Run != nil {
-		r := *s.Run
-		if s.Run.Review != nil {
-			rv := *s.Run.Review
-			rv.RuleFindings = slices.Clone(rv.RuleFindings)
-			rv.RuleManual = slices.Clone(rv.RuleManual)
-			r.Review = &rv
-		}
-		if s.Run.Address != nil {
-			a := *s.Run.Address
-			a.AnswerFindings = slices.Clone(a.AnswerFindings)
-			a.AnswerManual = slices.Clone(a.AnswerManual)
-			a.FailedGates = slices.Clone(a.FailedGates)
-			r.Address = &a
-		}
+		r := s.Run.clone()
 		c.Run = &r
 	}
+	c.Held = s.Held.clone()
 	if s.LimitWait != nil {
 		w := *s.LimitWait
 		c.LimitWait = &w
@@ -422,6 +455,10 @@ func (s ItemState) Clone() ItemState {
 		e.TrustCauses = slices.Clone(e.TrustCauses)
 		e.Links = slices.Clone(e.Links)
 		e.RerunStops = slices.Clone(e.RerunStops)
+		if e.EnvironmentCheck != nil {
+			fc := *e.EnvironmentCheck
+			e.EnvironmentCheck = &fc
+		}
 		c.Escalation = &e
 	}
 	c.ApprovedCommits = slices.Clone(s.ApprovedCommits)

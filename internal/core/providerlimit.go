@@ -124,6 +124,7 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report bool) {
 	}
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
+	d.keepFix(report) // a run that reported its limit was admitted
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
@@ -167,6 +168,9 @@ func (d *decision) resumeProviderWait() bool {
 	}
 	d.emit(BypassProviderHold{})
 	d.s.Run = nil // a new attempt count and time limit (FR-10 AC8)
+	if h := d.s.Held; h != nil && h.Fix != nil {
+		h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
+	}
 	d.s.ProviderWaited = 0
 	d.nextStage(false)
 	if d.s.State != StateEscalated {
