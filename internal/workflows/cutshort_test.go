@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
@@ -54,6 +55,28 @@ func TestTECH85_APushBeforeACrashIsCheckedFirst(t *testing.T) {
 	}
 	if len(w.checks) != 2 || w.checks[1].Dir.Head != w.head(branch) {
 		t.Errorf("%d checks, want the last on the pushed head", len(w.checks))
+	}
+}
+
+// TestTECH85_APushAfterTheReadIsCheckedFirst (#640 D14): an address run ended at
+// its provider's limit with nothing pushed, and its push landed later, while
+// the item waited. The feed names it, and it is checked before its review.
+func TestTECH85_APushAfterTheReadIsCheckedFirst(t *testing.T) {
+	w, item, _ := envWF(t)
+	branch := "agent/" + string(item)
+	w.handle(contract.StageReview, findingThenAddressed())
+	w.handle(contract.StageAddress, limitedThen(1, time.Hour, "claude:me", nil))
+	w.env.RegisterDelayedCallback(func() {
+		// The event names no account: when it lands says whose it is (D47).
+		if err := w.f.SetGate(w.pushFiles(fake.Owner, branch, nil), "ci", ports.GatePass); err != nil {
+			t.Errorf("gate: %v", err)
+		}
+	}, 30*time.Minute)
+	w.runProject()
+	w.wantStates(core.StateImplementing, core.StateVerifying, core.StateChecking, core.StateInReview, core.StateAddressing,
+		core.StateWaitingLimit, core.StateVerifying, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged)
+	if n := w.runs(contract.StageAddress); n != 1 || len(w.checks) != 2 || w.checks[1].Dir.Head != w.head(branch) {
+		t.Errorf("%d address runs, %d checks; want 1 and 2, the last on the pushed head", n, len(w.checks))
 	}
 }
 
@@ -113,7 +136,35 @@ func TestTECH85_PushedHead(t *testing.T) {
 			t.Errorf("%+v: %q, %v; want %s", r, head, err, want)
 		}
 	}
+	// A fork's branch has the same name here; its head is no coder's.
+	h.a.Host = &headsHost{CodeHost: h.a.Host, pr: "forked", fork: true}
+	if head, err := h.a.PushedHead(t.Context(), BranchHeadRequest{Item: string(item), Change: string(ch.Ref)}); err != nil || head != "" {
+		t.Errorf("a change from a fork: %q, %v; want no head", head, err)
+	}
 	if _, err := h.a.PushedHead(t.Context(), BranchHeadRequest{Item: string(item), Change: "404"}); !errors.Is(err, ports.ErrNotFound) {
 		t.Errorf("a missing change: %v", err)
+	}
+}
+
+// TestTECH85_APushTheReadMissed (#640 D14): a later implement run finds the
+// commit on its branch when it starts. On the claim's first run nobody of the
+// loop can have pushed it, and an address run's start is the change's head.
+func TestTECH85_APushTheReadMissed(t *testing.T) {
+	implement, address := core.RunStage{Stage: contract.StageImplement, Branch: 1}, core.RunStage{Stage: contract.StageAddress, Change: "57"}
+	for _, c := range []struct {
+		name          string
+		run           core.RunStage
+		started, head string
+		first, want   bool
+	}{
+		{"the run pushed", implement, "", "h1", true, true},
+		{"there at the claim", implement, "h1", "h1", true, false},
+		{"there at a later run", implement, "h1", "h1", false, true},
+		{"an address run pushed", address, "h1", "h2", false, true},
+		{"an address run pushed nothing", address, "h1", "h1", false, false},
+	} {
+		if got := pushedByCoder(c.run, c.started, c.head, c.first); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

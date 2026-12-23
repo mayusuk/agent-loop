@@ -1,8 +1,12 @@
 package workflows
 
 import (
+	"context"
 	"slices"
 	"testing"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 
 	"github.com/mayusuk/agent-loop/contract"
 )
@@ -33,5 +37,40 @@ func TestTECH64_WorkersPollTheQueuesItemsInProgressUse(t *testing.T) {
 		if got := ItemQueues(c.caps, c.stages, c.waiting); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestTECH64_ARunFromAnOldQueueUsesTheProfilesRunner (#639): the item started
+// when its review stage needed only agent, so the review waits on cap:agent. The
+// worker that takes it has a profile whose review stage uses docker by now, and
+// the run gets that runner and image, not the runner of the item's start.
+func TestTECH64_ARunFromAnOldQueueUsesTheProfilesRunner(t *testing.T) {
+	const image = "ghcr.io/o/r-agent:1"
+	w := newWF(t)
+	w.cfg.Item.StageCaps = map[contract.Stage][]string{contract.StageReview: {"agent"}}
+	sc := w.a.Stages[contract.StageReview]
+	sc.Runner, sc.Image = "docker", image
+	w.a.Stages[contract.StageReview] = sc
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	var queues []string
+	w.env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, args converter.EncodedValues) {
+		var req StageRequest
+		if info.ActivityType.Name == "RunStage" && args.Get(&req) == nil && req.Run.Stage == contract.StageReview {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			queues = append(queues, info.TaskQueue)
+		}
+	})
+	w.runProject()
+	if !slices.Equal(queues, []string{"cap:agent"}) {
+		t.Errorf("the review ran from %v, want cap:agent", queues)
+	}
+	if len(w.harness.runs) != 2 {
+		t.Fatalf("%d runs, want an implement and a review", len(w.harness.runs))
+	}
+	if r := w.harness.runs[1]; r.Runner != "docker" || r.Image != image {
+		t.Errorf("the review ran with runner %q and image %q, want the profile's docker and %s", r.Runner, r.Image, image)
 	}
 }

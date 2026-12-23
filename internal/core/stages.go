@@ -188,6 +188,7 @@ func (d *decision) baseUpdated(e BaseUpdated) {
 	}
 	d.s.UpdatingBase = false
 	d.s.Change.Head = e.Head
+	d.checked(e.Head) // the feed can name the loop's own merge first
 	if from := d.s.BaseUpdateFrom; from != nil {
 		d.backToChecking(e.Head != from.Head)
 		return
@@ -276,7 +277,7 @@ func (d *decision) failed(rule string) {
 	r := d.s.Run
 	if r.Attempt < d.p.limits(r.Stage).Attempts {
 		d.run(planOf(r), r.Attempt+1, 0)
-		if d.s.State != StateEscalated {
+		if !d.diverted() {
 			d.rule = rule + ": retry (FR-16 AC1)"
 		}
 		return
@@ -319,6 +320,8 @@ func (d *decision) runMoved(e RunMoved) {
 		d.headMoved(HeadMoved{At: e.At, Commit: e.Head})
 	case r.Stage != contract.StageImplement:
 		return // only an implement run has a branch with no change
+	default:
+		d.coderHead(e.Head) // an earlier run's push
 	}
 	d.returnBypass(r)
 	if r.EnvironmentCheck != nil && d.s.Held != nil {
@@ -335,13 +338,13 @@ func (d *decision) runMoved(e RunMoved) {
 			return
 		}
 		d.start(plan{stage: contract.StageReview, kind: d.reviewKind()}, 1, 0)
-		if d.s.State != StateEscalated {
+		if !d.diverted() {
 			d.rule = "FR-5 AC8 the head moved before the gate fix started: check the gates again for the kept review"
 		}
 		return
 	}
 	d.start(planOf(r), r.Attempt, r.Crashes)
-	if d.s.State != StateEscalated {
+	if !d.diverted() {
 		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the run's handler started: start again with it, same attempt"
 	}
 }
@@ -438,7 +441,7 @@ func (d *decision) reviewDone(o *ReviewOutcome) {
 		// (FR-4 AC3, FR-6 AC5, D36, work plan D7, D17).
 		d.s.Run = nil
 		d.start(plan{stage: contract.StageReview, kind: kind}, 1, 0)
-		if d.s.State != StateEscalated {
+		if !d.diverted() {
 			d.rule = "FR-4 AC3 stale review: review again with the same kind (D36)"
 		}
 		return
@@ -581,7 +584,7 @@ func (d *decision) addressPosted(spec *AddressSpec, o *AddressOutcome) {
 		kind = d.reviewKind()
 	}
 	d.start(plan{stage: contract.StageReview, kind: kind}, 1, 0)
-	if d.s.State != StateEscalated {
+	if !d.diverted() {
 		d.rule = "FR-6 AC6 review after an address run takes its kind"
 		if spec.Mode == contract.ModeGateFailed {
 			d.rule = "FR-5 AC8 gate fix pushed: check the gates again for the kept review"

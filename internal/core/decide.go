@@ -189,6 +189,7 @@ func (d *decision) headMoved(e HeadMoved) {
 		d.rule = "FR-12 AC4 head moved while the item is stopped: an owner push (D47)"
 		return
 	}
+	d.coderHead(e.Commit)
 	d.rule = "FR-12 AC4 head moved while the item runs: the coder's push (D47)"
 }
 

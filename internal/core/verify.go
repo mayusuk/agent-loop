@@ -25,8 +25,8 @@ type Held struct {
 	Head string
 	// Address is what a held address result replied.
 	Address *AddressOutcome `json:",omitempty"`
-	// Kept is set for the pushed commit of a cut-short coder run, which has
-	// no result to post: the review that waits for its check.
+	// Kept is set for a coder's unchecked commit (ItemState.Unchecked), which
+	// has no result to post: the review that waits for its check.
 	Kept *GateWait `json:",omitempty"`
 	// Answered: the last coder run's result was checked and didn't pass, so
 	// an abort or a release drops it without another check.
@@ -191,6 +191,10 @@ func (d *decision) holdResult(head string, o *AddressOutcome) {
 	}
 	h.Attempt, h.Head, h.Answered, h.Fix = r.Attempt, head, false, nil
 	d.s.Held = h
+	if head != r.StartHead {
+		// The commit stays unchecked if the result is dropped.
+		d.coderHead(head)
+	}
 	if d.s.Change != nil {
 		// Known from now on, so a late feed event for it is no owner push.
 		d.s.Change.Head = head
@@ -200,7 +204,7 @@ func (d *decision) holdResult(head string, o *AddressOutcome) {
 }
 
 // CoderPush is a commit that a coder run left on the item's branch, and the
-// run's attempt.
+// attempt its environment check carries.
 type CoderPush struct {
 	Head    string
 	Attempt int
@@ -213,30 +217,87 @@ func (d *decision) coderPushed(r *Run, head string) {
 	if head == "" || !d.p.Environment || r.Stage != contract.StageImplement && r.Stage != contract.StageAddress {
 		return
 	}
-	if head != d.s.PassedHead {
-		d.s.Unchecked = &CoderPush{Head: head, Attempt: r.Attempt}
-	}
+	d.coderHead(head)
 	d.headMoved(HeadMoved{Commit: head})
 }
 
-// unchecked reports whether the change's head is a commit of a cut-short
-// coder run that hasn't passed the environment check. A head the owner pushed
-// on top of one isn't (work plan #640 D3).
-func (d *decision) unchecked() bool {
-	u := d.s.Unchecked
-	return u != nil && d.s.Change != nil && d.s.Change.Head == u.Head
+// The one rule for a coder's commits (TECHNICAL-SPEC §8.5): coderHead notes
+// each one wherever the core learns of it, checked forgets the one that
+// passed, and check, run and gatesChecked send an unchecked head to verifying
+// before its gates are read and its review starts. An owner's push (D47) is
+// never noted.
+
+// coderHead notes that head is a coder's commit, unless it is the last one
+// that passed the environment check.
+func (d *decision) coderHead(head string) {
+	if !d.p.Environment || d.p.NoPushCheck || head == "" || head == d.s.PassedHead || d.uncheckedAt(head) >= 0 {
+		return
+	}
+	attempt := 1
+	if r := d.s.Run; r != nil && r.Stage != contract.StageReview {
+		attempt = r.Attempt
+	} else if h := d.s.Held; h != nil {
+		attempt = h.Attempt
+	}
+	d.s.Unchecked = append(d.s.Unchecked, CoderPush{Head: head, Attempt: attempt})
 }
 
-// checkPushed sends such a head to verifying before the review of kind: it is
+// checked forgets head, which needs no environment check any more.
+func (d *decision) checked(head string) {
+	if i := d.uncheckedAt(head); i >= 0 {
+		d.s.Unchecked = slices.Delete(d.s.Unchecked, i, i+1)
+	}
+}
+
+func (d *decision) uncheckedAt(head string) int {
+	return slices.IndexFunc(d.s.Unchecked, func(u CoderPush) bool { return u.Head == head })
+}
+
+// unchecked reports whether the change's head is a coder's commit that hasn't
+// passed the environment check. A head the owner pushed on top of one isn't
+// (work plan #640 D3).
+func (d *decision) unchecked() bool {
+	return d.s.Change != nil && d.uncheckedAt(d.s.Change.Head) >= 0
+}
+
+// coderStopped notes that closing the change stops a coder run on it.
+func (d *decision) coderStopped() {
+	if r := d.s.Run; d.p.Environment && !d.p.NoPushCheck && r.Stage != contract.StageReview && d.s.Change != nil {
+		ch := *d.s.Change
+		d.s.StoppedOn = &ch
+	}
+}
+
+// stoppedReopened notes the head of a reopened change as the coder's when it
+// isn't the one the stopped run left: the run can have pushed it, and nobody
+// read the branch when it stopped (work plan #640 D15).
+func (d *decision) stoppedReopened() {
+	st, ch := d.s.StoppedOn, d.s.Change
+	if st == nil || st.Ref != ch.Ref {
+		return
+	}
+	d.s.StoppedOn = nil
+	if ch.Head != st.Head {
+		d.coderHead(ch.Head)
+	}
+}
+
+// diverted reports whether a stage that was to start didn't: the item
+// escalated, or its head is checked first. The decision's rule then says why.
+func (d *decision) diverted() bool {
+	return d.s.State == StateEscalated || d.s.State == StateVerifying
+}
+
+// checkPushed sends an unchecked head to verifying before the review of kind: it is
 // held with nothing to post. The change exists, so a fix is an address run,
 // whichever stage pushed the commit.
 func (d *decision) checkPushed(kind contract.ReviewKind, attempt, crashes int) {
-	u := d.s.Unchecked
+	u := d.s.Unchecked[d.uncheckedAt(d.s.Change.Head)]
 	d.s.BaseUpdateFrom = nil // its review is the kept one
 	d.s.Held = &Held{Stage: contract.StageAddress, Attempt: u.Attempt, Head: u.Head,
 		Kept: &GateWait{Kind: kind, Attempt: attempt, Crashes: crashes}}
 	d.verify()
-	d.rule = "TECHNICAL-SPEC §8.5 a cut-short coder run pushed this head: check the environment before the review (FR-3 AC4)"
+	d.rule = "TECHNICAL-SPEC §8.5 a coder's head that passed no environment check: check it before the review (FR-3 AC4)"
 }
 
 // verify enters verifying with the held result and starts a check.
@@ -271,6 +332,9 @@ func (d *decision) headRead(head string) {
 		return
 	}
 	d.s.Held.Head = head
+	if d.s.Change == nil {
+		d.coderHead(head) // the branch has only the held run's work and what came on top
+	}
 	d.headMoved(HeadMoved{Commit: head})
 }
 
@@ -293,9 +357,7 @@ func (d *decision) environmentChecked(e EnvironmentChecked) {
 	case EnvironmentPassed:
 		h.Answered = false
 		d.s.PassedHead = e.Head
-		if u := d.s.Unchecked; u != nil && u.Head == e.Head {
-			d.s.Unchecked = nil
-		}
+		d.checked(e.Head)
 		if k := h.Kept; k != nil {
 			d.s.Held = nil
 			d.check(k.Kind, k.Attempt, k.Crashes)
@@ -454,12 +516,13 @@ func (d *decision) heldPosted(e HeldPosted) {
 // heldUnder settles the held result after an event under a hold. It reports
 // whether its check or post goes on: a post always does, a check only when
 // it already ran (before is its run ID), or when the hold is an abort or a
-// release, which wait for its answer (TECHNICAL-SPEC §8.5).
+// release and there is a result to post, whose answer they wait for
+// (TECHNICAL-SPEC §8.5).
 func (d *decision) heldUnder(hold State, before string) bool {
 	h := d.s.Held
 	ending := hold == StateAborted || hold == StateReleased
 	if d.s.State == StateVerifying && h != nil {
-		if h.Posting != "" || h.Check != nil && (ending || h.Check.RunID == before) {
+		if h.Posting != "" || h.Check != nil && (ending && h.Kept == nil || h.Check.RunID == before) {
 			return true
 		}
 		h.Check = nil

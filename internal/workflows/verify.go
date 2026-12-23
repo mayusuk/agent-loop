@@ -130,11 +130,10 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 }
 
 // coderPush adds to the end of a coder run with no held result the commit the
-// run left on the branch: its head now, when that isn't started, the commit
-// the run was started on (TECHNICAL-SPEC §8.5). Only an item in a project with
-// an environment reads it.
-func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string, e core.Event) core.Event {
-	if !w.in.Settings.Policy.Environment || a.Stage != contract.StageImplement && a.Stage != contract.StageAddress {
+// run left on the branch (pushedBy). started is the commit the run was started
+// on. Only an item in a project with an environment reads it.
+func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string, first bool, e core.Event) core.Event {
+	if p := w.in.Settings.Policy; !p.Environment || p.NoPushCheck || a.Stage != contract.StageImplement && a.Stage != contract.StageAddress {
 		return e
 	}
 	switch e := e.(type) {
@@ -146,15 +145,12 @@ func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string
 	default:
 		return e // stopped, refused or moved
 	}
-	if workflow.GetVersion(ctx, coderPushReadVersion, workflow.DefaultVersion, 1) < 1 {
-		return e
-	}
 	var head string
 	req := BranchHeadRequest{Item: w.in.Item, Change: a.Change, Branch: a.Branch}
 	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.PushedHead, req).Get(ctx, &head); err != nil {
 		return nil // the run was stopped meanwhile
 	}
-	if head == started {
+	if !pushedByCoder(a, started, head, first) {
 		return e
 	}
 	switch e := e.(type) {
@@ -169,6 +165,15 @@ func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string
 		return e
 	}
 	return e
+}
+
+// pushedByCoder reports whether head, the branch's after the coder run a, is a
+// coder's commit: the run wasn't started on it. An implement run with no change
+// that isn't the claim's first can also find one that an earlier run pushed
+// after its own read, which no event names (TECHNICAL-SPEC §8.5, work plan
+// #640 D14).
+func pushedByCoder(a core.RunStage, started, head string, first bool) bool {
+	return head != started || a.Stage == contract.StageImplement && a.Change == "" && !first
 }
 
 // postHeld posts the held result. It waits for no pause: a check that passes

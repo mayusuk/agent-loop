@@ -31,7 +31,7 @@ func (d *decision) nextStage(roundLimitResume bool) {
 		attempt, crashes = from.Kept.Attempt, from.Kept.Crashes
 	}
 	d.start(pl, attempt, crashes)
-	if d.s.State != StateEscalated && d.s.State != StateVerifying {
+	if !d.diverted() {
 		d.rule = rule
 	}
 }

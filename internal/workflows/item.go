@@ -42,8 +42,9 @@ const addressThresholdVersion = "address-threshold"
 // histories must replay (work plan #637 D3).
 const bypassAtStageVersion = "provider-bypass-at-stage"
 
-// coderPushReadVersion guards the read of the branch's head after a coder run
-// that ended with no held result (TECHNICAL-SPEC §8.5, work plan #640 D6).
+// coderPushReadVersion guards the environment check of a coder's commit that
+// has no held result, and the read of the branch's head that finds one
+// (TECHNICAL-SPEC §8.5). A workflow asks once, at its start (work plan #640 D6).
 const coderPushReadVersion = "coder-push-read"
 
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
@@ -181,6 +182,9 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		if w.in.Settings.Policy.AddressThreshold == 0 {
 			w.in.Settings.Policy.AddressThreshold = core.DefaultBlockingThreshold
 		}
+	}
+	if w.in.Settings.Policy.Environment {
+		w.in.Settings.Policy.NoPushCheck = workflow.GetVersion(ctx, coderPushReadVersion, workflow.DefaultVersion, 1) < 1
 	}
 	signals := workflow.GetSignalChannel(ctx, SignalEvent)
 	admissions := workflow.GetSignalChannel(ctx, SignalAdmission)
@@ -398,8 +402,8 @@ func (w *itemWF) do(a core.Action) error {
 	in := w.in
 	switch a := a.(type) {
 	case core.RunStage:
-		dec := w.deciding
-		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec) })
+		dec, first := w.deciding, w.s.Starts == 1
+		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec, first) })
 	case core.CheckEnvironment:
 		dec := w.deciding
 		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.checkEnvironment(ctx, a, dec), "" })
@@ -575,8 +579,8 @@ func stageLimit(p core.Policy, st contract.Stage) time.Duration {
 // admission, then the RunStage activity (TECHNICAL-SPEC §6.3, §6.5, §8.3).
 //
 // dec is the decision that scheduled the stage. The run's start is recorded
-// with it in one transaction (work plan #255).
-func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest) (core.Event, string) {
+// with it in one transaction (work plan #255). first is the claim's first run.
+func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest, first bool) (core.Event, string) {
 	cctx := w.coreCtx(ctx)
 	checked := ""
 	if a.Trust != nil && a.Change != "" {
@@ -643,7 +647,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	if ok && rep.Resolve != nil {
 		w.resolveFindings(ctx, *rep.Resolve)
 	}
-	return w.coderPush(ctx, a, checked, e), rep.DetailFile
+	return w.coderPush(ctx, a, checked, first, e), rep.DetailFile
 }
 
 // stageRun runs one admitted agent stage (TECHNICAL-SPEC §6.5): it records
