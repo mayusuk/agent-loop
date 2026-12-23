@@ -252,6 +252,13 @@ func (s *Server) RequireChecks(names ...string) {
 	s.rulesetChecks = append(s.rulesetChecks, names...)
 }
 
+// RequireNoChecks takes every required check off the default branch.
+func (s *Server) RequireNoChecks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rulesetChecks, s.classicChecks = nil, nil
+}
+
 // RequireClassicChecks sets classic branch protection with the named
 // required checks.
 func (s *Server) RequireClassicChecks(names ...string) {

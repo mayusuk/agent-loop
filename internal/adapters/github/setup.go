@@ -533,7 +533,7 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 			} `json:"required_status_checks"`
 		}
 		_ = json.Unmarshal(r.Params, &p)
-		out.UpToDate = out.UpToDate || p.Strict
+		out.UpToDate = out.UpToDate || p.Strict && len(p.Checks) > 0 // GitHub ignores strict without checks (#542 D2)
 		for _, c := range p.Checks {
 			checks[c.Context] = true
 		}
@@ -553,7 +553,7 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 		return BaseChecks{}, fmt.Errorf("reading the protection of branch %q: %w", s.base, err)
 	default:
 		hasClassic = len(classic.Contexts) > 0
-		out.UpToDate = out.UpToDate || classic.Strict
+		out.UpToDate = out.UpToDate || classic.Strict && hasClassic
 		for _, c := range classic.Contexts {
 			checks[c] = true
 		}
@@ -615,13 +615,13 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 }
 
 // BaseRuleProblems are the base-branch rules the loop can't meet (§9.7),
-// as project validate reports them, without the "up to date" warning,
-// which UpToDate handles, and the rulesets that let the loop app bypass
+// as project validate reports them, without the warnings about required
+// checks and "up to date", which UpToDate and init's last check handle, and the rulesets that let the loop app bypass
 // the base branch's own rules (§9.8 step 1).
 func (s *Setup) BaseRuleProblems(ctx context.Context) []ports.Problem {
 	var out []ports.Problem
-	for _, p := range s.h.validateBaseRules(ctx, s.base) {
-		if p.Code != "up_to_date_not_required" {
+	for _, p := range s.h.validateBaseRules(ctx, s.base, nil) {
+		if p.Code != "up_to_date_not_required" && p.Code != "required_checks_missing" {
 			out = append(out, p)
 		}
 	}

@@ -292,3 +292,113 @@ func TestFR13AC4_ValidateHiddenBypassLists(t *testing.T) {
 		}
 	})
 }
+
+// TestFR13AC4_I542_RequiredChecksMissing: a base branch with no required
+// checks has nothing to turn "up to date" on in, so validate says to add
+// the checks, in a ruleset the loop app doesn't bypass, and not to turn on
+// the setting (#542).
+func TestFR13AC4_I542_RequiredChecksMissing(t *testing.T) {
+	checks := func(name string, bypass []githubtest.Bypass, rules []string, strict bool, contexts ...string) githubtest.Ruleset {
+		cs := []any{}
+		for _, c := range contexts {
+			cs = append(cs, map[string]any{"context": c})
+		}
+		return githubtest.Ruleset{Name: name, Target: "branch", Include: []string{"~DEFAULT_BRANCH"},
+			Rules: append(rules, "required_status_checks"), Bypass: bypass,
+			Params: map[string]map[string]any{"required_status_checks": {"strict_required_status_checks_policy": strict, "required_status_checks": cs}}}
+	}
+	admin := []githubtest.Bypass{{Type: "RepositoryRole", ID: githubtest.AdminRole}}
+	own := func(strict bool, contexts ...string) func(*testing.T, *stubProject) {
+		return func(_ *testing.T, p *stubProject) {
+			p.srv.AddRuleset(checks("widgets: required checks", admin, nil, strict, contexts...))
+		}
+	}
+	const missing, notStrict = "warning:required_checks_missing", "warning:up_to_date_not_required"
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T, *stubProject)
+		gates []string
+		want  string
+		hint  []string // each is in the hint
+	}{
+		{"None", func(*testing.T, *stubProject) {}, nil, missing, []string{"the checks a merge should wait for"}},
+		{"NoneWithGates", func(*testing.T, *stubProject) {}, []string{"build", "test"}, missing, []string{"build, test"}},
+		{"ClassicWithoutChecks", func(t *testing.T, p *stubProject) {
+			must(t, p.driver.RequireApprovals(1)) // classic protection, no checks
+		}, nil, missing + " warning:approvals_required", nil},
+		{"StrictRuleWithoutChecks", own(true), nil, missing, nil},
+		{"OwnRulesetNotStrict", own(false, "test"), nil, notStrict, []string{"turn on"}},
+		{"OwnRulesetStrict", own(true, "test"), nil, "", nil},
+		{"ClassicNotStrict", func(_ *testing.T, p *stubProject) { p.srv.RequireClassicChecks("test") }, nil, notStrict, []string{"turn on"}},
+		{"ClassicStrict", func(_ *testing.T, p *stubProject) {
+			p.srv.RequireClassicChecks("test")
+			p.srv.RequireUpToDate(true)
+		}, nil, "", nil},
+		// "Up to date" on a rule with no checks doesn't count for the checks
+		// of another rule.
+		{"StrictWithoutChecksNextToNotStrict", func(t *testing.T, p *stubProject) {
+			own(true)(t, p)
+			p.srv.AddRuleset(checks("widgets: more checks", admin, nil, false, "test"))
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictRulesetWithoutChecksNextToClassic", func(t *testing.T, p *stubProject) {
+			own(true)(t, p)
+			p.srv.RequireClassicChecks("test")
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictClassicWithoutChecksNextToRuleset", func(t *testing.T, p *stubProject) {
+			own(false, "test")(t, p)
+			p.srv.Fail("GET", `/branches/main/protection$`, 200, nil, `{"required_status_checks":{"strict":true,"contexts":[]}}`, 0)
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictWithChecksNextToNotStrict", func(t *testing.T, p *stubProject) {
+			own(true, "test")(t, p)
+			p.srv.AddRuleset(checks("widgets: more checks", admin, nil, false, "lint"))
+		}, nil, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStub(t, 100)
+			p.srv.RequireNoChecks()
+			p.srv.AddRuleset(coveringOthers())
+			tc.setup(t, p)
+			for _, g := range tc.gates { // known, so not gate_unknown
+				p.srv.AddCheckRun(p.srv.Branch("main"), g, "completed", "success")
+			}
+			p.recordRulesets(t)
+			prof := goodHostProfile()
+			prof.Gates = tc.gates
+			ps := p.ownerHost(t).Validate(ctx, prof)
+			if got := problems(t, ps); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if len(ps) == 0 {
+				return
+			}
+			want := tc.hint
+			if ps[0].Code == "required_checks_missing" {
+				want = append(want, `a ruleset other than "agent-loop: base branch"`, "the loop app bypasses", "Require branches to be up to date before merging")
+			}
+			for _, w := range want {
+				if !strings.Contains(ps[0].Hint, w) {
+					t.Errorf("hint %q doesn't say %q", ps[0].Hint, w)
+				}
+			}
+		})
+	}
+	// Following the old hint into the loop's own ruleset is still an error
+	// that names the rule (§9.8 step 1).
+	t.Run("InTheLoopsBaseRuleset", func(t *testing.T) {
+		p := newStub(t, 100)
+		p.srv.RequireNoChecks()
+		p.srv.AddRuleset(coveringOthers())
+		for _, rs := range p.srv.Rulesets() {
+			if rs.Name == githubtest.RulesetBaseBranch {
+				must(t, p.driverCall("DELETE", "/rulesets/"+itoa(rs.ID), nil))
+			}
+		}
+		p.srv.AddRuleset(checks(github.RulesetNameBase, append([]githubtest.Bypass{{Type: "Integration", ID: loopApp}}, admin...),
+			[]string{"update", "deletion", "non_fast_forward"}, true, "test"))
+		p.recordRulesets(t)
+		ps := p.ownerHost(t).Validate(ctx, goodHostProfile())
+		if got := problems(t, ps); got != "error:ruleset_missing" || !strings.Contains(ps[0].Message, "required_status_checks") {
+			t.Errorf("got %q %v, want ruleset_missing naming required_status_checks", got, ps)
+		}
+	})
+}
