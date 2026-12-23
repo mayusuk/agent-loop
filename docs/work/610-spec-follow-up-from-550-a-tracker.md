@@ -3,7 +3,7 @@
 **Issue:** [#610](https://github.com/mayusuk/agent-loop/issues/610) (feature)
 **Branch:** `issue/610-spec-follow-up-from-550-a-tracker`
 **Base:** `origin/main @ ba1b894` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -26,11 +26,11 @@ Each entry was checked against the code on `origin/main` and is written into the
 
 ## Steps
 
-- [ ] #610
-- [ ] #612, without D5
-- [ ] #616 and PR #617 R5
-- [ ] #619
-- [ ] PR #622 R22
+- [x] #610
+- [x] #612, without D5
+- [x] #616 and PR #617 R5
+- [x] #619
+- [x] PR #622 R22
 
 ## Acceptance criteria
 
@@ -50,4 +50,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach. No mismatch between the code and the specs was found. #610, #616, #618 and #619 are fully folded; #612 stays open for D5 only. The user docs don't change: nothing a user sees does.
