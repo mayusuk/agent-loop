@@ -294,7 +294,7 @@ func (d *decision) rerunCrashed(rule string) {
 
 // runMoved starts the run again on the head its worker found, with the same
 // attempt (TECHNICAL-SPEC §8.3). A review goes through checking first, since
-// no gate was read on that head.
+// no gate was read on that head, and an environment fix back to verifying.
 func (d *decision) runMoved(e RunMoved) {
 	r := d.current(e.RunID)
 	switch {
@@ -304,6 +304,10 @@ func (d *decision) runMoved(e RunMoved) {
 		d.headMoved(HeadMoved{At: e.At, Commit: e.Head})
 	case r.Stage != contract.StageImplement:
 		return // only an implement run has a branch with no change
+	}
+	if r.EnvironmentCheck != nil && d.s.Held != nil {
+		d.fixMoved(e.Head)
+		return
 	}
 	d.start(planOf(r), r.Attempt, r.Crashes)
 	if d.s.State != StateEscalated {

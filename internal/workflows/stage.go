@@ -272,6 +272,9 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
 	}
 	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
+	if rep := r.checkMoved(); rep != nil {
+		return *rep, nil
+	}
 	if mint {
 		// The tip Prepare fetched, which a new plan branch starts from, read
 		// before the handler runs, so it can't move it (#157 D5, review R6).

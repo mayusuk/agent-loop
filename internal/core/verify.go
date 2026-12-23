@@ -344,6 +344,19 @@ func (d *decision) keepFix(admitted bool) {
 	d.s.Held.Fix = &FixRun{Attempt: r.Attempt, Crashes: r.Crashes}
 }
 
+// fixMoved sends an environment fix whose tree isn't at the head its check
+// failed on back to verifying: that failure says nothing about the new head.
+// Its handler didn't start, so the next failed check goes on with it, under
+// the record it has.
+func (d *decision) fixMoved(head string) {
+	h, r := d.s.Held, d.s.Run
+	h.Fix = &FixRun{Attempt: r.Attempt, Crashes: r.Crashes}
+	h.Answered = false
+	d.headRead(head)
+	d.verify()
+	d.rule = "TECHNICAL-SPEC §8.5 the head moved before the environment fix started: check the new head"
+}
+
 // newFixCount starts the count of environment fixes again, on every owner
 // resume that posts a record (TECHNICAL-SPEC §8.5).
 func (d *decision) newFixCount() {

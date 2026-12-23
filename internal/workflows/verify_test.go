@@ -481,6 +481,59 @@ func TestTECH85_APassUnderAPauseIsPosted(t *testing.T) {
 	}
 }
 
+// TestTECH85_AFixRunsOnlyOnTheHeadItsCheckFailedOn: the fix's first attempt
+// pushes and then fails, so the second would start on a head nobody checked.
+func TestTECH85_AFixRunsOnlyOnTheHeadItsCheckFailedOn(t *testing.T) {
+	for _, code := range []int{0, 7} { // of the check of the pushed head
+		w, item, _ := envWF(t, 1, code)
+		branch := "agent/" + string(item)
+		impl := passing(branch)
+		var heads, checked []string
+		w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+			if c := in.EnvironmentCheck; c != nil {
+				heads, checked = append(heads, in.Workspace.Head), append(checked, c.Head)
+				if len(heads) == 1 {
+					impl(h, in, out)
+					return resultJSON(in, "failed", map[string]any{"reason": "no"})
+				}
+			}
+			return impl(h, in, out)
+		})
+		w.runProject()
+		if want := 1 + min(code, 1); len(heads) != want || !slices.Equal(heads, checked) {
+			t.Errorf("code %d: fixes on %v with the checks of %v, want %d", code, heads, checked, want)
+		}
+		if want := 2 + min(code, 1); len(w.checks) != want {
+			t.Errorf("code %d: %d checks, want %d", code, len(w.checks), want)
+		}
+		if n := len(eventsOf(statusRecords(t, w.harness, item), contract.EventEnvironmentFix)); n != 1 {
+			t.Errorf("code %d: %d records", code, n)
+		}
+		if st := w.rec.states(); st[len(st)-1] != core.StateMerged {
+			t.Errorf("code %d: states %v", code, st)
+		}
+	}
+}
+
+// TestTECH85_AFixOnAnotherTreeStartsNothing: the worker compares the tree
+// with the checked head before it builds or runs anything, with any runner.
+func TestTECH85_AFixOnAnotherTreeStartsNothing(t *testing.T) {
+	for _, runner := range []string{"local", "docker"} {
+		h, b, _ := envHarness(t)
+		for n, s := range h.a.Stages {
+			s.Runner = runner
+			h.a.Stages[n] = s
+		}
+		item := h.item()
+		old, tip := h.coderPush(item), h.coderPush(item)
+		rep := h.run(h.req(item, core.RunStage{Stage: contract.StageImplement, Hold: true, Trust: &core.TrustCheck{}, Head: string(tip),
+			EnvironmentCheck: &core.FailedCheck{RunID: "c1", Head: string(old), Step: contract.StepBuild, ExitCode: 1}}), implementer("agent/"+string(item)))
+		if rep.Moved == nil || rep.Moved.Head != string(tip) || len(h.ins)+len(b.asked) != 0 {
+			t.Errorf("%s: report %+v, %d runs, %d builds", runner, rep, len(h.ins), len(b.asked))
+		}
+	}
+}
+
 // ownerAt gives the owner's command on the item at d.
 func (w *wfHarness) ownerAt(d time.Duration, item ports.ItemRef, c core.Command) {
 	w.env.RegisterDelayedCallback(func() {

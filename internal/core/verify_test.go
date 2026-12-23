@@ -276,12 +276,12 @@ func TestFR13AC5_AnUntrustedHeadEscalatesAndStaysHeld(t *testing.T) {
 // branch has commits and no change never gets stuck on what its worker finds
 // before the build (TECHNICAL-SPEC §8.3).
 func TestFR13AC5_TheWorkersCheckOfABranchWithNoChange(t *testing.T) {
-	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).state(StateImplementing)
+	h := newHarness(t, envPolicy()).start(nil).result(contract.OutcomeFailed).state(StateImplementing)
 	first := h.runStage()
 	h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).state(StateImplementing)
 	again := h.runStage()
-	if again.RunID == first.RunID || again.Attempt != first.Attempt || again.EnvironmentCheck == nil || again.Status != nil || h.s.EnvironmentFixes != 1 {
-		t.Fatalf("run %+v after %+v, %d fixes", again, first, h.s.EnvironmentFixes)
+	if again.RunID == first.RunID || again.Attempt != 2 || first.Attempt != 2 {
+		t.Fatalf("run %+v after %+v", again, first)
 	}
 	h.do(TrustRefused{At: h.at(), RunID: again.RunID, Report: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}}).state(StateEscalated)
 	h.owner(MarkerNeedsOwner, false)
@@ -344,6 +344,51 @@ func TestFR3AC7_ACheckAHoldCameBeforeCountsNothing(t *testing.T) {
 			end(h)
 			h.env(EnvironmentNotStarted)
 			if _, ok := action[CheckEnvironment](h); !ok || h.s.Held.Check.Crashes != MaxCrashReruns {
+				t.Fatalf("actions %v, held %+v", h.record().Actions, h.s.Held)
+			}
+		})
+	}
+}
+
+// TestTECH85_AFixWhoseHeadMovedIsCheckedAgain: a failed check says nothing
+// about another head, so the fix goes back to verifying. It stays the same
+// fix, with its number and attempt, if the new head fails too.
+func TestTECH85_AFixWhoseHeadMovedIsCheckedAgain(t *testing.T) {
+	implement := func(t *testing.T) *harness { return newHarness(t, envPolicy()).start(nil).held("h1") }
+	address := func(t *testing.T) *harness { return inReview(t, envPolicy()).reviewed([]Finding{open4}).held("h1") }
+	for name, start := range map[string]func(*testing.T) *harness{"implement": implement, "address": address} {
+		moved := func(t *testing.T) *harness {
+			h := start(t).env(EnvironmentFailed)
+			h.result(contract.OutcomeFailed) // attempt 1 pushed h2, then failed
+			h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}).state(StateVerifying)
+			h.noRunStage()
+			if _, ok := action[CheckEnvironment](h); !ok || h.s.Held.Head != "h2" || h.s.Held.Answered {
+				t.Fatalf("actions %v, held %+v", h.record().Actions, h.s.Held)
+			}
+			return h
+		}
+		t.Run(name+"/pass", func(t *testing.T) {
+			h := moved(t).env(EnvironmentPassed)
+			if p, ok := action[PostHeld](h); !ok || p.Head != "h2" {
+				t.Fatalf("post %+v", p)
+			}
+			h.posted().nothingHeld()
+		})
+		t.Run(name+"/fail", func(t *testing.T) {
+			h := moved(t).env(EnvironmentFailed)
+			a := h.runStage()
+			if a.EnvironmentCheck == nil || a.EnvironmentCheck.Head != "h2" || a.Attempt != 2 || a.Status != nil || h.s.EnvironmentFixes != 1 {
+				t.Fatalf("fix %+v, %d fixes", a, h.s.EnvironmentFixes)
+			}
+		})
+	}
+	// The fix was about to start when the owner stopped the item.
+	for _, c := range []Command{CommandPause, CommandAbort} {
+		t.Run("under "+string(c), func(t *testing.T) {
+			h := implement(t).env(EnvironmentFailed)
+			run := h.runID()
+			h.do(OwnerCommand{At: h.at(), Command: c}).do(RunMoved{At: h.at(), RunID: run, Head: "h2"})
+			if _, ok := action[CheckEnvironment](h); ok != (c == CommandAbort) || h.s.Held == nil || h.s.Held.Answered {
 				t.Fatalf("actions %v, held %+v", h.record().Actions, h.s.Held)
 			}
 		})
@@ -542,6 +587,9 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 						res.Implement = &ImplementOutcome{Head: head}
 					}
 					e = res
+					if s.Run.EnvironmentCheck != nil && r.Intn(5) == 0 {
+						e = RunMoved{At: at, RunID: s.Run.RunID, Head: head}
+					}
 				case h != nil && h.Check != nil:
 					e = EnvironmentChecked{At: at, RunID: h.Check.RunID, Head: h.Head, Moved: []string{"", "", "", head}[r.Intn(4)],
 						Answer: []EnvironmentAnswer{EnvironmentPassed, EnvironmentPassed, EnvironmentFailed, EnvironmentFailed, EnvironmentTimedOut, EnvironmentNoAnswer, EnvironmentUntrusted, EnvironmentNotStarted}[r.Intn(8)],
