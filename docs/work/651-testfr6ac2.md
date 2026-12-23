@@ -2,7 +2,7 @@
 
 **Issue:** [#651](https://github.com/mayusuk/agent-loop/issues/651) (bug)
 **Branch:** `issue/651-testfr6ac2`
-**Base:** `origin/main @ 249e971` (checked before branching)
+**Base:** `origin/main @ 249e971` (checked before branching), rebased onto `d16b919`
 **Status:** Done
 
 ## Summary
