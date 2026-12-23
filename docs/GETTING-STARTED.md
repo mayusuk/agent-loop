@@ -318,14 +318,15 @@ Your project extends it with its own toolchain. Add a Dockerfile, for example
 rather than installing Debian's older `golang-go`:
 
 ```dockerfile
-FROM ghcr.io/mayusuk/agent-loop-base:<version>
+FROM ghcr.io/mayusuk/agent-loop-base:0.5.0
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH
 USER agent
 ```
 
-Put the version of agent-loop you run in place of `<version>`. It must be later than 0.5.0: older
-base images don't have the label that `project validate` looks for (`environment_base` below).
+The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
+release after it, so an image built on one of them gives the error `environment_base` (below). From
+that release on, use the base image of the version you run.
 
 For other tools, switch to `USER root` for `apt-get install`, then back. End it with
 `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
