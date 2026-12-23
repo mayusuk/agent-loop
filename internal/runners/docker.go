@@ -157,11 +157,48 @@ var _ ports.Runner = (*Docker)(nil)
 // DockerReachable reports whether the Docker daemon answers `docker
 // version` within DockerReachTimeout (work plan #164 D9).
 func DockerReachable(ctx context.Context, command []string) bool {
+	return DockerVersion(ctx, command) != ""
+}
+
+// DockerVersion is the Docker daemon's version (`docker version`), or ""
+// when it doesn't answer within DockerReachTimeout.
+func DockerVersion(ctx context.Context, command []string) string {
 	ctx, cancel := context.WithTimeout(ctx, DockerReachTimeout)
 	defer cancel()
 	d := &Docker{Command: command}
 	out, err := d.docker(ctx, nil, "version", "--format", "{{.Server.Version}}")
-	return err == nil && out != ""
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// MinEnvironmentDocker is the oldest Docker Engine major version whose own
+// Dockerfile frontend knows here-documents, as the base rule's check does
+// (TECHNICAL-SPEC §7.2 "The frontend").
+const MinEnvironmentDocker = 23
+
+// DockerBuildsEnvironments reports whether a daemon of this version may
+// build a project environment. A version it can't read is refused: an older
+// daemon could build a FROM that the base rule read as text.
+func DockerBuildsEnvironments(version string) bool {
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	return err == nil && n >= MinEnvironmentDocker
+}
+
+// BaseLabel is the label the base image and every image built on it carry
+// (TECHNICAL-SPEC §7.2 "The label check").
+const BaseLabel = "dev.agent-loop.base"
+
+// DockerImageBaseLabel is the BaseLabel of a local image, "" when it has
+// none. The error says why the image couldn't be read.
+func DockerImageBaseLabel(ctx context.Context, command []string, image string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, DockerReachTimeout)
+	defer cancel()
+	d := &Docker{Command: command}
+	out, err := d.docker(ctx, nil, "image", "inspect", "--format", `{{index .Config.Labels "`+BaseLabel+`"}}`, image)
+	return strings.TrimSpace(out), err
 }
 
 // DockerImagePresent reports whether the image is in the local Docker
