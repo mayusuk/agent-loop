@@ -25,6 +25,10 @@ const EnvDraft = "AGENT_LOOP_CLAUDE_DRAFT"
 // DraftName is the draft's file name in its private directory (work plan D1).
 const DraftName = "agent-draft.json"
 
+// environmentNothingPushed is the reason of an environment fix that
+// committed nothing, in the worker's words (INTEGRATION-SPEC §3.6).
+const environmentNothingPushed = "an environment_failed run pushed nothing (FR-3 AC5)"
+
 // Env is what a stage reads from the handler's environment.
 type Env struct {
 	// Getenv reads one variable.
@@ -38,7 +42,9 @@ type Env struct {
 	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
-// Implement runs the implement stage (plan T5).
+// Implement runs the implement stage (plan T5). An environment fix
+// (environment_failed mode) differs in its prompt and in the reason when
+// nothing was committed (INTEGRATION-SPEC §3.6).
 func Implement(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contract.Result {
 	in := r.Input
 	ws := in.Workspace
@@ -61,6 +67,9 @@ func Implement(ctx context.Context, r *run.Run, f prompt.Flags, env Env) contrac
 	head, err := gitx.Head(ctx, ws.Path)
 	if err != nil {
 		return withUsage(run.Failed(err.Error()), res.Usage)
+	}
+	if head == ws.Head && prompt.EnvironmentFix(in) {
+		return withUsage(run.Failed(environmentNothingPushed), res.Usage)
 	}
 	if head == ws.Head {
 		return withUsage(run.Failed("no new commit since "+ws.Head), res.Usage)
@@ -148,8 +157,11 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		InputPath: env.Getenv(run.EnvInput),
 		DraftPath: draftPath,
 		Skill:     f.Skill,
-		Logf:      r.Logf,
-		Problems:  problems,
+		// The container is known from AGENT_LOOP_SANDBOX, not from
+		// environment, which a local environment fix has too (§3.6).
+		InContainer: mode.Container,
+		Logf:        r.Logf,
+		Problems:    problems,
 	})
 	if err != nil {
 		return run.Failed(err.Error())

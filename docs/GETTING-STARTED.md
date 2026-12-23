@@ -450,7 +450,7 @@ runner.
 ### Let the coder read another build system
 
 When a required gate fails before a review, agent-loop sends the change back to the coder to fix
-(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"`). The coder
+(an address run in `gate_failed` mode, with `stages.address` on `contract = "1.1"` or later). The coder
 gets each failed gate's name, result, link, build system and run reference (for a check run,
 GitHub's ID for it), but never its log: it reads the log itself. GitHub Actions needs nothing more, since the run's read-only `GH_TOKEN`
 and the GitHub domains already let it run `gh run view --job <run_ref> --log-failed`.
