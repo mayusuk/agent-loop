@@ -3,7 +3,7 @@
 **Issue:** [#625](https://github.com/mayusuk/agent-loop/issues/625) (feature)
 **Branch:** `issue/625-spec-follow-up-from-517-contract-1-2`
 **Base:** `origin/main @ b59bfce` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -29,9 +29,9 @@ One entry no longer holds as written: #517 D9 says that the runs of a project wh
 
 ## Steps
 
-- [ ] TECHNICAL-SPEC
-- [ ] INTEGRATION-SPEC
-- [ ] PRODUCT-SPEC: #518 D16 and #632 D4
+- [x] TECHNICAL-SPEC
+- [x] INTEGRATION-SPEC
+- [x] PRODUCT-SPEC: #518 D16 and #632 D4
 
 ## Acceptance criteria
 
