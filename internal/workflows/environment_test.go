@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -348,13 +349,7 @@ func TestFR13AC5_OnlyTheCheckedCommitIsBuilt(t *testing.T) {
 // attempt, and the owner's resume approves the commit, so the review runs and
 // the item merges (TECHNICAL-SPEC §8.3, §8.5 "Older items").
 func TestFR13AC6_AnOlderItemInAnEnvironment(t *testing.T) {
-	s := newScenario(t)
-	for n, c := range s.a.Stages {
-		c.Runner = "docker"
-		s.a.Stages[n] = c
-	}
-	s.a.Environment = &contract.Environment{Dockerfile: "Dockerfile", Context: ".", Check: []string{"true"}}
-	s.a.Environments = &fakeBuilder{h: s.harness}
+	s := envScenario(t)
 	s.a.Host = untrustedChanges{s.a.Host}
 	it := s.newItem("A")
 	s.on(it, contract.StageImplement, s.impl())
@@ -381,6 +376,61 @@ func TestFR13AC6_AnOlderItemInAnEnvironment(t *testing.T) {
 	if n := len(s.rec.starts); n != 3 || s.rec.starts[1].Attempt != 1 || s.rec.starts[2].Attempt != 1 {
 		t.Errorf("starts %+v", s.rec.starts)
 	}
+}
+
+// TestD53_AHeadThatMovedBeforeTheBuildIsReviewed: a push lands between the
+// review's start and the worker's check, so the review starts again on the
+// new head, with the same attempt and no build of the old one.
+func TestD53_AHeadThatMovedBeforeTheBuildIsReviewed(t *testing.T) {
+	s := envScenario(t)
+	it := s.newItem("A")
+	host := &pushedBeforeTrust{CodeHost: s.a.Host, push: func() {
+		_, err := s.f.Push(fake.Owner, branchOf(it))
+		s.must(err)
+	}}
+	s.a.Host = host
+	s.on(it, contract.StageImplement, s.impl())
+	s.on(it, contract.StageReview, s.clean())
+	s.runProject()
+	if states := s.itemStates(it); states[len(states)-1] != core.StateMerged {
+		t.Fatalf("states %v, want merged", states)
+	}
+	if _, results := s.rec.stages(); !slices.Equal(results, []string{"done", "head_moved", "done"}) {
+		t.Errorf("results %v", results)
+	}
+	if n := len(s.rec.starts); n != 3 || s.rec.starts[2].Attempt != 1 {
+		t.Errorf("starts %+v", s.rec.starts)
+	}
+	tip, err := s.f.BranchHead(branchOf(it))
+	s.must(err)
+	if got := s.ins[len(s.ins)-1].Review.Commit; got != string(tip) {
+		t.Errorf("reviewed %s, want the new head %s", got, tip)
+	}
+}
+
+// envScenario is a scenario whose stages run in the project's environment,
+// with a policy that has none.
+func envScenario(t *testing.T) *scen {
+	s := newScenario(t)
+	for n, c := range s.a.Stages {
+		c.Runner = "docker"
+		s.a.Stages[n] = c
+	}
+	s.a.Environment = &contract.Environment{Dockerfile: "Dockerfile", Context: ".", Check: []string{"true"}}
+	s.a.Environments = &fakeBuilder{h: s.harness}
+	return s
+}
+
+// pushedBeforeTrust pushes once, just before the first check.
+type pushedBeforeTrust struct {
+	ports.CodeHost
+	once sync.Once
+	push func()
+}
+
+func (h *pushedBeforeTrust) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustReport, error) {
+	h.once.Do(h.push)
+	return h.CodeHost.Trust(ctx, ref)
 }
 
 // changedRuleset is an untrusted report on head that names it and more.
