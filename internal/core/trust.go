@@ -74,8 +74,10 @@ func trustReason(causes []string) string {
 	return ReasonUntrustedCommit
 }
 
-// TrustRefused: the workflow's pre-stage trust check found the change
-// untrusted, so it didn't start the run RunID names (work plan #11 D2).
+// TrustRefused: a trust check found the change untrusted, so the handler of
+// the run RunID names didn't start: the workflow's pre-stage check (work plan
+// #11 D2), or the worker's before it builds the project's environment
+// (TECHNICAL-SPEC §8.3).
 type TrustRefused struct {
 	At
 	RunID  string
@@ -83,15 +85,17 @@ type TrustRefused struct {
 }
 
 // needsTrust reports whether a stage start needs the pre-stage trust check:
-// implement on an existing change, and address (FR-13 AC5, TECHNICAL-SPEC
-// §8.3).
+// implement on an existing change, address, and in a project with an
+// environment also review (FR-13 AC5, TECHNICAL-SPEC §8.3).
 func (d *decision) needsTrust(st contract.Stage) bool {
-	return d.s.Change != nil && (st == contract.StageImplement || st == contract.StageAddress)
+	return d.s.Change != nil && (st == contract.StageImplement || st == contract.StageAddress ||
+		// The review's environment is built from the change itself.
+		st == contract.StageReview && d.p.Environment)
 }
 
 func (d *decision) trustRefused(e TrustRefused) {
 	r := d.current(e.RunID)
-	if r == nil || !d.needsTrust(r.Stage) {
+	if r == nil || d.s.Change == nil {
 		return
 	}
 	v := e.Report.Check(d.s.ApprovedCommits)

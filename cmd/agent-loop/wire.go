@@ -351,6 +351,7 @@ func newActivities(ctx context.Context, dep *profile.Deployment, name string, p 
 	if a.AgentSecrets, err = secrets.Open(dep.Secrets); err != nil {
 		return nil, err
 	}
+	a.Environments = runner
 	a.Workspace, a.Runner, a.Secrets, a.Git, a.Notifier, a.Redactor = git, runner, store, git, note, red
 	return a, nil
 }

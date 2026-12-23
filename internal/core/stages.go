@@ -119,6 +119,7 @@ func (d *decision) runStageAction(r *Run) RunStage {
 	}
 	if d.s.Change != nil {
 		a.Change, a.Head = d.s.Change.Ref, d.s.Change.Head
+		a.Approved = slices.Clone(d.s.ApprovedCommits)
 	}
 	if r.Stage == contract.StageImplement {
 		a.Branch = d.s.ClosedChanges + 1
@@ -273,6 +274,21 @@ func (d *decision) crashed(e StageCrashed) {
 	}
 	d.run(planOf(r), r.Attempt, r.Crashes+1)
 	d.rule = "FR-16 AC1 crash rerun with the same attempt (D42)"
+}
+
+// runMoved starts the run again on the head its worker found, with the same
+// attempt (TECHNICAL-SPEC §8.3). A review goes through checking first, since
+// no gate was read on that head.
+func (d *decision) runMoved(e RunMoved) {
+	r := d.current(e.RunID)
+	if r == nil || d.s.Change == nil {
+		return
+	}
+	d.headMoved(HeadMoved{At: e.At, Commit: e.Head})
+	d.start(planOf(r), r.Attempt, r.Crashes)
+	if d.s.State != StateEscalated {
+		d.rule = "TECHNICAL-SPEC §8.3 the head moved before the environment was built: start again with it, same attempt"
+	}
 }
 
 func (d *decision) timedOut(e StageTimedOut) {

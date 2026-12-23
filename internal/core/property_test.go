@@ -52,7 +52,7 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 		}
 		return BaseConflicts{At: at}
 	}
-	switch r.Intn(20) {
+	switch r.Intn(21) {
 	case 0:
 		return Started{At: at, WorkflowID: "item/p/1", Item: "1", Claim: 1}
 	case 1, 2, 3:
@@ -119,6 +119,8 @@ func randomEvent(r *rand.Rand, s ItemState, i int) Event {
 			gates = nil
 		}
 		return GatesChecked{At: at, Head: checkHead, Gates: gates, Conflicts: r.Intn(3) == 0}
+	case 19:
+		return RunMoved{At: at, RunID: id, Head: head}
 	case 18:
 		return GateRerun{At: at, Head: head, Gate: "test", Ref: "7", Refused: r.Intn(3) == 0, Moved: []string{"", "", head, "h9"}[r.Intn(4)]}
 	}

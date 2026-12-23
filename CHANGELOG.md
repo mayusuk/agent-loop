@@ -8,11 +8,16 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 ### Added
 
 - **`[environment]` in the profile** (#515): `dockerfile`, `context`, `check` and `max_fixes` describe
-  the container a project's agents work in. For now agent-loop only checks them: `project validate`
+  the container a project's agents work in. `project validate`
   reports `environment_base`, `environment_missing`, `dockerfile_missing` and `docker_too_old`, and
   the new `agent-loop project check-environment [<dir>]` checks, without Docker, that the
-  Dockerfile's final stage is built on a pinned agent-loop base image. No image is built yet, so a
-  docker stage still needs its `image`.
+  Dockerfile's final stage is built on a pinned agent-loop base image.
+- **agent-loop builds the environment's image** (#516): a stage with `runner = "docker"` and no `image`
+  runs in the image of `[environment]`, built on the worker's host the first time a commit needs it and
+  used again while the Dockerfile and the context's files stay the same. A build gets no secret, token
+  or registry login, but its steps aren't held to the egress allowlist. A build that fails fails the
+  run, with the build's output in the run log. Nothing is built from a commit that didn't pass the
+  trust check: the item escalates instead, and your resume approves the commit. The `check` command isn't run yet (#518).
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
   them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
@@ -26,7 +31,10 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - `project validate` reports a docker stage's local `image` that has no `dev.agent-loop.base` label as
   the error `environment_base` (#515). Base images up to 0.5.0 have no label. Until you
   rebuild your image on the base image released with this version, `project reload` is refused too,
-  so no setting of that project can be reloaded. Its runs go on working.
+  so no setting of that project can be reloaded.
+- **A docker run refuses an image without that label** (#516): the run fails before the handler starts,
+  with `image <ref> doesn't extend the agent-loop base image`. An image that isn't on the host is pulled
+  first, as before.
 
 ### Fixed
 

@@ -146,6 +146,15 @@ type StageCrashed struct {
 	RunID string
 }
 
+// RunMoved: the run's handler didn't start, because the change's head was no
+// longer the one the run was started for when the worker was about to build
+// the project's environment (TECHNICAL-SPEC §8.3).
+type RunMoved struct {
+	At
+	RunID string
+	Head  string
+}
+
 // StageTimedOut: the run was stopped at its time limit (FR-18 AC4).
 type StageTimedOut struct {
 	At
@@ -223,6 +232,7 @@ type ProjectResumed struct{ At }
 func (Started) Name() string              { return "started" }
 func (StageResult) Name() string          { return "stage_result" }
 func (StageCrashed) Name() string         { return "stage_crashed" }
+func (RunMoved) Name() string             { return "run_moved" }
 func (StageTimedOut) Name() string        { return "stage_timed_out" }
 func (DailyLimitReached) Name() string    { return "daily_limit_reached" }
 func (HeadMoved) Name() string            { return "head_moved" }

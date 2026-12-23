@@ -41,8 +41,8 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	if err != nil {
 		return ports.TrustReport{}, err
 	}
-	own := f.ownCommits(f.head(c))
-	var rep ports.TrustReport
+	rep := ports.TrustReport{Head: f.head(c)}
+	own := f.ownCommits(rep.Head)
 	seen := map[ports.Commit]bool{}
 	add := func(cause ports.TrustCause, cs []*commit) {
 		if len(cs) == 0 {

@@ -576,7 +576,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		return ports.TrustReport{}, err
 	}
 	own := cmp.Commits
-	var rep ports.TrustReport
+	rep := ports.TrustReport{Head: ports.Commit(p.Head.SHA)}
 	if len(own) == 0 {
 		return rep, nil
 	}

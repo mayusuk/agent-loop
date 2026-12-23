@@ -36,10 +36,17 @@ type StageRequest struct {
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
-// either a result (FR-18) or a stop at the time limit (FR-18 AC4).
+// a result (FR-18), a stop at the time limit (FR-18 AC4), or a run that
+// didn't start its handler (Refused, Moved).
 type StageReport struct {
 	Result   *core.StageResult   `json:",omitempty"`
 	TimedOut *core.StageTimedOut `json:",omitempty"`
+	// Refused and Moved end a run before its handler starts: the worker may
+	// not build the project's environment from the run's tree, because its
+	// commit is untrusted, or because the change's head is another commit
+	// (TECHNICAL-SPEC §8.3).
+	Refused *core.TrustRefused `json:",omitempty"`
+	Moved   *core.RunMoved     `json:",omitempty"`
 	// DetailFile is the redacted text of a needs_owner question or a
 	// blocked reason, kept on the worker for the status comment that
 	// escalates or blocks the item. It never enters workflow history.
@@ -61,6 +68,12 @@ type StageReport struct {
 func (r StageReport) Event() core.Event {
 	if r.TimedOut != nil {
 		return *r.TimedOut
+	}
+	if r.Refused != nil {
+		return *r.Refused
+	}
+	if r.Moved != nil {
+		return *r.Moved
 	}
 	if r.Result != nil {
 		return *r.Result
@@ -242,6 +255,33 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	if mint {
 		runItem = ports.ItemRef(req.MintID)
 	}
+	// The tree and the environment's image come before the tokens: no image
+	// is built while a token of its own run is live (TECHNICAL-SPEC §7.3).
+	b := ports.Branch{Name: r.branch}
+	if r.stage == contract.StageReview {
+		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}
+	}
+	if r.dir, err = a.Workspace.Prepare(ctx, a.Repo, b); err != nil {
+		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
+	}
+	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
+	if mint {
+		// The tip Prepare fetched, which a new plan branch starts from, read
+		// before the handler runs, so it can't move it (#157 D5, review R6).
+		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
+			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
+		}
+	}
+
+	image := sc.Image
+	if sc.Runner == "docker" && image == "" {
+		var rep *StageReport
+		if image, rep, err = r.environmentImage(ctx, logPath); err != nil {
+			return StageReport{}, err
+		} else if rep != nil {
+			return *rep, nil
+		}
+	}
 	if coder && a.CoderRuns != nil {
 		if err := a.CoderRuns.Started(ctx, runItem, req.Run.RunID, a.now()); err != nil {
 			return StageReport{}, fmt.Errorf("workflows: coder run: %w", err)
@@ -286,22 +326,6 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		push = a.redacting(l)
 	}
 
-	b := ports.Branch{Name: r.branch}
-	if r.stage == contract.StageReview {
-		b = ports.Branch{Detach: ports.Commit(req.Run.Review.Commit)}
-	}
-	if r.dir, err = a.Workspace.Prepare(ctx, a.Repo, b); err != nil {
-		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
-	}
-	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
-	if mint {
-		// The tip Prepare fetched, which a new plan branch starts from, read
-		// before the handler runs, so it can't move it (#157 D5, review R6).
-		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
-			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
-		}
-	}
-
 	// The handler gets what is left of the run's limit once the workspace is
 	// ready, so it stops by the deadline in input.json, which Temporal's
 	// StartToCloseTimeout also counts from the activity's start (#93 R1).
@@ -335,7 +359,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		LogPath:    logPath,
 		TimeLimit:  r.limit,
 		Runner:     sc.Runner,
-		Image:      sc.Image,
+		Image:      image,
 		Egress:     egress,
 		Caches:     a.Caches,
 		AgentEnv:   agentEnv,
