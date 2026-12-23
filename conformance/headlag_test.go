@@ -11,41 +11,53 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
-// lagHost is a host whose feed shows the head move made by a base merge
-// only after lag more reads, as GitHub's can (#572). Until then a read
-// returns nothing and leaves the cursor where it was.
+// lagReads is how many reads of the feed each head move is late.
+const lagReads = 3
+
+// lagHost is a host whose feed shows each head move only after lagReads more
+// reads, as GitHub's can (#572). Until then a read returns nothing and leaves
+// the cursor where it was. left holds the reads each move is still late by.
 type lagHost struct {
 	ports.CodeHost
-	d   *mergeDriver
-	lag int
+	left map[ports.Commit]int
 }
 
 func (h *lagHost) Changes(ctx context.Context, c ports.Cursor) ([]ports.ChangeEvent, ports.Cursor, error) {
 	evs, next, err := h.CodeHost.Changes(ctx, c)
 	for _, ev := range evs {
-		if hm, ok := ev.Detail.(ports.HeadMoved); ok && hm.Commit == h.d.merge && h.lag > 0 {
-			h.lag--
+		hm, ok := ev.Detail.(ports.HeadMoved)
+		if !ok {
+			continue
+		}
+		if _, seen := h.left[hm.Commit]; !seen {
+			h.left[hm.Commit] = lagReads
+		}
+		if h.left[hm.Commit] > 0 {
+			h.left[hm.Commit]--
 			return nil, c, nil
 		}
 	}
 	return evs, next, err
 }
 
-// mergeDriver remembers the last base merge.
-type mergeDriver struct {
-	*fake.Fake
-	merge ports.Commit
-}
-
-func (d *mergeDriver) MergeBaseInto(as ports.Actor, branch string) (ports.Commit, error) {
-	c, err := d.Fake.MergeBaseInto(as, branch)
-	d.merge = c
-	return c, err
-}
-
-// C15: on a host that settles, the case waits for a head move the feed
-// shows late (#572).
+// C15: on a host that settles, the case waits for each of its three head
+// moves (a coder push, a base merge, an owner push) when the feed shows them
+// late (#572).
 func TestC15_Issue572_WaitsForALateHeadMove(t *testing.T) {
+	var lag *lagHost
+	t.Cleanup(func() {
+		if lag == nil {
+			t.Fatal("no case ran on the late feed: C15's name has changed")
+		}
+		if len(lag.left) != 3 {
+			t.Errorf("%d head moves were late, want C15's three", len(lag.left))
+		}
+		for c, n := range lag.left {
+			if n != 0 {
+				t.Errorf("head move %s: %d of its %d late reads weren't used", c, n, lagReads)
+			}
+		}
+	})
 	conformance.Run(t, func(t *testing.T) conformance.Env {
 		cfg := fake.DefaultConfig()
 		cfg.PageSize = 5
@@ -58,8 +70,8 @@ func TestC15_Issue572_WaitsForALateHeadMove(t *testing.T) {
 			Gates: cfg.Gates, FeedPage: cfg.PageSize,
 		}
 		if strings.Contains(t.Name(), "TestC15_HeadMoved") {
-			d := &mergeDriver{Fake: f}
-			env.Driver, env.Host, env.Settle = d, &lagHost{CodeHost: f.Host(), d: d, lag: 3}, time.Millisecond
+			lag = &lagHost{CodeHost: f.Host(), left: map[ports.Commit]int{}}
+			env.Host, env.Settle = lag, time.Millisecond
 		}
 		return env
 	})
