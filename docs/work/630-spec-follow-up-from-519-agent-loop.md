@@ -29,7 +29,7 @@ INTEGRATION is "INT", TECHNICAL is "TECH".
 - [x] #648: TECHNICAL-SPEC
 - [x] #554: the ruling
 - [x] Leftovers
-- [ ] Last, on its own: the guide's note for #639
+- [x] Last, on its own: the guide's note for #639
 
 ## Acceptance criteria
 
