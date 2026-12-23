@@ -376,19 +376,28 @@ func TestIssue579_NpmCacheProblemsFindsForceAndLeftovers(t *testing.T) {
 }
 
 // baseLabelProblems returns why the final stage doesn't label the image with
-// the version it is built as: ARG AGENT_LOOP_VERSION, then LABEL
-// dev.agent-loop.base with its value (#514). An ARG in an earlier stage, or
-// after the LABEL, gives an empty label.
+// the version it is built as: ARG AGENT_LOOP_VERSION=dev, then LABEL
+// dev.agent-loop.base with its value (#514). An ARG in an earlier stage, after
+// the LABEL or without a default can give an empty label, and Docker keeps the
+// last of several labels.
 func baseLabelProblems(ins []instruction) []string {
 	var bad []string
 	arg, label := false, false
 	for _, in := range finalStage(ins) {
 		switch in.op {
 		case "ARG":
-			name, _, _ := strings.Cut(in.args, "=")
-			arg = arg || name == "AGENT_LOOP_VERSION"
+			if name, _, _ := strings.Cut(in.args, "="); name != "AGENT_LOOP_VERSION" {
+				continue
+			}
+			arg = true
+			if in.args != "AGENT_LOOP_VERSION=dev" {
+				bad = append(bad, "AGENT_LOOP_VERSION doesn't default to dev: ARG "+in.args)
+			}
 		case "LABEL":
 			if in.args != "dev.agent-loop.base=$AGENT_LOOP_VERSION" {
+				if strings.Contains(in.args, "dev.agent-loop.base") {
+					bad = append(bad, "another version label: LABEL "+in.args)
+				}
 				continue
 			}
 			label = true
@@ -415,8 +424,11 @@ func TestIssue514_BaseImageIsLabelledWithItsVersion(t *testing.T) {
 func TestIssue514_BaseLabelProblemsFindsAMissingLabelOrArg(t *testing.T) {
 	const arg, label = "ARG AGENT_LOOP_VERSION=dev\n", "LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION\n"
 	for src, want := range map[string]bool{ // Dockerfile → labelled
-		"FROM a\n" + arg + label:                             true,
-		"FROM a\nARG AGENT_LOOP_VERSION\n" + label:           true,
+		"FROM a\n" + arg + label:                                              true,
+		"FROM a\nARG AGENT_LOOP_VERSION\n" + label:                            false,
+		"FROM a\nARG AGENT_LOOP_VERSION=\n" + label:                           false,
+		"FROM a\n" + arg + label + "LABEL other=1\n":                          true,
+		"FROM a\n" + arg + label + "LABEL x=1 \"dev.agent-loop.base\"=oops\n": false,
 		"FROM a\n" + arg:                                     false,
 		"FROM a\n" + label:                                   false,
 		"FROM a\n" + label + arg:                             false,
@@ -626,7 +638,7 @@ func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 
 // TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing: the check
 // builds the image base-image.yml publishes, from scratch, on pull requests
-// that touch images/base and every week. It can't push: it has read access
+// that touch images/base, every week and by hand. It can't push: it has read access
 // only, no secret and no registry login.
 func TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing(t *testing.T) {
 	src := read(t, checkFlow)
@@ -637,8 +649,8 @@ func TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing(t *testing.T)
 	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
 		t.Fatal(err)
 	}
-	if len(wf.On) != 2 {
-		t.Errorf("workflow triggers %v, want pull_request and schedule only", wf.On)
+	if _, manual := wf.On["workflow_dispatch"]; len(wf.On) != 3 || !manual {
+		t.Errorf("workflow triggers %v, want pull_request, schedule and workflow_dispatch only", wf.On)
 	}
 	pr, _ := wf.On["pull_request"].(map[string]any)
 	if paths, _ := pr["paths"].([]any); !slices.Contains(paths, any("images/base/**")) {

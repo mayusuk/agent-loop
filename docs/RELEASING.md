@@ -13,7 +13,9 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    (`agent-loop-base:X.Y.Z`). Merge that to `main`.
    Check that the latest `base-image-check` run on `main` passed: it builds the
    base image from scratch every week, so a pin that upstream removed shows up
-   there and not after the release (#455).
+   there and not after the release (#455). If that run failed, is missing or is
+   older than the last change to `images/base`, start a new one and wait for it:
+   `gh workflow run base-image-check.yml --ref main`.
 2. For a minor or major release (`vX.Y.0`), run the release gate on the
    commit you will tag, as the owner account (TECHNICAL-SPEC §14, §15):
 
