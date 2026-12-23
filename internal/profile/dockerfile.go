@@ -2,7 +2,6 @@ package profile
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -40,17 +39,22 @@ var (
 	directiveNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
 	frontendRe      = regexp.MustCompile(`^docker/dockerfile(?::(?:latest|1|1\.(0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?)(?:-labs)?)?$`)
 	stageNameRe     = regexp.MustCompile(`^[a-z][a-z0-9-_.]*$`)
-	// simpleVarRe is a ${...} form every Docker version reads alike.
-	simpleVarRe = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*(?:\}|:-|:\+)`)
 	// literalRe is a default that can be read in only one way, and
 	// chainPartRe a piece of a FROM in the chain: such a literal, $V, ${V},
 	// ${V:-literal} or ${V:+literal}.
 	literalRe   = regexp.MustCompile(`^[A-Za-z0-9._/:@-]+$`)
 	chainPartRe = regexp.MustCompile(`^(?:([A-Za-z0-9._/:@-]+)|\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([-+])([A-Za-z0-9._/:@-]*))?\})`)
-	heredocRe   = regexp.MustCompile(`^[0-9]*<<-?(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)|'([A-Za-z0-9_][A-Za-z0-9_.-]*)'|"([A-Za-z0-9_][A-Za-z0-9_.-]*)")$`)
-	heredocWord = regexp.MustCompile(`^[0-9]*<<`)
-	spacedDocRe = regexp.MustCompile(`<<-?\s`)
+	// heredocRe is a word that starts a here-document in the plain form, and
+	// plainWordRe any other word of an instruction with one: see plainHeredocs.
+	heredocRe   = regexp.MustCompile(`^<<-?(?:([A-Za-z_][A-Za-z0-9_]*)|'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")$`)
+	plainWordRe = regexp.MustCompile(`^[A-Za-z0-9_./:=,@%+&|;>-]+$`)
+	// fromRe finds a line that could start a FROM for any reader: in any
+	// case, and split by line continuations with either escape character,
+	// with empty and comment lines in them.
+	fromRe = regexp.MustCompile(`(?im)^[ \t]*F` + splitRe + `R` + splitRe + `O` + splitRe + `M\b`)
 )
+
+const splitRe = "(?:[\\\\`][ \\t\\r]*\\n(?:[ \\t]*(?:#.*|\\r)?\\n)*[ \\t]*)*"
 
 // minFrontendMinor is the oldest 1.<n> of docker/dockerfile the base rule
 // accepts: the ones before it know no here-documents, so they would build a
@@ -62,11 +66,11 @@ const minFrontendMinor = 4
 // ends at. The error is a *BaseRuleError. It contacts nothing.
 //
 // The Dockerfile may be written by an agent, so this is a security check.
-// It reads the file with BuildKit's own parser, and refuses the few forms
-// that the Docker versions agent-loop supports read differently, since
-// Docker could then build on another image than the one found here. For the
-// same reason, what decides the final stage's image must be plain: see
-// expand and base. Characters that one reader could take for whitespace or a
+// It reads the file with BuildKit's own parser, and refuses what the Docker
+// versions agent-loop supports can read differently, since Docker could then
+// build on another image than the one found here. For the same reason, what
+// decides the final stage's image must be plain: see expand and base. So must
+// a here-document with a FROM after it: see checkHeredocs. Characters that one reader could take for whitespace or a
 // line's end, and another not, are refused where that matters: see checkText,
 // checkHead and add.
 func CheckDockerfile(data []byte) (string, error) {
@@ -85,12 +89,16 @@ func CheckDockerfile(data []byte) (string, error) {
 		if errors.As(err, &le) && len(le.Locations) > 0 && len(le.Locations[0]) > 0 {
 			line = le.Locations[0][0].Start.Line
 		}
-		return "", ruleErr(line, "Docker can't read the Dockerfile: %v", err)
+		fix := ""
+		if strings.Contains(err.Error(), "unterminated heredoc") {
+			fix = ": end the here-document with a line that has only its name, or put quotes around a << that doesn't start one"
+		}
+		return "", ruleErr(line, "Docker can't read the Dockerfile: %v%s", err, fix)
 	}
 	if err := head.agrees(res.EscapeToken); err != nil {
 		return "", err
 	}
-	d := &dockerfile{escape: res.EscapeToken, args: map[string][]globalArg{}}
+	d := &dockerfile{escape: res.EscapeToken, lastFrom: lastFrom(data), args: map[string][]globalArg{}}
 	for _, n := range res.AST.Children {
 		if err := d.add(n); err != nil {
 			return "", err
@@ -238,9 +246,10 @@ func checkFrontend(v string) string {
 
 // dockerfile is what the base rule needs of a parsed Dockerfile.
 type dockerfile struct {
-	escape rune
-	stages []buildStage
-	args   map[string][]globalArg // the ARGs before the first FROM, by name
+	escape   rune
+	lastFrom int // the last line that could start a FROM
+	stages   []buildStage
+	args     map[string][]globalArg // the ARGs before the first FROM, by name
 }
 
 type buildStage struct {
@@ -297,7 +306,7 @@ func (d *dockerfile) add(n *parser.Node) error {
 			d.args[k] = append(d.args[k], globalArg{value: v, hasDefault: ok})
 		}
 	case command.Run, command.Copy, command.Add, command.Onbuild:
-		return checkHeredocs(n)
+		return d.checkHeredocs(n)
 	}
 	return nil
 }
@@ -337,89 +346,62 @@ func readFrom(n *parser.Node) buildStage {
 	return s
 }
 
-// checkHeredocs refuses a here-document that Docker versions read
-// differently: the lines after it would be text to one and instructions to
-// the other. The plain forms <<NAME, <<'NAME' and <<"NAME" are read alike.
-func checkHeredocs(n *parser.Node) error {
-	if !strings.Contains(n.Original, "<<") {
+// checkHeredocs refuses a << that could hide or reveal a FROM. Docker
+// versions differ in which odd forms start a here-document, and so in
+// whether the lines after it are text or instructions. That changes the
+// stages only when one of those lines could be a FROM. So either the
+// instruction is in the plain form, which every version reads alike, or no
+// such line may come after it. The check doesn't work out how an odd form is
+// read: a mistake there was a way past it (review R4 of PR #626).
+//
+// Only RUN, COPY and ADD take here-documents, also in ONBUILD. The versions
+// agree on that by the instruction's name alone.
+func (d *dockerfile) checkHeredocs(n *parser.Node) error {
+	if !strings.Contains(n.Original, "<<") || d.lastFrom <= n.StartLine || plainHeredocs(n) {
 		return nil
 	}
-	if err := checkSpaces(n); err != nil {
-		return err
-	}
-	refuse := func(why, fix string) error {
-		return ruleErr(n.StartLine, "Docker versions read this here-document differently (%s): %s", why, fix)
-	}
-	const (
-		badName = "its name isn't a plain word"
-		fixName = "write it as <<NAME, <<'NAME' or <<\"NAME\", where NAME has only letters, digits and _ . -, with a space after it"
-	)
-	docs := n.Heredocs
-	if len(docs) == 0 && n.Attributes["json"] {
-		return nil
-	}
-	if spacedDocRe.MatchString(unquoted(n.Original)) {
-		return refuse("a space after <<", "remove the space, or put quotes around a << that isn't a here-document")
-	}
-	// ${V%x} and the like are an error to older versions, which then see no
-	// here-document in the line.
-	for i := range n.Original {
-		if strings.HasPrefix(n.Original[i:], "${") && !simpleVarRe.MatchString(n.Original[i:]) {
-			return refuse("a ${...} form that isn't ${V}, ${V:-x} or ${V:+x}", "move it to another instruction or into the here-document")
-		}
-	}
-	if len(docs) == 0 {
-		return nil
-	}
-	// Older versions read a JSON array with more text after it as JSON,
-	// which holds no here-document.
-	for i := range n.Original {
-		if n.Original[i] == '[' {
-			var list []any
-			if json.NewDecoder(strings.NewReader(n.Original[i:])).Decode(&list) == nil {
-				return refuse("a JSON list on its line", "move the list to another instruction or into the here-document")
-			}
-		}
-	}
-	var names []string
-	for _, w := range strings.Fields(n.Original) {
-		if !heredocWord.MatchString(w) {
-			continue
-		}
-		m := heredocRe.FindStringSubmatch(w)
-		if m == nil {
-			return refuse(badName, fixName)
-		}
-		names = append(names, m[1]+m[2]+m[3])
-	}
-	if !slices.EqualFunc(names, docs, func(s string, h parser.Heredoc) bool { return s == h.Name }) {
-		return refuse(badName, fixName)
-	}
-	return nil
+	return ruleErr(n.StartLine, "Docker versions can read this << differently, so line %d starts with FROM but could be text to one and a build stage to another. "+
+		"If the << starts a here-document, write it as <<NAME, <<'NAME' or <<\"NAME\" (letters, digits and _ only), with a space before and after, "+
+		"and use only letters, digits and _ . / : = , @ %% + - & | ; > in the rest of the instruction. "+
+		"Otherwise move the command into one: RUN <<'EOF', the command on the next lines, then a line with only EOF", d.lastFrom)
 }
 
-// unquoted drops the quoted parts of a shell line.
-func unquoted(s string) string {
-	var b strings.Builder
-	quote := byte(0)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == 0 && c == '\\':
-			i++
-			b.WriteByte('x')
-		case quote == '"' && c == '\\':
-			i++
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote = c
-		case c == quote:
-			quote = 0
-			b.WriteByte('x')
-		case quote == 0:
-			b.WriteByte(c)
+// plainHeredocs reports whether every supported Docker version finds the same
+// here-documents in the instruction: its words are only here-documents with a
+// simple name and words with no character that means anything to a reader. In
+// particular there is no other quote, $, escape character, < or [ (a JSON
+// list, which holds no here-document).
+func plainHeredocs(n *parser.Node) bool {
+	// Not strings.Fields: it also splits at a Unicode space.
+	words := strings.FieldsFunc(n.Original, func(c rune) bool { return c == ' ' || c == '\t' })
+	if strings.EqualFold(words[0], command.Onbuild) {
+		words = words[1:]
+	}
+	switch strings.ToLower(words[0]) {
+	case command.Run, command.Copy, command.Add:
+	default:
+		return false
+	}
+	var names []string
+	for _, w := range words[1:] {
+		if m := heredocRe.FindStringSubmatch(w); m != nil {
+			names = append(names, m[1]+m[2]+m[3])
+		} else if !plainWordRe.MatchString(w) {
+			return false
 		}
 	}
-	return b.String()
+	return slices.EqualFunc(names, n.Heredocs, func(s string, h parser.Heredoc) bool { return s == h.Name })
+}
+
+// lastFrom is the last line that could start a FROM, or 0. It reads the raw
+// text, since what is an instruction there is what readers can disagree on.
+// So it also finds such a line in a here-document or a continued line.
+func lastFrom(data []byte) int {
+	all := fromRe.FindAllIndex(data, -1)
+	if len(all) == 0 {
+		return 0
+	}
+	return 1 + bytes.Count(data[:all[len(all)-1][0]], []byte("\n"))
 }
 
 // base follows the final stage to the image it is built on.
