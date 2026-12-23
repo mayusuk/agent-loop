@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +149,120 @@ type waitingSets [][]string
 
 func (w *waitingSets) WaitingCaps(context.Context, string) ([][]string, error) { return *w, nil }
 
+// drainingWorker is a Temporal worker with a run in progress: like the SDK's,
+// its Stop waits for the run, which ends by itself or when the background
+// context is cancelled.
+type drainingWorker struct {
+	worker.Worker
+	runs   context.Context
+	runEnd chan struct{}
+	stops  atomic.Int32
+	ended  chan string // why Stop returned
+}
+
+func (w *drainingWorker) Stop() {
+	w.stops.Add(1)
+	select {
+	case <-w.runEnd:
+		w.ended <- "the run ended"
+	case <-w.runs.Done():
+		w.ended <- "cancelled"
+	}
+}
+
+// TestTECH64_StoppingAnAddedWorkerLeavesItsRun (#640 D9): stopping an added
+// queue's worker returns at once, stops it once and leaves its run to end.
+// Only closing cancels the runs, and it doesn't wait for one that hangs.
+func TestTECH64_StoppingAnAddedWorkerLeavesItsRun(t *testing.T) {
+	var ws []*drainingWorker
+	var fail error
+	added := newItemWorkers(worker.Options{MaxConcurrentActivityExecutionSize: 3}, func(q string, o worker.Options) (worker.Worker, error) {
+		if fail != nil {
+			return nil, fail
+		}
+		if o.WorkerStopTimeout < 7*24*time.Hour || o.MaxConcurrentActivityExecutionSize != 3 || o.BackgroundActivityContext == nil {
+			t.Errorf("queue %s: options %+v, want the worker's with a long stop timeout and a context", q, o)
+		}
+		w := &drainingWorker{runs: o.BackgroundActivityContext, runEnd: make(chan struct{}), ended: make(chan string, 2)}
+		ws = append(ws, w)
+		return w, nil
+	})
+	within := func(what string, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { f(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s waits for a run", what)
+		}
+	}
+	end := func(w *drainingWorker, want string) {
+		t.Helper()
+		select {
+		case got := <-w.ended:
+			if got != want {
+				t.Errorf("stopped because %s, want %s", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("not stopped, want %s", want)
+		}
+	}
+	var stops []func()
+	for range 3 {
+		stop, err := added.start("cap:old")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stops = append(stops, stop)
+	}
+	fail = errors.New("no namespace")
+	if _, err := added.start("cap:old"); !errors.Is(err, fail) {
+		t.Errorf("start: %v", err)
+	}
+
+	within("stop", stops[0])
+	within("a second stop", stops[0])
+	within("stop", stops[1])
+	if err := ws[0].runs.Err(); err != nil {
+		t.Errorf("stopping a queue cancelled the runs: %v", err)
+	}
+	close(ws[0].runEnd)
+	end(ws[0], "the run ended")
+
+	added.wait = time.Hour // every run ends once it is cancelled
+	within("close", added.close)
+	end(ws[1], "cancelled")
+	end(ws[2], "cancelled")
+	within("stop after close", stops[2])
+	for i, w := range ws {
+		if n := w.stops.Load(); n != 1 {
+			t.Errorf("worker %d stopped %d times, want once", i, n)
+		}
+	}
+}
+
+// TestTECH64_ClosingDoesntWaitForARunThatHangs: the process still ends.
+func TestTECH64_ClosingDoesntWaitForARunThatHangs(t *testing.T) {
+	w := &drainingWorker{runs: context.Background(), runEnd: make(chan struct{}), ended: make(chan string, 1)}
+	added := newItemWorkers(worker.Options{}, func(string, worker.Options) (worker.Worker, error) { return w, nil })
+	if added.wait != closeWait {
+		t.Errorf("waits %v, want %v", added.wait, closeWait)
+	}
+	if _, err := added.start("cap:old"); err != nil {
+		t.Fatal(err)
+	}
+	added.wait = 10 * time.Millisecond
+	done := make(chan struct{})
+	go func() { added.close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("close waits for the run")
+	}
+	close(w.runEnd)
+}
+
 // TestLiveTECH64_StoppingAQueueLeavesItsRun (#640 D9): on a real Temporal server,
 // a run in progress on an added queue goes on after the queue's worker stopped,
 // past its heartbeat timeout, while no new run is taken; closing the workers
@@ -178,7 +293,9 @@ func TestLiveTECH64_StoppingAQueueLeavesItsRun(t *testing.T) {
 	defer core.Stop()
 
 	git := &slowGit{started: make(chan string, 4), end: make(chan struct{}), cancelled: make(chan string, 4)}
-	added := newItemWorkers(c, worker.Options{}, &workflows.Activities{Git: git})
+	added := newItemWorkers(worker.Options{}, func(q string, o worker.Options) (worker.Worker, error) {
+		return startWorker(c, q, o, &workflows.Activities{Git: git})
+	})
 	run := func(name string) client.WorkflowRun {
 		r, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: "core"}, "wf", name)
 		if err != nil {

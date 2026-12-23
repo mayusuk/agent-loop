@@ -123,25 +123,25 @@ const (
 // its polling at once and leaves a run in progress on it to end. Only close
 // cancels the runs.
 type itemWorkers struct {
-	c       client.Client
+	begin   func(queue string, opts worker.Options) (worker.Worker, error)
 	opts    worker.Options
-	acts    *workflows.Activities
 	cancel  context.CancelFunc
+	wait    time.Duration // closeWait
 	mu      sync.Mutex
 	running map[worker.Worker]bool
 	stops   sync.WaitGroup
 }
 
-func newItemWorkers(c client.Client, opts worker.Options, acts *workflows.Activities) *itemWorkers {
+func newItemWorkers(opts worker.Options, begin func(string, worker.Options) (worker.Worker, error)) *itemWorkers {
 	// The SDK's Stop cancels a worker's activities after WorkerStopTimeout,
 	// which is zero by default.
 	runs, cancel := context.WithCancel(context.Background())
 	opts.WorkerStopTimeout, opts.BackgroundActivityContext = drainLimit, runs
-	return &itemWorkers{c: c, opts: opts, acts: acts, cancel: cancel, running: map[worker.Worker]bool{}}
+	return &itemWorkers{begin: begin, opts: opts, cancel: cancel, wait: closeWait, running: map[worker.Worker]bool{}}
 }
 
 func (i *itemWorkers) start(q string) (func(), error) {
-	w, err := startWorker(i.c, q, i.opts, i.acts)
+	w, err := i.begin(q, i.opts)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (i *itemWorkers) close() {
 	go func() { i.stops.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(closeWait):
+	case <-time.After(i.wait):
 	}
 }
 

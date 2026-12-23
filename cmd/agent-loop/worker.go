@@ -244,7 +244,9 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		}
 		workers = append(workers, w)
 	}
-	added := newItemWorkers(c, opts, acts)
+	added := newItemWorkers(opts, func(q string, o worker.Options) (worker.Worker, error) {
+		return startWorker(c, q, o, acts)
+	})
 	defer added.close()
 	items := &queueSet{caps: caps, stages: stageCaps(prof), project: name, runs: db,
 		profile: queues, added: map[string]func(){}, start: added.start, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
