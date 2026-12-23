@@ -21,6 +21,13 @@ import (
 // when node isn't installed.
 func startEgress(t *testing.T, allow, deny []string, nodeArgs ...string) string {
 	t.Helper()
+	return startEgressWith(t, map[string]any{"allow": allow, "deny": deny}, "", nodeArgs...)
+}
+
+// startEgressWith is startEgress with the rest of the config given, and the
+// proxy's stdout in the file out when it isn't "".
+func startEgressWith(t *testing.T, conf map[string]any, out string, nodeArgs ...string) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -35,10 +42,19 @@ func startEgress(t *testing.T, allow, deny []string, nodeArgs ...string) string 
 	src, _ := dockerFiles.ReadFile("dockerfiles/egress.js")
 	os.WriteFile(filepath.Join(dir, "egress.js"), src, 0o600)
 	ready := filepath.Join(dir, "ready")
-	cfg, _ := json.Marshal(map[string]any{"port": port, "allow": allow, "deny": deny, "ready": ready})
+	conf["port"], conf["ready"] = port, ready
+	cfg, _ := json.Marshal(conf)
 	os.WriteFile(filepath.Join(dir, "egress.json"), cfg, 0o600)
 	cmd := exec.Command(node, append(nodeArgs, filepath.Join(dir, "egress.js"), filepath.Join(dir, "egress.json"))...)
 	cmd.Stderr = os.Stderr
+	if out != "" {
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		cmd.Stdout = f
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

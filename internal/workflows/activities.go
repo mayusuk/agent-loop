@@ -128,7 +128,10 @@ type Activities struct {
 	Host      ports.CodeHost
 	Workspace ports.Workspace
 	Runner    ports.Runner
-	Secrets   ports.SecretStore
+	// Environments builds the project's environment for a docker stage with
+	// no image of its own. Nil means such a stage fails.
+	Environments ports.EnvironmentBuilder
+	Secrets      ports.SecretStore
 	// AgentSecrets holds the values of the stages' agent_secrets, under
 	// profile.AgentSecretName. Nil means a stage that lists some fails.
 	AgentSecrets secrets.Backend

@@ -136,6 +136,11 @@ type Docker struct {
 	// limits is how long a bounded docker call with these arguments may take.
 	// Nil means CallLimit. Tests shorten it for a call that hangs.
 	limits func(args []string) time.Duration
+
+	// building holds, for each environment image being built, a channel
+	// that is closed when its build ends (TECHNICAL-SPEC §7.2 "When it is
+	// built").
+	building map[string]chan struct{}
 }
 
 // killWait is how long after SIGKILL the runner waits for the attached
@@ -254,6 +259,10 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	if err := os.Remove(s.ResultPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return ports.RunOutcome{}, err
 	}
+	if err := d.requireBase(ctx, s.Image, log); err != nil {
+		fmt.Fprintf(log, "agent-loop: %v\n", err)
+		return ports.RunOutcome{}, err
+	}
 	p, err := d.ioDir(s)
 	if err != nil {
 		return ports.RunOutcome{}, err
@@ -366,9 +375,14 @@ func dockerEnv() []string {
 
 // docker runs the docker CLI and returns its trimmed stdout.
 func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	return d.dockerIn(ctx, dockerEnv(), stdin, args...)
+}
+
+// dockerIn is docker with the CLI's environment given.
+func (d *Docker) dockerIn(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
 	c := d.cmd()
 	cmd := exec.CommandContext(ctx, c[0], slices.Concat(c[1:], args)...)
-	cmd.Env = dockerEnv()
+	cmd.Env = env
 	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -591,9 +605,10 @@ func prepareTree(ctx context.Context, dir string) error {
 	return setCredentialHelper(ctx, dir, "!node "+ContainerDir+"/credential.js "+containerSock)
 }
 
-// commonFlags are the flags of both of a run's containers (D7).
-func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
-	labels := []string{"--label", RunLabel + "=" + s.RunID}
+// commonFlags are the flags of each of a run's containers (D7). An image is
+// never pulled here: its labels were read before (work plan #516 D4).
+func (d *Docker) commonFlags(runID, name string) []string {
+	labels := []string{"--label", RunLabel + "=" + runID}
 	if d.Worker != "" {
 		labels = append(labels, "--label", WorkerLabel+"="+d.Worker)
 		d.mu.Lock()
@@ -602,7 +617,7 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 		}
 		d.mu.Unlock()
 	}
-	return append([]string{"--name", name}, append(labels, []string{
+	return append([]string{"--name", name, "--pull", "never"}, append(labels, []string{
 		"--user", d.user(), "--init", "--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges", "--log-driver", "none",
 	}...)...)
@@ -611,7 +626,7 @@ func (d *Docker) commonFlags(s ports.RunSpec, name string) []string {
 // createProxy creates the run's egress proxy on the default bridge, the
 // only container of the run with a network, and starts it (D5).
 func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) error {
-	args := slices.Concat([]string{"create"}, d.commonFlags(s, p.proxy),
+	args := slices.Concat([]string{"create"}, d.commonFlags(s.RunID, p.proxy),
 		[]string{"--network", "bridge", "--entrypoint", "node", s.Image, ContainerDir + "/egress.js", ContainerDir + "/egress.json"})
 	if _, err := d.docker(ctx, nil, args...); err != nil {
 		return err
@@ -629,13 +644,18 @@ func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) e
 		return err
 	}
 	// The handler's first request mustn't come before the proxy listens.
+	return d.waitProxy(ctx, p.proxy)
+}
+
+// waitProxy waits until the egress proxy in the container listens.
+func (d *Docker) waitProxy(ctx context.Context, container string) error {
 	wait := d.proxyWait
 	if wait <= 0 {
 		wait = ProxyStartLimit
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		_, err := d.docker(ctx, nil, "exec", p.proxy, "test", "-e", ContainerDir+"/ready")
+		_, err := d.docker(ctx, nil, "exec", container, "test", "-e", ContainerDir+"/ready")
 		if err == nil {
 			return nil
 		}
@@ -651,7 +671,7 @@ func (d *Docker) createProxy(ctx context.Context, s ports.RunSpec, p runPaths) e
 // mounted (T8), and copies in the entry script, git's credential client, the
 // relay, the tunnel and the secrets file.
 func (d *Docker) createHandler(ctx context.Context, s ports.RunSpec, p runPaths, cfgEnv, secretEnv []string) error {
-	args := slices.Concat([]string{"create"}, d.commonFlags(s, p.name), []string{
+	args := slices.Concat([]string{"create"}, d.commonFlags(s.RunID, p.name), []string{
 		"--network", "none", "--workdir", s.Dir.Path,
 		"--mount", "type=bind,source=" + s.Dir.Path + ",target=" + s.Dir.Path,
 		"--mount", "type=bind,source=" + p.ioDir + ",target=" + p.ioDir,
@@ -1023,6 +1043,15 @@ type ByRunner struct {
 }
 
 var _ ports.Runner = ByRunner{}
+
+// BuildEnvironment builds with the docker runner.
+func (b ByRunner) BuildEnvironment(ctx context.Context, e ports.EnvironmentBuild) (string, error) {
+	eb, ok := b.Docker.(ports.EnvironmentBuilder)
+	if !ok {
+		return "", errors.New("runner: this worker can't build a project environment")
+	}
+	return eb.BuildEnvironment(ctx, e)
+}
 
 // Run runs s with the stage's runner.
 func (b ByRunner) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {

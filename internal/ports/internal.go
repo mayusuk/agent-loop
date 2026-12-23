@@ -41,6 +41,42 @@ type Runner interface {
 	Run(ctx context.Context, s RunSpec) (RunOutcome, error) // command, workspace, env, limits, egress policy
 }
 
+// EnvironmentBuilder builds a project's container environment.
+type EnvironmentBuilder interface {
+	// BuildEnvironment returns the name of the environment's image, built
+	// from b.Tree if the local image store doesn't have it. The error is an
+	// *EnvironmentError when the change is at fault: the environment as
+	// written can't be built. Any other error is a fault of the host, or
+	// ctx's own (TECHNICAL-SPEC §7.2, §8.5 "What failed means").
+	BuildEnvironment(ctx context.Context, b EnvironmentBuild) (image string, err error)
+}
+
+// EnvironmentBuild is one request for a project's environment image. The
+// caller makes it only for a tree whose commit passed the trust check, and
+// while no token of the run is live (TECHNICAL-SPEC §7.2, §7.3).
+type EnvironmentBuild struct {
+	RunID   string // labels the build's container
+	Project string // the project's name, in the image's name
+	Tree    string // a fresh tree of the commit to build
+	// Dockerfile and Context are the profile's environment paths, relative
+	// to Tree.
+	Dockerfile, Context string
+	LogPath             string // the redacted build output is appended to it
+	Note                string // when set, a line for the log before the build
+}
+
+// EnvironmentError says why a project's environment can't be built as the
+// commit describes it.
+type EnvironmentError struct {
+	Reason string
+	// NoDockerfile: the commit has no such Dockerfile at all.
+	NoDockerfile bool
+}
+
+func (e *EnvironmentError) Error() string {
+	return "the project environment didn't build: " + e.Reason
+}
+
 // RunSpec is one handler run.
 type RunSpec struct {
 	RunID      string // INTEGRATION-SPEC §4.1 run_id

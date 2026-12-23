@@ -67,7 +67,17 @@ func fakeDocker(args []string) int {
 			fmt.Fprintln(os.Stderr, "Cannot connect to the Docker daemon")
 			return 1
 		}
+		if b, err := os.ReadFile(filepath.Join(dir, "version")); err == nil {
+			fmt.Println(string(b))
+			return 0
+		}
 		fmt.Println("29.0.0")
+	case "image", "pull", "build":
+		return fakeImages(dir, args)
+	case "rm":
+		for _, n := range args[1:] {
+			os.WriteFile(filepath.Join(dir, "removed-"+n), nil, 0o600)
+		}
 	case "ps", "network", "create":
 		// `ps -a` and `network ls` list the file ps-out or net-out.
 		if args[0] == "ps" || (args[0] == "network" && len(args) > 1 && args[1] == "ls") {
@@ -93,6 +103,10 @@ func fakeDocker(args []string) int {
 		container, _, _ := strings.Cut(args[len(args)-1], ":")
 		os.WriteFile(filepath.Join(dir, "cp-"+container+".tar"), b, 0o600)
 	case "inspect":
+		if strings.Contains(strings.Join(args, " "), "IPAddress") {
+			fmt.Println("172.17.0.9")
+			return 0
+		}
 		fmt.Println("true")
 	case "exec":
 		if slices.Contains(args, "test") {
@@ -125,6 +139,13 @@ func fakeDocker(args []string) int {
 		}
 	case "start":
 		if args[1] != "--attach" {
+			return 0
+		}
+		if strings.HasSuffix(args[2], "-build-egress") {
+			fmt.Println("agent-loop: the build asked for deb.debian.org")
+			for !exists("removed-" + args[2]) {
+				time.Sleep(5 * time.Millisecond)
+			}
 			return 0
 		}
 		return fakeStart(dir, args[2])

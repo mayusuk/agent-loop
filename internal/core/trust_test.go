@@ -77,6 +77,22 @@ func TestFR13AC5_TrustIsCheckedBeforeAddressNotReview(t *testing.T) {
 	}
 }
 
+// TestFR13AC5_TrustIsCheckedBeforeReviewInAnEnvironment: the review's
+// container is built from the change, so an untrusted one escalates from
+// in_review, and the review starts once the owner approves the commit
+// (TECHNICAL-SPEC §8.3).
+func TestFR13AC5_TrustIsCheckedBeforeReviewInAnEnvironment(t *testing.T) {
+	h := inReview(t, Policy{Environment: true})
+	if h.runStage().Trust == nil {
+		t.Fatal("the review asks for no trust check")
+	}
+	h.refuse(untrusted("h1"))
+	ps := h.escalation(ReasonUntrustedCommit)
+	if ps.Stage != contract.StageReview || !slices.Equal(ps.Commits, []string{"h1"}) {
+		t.Fatalf("status = %+v", ps)
+	}
+}
+
 func TestFR13AC5_TrustIsCheckedBeforeImplementOnAChange(t *testing.T) {
 	h := newHarness(t, Policy{}).start(nil)
 	if h.runStage().Trust != nil {

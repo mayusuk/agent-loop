@@ -31,7 +31,8 @@ type Policy struct {
 	NoGateFixes bool `json:",omitempty"`
 	// Environment: the project has a container environment, and
 	// MaxEnvironmentFixes is its environment.max_fixes (product spec FR-3
-	// AC4, AC6, TECHNICAL-SPEC §8.5). No rule reads them until the
+	// AC4, AC6, TECHNICAL-SPEC §8.5). With an environment a review also
+	// needs the trust check (§8.3). No rule reads the rest until the
 	// environment check is built (#518).
 	Environment         bool `json:",omitempty"`
 	MaxEnvironmentFixes int  `json:",omitempty"`
