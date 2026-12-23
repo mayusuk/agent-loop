@@ -555,6 +555,27 @@ func TestI600_RunFindsTheTemplateWhenNoFileCanBeWritten(t *testing.T) {
 	}
 }
 
+// The loop must then stop at the clone, with tart's own error.
+func TestI600_RunReportsTheRealErrorWhenTheCloneFails(t *testing.T) {
+	e := newTartEnv(t)
+	e.file("token", "one-time-token")
+	e.file("no-writes", "trap '' XFSZ\nulimit -f 0\n")
+	e.env = []string{"BASH_ENV=" + filepath.Join(e.home, "no-writes")}
+	e.stopLoopAtSleep()
+	e.stub("tart", `case "$1" in
+list) echo gh-runner-template; seq -f 'another-vm-%g' 1 30000 ;;
+clone) echo "tart: No space left on device" >&2; exit 1 ;;
+esac
+`)
+	out, err := e.try("run", "mayusuk/Focus")
+	if err == nil {
+		t.Errorf("run succeeded, want it to stop at the failed clone")
+	}
+	if !strings.Contains(out, "tart: No space left on device") || strings.Contains(out, "no template VM") {
+		t.Errorf("want tart's own error and no missing template:\n%s", out)
+	}
+}
+
 // A running loop may clone the template at any time during setup.
 func TestI582_SetupReplacesTheTemplateOnlyWhenItIsBuilt(t *testing.T) {
 	const swap = "tart delete gh-runner-template\n"

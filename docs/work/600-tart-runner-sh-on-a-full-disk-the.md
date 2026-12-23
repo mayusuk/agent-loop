@@ -19,7 +19,7 @@
 
 Compare inside bash, which needs no file and no other process. The name is quoted in the pattern, so it still matches literally and as a whole line.
 
-The check then has no error of its own on a full disk. The loop goes on, and the first command that really needs space, such as `tart clone`, stops it with its own error in the log.
+The check then has no error of its own on a full disk. The loop goes on, and if `tart clone` runs out of space it stops the loop with its own error in the log. `tart run` doesn't: its output is discarded, so the log says only `VM did not come up; recreating`. That is older than this issue and unchanged.
 
 ## Steps
 
@@ -29,6 +29,7 @@ The check then has no error of its own on a full disk. The loop goes on, and the
 ## Acceptance criteria
 
 - With file writes denied, `run` finds a template that exists and starts its loop.
+- When `tart clone` then fails, `run` exits non-zero and shows tart's error.
 - A missing template and a failed `tart list` are still reported as before (`TestI585_*`).
 
 ## Decisions
