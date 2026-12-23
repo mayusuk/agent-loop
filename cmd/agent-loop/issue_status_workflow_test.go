@@ -132,24 +132,45 @@ func TestIssue576_IssueStatusRunsOnlyMainsCode(t *testing.T) {
 // fakeGH answers the workflow's gh calls from files in $FAKE and logs each
 // call. pulls.<n> is the answer to the nth lookup of the commit's PRs, text the
 // one to the query for the PR's body and closing issues, and issue.<n> what
-// gh issue view finds under that number; a missing file fails, as an API error
-// does.
+// gh issue view finds under that number; a missing pulls or text file fails, as
+// an API error does, and a missing issue gives gh's own message for it. A line
+// "<command> <n>" in fail makes that gh issue command fail for that issue. The
+// text is only given for a query that asks for every field the script reads.
 const fakeGH = `#!/bin/bash
 printf '%s\n' "$*" >>"$FAKE/log"
+if [ "$1" = issue ] && grep -qx "$2 $3" "$FAKE/fail"; then
+  echo "HTTP 502: Bad Gateway" >&2
+  exit 1
+fi
 case "$1 $2" in
-"api graphql") cat "$FAKE/text" ;;
+"api graphql")
+  query=" $(printf '%s' "$*" | tr -s '[:space:]' ' ') "
+  for want in "id=PR_1" "node(id: \$id)" "body" "lastEditedAt" "mergedAt" \
+    "closingIssuesReferences(first: 100) { nodes {" "number" "repository { nameWithOwner }"; do
+    case "$query" in
+    *" $want "*) ;;
+    *) echo "fake gh: the query lacks $want" >&2; exit 1 ;;
+    esac
+  done
+  cat "$FAKE/text" ;;
 "api "*)
   n=$(($(cat "$FAKE/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE/n"
   cat "$FAKE/pulls.$n" ;;
-"issue view") jq -r "$7" "$FAKE/issue.$3" 2>/dev/null ;;
+"issue view")
+  if [ ! -e "$FAKE/issue.$3" ]; then
+    echo "GraphQL: Could not resolve to an issue or pull request with the number of $3. (repository.issue)" >&2
+    exit 1
+  fi
+  jq -r "$7" "$FAKE/issue.$3" ;;
 esac
 `
 
 // runIssueStatus runs the workflow's script for a push of commit "abc" with
 // the given lookup answers, PR text and issue states; "PR" is an open pull
-// request, which gh issue view also answers for. It returns the gh calls
-// that write, the output, and whether the script succeeded.
-func runIssueStatus(t *testing.T, pulls []string, text string, issues map[string]string) (writes []string, out string, ok bool) {
+// request, which gh issue view also answers for. Each of fail, such as
+// "edit 5", is a gh issue command that fails. It returns the gh calls that
+// write, failed ones included, the output, and whether the script succeeded.
+func runIssueStatus(t *testing.T, pulls []string, text string, issues map[string]string, fail ...string) (writes []string, out string, ok bool) {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -168,6 +189,7 @@ func runIssueStatus(t *testing.T, pulls []string, text string, issues map[string
 	}
 	write("gh", fakeGH, 0o755)
 	write("sleep", "#!/bin/sh\n", 0o755)
+	write("fail", strings.Join(fail, "\n")+"\n", 0o644)
 	for i, p := range pulls {
 		if p != "" {
 			write("pulls."+string(rune('1'+i)), p, 0o644)
@@ -327,6 +349,59 @@ func TestIssue576_IssueStatusIgnoresOtherPushes(t *testing.T) {
 func TestIssue576_IssueStatusFailsWhenALookupFails(t *testing.T) {
 	for name, pulls := range map[string][]string{"commit": nil, "body": {"[" + mergedPR("issue/5-x") + "]"}} {
 		if got, out, ok := runIssueStatus(t, pulls, "", map[string]string{"5": "OPEN"}); ok || len(got) != 0 {
+			t.Errorf("%s: ok %v, writes %q, want a failure\n%s", name, ok, got, out)
+		}
+	}
+}
+
+// TestIssue594_IssueStatusFailsWhenAnIssueCallFails: an issue that could not be
+// read, labelled or closed fails the run by name, after the other issues.
+func TestIssue594_IssueStatusFailsWhenAnIssueCallFails(t *testing.T) {
+	issues := map[string]string{"5": "OPEN", "6": "OPEN"}
+	five := []string{editIssue("5"), closeIssue("5")}
+	six := []string{editIssue("6"), closeIssue("6")}
+	cases := []struct {
+		name   string
+		fail   []string
+		want   []string // calls tried
+		failed string
+	}{
+		{"view", []string{"view 5"}, six, " #5"},
+		{"label edit", []string{"edit 5"}, slices.Concat(five, six), " #5"},
+		{"close", []string{"close 5"}, slices.Concat(five, six), " #5"},
+		{"the last issue", []string{"edit 6"}, slices.Concat(five, six), " #6"},
+		{"both issues", []string{"view 5", "close 6"}, six, " #5 #6"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, out, ok := runIssueStatus(t, []string{"[" + mergedPR("b") + "]"}, prText(t, "Closes #5, closes #6", "", "5", "6"), issues, tc.fail...)
+			if ok || !slices.Equal(got, tc.want) {
+				t.Errorf("ok %v, writes %q, want a failure and %q\n%s", ok, got, tc.want, out)
+			}
+			if !strings.HasSuffix(out, "run this job again:"+tc.failed+"\n") {
+				t.Errorf("the output does not end by naming%s:\n%s", tc.failed, out)
+			}
+			for _, n := range strings.Fields(tc.failed) {
+				if strings.Contains(out, n+" done") || strings.Contains(out, n+" is not an issue") {
+					t.Errorf("the output hides that %s failed:\n%s", n, out)
+				}
+			}
+		})
+	}
+}
+
+// TestIssue594_IssueStatusFailsWithoutTheClosingList: an answer without the
+// list of closing issues is not a PR that closes none.
+func TestIssue594_IssueStatusFailsWithoutTheClosingList(t *testing.T) {
+	for name, text := range map[string]string{
+		"null list":  strings.Replace(prText(t, "", ""), `{"nodes":[]}`, "null", 1),
+		"null nodes": strings.Replace(prText(t, "", ""), `"nodes":[]`, `"nodes":null`, 1),
+	} {
+		if !strings.Contains(text, "null") || strings.Contains(text, "[]") {
+			t.Fatalf("%s: not in the answer %s", name, text)
+		}
+		got, out, ok := runIssueStatus(t, []string{"[" + mergedPR("issue/5-x") + "]"}, text, map[string]string{"5": "OPEN"})
+		if ok || len(got) != 0 {
 			t.Errorf("%s: ok %v, writes %q, want a failure\n%s", name, ok, got, out)
 		}
 	}
