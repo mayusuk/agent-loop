@@ -1,6 +1,7 @@
 package core
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -269,5 +270,27 @@ func TestTECH85_TheRuleSaysWhyACrashedReviewDoesntRunAgain(t *testing.T) {
 	h.do(HeadMoved{At: h.at(), Commit: "h2"}).crash("").asks("h2")
 	if rule := h.record().Rule; !strings.Contains(rule, "§8.5") {
 		t.Errorf("rule %q", rule)
+	}
+}
+
+// TestTECH85_ALateEventDoesntReplaceTheOwnersHead (#640 D16, review R17): the
+// feed names the owner's commits o1 and o2 late, o1 while the item is stopped
+// again. Both stay the owner's, and count as known for every later push.
+func TestTECH85_ALateEventDoesntReplaceTheOwnersHead(t *testing.T) {
+	h := newHarness(t, envPolicy()).manual().start(&Change{Ref: "57", Head: "h1"})
+	moved := func(c string) { t.Helper(); h.do(HeadMoved{At: h.at(), Commit: c}) }
+	h.owner(MarkerPaused, true)
+	moved("o2")
+	h.owner(MarkerPaused, false).noCheck()
+	moved("x1")
+	h.owner(MarkerPaused, true)
+	moved("o1")
+	moved("x1") // read before the resume
+	h.owner(MarkerPaused, false).asks("x1")
+	moved("o2")
+	moved("x2")
+	want := []CoderPush{{Head: "x1", Attempt: 1, After: []string{"h1", "o2"}}, {Head: "x2", Attempt: 1, After: []string{"h1", "o2", "o1"}}}
+	if !reflect.DeepEqual(h.s.Unchecked, want) {
+		t.Errorf("unchecked %+v, want %+v", h.s.Unchecked, want)
 	}
 }

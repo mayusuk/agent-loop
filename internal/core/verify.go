@@ -225,7 +225,7 @@ type CoderPush struct {
 	Head    string
 	Attempt int
 	// After are the heads that needed no check when the core learned of this
-	// one: ItemState.SettledHead and PassedHead. The coder pushed only what
+	// one: ItemState.SettledHeads and PassedHead. The coder pushed only what
 	// they don't contain. The feed lists every commit of a push, and late, so
 	// they can contain Head itself, which then is no new push.
 	After []string `json:",omitempty"`
@@ -263,7 +263,7 @@ func (d *decision) tracksPushes() bool { return d.p.Environment && !d.p.NoPushCh
 // coderHead notes that head is a coder's commit, unless it is known to need no
 // check.
 func (d *decision) coderHead(head string) {
-	if !d.tracksPushes() || head == "" || d.clear(head) || head == d.s.SettledHead || d.uncheckedAt(head) >= 0 {
+	if !d.tracksPushes() || head == "" || d.clear(head) || slices.Contains(d.s.SettledHeads, head) || d.uncheckedAt(head) >= 0 {
 		return
 	}
 	attempt := 1
@@ -272,11 +272,9 @@ func (d *decision) coderHead(head string) {
 	} else if h := d.s.Held; h != nil {
 		attempt = h.Attempt
 	}
-	var after []string
-	for _, h := range []string{d.s.SettledHead, d.s.PassedHead} {
-		if h != "" && !slices.Contains(after, h) {
-			after = append(after, h)
-		}
+	after := slices.Clone(d.s.SettledHeads)
+	if h := d.s.PassedHead; h != "" && !slices.Contains(after, h) {
+		after = append(after, h)
 	}
 	d.s.Unchecked = append(d.s.Unchecked, CoderPush{Head: head, Attempt: attempt, After: after})
 }
@@ -285,8 +283,8 @@ func (d *decision) coderHead(head string) {
 // base merge, or an adopted change's. A coder's commit that the owner moved
 // the branch back to stays unchecked.
 func (d *decision) settle(head string) {
-	if d.tracksPushes() && d.uncheckedAt(head) < 0 {
-		d.s.SettledHead = head
+	if d.tracksPushes() && d.uncheckedAt(head) < 0 && !slices.Contains(d.s.SettledHeads, head) {
+		d.s.SettledHeads = append(d.s.SettledHeads, head)
 	}
 }
 

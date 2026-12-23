@@ -133,10 +133,11 @@ type ItemState struct {
 	// its gates are read for a review (TECHNICAL-SPEC §8.5).
 	Unchecked []CoderPush `json:",omitempty"`
 	// ClearHead is the last head found to need no environment check without
-	// having passed one, and SettledHead the last one known to be no coder's
-	// push: the owner's, the loop's base merge, or an adopted change's.
-	ClearHead   string `json:",omitempty"`
-	SettledHead string `json:",omitempty"`
+	// having passed one, and SettledHeads those known to be no coder's push:
+	// the owner's, the loop's base merges, and an adopted change's. All are
+	// kept, since a late feed event can name an older one last.
+	ClearHead    string   `json:",omitempty"`
+	SettledHeads []string `json:",omitempty"`
 	// CheckChange is a change taken up by an item that was claimed before,
 	// with a head that no review covers: every head of it is checked until
 	// one passes (work plan #640 D7).
@@ -467,6 +468,7 @@ func (s ItemState) Clone() ItemState {
 	}
 	c.Held = s.Held.clone()
 	c.Unchecked = slices.Clone(s.Unchecked)
+	c.SettledHeads = slices.Clone(s.SettledHeads)
 	if s.StoppedOn != nil {
 		ch := *s.StoppedOn
 		c.StoppedOn = &ch
