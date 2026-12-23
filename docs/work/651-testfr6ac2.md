@@ -3,7 +3,7 @@
 **Issue:** [#651](https://github.com/mayusuk/agent-loop/issues/651) (bug)
 **Branch:** `issue/651-testfr6ac2`
 **Base:** `origin/main @ 249e971` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -28,7 +28,7 @@ The first workflow test in `internal/workflows` failed on a busy machine because
 
 - [x] A test that fails because the SDK reads the test binary in a workflow task
 - [x] Set the checksum in `TestMain`
-- [ ] TECHNICAL-SPEC: the contract the release gate's profiles declare
+- [x] TECHNICAL-SPEC: the contract the release gate's profiles declare
 
 ## Acceptance criteria
 
@@ -48,4 +48,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The failure was in the tests, not the product: no product code changed, and no user docs or changelog entry are needed. The TECHNICAL-SPEC sentence now matches `internal/releasegate/runconfig.go`, which writes `contract.Version` in every profile, and the e2e seed's `1.1`. No follow-up issues.
