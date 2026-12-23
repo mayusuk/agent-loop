@@ -16,7 +16,13 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   runs in the image of `[environment]`, built on the worker's host the first time a commit needs it and
   used again while the Dockerfile and the context's files stay the same. A build gets no secret, token
   or registry login, but its steps aren't held to the egress allowlist. A build that fails fails the
-  run, with the build's output in the run log. The `check` command isn't run yet (#518).
+  run, with the build's output in the run log.
+- **The environment check and its fixes** (#518): in a project with `[environment]`, a finished implement
+  or address run goes to the new state `verifying`. The worker builds the environment from the pushed
+  commit and runs `check` in it, and only a pass opens the pull request or posts the replies. A failure
+  goes back to the coder, up to `max_fixes` times, when the stage declares `contract = "1.2"`. Otherwise,
+  and after the last try, the item escalates with `environment_check_failed`. An item that already runs
+  finishes without the check.
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
   them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.

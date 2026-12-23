@@ -25,13 +25,13 @@ In a project with `[environment]`, a coder's result is held until the project's 
 
 ## Steps
 
-- [ ] Contract event, reason and schema
-- [ ] `TrustBranch` with its conformance cases
-- [ ] The core rules
-- [ ] The runner's check mode
-- [ ] Workflow and activities
-- [ ] Queues, policy, config changes, status texts
-- [ ] Docs and changelog
+- [x] Contract event, reason and schema
+- [x] `TrustBranch` with its conformance cases
+- [x] The core rules
+- [x] The runner's check mode
+- [x] Workflow and activities
+- [x] Queues, policy, config changes, status texts
+- [x] Docs and changelog
 
 ## Acceptance criteria
 
@@ -45,3 +45,14 @@ In a project with `[environment]`, a coder's result is held until the project's 
 ## Decisions
 
 - **D1** [conflict] INTEGRATION-SPEC §3.6: the worker's reason for an environment fix that replied is "an environment_failed address run must not reply (FR-5 AC9)", without "nothing was pushed". Only the starter handler adds that, because it checks before it pushes. Why: the worker reads the result after the run, which may have pushed. The gate fix's reasons already differ in this way.
+- **D2** [gap] TECHNICAL-SPEC §8.5 "What failed means": the build's error carries `docker build`'s exit code, or -1 when `docker build` didn't fail itself (no Dockerfile, no base label). Why: the fix's input and the comments name it.
+- **D3** [gap] TECHNICAL-SPEC §8.5: the held text is kept in the coder run's directory as `held.json`, already redacted. Why: the worker that posts it may have restarted and no longer know the run's tokens.
+- **D4** [ambiguity] TECHNICAL-SPEC §8.5 "Holds": while the item is paused or escalated, a failed check starts no fix and no escalation. The result stays held, and the resume checks it again.
+- **D5** [gap] A check that finds no branch gives no answer. A post that finds none is refused, like any post the code host refuses for good.
+- **D6** [gap] A held result that is lost or refused is made by an ordinary run of the stage, not by an environment fix.
+- **D7** [gap] A fix that a usage limit stopped goes on with its number and gets no second `environment_fix` record. Why: it hasn't been tried, so it mustn't use up `max_fixes` twice.
+- **D8** [gap] The commit that already passed isn't checked again and has no `stage_runs` row. Why: no check started.
+- **D9** [ambiguity] TECHNICAL-SPEC §8.3: in a project with `[environment]`, every implement run with no change waits for the trust check of its branch, whatever its runner. Why: the core knows only that the project has an environment. A branch that doesn't exist has nothing to check.
+- **D10** [gap] INTEGRATION-SPEC §9.8 step 3a: the case that dates every commit of the branch at the claim is a test of the GitHub adapter, not of the conformance suite. Why: the fake has no ruleset creation time.
+- **D11** [gap] INTEGRATION-SPEC §3.6: if the check's log is gone when the fix starts, the log file says so. Why: the step and the exit code are still known, and a missing file would break the handler.
+- **D12** [gap] A held result whose item got another open change meanwhile adopts that change with the change's own head, as an implement run does.
