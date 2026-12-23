@@ -33,7 +33,7 @@ The fourth ruling, on #653, is **not built**: it relies on a default contract ve
 
 - Review prompts with `environment` ask for a finding on a missing tool, and no other review prompt and no mint prompt changes.
 - §5.2 gives the reasons that `contract/validate.go` gives.
-- §8.5 says that a rebased, squashed or amended coder commit gets no environment check and that the owner accepted it.
+- §8.5 says that a rebased, squashed or amended coder commit gets no environment check, and that the owner accepted this for a rebase.
 - Every decision of #630 and #646 is in the section it cites.
 - #653's criterion (which contract `init` declares for a typed command) is not met, see D4.
 
@@ -41,7 +41,7 @@ The fourth ruling, on #653, is **not built**: it relies on a default contract ve
 
 - **D1** [conflict] INTEGRATION-SPEC §12.4: §3.6 makes a tool missing from the environment a review finding, but review prompts say nothing about the environment (#630 D5). Owner: 2026-12-23, tell reviewers about the project's environment, so they report tools that a change needs but the Dockerfile lacks. Mint prompts stay as they are. Reading: "the project's environment" is the input's `environment`, which an ordinary run has only under the docker runner with contract 1.2 (§3.6), so a review under the local runner is told nothing.
 - **D2** [conflict] INTEGRATION-SPEC §5.2: it says the worker's reason for a gate fix that replied ends with "; nothing was pushed" (#646 D13). Owner: 2026-12-23, correct INTEGRATION-SPEC §5.2 to match the code, which never adds "nothing was pushed" for CI (gate) fixes. Reading: "the code" is the worker's check, `contract/validate.go`, which D13 is about. The starter handler does add it to that reason, so §5.2 says so, as §3.6 does for environment fixes.
-- **D3** [gap] TECHNICAL-SPEC §8.5: whether a coder's unchecked commit that the owner rebases, squashes or amends may go without an environment check (#640 D16). Owner: 2026-12-23, accepted that it then counts as the owner's own push and gets no environment check. CI and the review still apply. The code already works this way (#647), so only the spec text changes.
+- **D3** [gap] TECHNICAL-SPEC §8.5: whether a coder's unchecked commit that the owner rebases, squashes or amends may go without an environment check (#640 D16). Owner: 2026-12-23, accepted that a rebased commit then counts as the owner's own push and gets no environment check. CI and the review still apply. Reading: a squash or an amend is treated the same, because each also replaces the coder's commit with a new SHA, and the code can't tell them apart. The code already works this way (#647), so only the spec text changes.
 - **D4** [open] INTEGRATION-SPEC §12.2 step 6, §13: which contract `init` declares for a command the owner typed (#653). Owner: 2026-12-23, `init` leaves `contract` out for a command the owner typed, so the default applies, and tells the owner to set it if their handler supports a newer version. Not built, because it can't be applied as worded: `contract` is required and has no default (§13, `profile.schema.json`), so the profile `init` wrote would not load. The owner must choose, for example, between giving the key a default (and which version), and `init` writing or asking for a version. `init` is unchanged.
 
 ## Verification
