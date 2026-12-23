@@ -24,7 +24,7 @@ Tests of the local runner (#614) and of the starter handler's `claude` package (
 
 ## Steps
 
-- [ ] #614: local runner tests
+- [x] #614: local runner tests
 - [ ] #615: `claude` package tests
 
 ## Acceptance criteria
