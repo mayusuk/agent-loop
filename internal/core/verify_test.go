@@ -432,9 +432,9 @@ func TestFR5AC9_AGateFixsMovedHeadIsCheckedBeforeItsGates(t *testing.T) {
 	})
 }
 
-// TestFR16AC5_TheBypassIsForTheFix: the project hears of an owner's resume of
-// a provider wait right before the fix asks for admission, and not at all
-// when the check passes.
+// TestFR16AC5_TheBypassIsForTheFix: after an owner's resume of a provider
+// wait, the fix asks for admission with the bypass. A check that passes drops
+// it (#518 D14).
 func TestFR16AC5_TheBypassIsForTheFix(t *testing.T) {
 	resumed := func(t *testing.T, refused bool) *harness {
 		h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
@@ -443,37 +443,19 @@ func TestFR16AC5_TheBypassIsForTheFix(t *testing.T) {
 		} else {
 			h.limited(t0.Add(3*time.Hour), "")
 		}
-		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).state(StateVerifying)
-		if _, ok := action[BypassProviderHold](h); ok {
-			t.Fatal("the check would use up the bypass")
-		}
-		return h
+		return h.do(OwnerCommand{At: h.at(), Command: CommandResume}).state(StateVerifying)
 	}
 	for name, refused := range map[string]bool{"limited": false, "refused by the hold": true} {
 		t.Run(name, func(t *testing.T) {
 			h := resumed(t, refused).env(EnvironmentNoAnswer)
 			h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h1", Moved: "h2", Answer: EnvironmentPassed})
-			h.do(OwnerCommand{At: h.at(), Command: CommandPause}).env(EnvironmentFailed)
-			if _, ok := action[BypassProviderHold](h); ok {
-				t.Fatal("bypass with no fix")
-			}
+			h.do(OwnerCommand{At: h.at(), Command: CommandPause}).env(EnvironmentFailed).noRunStage()
 			h.do(OwnerCommand{At: h.at(), Command: CommandResume}).env(EnvironmentFailed).state(StateImplementing)
-			kinds := h.record().Actions
-			if b := slices.Index(kinds, "bypass_provider_hold"); b < 0 || b > slices.Index(kinds, "run_stage") {
-				t.Fatalf("actions %v, want the bypass before the run", kinds)
-			}
 			// Once only.
-			h.result(contract.OutcomeFailed)
-			if _, ok := action[BypassProviderHold](h); ok || h.s.Held.Bypass {
-				t.Error("a second bypass")
-			}
+			h.wantBypass(true).result(contract.OutcomeFailed).wantBypass(false)
 		})
 	}
-	h := resumed(t, false).env(EnvironmentPassed)
-	if _, ok := action[BypassProviderHold](h); ok {
-		t.Error("bypass after a pass")
-	}
-	h.posted().nothingHeld()
+	resumed(t, false).env(EnvironmentPassed).posted().nothingHeld().wantBypass(false)
 }
 
 func TestFR3AC4_ALostOrRefusedResultRunsTheStageAgain(t *testing.T) {

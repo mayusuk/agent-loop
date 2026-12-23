@@ -27,6 +27,9 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit && d.s.Held == nil {
 		d.s.BaseUpdateFrom = nil
 	}
+	if d.s.Escalation != nil {
+		d.dropBypass() // it was for the wait an earlier resume ended
+	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
 		At:     d.at,
@@ -245,7 +248,7 @@ func (d *decision) announce(e Escalation) {
 			FindingIDs: slices.Clone(e.FindingIDs), CommentIDs: slices.Clone(e.CommentIDs), Dependency: e.Dependency,
 			Commits: slices.Clone(e.Commits), Gates: slices.Clone(e.Gates), Attempt: e.Attempt, TrustCauses: slices.Clone(e.TrustCauses),
 			Links: slices.Clone(e.Links), RerunStops: slices.Clone(e.RerunStops),
-			EnvironmentCheck: e.EnvironmentCheck, NoEnvironmentFixes: e.NoEnvironmentFixes},
+			EnvironmentCheck: e.EnvironmentCheck, NoEnvironmentFixes: e.NoEnvironmentFixes, LateHost: e.LateHost},
 		Notify{Key: d.key("notify"), Event: contract.EventEscalate, Reason: e.Reason},
 		Wait{Reason: "escalated: " + e.Reason},
 	)

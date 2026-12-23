@@ -106,6 +106,9 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 	}
 	r.RunID = d.runID(pl.stage, attempt)
 	r.Deadline = d.at.Add(d.p.limits(pl.stage).TimeLimit)
+	if d.holdState == "" { // under a hold the run doesn't start
+		r.Bypass = d.takeBypass()
+	}
 	d.s.State = stateFor(pl.stage)
 	d.s.Run = &r
 	d.s.Merge = nil
@@ -117,7 +120,7 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 // on an existing change and address ask for the pre-stage trust check
 // (FR-13 AC5, work plan #11 D2).
 func (d *decision) runStageAction(r *Run) RunStage {
-	a := RunStage{RunID: r.RunID, Stage: r.Stage, Attempt: r.Attempt, Deadline: r.Deadline, Review: r.Review, Address: r.Address}
+	a := RunStage{RunID: r.RunID, Stage: r.Stage, Attempt: r.Attempt, Deadline: r.Deadline, Review: r.Review, Address: r.Address, Bypass: r.Bypass}
 	if d.needsTrust(r.Stage) {
 		a.Trust = &TrustCheck{Approved: slices.Clone(d.s.ApprovedCommits)}
 	}
@@ -231,6 +234,9 @@ func (d *decision) stageResult(e StageResult) {
 	}
 	d.result = &ResultRef{Stage: r.Stage, RunID: r.RunID, Outcome: e.Outcome}
 	d.freshManual(e.Manual)
+	if e.NotStarted {
+		d.returnBypass(r)
+	}
 	if e.Stage != r.Stage || !contract.Allowed(r.Stage, e.Outcome) {
 		d.failed("FR-18 AC3 result not allowed for the stage: failed")
 		return
@@ -308,6 +314,7 @@ func (d *decision) runMoved(e RunMoved) {
 	case r.Stage != contract.StageImplement:
 		return // only an implement run has a branch with no change
 	}
+	d.returnBypass(r)
 	if r.EnvironmentCheck != nil && d.s.Held != nil {
 		d.fixMoved(e.Head)
 		return
@@ -338,7 +345,7 @@ func (d *decision) timedOut(e StageTimedOut) {
 	if r == nil {
 		return
 	}
-	d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: r.Stage}, "FR-18 AC4 time limit")
+	d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: r.Stage, LateHost: e.LateHost}, "FR-18 AC4 time limit")
 }
 
 // dailyLimit moves the item to waiting_limit, keeping the refused run
@@ -348,6 +355,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	if r == nil {
 		return
 	}
+	d.returnBypass(r)
 	if r.GateFix > 0 {
 		// Refused before its gate_fix record was posted: it isn't a gate
 		// fix yet. The next read of the gates starts it again.
@@ -405,7 +413,9 @@ func (d *decision) implementDone(o *ImplementOutcome, held bool) {
 		return
 	}
 	d.s.Change = &Change{Ref: o.Change, Head: o.Head}
+	bypass := d.takeBypass()     // given back by an adoption, for the next stage
 	d.s.Run, d.s.Held = nil, nil // an adopted change replaces a held result
+	d.s.HoldBypass = bypass
 	d.nextStage(false)
 }
 

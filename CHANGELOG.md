@@ -104,6 +104,14 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   input and result directory after the worker process, and the sweep removes those of a process that is
   gone. Directories that an earlier version left have no such name: delete them by hand while no
   docker stage runs.
+- **Resuming an item whose review waits for a provider limit starts the review** (#637): the gate check
+  before the review used up the resume, and the item went back to `waiting_limit` until the limit's
+  reset. A gate fix or an address run after a base update had the same fault. The resume now also counts
+  when the branch moved, the daily limit was reached or the environment's image didn't build before the
+  agent started, and no longer counts after an escalation.
+- **A run that waits for a late code host says so** (#638): the worker's log gets one warning with the
+  change and both commits, and the run's log says it too. When the wait takes the whole time limit, the
+  `time_limit` comment now says that no handler ran, and why.
 
 ## 0.5.0
 

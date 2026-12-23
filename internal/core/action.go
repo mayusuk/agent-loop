@@ -49,6 +49,9 @@ type RunStage struct {
 	// EnvironmentCheck, when set, makes the run an environment fix, in
 	// environment_failed mode.
 	EnvironmentCheck *FailedCheck `json:",omitempty"`
+	// Bypass: the project's provider-limit hold doesn't refuse the run
+	// (FR-16 AC5).
+	Bypass bool `json:",omitempty"`
 }
 
 // TrustCheck is what the workflow needs for the pre-stage trust check: the
@@ -178,6 +181,9 @@ type PostStatus struct {
 	// record doesn't have them (INTEGRATION-SPEC §6.5).
 	EnvironmentCheck   *FailedCheck `json:",omitempty"`
 	NoEnvironmentFixes bool         `json:",omitempty"`
+	// LateHost is for the text of a time_limit escalation of a run that
+	// waited for the code host. The record doesn't have it.
+	LateHost *LateHost `json:",omitempty"`
 }
 
 // Notify notifies the owner (FR-11 AC3).

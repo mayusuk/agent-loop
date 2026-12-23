@@ -623,13 +623,18 @@ func TestFR16AC5_AnOwnerResumeLetsTheEnvironmentFixStart(t *testing.T) {
 		name  string
 		codes []int
 		limit int // the fixes that hit the limit
+		old   bool
 		want  []contract.Stage
 	}{
-		{"the check fails again", []int{1, 1, 0}, 1, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement", "environment_check"}},
-		{"the fix is limited again", []int{1, 1, 1, 0}, 2, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement"}},
+		{"the check fails again", []int{1, 1, 0}, 1, false, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement", "environment_check"}},
+		{"on code before #637", []int{1, 1, 0}, 1, true, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement", "environment_check"}},
+		{"the fix is limited again", []int{1, 1, 1, 0}, 2, false, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w, item, _ := envWF(t, c.codes...)
+			if c.old {
+				w.beforeBypassAtStage()
+			}
 			w.cfg.SupervisorInterval = 12 * time.Hour
 			impl := passing("agent/" + string(item))
 			fix := limitedThen(c.limit, 3*time.Hour, "claude:me", impl)
