@@ -16,9 +16,15 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
 
    ```sh
    git switch --detach <commit>
-   go run ./tools/release-gate run --release vX.Y.Z   # the tiers the tag needs; writes release-gate-report.md and release-gate-result.json
-   go run ./tools/release-gate status --post          # posts the release-gate commit status
+   export AGENT_LOOP_GATE_OWNER=<owner login> AGENT_LOOP_GATE_HUMAN=<human login> AGENT_LOOP_GATE_BOT=<bot login>
+   export AGENT_LOOP_GITHUB_OWNER_TOKEN=$(gh auth token)   # gh logged in as the owner
+   out=$(mktemp -d)                                        # outside the work tree, which must stay clean
+   go run ./tools/release-gate run --release vX.Y.Z --out "$out"   # the tiers the tag needs; writes release-gate-report.md and release-gate-result.json
+   go run ./tools/release-gate status --post --repo "$AGENT_LOOP_GATE_OWNER/agent-loop" --dir "$out"   # posts the release-gate commit status
    ```
+
+   `scripts/release-gate-bootstrap.sh run` sets all of this itself, from
+   `~/.config/agent-loop/release-gate.conf`, and offers to post the status.
 
    A major release (`vX.0.0` with X ≥ 1) needs tiers 0 to 4; any other,
    including every `v0.Y.0`, needs tiers 0, 1, 2 and 4 (#392). `--release`
