@@ -271,6 +271,30 @@ func c10Branch(s *suite) {
 		s.addAdmin(s.env().Human)
 		s.untrusted(s.trustBranch(branch, head, at), ports.TrustAdminNotOwner, head)
 	})
+	s.fresh("Branch/ChecksTheCommitItIsGiven", func(s *suite) {
+		// Nothing of a commit is built before its check, so the check must be
+		// about that commit and not the branch's tip (TECHNICAL-SPEC §8.3).
+		it := s.item()
+		branch, first, at := s.loopBranch(it)
+		var second ports.Commit
+		s.coderRun(it, func() {
+			var err error
+			second, err = s.env().Driver.Push(s.env().Coder, branch)
+			s.must(err)
+		})
+		s.trustBranch(branch, first, at)
+		s.trustBranch(branch, second, at)
+		s.setRuleset(RulesetLoopBranches, RulesetRemove)
+		if r := s.trustBranch(branch, first, at); !slices.Equal(r.Commits, []ports.Commit{first}) {
+			s.t.Errorf("commits of the first head = %v, want only %s", r.Commits, first)
+		}
+		r := s.trustBranch(branch, second, at)
+		s.untrusted(r, ports.TrustRulesetMissing, first)
+		s.untrusted(r, ports.TrustRulesetMissing, second)
+		if len(r.Commits) != 2 {
+			s.t.Errorf("commits of the second head = %v, want both", r.Commits)
+		}
+	})
 	s.fresh("Branch/OutsidePrefix", func(s *suite) {
 		_, _, at := s.loopBranch(s.item())
 		head, err := s.env().Driver.Push(s.env().Owner, "conformance-branch")
