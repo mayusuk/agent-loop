@@ -16,7 +16,8 @@
 #
 # Build: docker build -f images/base/Dockerfile .
 # .github/workflows/base-image.yml publishes it for each v* tag whose release
-# succeeded (D6).
+# succeeded (D6). base-image-check.yml builds it, without publishing, on pull
+# requests that touch images/base and every week (#455).
 #
 # Base images are pinned by digest, with the tag in the comment (D3).
 

@@ -29,7 +29,7 @@ A new `base-image-check` workflow builds the base image from scratch, without pu
 
 - [x] #579: npm cache out of the layer without `--force`.
 - [x] #514: the version label and its build argument.
-- [ ] #455: the check workflow.
+- [x] #455: the check workflow.
 
 ## Acceptance criteria
 
@@ -42,6 +42,8 @@ A new `base-image-check` workflow builds the base image from scratch, without pu
 ## Decisions
 
 - **D1** [gap] plan 2026-12-20 T2, TECHNICAL-SPEC T10: a build that passes no `AGENT_LOOP_VERSION` is labelled `dev.agent-loop.base=dev`, not with an empty value. Why: the plan gives the argument no default, and an empty label looks the same as a missing one to `docker image inspect`, so the planned run-time check could refuse the release gate's and developers' local `agent-loop-base:dev` images.
+- **D2** [gap] TECHNICAL-SPEC §15, T10: the check is its own workflow, `base-image-check.yml`, with `contents: read` only, no secret and no registry login. It builds linux/amd64 and linux/arm64 as the publish does. Why: the issue names no file and leaves arm64 to the build time; a separate file keeps pull request code away from `packages: write`, and both platforms take about four minutes.
+- **D3** [gap] TECHNICAL-SPEC §15: it runs on pull requests that change `images/base/**` or the check workflow itself, and on Mondays at 06:17 UTC. A pull request that changes only `contract/`, `handlers/` or `go.mod` does not run it. Why: the issue says weekly with no day; the `ci` job already builds those sources, and the weekly run covers the rest.
 
 ## Verification
 

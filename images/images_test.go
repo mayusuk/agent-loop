@@ -19,6 +19,7 @@ import (
 const (
 	dockerfile = "base/Dockerfile"
 	workflow   = "../.github/workflows/base-image.yml"
+	checkFlow  = "../.github/workflows/base-image-check.yml"
 	baseImage  = "ghcr.io/mayusuk/agent-loop-base"
 )
 
@@ -522,8 +523,9 @@ type workflowFile struct {
 	On          map[string]any    `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
-		If    string `yaml:"if"`
-		Steps []struct {
+		If          string            `yaml:"if"`
+		Permissions map[string]string `yaml:"permissions"`
+		Steps       []struct {
 			Uses string            `yaml:"uses"`
 			Env  map[string]string `yaml:"env"`
 			With map[string]string `yaml:"with"`
@@ -618,6 +620,77 @@ func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 	} {
 		if !strings.Contains(push["labels"], want) {
 			t.Errorf("build-push labels %q have no %q", push["labels"], want)
+		}
+	}
+}
+
+// TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing: the check
+// builds the image base-image.yml publishes, from scratch, on pull requests
+// that touch images/base and every week. It can't push: it has read access
+// only, no secret and no registry login.
+func TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing(t *testing.T) {
+	src := read(t, checkFlow)
+	if bad := unpinnedUses(src); len(bad) > 0 {
+		t.Errorf("actions not pinned to a commit SHA with a version comment: %q", bad)
+	}
+	var wf workflowFile
+	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if len(wf.On) != 2 {
+		t.Errorf("workflow triggers %v, want pull_request and schedule only", wf.On)
+	}
+	pr, _ := wf.On["pull_request"].(map[string]any)
+	if paths, _ := pr["paths"].([]any); !slices.Contains(paths, any("images/base/**")) {
+		t.Errorf("pull_request %v, want paths with images/base/**", pr)
+	}
+	weekly := regexp.MustCompile(`^\d+ \d+ \* \* [0-6]$`)
+	sched, _ := wf.On["schedule"].([]any)
+	if len(sched) != 1 {
+		t.Fatalf("schedule %v, want one entry", sched)
+	}
+	if e, _ := sched[0].(map[string]any); !weekly.MatchString(fmt.Sprint(e["cron"])) {
+		t.Errorf("schedule %v, want once a week", e)
+	}
+
+	if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
+		t.Errorf("permissions %v, want contents: read only", wf.Permissions)
+	}
+	if regexp.MustCompile(`\$\{\{[^}]*(secrets\b|github\.token)`).MatchString(src) || strings.Contains(src, "docker/login-action") {
+		t.Error("the check must use no secret and log in to no registry")
+	}
+	if len(wf.Jobs) != 1 {
+		t.Fatalf("jobs %d, want 1", len(wf.Jobs))
+	}
+	var build map[string]string
+	for name, j := range wf.Jobs {
+		if j.If != "" {
+			t.Errorf("job %s runs only if %q", name, j.If)
+		}
+		if j.Permissions != nil {
+			t.Errorf("job %s sets its own permissions %v", name, j.Permissions)
+		}
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "docker/build-push-action@") {
+				build = s.With
+			}
+		}
+	}
+	if build == nil {
+		t.Fatal("no docker/build-push-action step")
+	}
+	for k, want := range map[string]string{
+		"context":   ".",
+		"file":      "images/base/Dockerfile",
+		"platforms": "linux/amd64,linux/arm64", // what base-image.yml publishes
+		"pull":      "true",
+		"no-cache":  "true",
+		"push":      "false",
+		"outputs":   "type=cacheonly",
+		"tags":      "",
+	} {
+		if build[k] != want {
+			t.Errorf("build-push %s = %q, want %q", k, build[k], want)
 		}
 	}
 }
