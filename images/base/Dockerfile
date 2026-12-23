@@ -74,6 +74,13 @@ RUN groupadd --gid 10001 agent \
 
 LABEL org.opencontainers.image.source="https://github.com/mayusuk/agent-loop"
 
+# The released version, which base-image.yml passes. Images that extend this
+# one inherit the label, which shows what they are built on. A local build
+# without the argument is labelled "dev". It comes after the installs, so a
+# new version keeps their cached layers (#514).
+ARG AGENT_LOOP_VERSION=dev
+LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION
+
 # The image never updates its own agent at run time (D3).
 ENV DISABLE_AUTOUPDATER=1
 

@@ -28,7 +28,7 @@ A new `base-image-check` workflow builds the base image from scratch, without pu
 ## Steps
 
 - [x] #579: npm cache out of the layer without `--force`.
-- [ ] #514: the version label and its build argument.
+- [x] #514: the version label and its build argument.
 - [ ] #455: the check workflow.
 
 ## Acceptance criteria
@@ -41,7 +41,7 @@ A new `base-image-check` workflow builds the base image from scratch, without pu
 
 ## Decisions
 
-None.
+- **D1** [gap] plan 2026-12-20 T2, TECHNICAL-SPEC T10: a build that passes no `AGENT_LOOP_VERSION` is labelled `dev.agent-loop.base=dev`, not with an empty value. Why: the plan gives the argument no default, and an empty label looks the same as a missing one to `docker image inspect`, so the planned run-time check could refuse the release gate's and developers' local `agent-loop-base:dev` images.
 
 ## Verification
 

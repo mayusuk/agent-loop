@@ -374,6 +374,61 @@ func TestIssue579_NpmCacheProblemsFindsForceAndLeftovers(t *testing.T) {
 	}
 }
 
+// baseLabelProblems returns why the final stage doesn't label the image with
+// the version it is built as: ARG AGENT_LOOP_VERSION, then LABEL
+// dev.agent-loop.base with its value (#514). An ARG in an earlier stage, or
+// after the LABEL, gives an empty label.
+func baseLabelProblems(ins []instruction) []string {
+	var bad []string
+	arg, label := false, false
+	for _, in := range finalStage(ins) {
+		switch in.op {
+		case "ARG":
+			name, _, _ := strings.Cut(in.args, "=")
+			arg = arg || name == "AGENT_LOOP_VERSION"
+		case "LABEL":
+			if in.args != "dev.agent-loop.base=$AGENT_LOOP_VERSION" {
+				continue
+			}
+			label = true
+			if !arg {
+				bad = append(bad, "no ARG AGENT_LOOP_VERSION before the label")
+			}
+		}
+	}
+	if !label {
+		bad = append(bad, "no LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION in the final stage")
+	}
+	return bad
+}
+
+// TestIssue514_BaseImageIsLabelledWithItsVersion: the image, and every image
+// that extends it, carries dev.agent-loop.base=<version> (per-project
+// container environments plan, D2 and T2).
+func TestIssue514_BaseImageIsLabelledWithItsVersion(t *testing.T) {
+	if bad := baseLabelProblems(parseDockerfile(read(t, dockerfile))); len(bad) > 0 {
+		t.Fatalf("base label: %q", bad)
+	}
+}
+
+func TestIssue514_BaseLabelProblemsFindsAMissingLabelOrArg(t *testing.T) {
+	const arg, label = "ARG AGENT_LOOP_VERSION=dev\n", "LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION\n"
+	for src, want := range map[string]bool{ // Dockerfile → labelled
+		"FROM a\n" + arg + label:                             true,
+		"FROM a\nARG AGENT_LOOP_VERSION\n" + label:           true,
+		"FROM a\n" + arg:                                     false,
+		"FROM a\n" + label:                                   false,
+		"FROM a\n" + label + arg:                             false,
+		arg + "FROM a\n" + label:                             false,
+		"FROM a\n" + arg + label + "FROM b\n":                false,
+		"FROM a\n" + arg + "LABEL dev.agent-loop.base=1.0\n": false,
+	} {
+		if got := len(baseLabelProblems(parseDockerfile(src))) == 0; got != want {
+			t.Errorf("%q: labelled = %v, want %v", src, got, want)
+		}
+	}
+}
+
 // fromDigestProblems returns the FROM instructions whose image isn't pinned
 // by digest (D3).
 func fromDigestProblems(ins []instruction) []string {
@@ -550,6 +605,8 @@ func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 		"platforms": "linux/amd64,linux/arm64",
 		"tags":      baseImage + ":${{ steps.version.outputs.version }}",
 		"push":      "true",
+		// The version label (#514).
+		"build-args": "AGENT_LOOP_VERSION=${{ steps.version.outputs.version }}",
 	} {
 		if push[k] != want {
 			t.Errorf("build-push %s = %q, want %q", k, push[k], want)
@@ -604,8 +661,21 @@ func TestT10_LiveBaseImageBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("build", "-t", tag, "-f", filepath.Join(root, "images", dockerfile), root)
+	run("build", "-t", tag, "--build-arg", "AGENT_LOOP_VERSION=0.0.0-test", "-f", filepath.Join(root, "images", dockerfile), root)
 	t.Cleanup(func() { _ = exec.Command(docker, "rmi", "-f", tag).Run() })
+	// An image that extends the base inherits its version label (#514).
+	project := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(project, []byte("FROM "+tag+"\nENV PROJECT=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	derived := tag + "-project"
+	run("build", "-t", derived, "-f", project, filepath.Dir(project))
+	t.Cleanup(func() { _ = exec.Command(docker, "rmi", "-f", derived).Run() })
+	for _, image := range []string{tag, derived} {
+		if got := run("image", "inspect", "--format", `{{index .Config.Labels "dev.agent-loop.base"}}`, image); got != "0.0.0-test" {
+			t.Errorf("%s: label dev.agent-loop.base = %q, want 0.0.0-test", image, got)
+		}
+	}
 	if uid := run("run", "--rm", tag, "id", "-u"); uid != "10001" {
 		t.Errorf("uid %s, want 10001", uid)
 	}
