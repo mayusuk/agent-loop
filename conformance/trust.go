@@ -45,6 +45,18 @@ func settleTrust(settle time.Duration, r ports.TrustReport, again func() ports.T
 	return r
 }
 
+// settleCount calls count until it returns more than zero, at most
+// settleTries more times, settle apart, and returns the last count. With
+// settle zero it calls it once.
+func settleCount(settle time.Duration, count func() int) int {
+	n := count()
+	for i := 0; i < settleTries && settle > 0 && n == 0; i++ {
+		time.Sleep(settle)
+		n = count()
+	}
+	return n
+}
+
 func names(r ports.TrustReport, want []ports.Commit) bool {
 	for _, w := range want {
 		if !slices.Contains(r.Commits, w) {
@@ -217,7 +229,8 @@ func c15(s *suite) {
 	ch, _ := s.loopChange(a)
 	branch := s.getChange(ch).Branch
 	_, cur := s.hostFeed("")
-	moved := func(want ports.Commit) int {
+	// read counts the HeadMoved events for want since the last read.
+	read := func(want ports.Commit) int {
 		s.t.Helper()
 		evs, next := s.hostFeed(cur)
 		cur = next
@@ -228,6 +241,12 @@ func c15(s *suite) {
 			}
 		}
 		return n
+	}
+	// moved is read for a commit just pushed: GitHub's feed can show it
+	// late (#572), so on a host that settles it reads on until it shows.
+	moved := func(want ports.Commit) int {
+		s.t.Helper()
+		return settleCount(e.Settle, func() int { return read(want) })
 	}
 
 	coder := s.coderPush(a, ch)
@@ -252,7 +271,7 @@ func c15(s *suite) {
 		s.t.Errorf("owner push: %d HeadMoved, want 1", n)
 	}
 	// A repeat read reports none again.
-	if n := moved(owner); n != 0 {
+	if n := read(owner); n != 0 {
 		s.t.Errorf("owner push read again: %d HeadMoved, want 0", n)
 	}
 }

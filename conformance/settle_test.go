@@ -158,3 +158,34 @@ func TestC4_AwaitCreationLabelWaitsAndIsBounded(t *testing.T) {
 		t.Errorf("settle zero: seen called %d times, want none", calls)
 	}
 }
+
+// C15 reads the feed again while a head move hasn't shown (issue #572),
+// within a bound, and never on a host that doesn't settle.
+func TestC15_Issue572_SettleCountIsBounded(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		settle       time.Duration
+		shows, reads int // the read that first counts one (0: none does), and the reads made
+	}{
+		{"AtOnce", time.Microsecond, 1, 1},
+		{"Late", time.Microsecond, 3, 3},
+		{"Never", time.Microsecond, 0, settleTries + 1},
+		{"SettleZero", 0, 2, 1},
+	} {
+		reads := 0
+		n := settleCount(c.settle, func() int {
+			reads++
+			if reads == c.shows {
+				return 1
+			}
+			return 0
+		})
+		want := 0
+		if c.shows == c.reads {
+			want = 1
+		}
+		if reads != c.reads || n != want {
+			t.Errorf("%s: %d reads, count %d; want %d reads, count %d", c.name, reads, n, c.reads, want)
+		}
+	}
+}

@@ -645,7 +645,9 @@ func (s *Server) write(w http.ResponseWriter, r *http.Request, token string, res
 		}
 		if hi < len(res.list) {
 			q.Set("page", strconv.Itoa(page+1))
-			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, s.URL, r.URL.Path, q.Encode()))
+			next := q.Encode()
+			q.Set("page", strconv.Itoa((len(res.list)+per-1)/per))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next", <%s%s?%s>; rel="last"`, s.URL, r.URL.Path, next, s.URL, r.URL.Path, q.Encode()))
 		}
 	}
 	if body == nil && res.status == 0 {

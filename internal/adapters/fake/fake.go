@@ -485,7 +485,7 @@ func page[T any](log []T, since ports.Cursor, size int) ([]T, ports.Cursor, erro
 	}
 	i, err := strconv.Atoi(string(since))
 	if err != nil || i < 0 || i > len(log) {
-		return nil, since, fmt.Errorf("fake: bad cursor %q: %w", since, ports.ErrConflict)
+		return nil, since, fmt.Errorf("fake: bad cursor %q: %w", since, ports.ErrCursorLost)
 	}
 	j := min(i+size, len(log))
 	out := append([]T(nil), log[i:j]...)

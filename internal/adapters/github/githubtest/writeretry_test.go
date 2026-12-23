@@ -41,6 +41,10 @@ type contentsStub struct {
 	puts      int
 	reads     int
 	commit    int
+	stalePath string    // when set, stale applies to this path only
+	failPath  string    // when set, the next PUT of this path answers fail
+	fail      putAnswer // see failPath; it does not land
+	staleTips int       // branch reads still to serve the first tip, c0
 }
 
 type stubFile struct {
@@ -63,11 +67,16 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 	p := strings.TrimPrefix(r.URL.Path, repo)
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/branches/"):
+		if s.staleTips > 0 {
+			s.staleTips--
+			_, _ = w.Write([]byte(`{"commit":{"sha":"c0"}}`))
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"commit":{"sha":"c%d"}}`, s.commit)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/contents/"):
 		s.reads++
 		f, ok := s.files[strings.TrimPrefix(p, "/contents/")]
-		if s.stale > 0 {
+		if s.stale > 0 && (s.stalePath == "" || strings.HasSuffix(p, "/"+s.stalePath)) {
 			s.stale--
 			f, ok = s.prev[strings.TrimPrefix(p, "/contents/")]
 		}
@@ -88,6 +97,12 @@ func (s *contentsStub) serve(w http.ResponseWriter, r *http.Request) {
 			Content string `json:"content"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if s.failPath != "" && path == s.failPath {
+			s.failPath = ""
+			w.WriteHeader(s.fail.status)
+			_, _ = w.Write([]byte(s.fail.body))
+			return
+		}
 		if len(s.script) > 0 {
 			a := s.script[0]
 			s.script = s.script[1:]
@@ -301,6 +316,80 @@ func TestIssue509_UnchangedContentRetriedAfter5xx(t *testing.T) {
 	}
 	if puts, _ := s.counts(); puts != 3 {
 		t.Errorf("%d PUTs, want 3 (the first push, the 500, the retry)", puts)
+	}
+}
+
+// Issue #553: the content a PUT was built from can be stale, so content
+// that differs from it doesn't show that the PUT landed. A PUT that got a
+// 500 and did not land is written again although the file already holds
+// its content from an earlier push, and the caller gets a new commit.
+func TestIssue553_StaleReadDoesNotMakeALostWriteLookLanded(t *testing.T) {
+	s := newContentsStub(t)
+	d, owner, _ := s.driver()
+	const path = "plans/c22/plan.md"
+	push := func(content string) (ports.Commit, error) {
+		return d.PushFiles(owner, "b1", map[string]string{path: content})
+	}
+	for _, c := range []string{"A", "B"} {
+		if _, err := push(c); err != nil {
+			t.Fatalf("PushFiles %s: %v", c, err)
+		}
+	}
+	s.mu.Lock()
+	s.stale = 1 // the third push first reads A
+	s.script = []putAnswer{{status: 500, body: `{"message":"Server Error"}`}}
+	s.mu.Unlock()
+	got, err := push("B")
+	if err != nil {
+		t.Fatalf("third PushFiles: %v", err)
+	}
+	if got != "c3" {
+		t.Errorf("commit %q, want the retry's new commit c3", got)
+	}
+	if puts, _ := s.counts(); puts != 4 {
+		t.Errorf("%d PUTs, want 4 (A, B, the 500, the retry)", puts)
+	}
+	if got := s.file(path); got != "B" {
+		t.Errorf("file %q, want B", got)
+	}
+}
+
+// Issue #553: the second file of a PushFiles is judged against the first
+// file's commit, not the tip from before the call.
+func TestIssue553_EachFileIsJudgedAgainstTheCommitBeforeIt(t *testing.T) {
+	s := newContentsStub(t)
+	d, owner, _ := s.driver()
+	for _, c := range []string{"A", "B"} {
+		if _, err := d.PushFiles(owner, "b1", map[string]string{"b.md": c}); err != nil {
+			t.Fatalf("PushFiles %s: %v", c, err)
+		}
+	}
+	s.mu.Lock()
+	s.stalePath, s.stale = "b.md", 1
+	s.failPath, s.fail = "b.md", putAnswer{status: 500, body: `{"message":"Server Error"}`}
+	s.mu.Unlock()
+	got, err := d.PushFiles(owner, "b1", map[string]string{"a.md": "new", "b.md": "B"})
+	if err != nil {
+		t.Fatalf("PushFiles: %v", err)
+	}
+	if got != "c4" {
+		t.Errorf("commit %q, want c4 (a.md is c3, b.md's retry c4)", got)
+	}
+}
+
+// Issue #553: when a Push landed but the branch's tip still reads as the
+// old one, the push is not added a second time.
+func TestIssue553_StaleTipDoesNotRepeatAPushsLine(t *testing.T) {
+	s := newContentsStub(t, putAnswer{status: 500, body: `{"message":"Server Error"}`, land: true})
+	d, owner, _ := s.driver()
+	s.mu.Lock()
+	s.staleTips = 2 // the read before the PUT and the one after it
+	s.mu.Unlock()
+	if _, err := d.Push(owner, "b1"); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if got, want := s.file(githubtest.ChangedFile), "push 1 by owner\n"; got != want {
+		t.Errorf("file %q, want %q", got, want)
 	}
 }
 

@@ -14,6 +14,12 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ### Fixed
 
+- **A project no longer stops when GitHub's events feed has moved past its last poll** (#550), for
+  example after the server was stopped for a long time. The poll failed with `tracker cursor event ...
+  is no longer in the events feed` and was retried forever. Now it starts from the feed's current end,
+  reads the running items again for closes, assignments and closed blockers it missed, and notifies you
+  with `tracker_events_missed`, since any label change you made on a running issue in that time
+  (such as a pause, a release or an unblock) has to be made again. A project stuck this way recovers on upgrade.
 - **A CI job that never got a runner is no longer treated as a failed check** (#581): the loop started a
   gate fix, the coder found nothing to fix, and the item waited for you. Now the loop asks GitHub to
   run the job again, with no agent run and no gate fix used, both in `checking` and in `merging`. When
@@ -24,6 +30,12 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   the update on its installation; until then `project validate` warns and such items escalate at once.
   No other token carries the permission, and handlers never get it. The code host port gets `RerunGate`
   and the gate state `not_started` (conformance case C28).
+- **`project validate` gives a fix you can follow when the base branch has no required checks** (#542): it
+  said to turn on "Require branches to be up to date before merging", which GitHub offers only inside
+  required checks, and adding those to the ruleset `agent-loop: base branch` broke the next validate.
+  The new warning `required_checks_missing` says to add the checks in a separate ruleset, and names
+  your profile's gates. `up_to_date_not_required` is now only for a branch that has required checks.
+  It is also given, and `init` offers to fix it, when the setting is on only in a rule with no checks.
 - **The `base_update_limit` comment says what to do** (#539): merge the base branch into the change
   before you resume, or the item comes straight back.
 
@@ -41,6 +53,14 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - **A `base_update` review is told about every base merge since the last review** (#539): when the base
   was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the
   reviewed commit's own merge.
+- **The release gate says when it can't read a kept handler run's `result.json` or `run.log`** (#595).
+- **A corrupt `hosts.build_id` in the projection database no longer breaks a worker's heartbeats, the
+  `hosts` command and the board** (#555): the value is ignored and logged, and the host's next
+  heartbeat rewrites it.
+- **A docker call that never returns no longer stops the worker's sweep** (#596): each docker call of a
+  sweep has 1 minute, a timeout is reported in the worker's log, and the next sweep runs. Before, the
+  containers of crashed runs piled up until you restarted the worker. A `docker kill` or `docker rm`
+  that fails is now logged with its run and container.
 
 ## 0.5.0
 

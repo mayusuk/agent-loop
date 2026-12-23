@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/activity"
+
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -205,12 +207,18 @@ type PollReport struct {
 	PlanVersions []PlanVersionAt `json:",omitempty"`
 }
 
+// ReasonTrackerEventsMissed: the tracker's change feed no longer reached
+// back to the last poll, so the poll started from a new cursor (work plan
+// #550 D3).
+const ReasonTrackerEventsMissed = "tracker_events_missed"
+
 // Poll reads both change feeds from the cursors and turns each change into
 // the core event for the claimed item it belongs to (TECHNICAL-SPEC §6.2
 // step 1). Events for items with no running workflow are dropped: picking
 // reads those items afresh (work plan D10). A closed item is also routed
 // as DependencyClosed to each running item it blocks (FR-18, work plan
-// D11).
+// D11). When the tracker's cursor is lost, the poll takes a new one and
+// reports what the running items' state proves was missed (missedEvents).
 func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, error) {
 	running := map[string]bool{}
 	for _, it := range req.Items {
@@ -218,6 +226,14 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 	}
 	rep := PollReport{Cursors: req.Cursors}
 	evs, cur, err := a.Tracker.Changes(ctx, req.Cursors.Tracker)
+	lost := errors.Is(err, ports.ErrCursorLost)
+	if lost {
+		// The new cursor is read before the items, so a change made
+		// meanwhile is in their state or in the next poll (work plan #550).
+		if evs, cur, err = a.Tracker.Changes(ctx, ""); err == nil {
+			rep.Events, err = a.missedEvents(ctx, req.Items)
+		}
+	}
 	if err != nil {
 		return rep, err
 	}
@@ -312,7 +328,94 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 		}
 		rep.PlanVersions = append(rep.PlanVersions, PlanVersionAt{PlanKey: key, Version: v})
 	}
+	if lost {
+		// Last, so a poll that fails and is retried notifies once.
+		a.notifyEventsMissed(ctx, req.Cursors.Tracker)
+	}
 	return rep, nil
+}
+
+// missedEvents reads every running item afresh after the tracker's cursor
+// was lost, and reports the changes its state proves: closed, assigned to a
+// human, or a blocking item closed. Label changes aren't inferred, because
+// the state doesn't say who made them and only an owner's count (FR-13 AC7,
+// work plan #550 D2).
+func (a *Activities) missedEvents(ctx context.Context, items []string) ([]Routed, error) {
+	var out []Routed
+	at := core.At{Time: a.now()}
+	for _, item := range items {
+		it, err := a.Tracker.Item(ctx, ports.ItemRef(item))
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e, ok := a.closedByHand(it, at); ok {
+			out = append(out, Routed{Item: item, Signal: MustSignal(e)})
+			continue
+		}
+		if slices.ContainsFunc(it.Assignees, a.humanAssignee) {
+			out = append(out, Routed{Item: item, Signal: MustSignal(core.Assigned{At: at, By: core.RoleOther})}) // the state doesn't say who assigned it
+			continue
+		}
+		deps, err := a.Tracker.Dependencies(ctx, ports.ItemRef(item))
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range deps {
+			if d.CloseReason != ports.CloseOpen && d.CloseReason != "" {
+				out = append(out, Routed{Item: item, Signal: MustSignal(a.dependencyEvent(d, at))})
+			}
+		}
+	}
+	return out, nil
+}
+
+// notifyEventsMissed tells the owner that the tracker's cursor was lost. A
+// failed notification is only logged, as for the other project notices.
+func (a *Activities) notifyEventsMissed(ctx context.Context, cur ports.Cursor) {
+	err := a.NotifyProject(ctx, ProjectNotice{
+		Key:    fmt.Sprintf("%s:%s:%s", ProjectID(a.Project), ReasonTrackerEventsMissed, cur),
+		Reason: ReasonTrackerEventsMissed,
+		Message: "Some issue changes since the last poll were missed, because the tracker no longer lists them. " +
+			"The running items were read again, so closed and assigned ones, and closed blockers, are handled. " +
+			"Any label change you made on a running item in that time (pause, resume, abort, release, escalate or unblock) had no effect. " +
+			"Make it again: undo the label change and repeat it, or use agent-loop item pause, resume or abort. " +
+			"Assigning an item to a person also releases it.",
+	})
+	if activity.IsActivity(ctx) {
+		log := activity.GetLogger(ctx)
+		log.Warn("tracker cursor lost: started from a new one", "cursor", string(cur))
+		if err != nil {
+			log.Warn("notification failed", "error", err)
+		}
+	}
+}
+
+// closedByHand is the ItemClosed event for a closed item, and false for an
+// open one.
+func (a *Activities) closedByHand(it ports.Item, at core.At) (core.ItemClosed, bool) {
+	if it.CloseReason == ports.CloseOpen || it.CloseReason == "" {
+		return core.ItemClosed{}, false
+	}
+	by := core.RoleOther
+	if it.ClosedBy != nil {
+		by = a.role(*it.ClosedBy)
+	}
+	return core.ItemClosed{At: at, By: by}, true
+}
+
+// humanAssignee: the assignee is a human other than the coder (FR-2 AC1).
+func (a *Activities) humanAssignee(as ports.Actor) bool {
+	return as.Kind == ports.ActorHuman && a.role(as) != core.RoleCoder
+}
+
+// dependencyEvent is DependencyClosed for a closed dependency, with done as
+// its state says (work plan #20 D14).
+func (a *Activities) dependencyEvent(d ports.Dependency, at core.At) core.DependencyClosed {
+	done := d.ChangeMerged || (d.CloseReason == ports.CloseCompleted && a.isOwner(d.ClosedBy))
+	return core.DependencyClosed{At: at, Dependency: string(d.Ref), Done: done}
 }
 
 // HeadBeforeResume is the activity form of headBeforeResume, for a resume by
@@ -399,8 +502,7 @@ func (a *Activities) dependencyClosed(ctx context.Context, items []string, close
 			if d.Ref != closed {
 				continue
 			}
-			done := d.ChangeMerged || (d.CloseReason == ports.CloseCompleted && a.isOwner(d.ClosedBy))
-			out = append(out, Routed{Item: it, Signal: MustSignal(core.DependencyClosed{At: at, Dependency: string(closed), Done: done})})
+			out = append(out, Routed{Item: it, Signal: MustSignal(a.dependencyEvent(d, at))})
 		}
 	}
 	return out, nil
@@ -437,7 +539,7 @@ func (a *Activities) Candidates(ctx context.Context) ([]core.Candidate, error) {
 			}
 		}
 		for _, as := range it.Assignees {
-			if as.Kind == ports.ActorHuman && a.role(as) != core.RoleCoder {
+			if a.humanAssignee(as) {
 				c.HumanAssignee = true
 			}
 		}
@@ -544,14 +646,9 @@ func (a *Activities) Reconcile(ctx context.Context, items []string) ([]Routed, e
 		if err != nil {
 			return nil, err
 		}
-		if it.CloseReason == ports.CloseOpen || it.CloseReason == "" {
-			continue
+		if e, ok := a.closedByHand(it, core.At{Time: a.now()}); ok {
+			out = append(out, Routed{Item: item, Signal: MustSignal(e)})
 		}
-		by := core.RoleOther
-		if it.ClosedBy != nil {
-			by = a.role(*it.ClosedBy)
-		}
-		out = append(out, Routed{Item: item, Signal: MustSignal(core.ItemClosed{At: core.At{Time: a.now()}, By: by})})
 	}
 	return out, nil
 }

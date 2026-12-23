@@ -11,9 +11,9 @@ type WorkTracker interface {
 	Capabilities() TrackerCaps
 	Validate(ctx context.Context, p ProfileTracker) []Problem
 
-	Item(ctx context.Context, ref ItemRef) (Item, error) // markers, state, close reason, assignees, Version
-	Candidates(ctx context.Context) ([]Item, error)      // open items with the ready marker
-	Changes(ctx context.Context, since Cursor) ([]ItemEvent, Cursor, error)
+	Item(ctx context.Context, ref ItemRef) (Item, error)                    // markers, state, close reason, assignees, Version
+	Candidates(ctx context.Context) ([]Item, error)                         // open items with the ready marker
+	Changes(ctx context.Context, since Cursor) ([]ItemEvent, Cursor, error) // ErrCursorLost if the feed can't continue from since
 
 	Claim(ctx context.Context, ref ItemRef, expect Version, key IdemKey) (Version, error) // ErrConflict if the item changed
 	SetMarker(ctx context.Context, ref ItemRef, m Marker, on bool, key IdemKey) error

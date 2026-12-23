@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (work plan D1)
@@ -134,6 +135,8 @@ var schema = []string{
 // (TECHNICAL-SPEC §10). It is safe for concurrent use.
 type DB struct {
 	db *sql.DB
+	// badBuilds is the last unreadable hosts.build_id logged for each host.
+	badBuilds sync.Map
 }
 
 // Open opens or creates the projection database at path, creating its

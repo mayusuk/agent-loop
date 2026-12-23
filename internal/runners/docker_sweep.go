@@ -44,7 +44,8 @@ func (d *Docker) isActive(runID string) bool {
 // D5). A worker that crashed mid-run leaves its containers behind, holding
 // the run's tree and the proxy (TECHNICAL-SPEC §7.2, NFR-7 AC1, work plan
 // #164 D11, #207). It returns how many it removed. Resources of other live
-// processes, unlabelled ones and ones it can't read are never touched.
+// processes, unlabelled ones and ones it can't read are never touched. Each
+// docker call has a time limit (CallLimit).
 func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	if d.Worker == "" {
 		return 0, nil
@@ -92,7 +93,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 		if kind[0] == "network" {
 			rm = []string{"network", "rm"}
 		}
-		if _, err := d.docker(ctx, nil, append(rm, ids...)...); err != nil {
+		if _, err := d.dockerBounded(ctx, append(rm, ids...)...); err != nil {
 			errs = append(errs, err)
 			for _, o := range owners {
 				failed[o] = true
@@ -159,7 +160,7 @@ type leftover struct{ id, run, instance string }
 func (d *Docker) instanceHasResources(ctx context.Context, id string) (bool, error) {
 	for _, kind := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
 		args := append(append([]string{}, kind...), "--filter", "label="+InstanceLabel+"="+id, "--format", "{{.ID}}")
-		out, err := d.docker(ctx, nil, args...)
+		out, err := d.dockerBounded(ctx, args...)
 		if err != nil {
 			return true, err
 		}
@@ -176,7 +177,7 @@ func (d *Docker) instanceHasResources(ctx context.Context, id string) (bool, err
 func (d *Docker) leftovers(ctx context.Context, list []string, label string) ([]leftover, error) {
 	args := append(append([]string{}, list...), "--filter", "label="+label,
 		"--format", `{{.ID}}	{{.Label "`+RunLabel+`"}}	{{.Label "`+InstanceLabel+`"}}`)
-	out, err := d.docker(ctx, nil, args...)
+	out, err := d.dockerBounded(ctx, args...)
 	if err != nil {
 		return nil, err
 	}

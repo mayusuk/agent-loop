@@ -334,9 +334,14 @@ func c5(s *suite) {
 }
 
 // c12: Changes from a cursor never skips an event when the feed has more
-// events than one page, also when events arrive between pages.
+// events than one page, also when events arrive between pages. A cursor it
+// can't continue from is ErrCursorLost, which the poll recovers from with an
+// empty one (#550).
 func c12(s *suite) {
 	e := s.env()
+	if _, _, err := e.Tracker.Changes(s.ctx(), "not-a-cursor"); !errors.Is(err, ports.ErrCursorLost) || !errors.Is(err, ports.ErrConflict) {
+		s.t.Errorf("Changes from a cursor it can't read: %v, want ErrCursorLost, a kind of ErrConflict", err)
+	}
 	it := s.item()
 	_, cur := s.trackerFeed("")
 	n := 2*e.FeedPage + 3
