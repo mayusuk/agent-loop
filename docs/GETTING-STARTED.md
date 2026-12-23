@@ -324,6 +324,10 @@ ENV PATH=/usr/local/go/bin:$PATH
 USER agent
 ```
 
+The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
+release after it, so an image built on one of them gives the error `environment_base` (below). From
+that release on, use the base image of the version you run.
+
 For other tools, switch to `USER root` for `apt-get install`, then back. End it with
 `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
 (`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`) or push it to a registry the
@@ -347,7 +351,9 @@ run however many stages use docker:
   it. Run `docker pull <image>` to fetch it ahead of time.
 - `environment_base` (error): the stage's image is on this host and has no `dev.agent-loop.base`
   label, so it doesn't extend an agent-loop base image that carries one. The base images up to
-  0.5.0 don't: rebuild yours on a later one.
+  0.5.0 don't. Rebuild yours on the base image released with the agent-loop version you run. Until
+  then `project reload` is refused as well, as it is for any error here, but the project's runs go
+  on working.
 
 **Describe the environment in the profile (not finished yet).** From the release after 0.5.0 a
 profile can name the project's Dockerfile and the command that checks it:
@@ -369,7 +375,8 @@ The Dockerfile's final stage must be built on the agent-loop base image, pinned 
 The final `FROM` may name an earlier stage that ends at the base image, and may use an `ARG` that
 is declared once, before the first `FROM`, with a plain default. A few forms that Docker versions
 read differently are refused, such as `<< EOF` with a space and `# syntax=` with anything but
-`docker/dockerfile` 1.4 or later. `agent-loop project check-environment [<dir>]` checks the rule from
+`docker/dockerfile` 1.4 or later. So are control characters, and no-break or other Unicode spaces
+where they could change how a line is read. `agent-loop project check-environment [<dir>]` checks the rule from
 the repository's files alone. It needs no Docker, network or secrets, so you can run it in your CI.
 It exits 1 and names the line when the rule is broken. `project validate` checks it too, with these errors:
 

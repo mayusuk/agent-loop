@@ -24,8 +24,9 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 ### Changed
 
 - `project validate` reports a docker stage's local `image` that has no `dev.agent-loop.base` label as
-  the error `environment_base` (#515). Base images up to 0.5.0 have no label: rebuild your image on a
-  later one.
+  the error `environment_base` (#515). Base images up to 0.5.0 have no label. Until you
+  rebuild your image on the base image released with this version, `project reload` is refused too,
+  so no setting of that project can be reloaded. Its runs go on working.
 
 ### Fixed
 

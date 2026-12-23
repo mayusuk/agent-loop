@@ -52,6 +52,10 @@ func TestFR3AC4_BaseRuleAccepts(t *testing.T) {
 		"syntax 1.4":                    {"# SYNTAX=docker/dockerfile:1.4\nFROM " + good, good},
 		"syntax 1.10.0-labs":            {"# syntax=docker/dockerfile:1.10.0-labs\r\nFROM " + good, good},
 		"syntax then escape and check":  {"# syntax=docker/dockerfile:1-labs\n# escape=`\n# check=skip=all\nFROM " + good, good},
+		"other languages in comments":   {"# Développé=ici, 基础镜像\nFROM " + good + "\n# été\u00a0: déjà vu\nRUN a \\\n# été\u00a0!\n b\n", good},
+		"other languages in RUN":        {"FROM " + good + "\nRUN echo 'à\u00a0la carte 👨\u200d👩\u200d👧 你好'\nLABEL a=\"é\u3000è\"\n", good},
+		"other languages by a here-doc": {"FROM " + good + "\nRUN echo é <<EOF\nFROM à\u00a0evil\nEOF\n", good},
+		"non-ASCII check directive":     {"# check=skip=é\nFROM " + good, good},
 		"syntax in a later comment":     {"# The base image.\n# syntax=evil/frontend\nFROM " + good, good},
 	}
 	for name, c := range cases {
@@ -73,9 +77,11 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		want       string
 	}
 	const wrong, unclear = "not on the agent-loop base image", "can't tell what FROM"
+	const ascii, space, control = "only ASCII characters", "unusual space", "control character"
 	cases := []tc{
 		{"empty file", "", 1, ""},
 		{"comments only", "# nothing\n", 1, ""},
+		{"directives only", "# escape=`", 1, ""},
 		{"no FROM", "ARG V=1\n", 1, "no FROM"},
 		{"another image", "FROM golang:1.25", 1, wrong},
 		{"scratch", "FROM scratch", 1, wrong},
@@ -92,7 +98,7 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		{"bad stage name", "FROM " + good + " AS 1a", 1, "isn't a stage name"},
 		{"quoted reference", "FROM \"" + good + "\"", 1, unclear},
 		{"escaped reference", "FROM " + BaseImage + "\\:0.4.0", 1, unclear},
-		{"other alphabet", "FROM ghcr.io/m\u0430yusuk/agent-loop-base:0.4.0", 1, unclear},
+		{"other alphabet", "FROM ghcr.io/m\u0430yusuk/agent-loop-base:0.4.0", 1, ascii},
 
 		{"FROM after a here-document", "FROM " + good + "\nRUN <<EOF\ntrue\nEOF\nFROM evil\n", 5, wrong},
 		{"FROM after a continuation that ends", "FROM " + good + "\nRUN a \\\n  b\nFROM evil\n", 4, wrong},
@@ -126,7 +132,7 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		{"${V%x}", "ARG V=0.4.0x\nFROM " + BaseImage + ":${V%x}", 2, unclear},
 		{"${V/a/b}", "ARG V=0.4.1\nFROM " + BaseImage + ":${V/1/0}", 2, unclear},
 		{"variable in a default", "ARG V=0.4.0\nARG W=latest\nFROM " + BaseImage + ":${V:-$W}", 3, unclear},
-		{"variable joined to another letter", "ARG V=0.4.0\nFROM " + BaseImage + ":$V\u00e9", 2, unclear},
+		{"variable joined to another letter", "ARG V=0.4.0\nFROM " + BaseImage + ":$V\u00e9", 2, ascii},
 		{"ARG to a wrong tag", "ARG V=latest\nFROM " + BaseImage + ":$V", 2, wrong},
 		{"variable in the chain below", "ARG V\nFROM evil:$V AS a\nFROM a\n", 2, "V has no value"},
 
@@ -155,6 +161,48 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		{"JSON", `{"syntax": "evil/frontend"}`, 1, `starts with "{"`},
 		{"JSON after a byte order mark", "\xEF\xBB\xBF\n {\"syntax\": \"evil/frontend\"}", 2, `starts with "{"`},
 	}
+	// Characters that BuildKit's versions, or its functions, don't agree are
+	// whitespace (review R1 of PR #626). Each file hides scratch or evil.
+	for name, sp := range map[string]string{"U+00A0": "\u00a0", "U+0085": "\u0085", "vertical tab": "\v", "form feed": "\f", "lone CR": "\r\r",
+		"U+2003": "\u2003", "U+3000": "\u3000", "U+2028": "\u2028"} {
+		want := control
+		if name == "U+00A0" || name == "U+2003" || name == "U+3000" {
+			want = space
+		}
+		hidden := "FROM scratch\nMAINTAINER a `\nFROM " + good
+		for at, dir := range map[string]string{"after #": "#" + sp + "escape=`", "after # and a space": "# " + sp + "escape=`", "before #": sp + "# escape=`",
+			"before =": "# escape" + sp + "=`", "at the end": "# escape=`" + sp, "in an unknown directive": "#" + sp + "x=y"} {
+			cases = append(cases,
+				tc{name + " in # escape= " + at, dir + "\n" + hidden, 1, want},
+				tc{name + " in # escape= " + at + ", after # syntax=", "# syntax=docker/dockerfile:1\n" + dir + "\n" + hidden, 2, want})
+		}
+		cases = append(cases,
+			tc{name + " in # syntax=", "#" + sp + "syntax=evil/frontend\nFROM " + good, 1, want},
+			tc{name + " after a continuation", "FROM " + good + "\nRUN a \\" + sp + "\nFROM " + good, 2, want},
+			tc{name + " before an instruction", "FROM " + good + "\n" + sp + "RUN a", 2, want},
+			tc{name + " before a comment in a continuation", "FROM " + good + "\nRUN a \\\n" + sp + "# b\n c", 3, want},
+			tc{name + " alone in a continuation", "FROM " + good + "\nRUN a \\\n" + sp + "\n c", 3, want},
+			tc{name + " in an ARG before FROM", "ARG A=1" + sp + "V=0.4.0\nFROM " + BaseImage + ":$V", 1, want},
+			tc{name + " beside a here-document", "FROM " + good + "\nRUN a" + sp + "<<EOF\nFROM evil\nEOF", 2, want},
+			tc{name + " in a here-document's name", "FROM " + good + "\nRUN <<" + sp + "EOF\nFROM evil\nEOF", 2, want},
+			tc{name + " after a here-document's end", "FROM " + good + "\nRUN <<EOF\nEOF" + sp + "\nFROM evil\nEOF", 3, want})
+		from := want
+		if want == space {
+			from = ascii
+		}
+		cases = append(cases, tc{name + " in FROM", "FROM " + good + sp + "AS" + sp + "x", 1, from})
+	}
+	cases = append(cases,
+		tc{"second byte order mark", "\xEF\xBB\xBF\xEF\xBB\xBF# syntax=evil/frontend\nFROM " + good, 1, "byte order mark"},
+		tc{"byte order mark on a later line", "FROM " + good + "\n\uFEFF# x\n", 2, "byte order mark"},
+		tc{"zero byte", "FROM " + good + "\nRUN a\x00b\n", 2, control},
+		tc{"escape character", "FROM " + good + "\nRUN a\x1b[1m\n", 2, control},
+		tc{"not UTF-8", "FROM " + good + "\n# caf\xe9\n", 2, "isn't UTF-8"},
+		tc{"AS with a long s", "FROM " + good + " A\u017f x", 1, ascii},
+		tc{"instruction with a Kelvin sign", "FROM " + good + "\nWOR\u212aDIR /x", 2, "isn't a Dockerfile instruction"},
+		tc{"flag that BuildKit splits inside a letter", "FROM " + good + "\nRUN --mount=type=bind,source=à,target=/x true", 2, "flag"},
+		tc{"flag in ONBUILD", "FROM " + good + "\nONBUILD RUN --mount=à true", 2, "flag"},
+	)
 	for _, tag := range []string{"", ":latest", ":", ":0.4", ":v0.4.0", ":0.4.0-rc1", ":00.4.0", ":0.4.0.1", "@sha256:abc",
 		"@sha256:" + strings.Repeat("A", 64), ":latest" + digest, digest + ":0.4.0", "-evil:0.4.0", "/evil:0.4.0"} {
 		cases = append(cases, tc{"base image" + tag, "FROM golang AS x\nFROM " + BaseImage + tag, 2, wrong})
@@ -175,6 +223,52 @@ func TestFR3AC4_BaseRuleRefuses(t *testing.T) {
 		}
 		if re.Line != c.line || !strings.Contains(re.Message, c.want) || got != "" {
 			t.Errorf("%s: line %d: %s; want line %d with %q\n%s", c.name, re.Line, re.Message, c.line, c.want, c.file)
+		}
+	}
+}
+
+// TestFR3AC4_EscapeDirectiveAgreesWithTheParser: a file whose # escape= line
+// the parser reads differently from the check is refused, whatever made them
+// differ (review R1 of PR #626).
+func TestFR3AC4_EscapeDirectiveAgreesWithTheParser(t *testing.T) {
+	for _, c := range []struct {
+		head  headEscape
+		token rune
+		ok    bool
+	}{
+		{headEscape{}, '\\', true},
+		{headEscape{value: "\\", line: 2}, '\\', true},
+		{headEscape{value: "`", line: 2}, '`', true},
+		{headEscape{value: "`", line: 2}, '\\', false},
+		{headEscape{value: "\\", line: 2}, '`', false},
+		{headEscape{}, '`', false},
+	} {
+		err := c.head.agrees(c.token)
+		if (err == nil) != c.ok {
+			t.Errorf("%+v with %q: %v", c.head, c.token, err)
+		}
+		var re *BaseRuleError
+		if err != nil && (!errors.As(err, &re) || re.Line != max(c.head.line, 1)) {
+			t.Errorf("%+v with %q: %v, want its line", c.head, c.token, err)
+		}
+	}
+}
+
+// TestFR3AC4_HeredocRefusalSaysHowToFixIt: an agent fixes the file from the
+// message, so each reason has its own advice (review R3 of PR #626).
+func TestFR3AC4_HeredocRefusalSaysHowToFixIt(t *testing.T) {
+	for line, want := range map[string]string{
+		"RUN cat << EOF":              "remove the space",
+		"RUN cat <<EOF > /x/${N%.gz}": "move it to another instruction or into the here-document",
+		"RUN [\"a\"] <<EOF":           "move the list to another instruction",
+		"RUN cat <<E.O;F":             "write it as <<NAME",
+	} {
+		_, err := CheckDockerfile([]byte("FROM " + good + "\n" + line + "\nx\nEOF\nE.O;F\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", line, err, want)
+		}
+		if err != nil && want != "write it as <<NAME" && strings.Contains(err.Error(), "write it as") {
+			t.Errorf("%s: %v: advice for another case", line, err)
 		}
 	}
 }
