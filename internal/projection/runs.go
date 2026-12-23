@@ -93,6 +93,34 @@ func readCaps(caps sql.NullString) ([]string, bool, error) {
 	return out, true, nil
 }
 
+// WaitingCaps are the capability sets of the project's runs that no worker has
+// taken: they haven't ended and have no host. Environment checks and mints are
+// among them. A run recorded without its set isn't (TECHNICAL-SPEC §6.4, #639).
+func (p *DB) WaitingCaps(ctx context.Context, project string) ([][]string, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT caps FROM stage_runs
+		WHERE project = ? AND ended_at = 0 AND host = '' AND caps IS NOT NULL ORDER BY caps`, project)
+	if err != nil {
+		return nil, fmt.Errorf("projection: waiting runs: %w", err)
+	}
+	defer rows.Close()
+	var out [][]string
+	for rows.Next() {
+		var raw sql.NullString
+		if err := rows.Scan(&raw); err != nil {
+			return nil, fmt.Errorf("projection: waiting runs: %w", err)
+		}
+		caps, _, err := readCaps(raw)
+		if err != nil {
+			return nil, fmt.Errorf("projection: waiting runs: %w", err)
+		}
+		out = append(out, caps)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("projection: waiting runs: %w", err)
+	}
+	return out, nil
+}
+
 // SetRunHost records the host running a started run (FR-11 AC1, work
 // plan #105 D3). A run that was never started is ports.ErrNotFound.
 func (p *DB) SetRunHost(ctx context.Context, runID, host string) error {

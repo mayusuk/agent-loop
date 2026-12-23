@@ -345,8 +345,17 @@ func (g *fakeGit) Parents(_ context.Context, _ ports.Dir, c ports.Commit) ([]por
 	return []ports.Commit{sha0}, nil
 }
 
-func (g *fakeGit) IsAncestor(context.Context, ports.Dir, ports.Commit, ports.Commit) (bool, error) {
-	return true, nil
+func (g *fakeGit) IsAncestor(_ context.Context, _ ports.Dir, a, b ports.Commit) (bool, error) {
+	return g.f.IsAncestor(a, b), nil
+}
+
+func (g *fakeGit) MergeBases(_ context.Context, _ ports.Dir, a, b ports.Commit) ([]ports.Commit, error) {
+	return g.f.MergeBases(a, b), nil
+}
+
+func (g *fakeGit) FetchCommit(_ context.Context, _ ports.Dir, _ ports.RepoRef, c ports.Commit) error {
+	_, err := g.f.Parents(c)
+	return err
 }
 
 func (g *fakeGit) FileLines(_ context.Context, _ ports.Dir, _ ports.Commit, path string) (int, error) {

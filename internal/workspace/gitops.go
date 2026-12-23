@@ -183,6 +183,53 @@ func (g *Git) IsAncestor(ctx context.Context, d ports.Dir, a, b ports.Commit) (b
 	return false, fmt.Errorf("workspace: merge-base: %w: %s", ports.ErrNotFound, lastLine(out))
 }
 
+// MergeBases returns the best common ancestors of a and b, none when their
+// histories share no commit.
+func (g *Git) MergeBases(ctx context.Context, d ports.Dir, a, b ports.Commit) ([]ports.Commit, error) {
+	out, code, err := g.gitCode(ctx, d.Path, nil, "merge-base", "--all", string(a), string(b))
+	if err != nil {
+		return nil, err
+	}
+	switch code {
+	case 0:
+	case 1:
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("workspace: merge-base: %w: %s", ports.ErrNotFound, lastLine(out))
+	}
+	var cs []ports.Commit
+	for _, c := range strings.Fields(out) {
+		cs = append(cs, ports.Commit(c))
+	}
+	return cs, nil
+}
+
+// FetchCommit makes sure that d has commit c. One that no branch has any more,
+// because a force-push removed it, is fetched by its name, which GitHub allows
+// for as long as it keeps the commit. One the remote doesn't give is
+// ports.ErrNotFound.
+func (g *Git) FetchCommit(ctx context.Context, d ports.Dir, repo ports.RepoRef, c ports.Commit) error {
+	if !shaRe.MatchString(string(c)) {
+		return fmt.Errorf("workspace: %q is not a full commit SHA", c)
+	}
+	if _, err := g.git(ctx, d.Path, nil, "cat-file", "-e", string(c)+"^{commit}"); err == nil {
+		return nil
+	}
+	env, stop, err := g.authEnv(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	_, err = g.git(ctx, d.Path, env, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repo.URL, string(c))
+	switch {
+	case err == nil:
+		return nil
+	case strings.Contains(err.Error(), "not our ref"), strings.Contains(err.Error(), "unadvertised object"):
+		return fmt.Errorf("workspace: commit %s: %w", c, ports.ErrNotFound)
+	}
+	return fmt.Errorf("workspace: fetch commit %s: %w: %w", c, ports.ErrTransient, err)
+}
+
 // FileLines returns the number of lines of the file at path in commit. A
 // path that isn't a file there is ports.ErrNotFound.
 func (g *Git) FileLines(ctx context.Context, d ports.Dir, commit ports.Commit, path string) (int, error) {

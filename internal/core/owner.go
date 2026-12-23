@@ -527,7 +527,7 @@ func (d *decision) release(rule string) {
 		d.rule = rule + " after the running work"
 		return
 	}
-	if h := d.s.Held; h != nil && !h.Answered {
+	if d.s.Held.owed() {
 		d.hold(StateReleased)
 		d.s.Escalation, d.s.PendingEscalation, d.s.BlockedOn = nil, false, ""
 		d.emit(Wait{Reason: "release after the environment check"})
@@ -584,6 +584,7 @@ func (d *decision) stop() {
 		return s == StateImplementing || s == StateInReview || s == StateAddressing
 	}
 	if d.s.Run != nil && !d.s.UpdatingBase && (agent(d.s.State) || agent(d.s.Running)) {
+		d.coderStopped()
 		d.emit(StopRun{RunID: d.s.Run.RunID})
 	}
 	if h := d.s.Held; h != nil && h.Check != nil {
@@ -690,6 +691,8 @@ func (d *decision) changeReopened(e ChangeReopened) {
 		return
 	}
 	d.adopt(e.Change, e.Reviews)
+	d.stoppedReopened()
+	d.tookUp()
 	if d.s.ClosedChanges > 0 {
 		d.s.ClosedChanges--
 	}

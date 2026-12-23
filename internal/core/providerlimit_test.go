@@ -347,6 +347,9 @@ func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
 	noImage := func(h *harness) *harness { return ended(h, StageResult{Outcome: contract.OutcomeFailed}) }
 	adopted := func(h *harness) *harness {
 		ended(h, StageResult{Outcome: contract.OutcomeDone, Implement: &ImplementOutcome{Change: "57", Head: "h1"}})
+		if h.s.State == StateVerifying { // the held commit failed its check
+			h.env(EnvironmentPassed)
+		}
 		return h.state(StateInReview)
 	}
 	implement := func(t *testing.T) *harness {

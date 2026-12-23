@@ -213,7 +213,7 @@ func (d *decision) mergeChecked(e MergeChecked) {
 // checks.
 func (d *decision) startFromMerge(pl plan, rule string) {
 	d.start(pl, 1, 0)
-	if d.s.State != StateEscalated {
+	if !d.diverted() {
 		d.rule = rule
 	}
 }

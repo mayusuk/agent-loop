@@ -91,6 +91,15 @@ func (g scenGit) IsAncestor(_ context.Context, _ ports.Dir, a, b ports.Commit) (
 	return g.f.IsAncestor(a, b), nil
 }
 
+func (g scenGit) MergeBases(_ context.Context, _ ports.Dir, a, b ports.Commit) ([]ports.Commit, error) {
+	return g.f.MergeBases(a, b), nil
+}
+
+func (g scenGit) FetchCommit(_ context.Context, _ ports.Dir, _ ports.RepoRef, c ports.Commit) error {
+	_, err := g.f.Parents(c)
+	return err
+}
+
 func (g scenGit) FileLines(context.Context, ports.Dir, ports.Commit, string) (int, error) {
 	return 100, nil
 }

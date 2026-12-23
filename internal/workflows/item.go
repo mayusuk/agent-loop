@@ -42,6 +42,11 @@ const addressThresholdVersion = "address-threshold"
 // histories must replay (work plan #637 D3).
 const bypassAtStageVersion = "provider-bypass-at-stage"
 
+// coderPushReadVersion guards the environment check of a coder's commit that
+// has no held result, and the read of the branch's head that finds one
+// (TECHNICAL-SPEC §8.5). A workflow asks once, at its start (work plan #640 D6).
+const coderPushReadVersion = "coder-push-read"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -177,6 +182,9 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 		if w.in.Settings.Policy.AddressThreshold == 0 {
 			w.in.Settings.Policy.AddressThreshold = core.DefaultBlockingThreshold
 		}
+	}
+	if w.in.Settings.Policy.Environment {
+		w.in.Settings.Policy.NoPushCheck = workflow.GetVersion(ctx, coderPushReadVersion, workflow.DefaultVersion, 1) < 1
 	}
 	signals := workflow.GetSignalChannel(ctx, SignalEvent)
 	admissions := workflow.GetSignalChannel(ctx, SignalAdmission)
@@ -394,8 +402,8 @@ func (w *itemWF) do(a core.Action) error {
 	in := w.in
 	switch a := a.(type) {
 	case core.RunStage:
-		dec := w.deciding
-		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec) })
+		dec, first := w.deciding, w.s.Starts == 1
+		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec, first) })
 	case core.CheckEnvironment:
 		dec := w.deciding
 		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.checkEnvironment(ctx, a, dec), "" })
@@ -571,8 +579,8 @@ func stageLimit(p core.Policy, st contract.Stage) time.Duration {
 // admission, then the RunStage activity (TECHNICAL-SPEC §6.3, §6.5, §8.3).
 //
 // dec is the decision that scheduled the stage. The run's start is recorded
-// with it in one transaction (work plan #255).
-func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest) (core.Event, string) {
+// with it in one transaction (work plan #255). first is the claim's first run.
+func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest, first bool) (core.Event, string) {
 	cctx := w.coreCtx(ctx)
 	checked := ""
 	if a.Trust != nil && a.Change != "" {
@@ -581,7 +589,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 			return nil, ""
 		}
 		if tr.Check(a.Trust.Approved).Untrusted {
-			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
+			return w.refused(ctx, a, tr.Head, core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}), ""
 		}
 		checked = tr.Head
 	}
@@ -606,7 +614,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		return nil, ""
 	}
 	if adm.Admission == core.AdmitWaitingLimit {
-		return adm.event(workflow.Now(ctx)), ""
+		return w.refused(ctx, a, checked, adm.event(workflow.Now(ctx))), ""
 	}
 	if a.Status != nil {
 		// A gate or environment fix's record, now that the run is
@@ -639,7 +647,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	if ok && rep.Resolve != nil {
 		w.resolveFindings(ctx, *rep.Resolve)
 	}
-	return e, rep.DetailFile
+	return w.coderPush(ctx, a, checked, first, e), rep.DetailFile
 }
 
 // stageRun runs one admitted agent stage (TECHNICAL-SPEC §6.5): it records
@@ -735,20 +743,25 @@ func (w *itemWF) resolveFindings(ctx workflow.Context, req ResolveRequest) {
 	}
 }
 
+// treeOpts are the options of an activity on the core queue that makes a tree
+// of the repository.
+func treeOpts(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		TaskQueue:           CoreQueue,
+		StartToCloseTimeout: 30 * time.Minute,
+		HeartbeatTimeout:    heartbeatTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
+	})
+}
+
 // updateBase is the agent-free base merge (D41). It needs no daily-limit
 // unit but waits out a pause (FR-10 AC3).
 func (w *itemWF) updateBase(ctx workflow.Context, a core.UpdateBase) core.Event {
 	if _, ok := w.admit(ctx, a.Key, false); !ok {
 		return nil
 	}
-	sctx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
-		StartToCloseTimeout: 30 * time.Minute,
-		HeartbeatTimeout:    heartbeatTimeout,
-		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
-	})
 	var rep BaseUpdateReport
-	if err := workflow.ExecuteActivity(sctx, acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
+	if err := workflow.ExecuteActivity(treeOpts(ctx), acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
 		return nil
 	}
 	return rep.Event()

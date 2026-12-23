@@ -128,6 +128,24 @@ type ItemState struct {
 	// PassedHead the last head that passed one (TECHNICAL-SPEC §8.5).
 	Held       *Held  `json:",omitempty"`
 	PassedHead string `json:",omitempty"`
+	// Unchecked are the coder's commits that haven't passed the environment
+	// check. A change whose head contains one goes through verifying before
+	// its gates are read for a review (TECHNICAL-SPEC §8.5).
+	Unchecked []CoderPush `json:",omitempty"`
+	// ClearHead is the last head found to need no environment check without
+	// having passed one, and SettledHeads those known to be no coder's push:
+	// the owner's, the loop's base merges, and an adopted change's. All are
+	// kept, since a late feed event can name an older one last.
+	ClearHead    string   `json:",omitempty"`
+	SettledHeads []string `json:",omitempty"`
+	// CheckChange is a change taken up by an item that was claimed before,
+	// with a head that no review covers: every head of it is checked until
+	// one passes (work plan #640 D7).
+	CheckChange string `json:",omitempty"`
+	// StoppedOn is the change, with its head, on which closing it stopped a
+	// coder run: what that run pushed is known only when the change is
+	// reopened (work plan #640 D15).
+	StoppedOn *Change `json:",omitempty"`
 	// GateReruns are the reruns of never-started gate jobs on one head
 	// since the item's last resume (TECHNICAL-SPEC §8.4 rule 4a).
 	GateReruns *GateReruns `json:",omitempty"`
@@ -449,6 +467,12 @@ func (s ItemState) Clone() ItemState {
 		c.Run = &r
 	}
 	c.Held = s.Held.clone()
+	c.Unchecked = slices.Clone(s.Unchecked)
+	c.SettledHeads = slices.Clone(s.SettledHeads)
+	if s.StoppedOn != nil {
+		ch := *s.StoppedOn
+		c.StoppedOn = &ch
+	}
 	if s.LimitWait != nil {
 		w := *s.LimitWait
 		c.LimitWait = &w

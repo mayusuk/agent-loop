@@ -49,6 +49,11 @@ type Policy struct {
 	// its recorded history replays (work plan #485 D8); every other item
 	// checks (TECHNICAL-SPEC §8.4).
 	NoGateCheck bool `json:",omitempty"`
+	// NoPushCheck leaves a coder's commit that has no held result without its
+	// environment check. Only an item workflow that started before that rule
+	// sets it, so its recorded history replays (TECHNICAL-SPEC §8.5, work
+	// plan #640 D6).
+	NoPushCheck bool `json:",omitempty"`
 }
 
 // StageLimits are a stage's time and attempt limits (FR-16 AC1).

@@ -69,6 +69,10 @@ func (d *decision) check(kind contract.ReviewKind, attempt, crashes int) {
 			"FR-6 AC8 counted round refused, round allowance used up")
 		return
 	}
+	if d.unchecked() {
+		d.checkPushed(kind, attempt, crashes)
+		return
+	}
 	d.s.State = StateChecking
 	d.s.Run = nil
 	d.s.Merge = nil
@@ -110,6 +114,11 @@ func (d *decision) gatesChecked(e GatesChecked) {
 	if e.Moved != "" && e.Head == d.s.Change.Head {
 		d.headMoved(HeadMoved{At: e.At, Commit: e.Moved})
 	}
+	if d.unchecked() {
+		// Before its gates, which could start a gate fix or a base update.
+		d.checkPushed(w.Kind, w.Attempt, w.Crashes)
+		return
+	}
 	head := d.s.Change.Head
 	if e.Head != head {
 		// The head moved since the read: read the new head's gates now.
@@ -134,7 +143,7 @@ func (d *decision) gatesChecked(e GatesChecked) {
 	case len(noResult) == 0:
 		d.s.GateWait = nil
 		d.run(plan{stage: contract.StageReview, kind: w.Kind}, w.Attempt, w.Crashes)
-		if d.s.State != StateEscalated {
+		if !d.diverted() {
 			d.rule = "TECHNICAL-SPEC §8.4 rule 1: every required gate passes, the kept review starts"
 		}
 	case e.Conflicts:

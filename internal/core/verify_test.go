@@ -41,6 +41,8 @@ func (h *harness) env(a EnvironmentAnswer) *harness {
 	}
 	e := EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: h.s.Held.Head, Answer: a}
 	switch a {
+	case EnvironmentNotStarted:
+		e.Head = "" // the workflow answers so without one
 	case EnvironmentFailed:
 		e.Step, e.ExitCode = contract.StepCheck, 1
 	case EnvironmentUntrusted:
@@ -589,7 +591,7 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 		r := rand.New(rand.NewSource(seed))
 		p := envPolicy()
 		p.MaxRounds, p.MaxEnvironmentFixes = 4, 1+r.Intn(2)
-		s := ItemState{}
+		s, unchecked := ItemState{}, map[string]bool{}
 		for i := range 80 {
 			e := randomEvent(r, s, i)
 			at := At{t0.Add(time.Duration(i) * time.Minute)}
@@ -610,6 +612,12 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 					if gateFix {
 						seen["gate fix"]++
 					}
+					switch {
+					case r.Intn(8) == 0:
+						e = StageCrashed{At: at, RunID: s.Run.RunID, Pushed: head}
+					case r.Intn(8) == 0:
+						e = StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeFailed, RetryAt: at.Time.Add(time.Minute), Pushed: head}
+					}
 					if (s.Run.EnvironmentCheck != nil || gateFix) && r.Intn(5) == 0 {
 						e = RunMoved{At: at, RunID: s.Run.RunID, Head: head}
 					}
@@ -629,6 +637,7 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			if !equalStates(before, s) {
 				t.Fatalf("seed %d event %d %s: Decide changed its input", seed, i, e.Name())
 			}
+			coderCommits(s, next, e, unchecked)
 			fail := func(what string) {
 				t.Fatalf("seed %d event %d %s (%s -> %s/%s): %s; %s; held %+v", seed, i, e.Name(), s.State, next.State, next.Running,
 					what, acts[len(acts)-1].(RecordDecision).Record.Rule, next.Held)
@@ -646,7 +655,16 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			if next.Held != nil && next.State == StateAborted && next.Running == "" {
 				fail("an aborted item holds a result it never settles")
 			}
+			if h := next.Held; h != nil && h.Kept != nil {
+				seen["cut short"]++
+			}
 			for _, a := range acts {
+				if rs, ok := a.(RunStage); ok && rs.Review != nil && unchecked[rs.Review.Commit] {
+					fail("reviews a coder's unchecked commit")
+				}
+				if m, ok := a.(Merge); ok && unchecked[m.Pinned] {
+					fail("merges a coder's unchecked commit")
+				}
 				switch a := a.(type) {
 				case PostHeld:
 					seen["post"]++
@@ -667,9 +685,45 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			s = next
 		}
 	}
-	for _, k := range []string{"post", "fix", "gate fix", "check in verifying", "check in aborted", "check in released"} {
+	for _, k := range []string{"post", "fix", "gate fix", "cut short", "check in verifying", "check in aborted", "check in released"} {
 		if seen[k] == 0 {
 			t.Errorf("the events never reach %q: %v", k, seen)
 		}
+	}
+}
+
+// coderCommits keeps the commits a coder run was seen to push and no check has
+// passed since, from the events alone.
+func coderCommits(s, next ItemState, e Event, unchecked map[string]bool) {
+	current := func(id string) bool {
+		st := s.State
+		if s.Running != "" {
+			st = s.Running
+		}
+		return s.Run != nil && s.Run.RunID == id && s.Run.Stage != contract.StageReview && (st == StateImplementing || st == StateAddressing)
+	}
+	add := func(id, head string) {
+		if current(id) && head != "" && head != s.PassedHead {
+			unchecked[head] = true
+		}
+	}
+	switch e := e.(type) {
+	case StageCrashed:
+		add(e.RunID, e.Pushed)
+	case StageResult:
+		add(e.RunID, e.Pushed)
+	case RunMoved:
+		add(e.RunID, e.Head)
+	case HeadMoved:
+		if s.State == StateWaitingLimit && s.Change != nil && e.Commit != s.Change.Head && e.Commit != s.PassedHead {
+			unchecked[e.Commit] = true
+		}
+	case BaseUpdated:
+		if s.UpdatingBase {
+			delete(unchecked, e.Head)
+		}
+	}
+	if next.PassedHead != s.PassedHead || next.Held == nil {
+		delete(unchecked, next.PassedHead)
 	}
 }

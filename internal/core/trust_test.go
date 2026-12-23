@@ -163,7 +163,7 @@ func TestD53_AMovedHeadStartsTheRunAgain(t *testing.T) {
 	t.Run("review", func(t *testing.T) {
 		h := inReview(t, Policy{Environment: true}).manual()
 		first := h.runStage()
-		h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).state(StateChecking)
+		h.do(RunMoved{At: h.at(), RunID: first.RunID, Head: "h2"}).state(StateVerifying).env(EnvironmentPassed).state(StateChecking)
 		if c, ok := h.checkGates(); !ok || c.Head != "h2" {
 			t.Fatalf("check = %+v: the gates of the new head come first", c)
 		}

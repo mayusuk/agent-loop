@@ -337,3 +337,23 @@ func TestFR14AC2_HeldMintReusingATerminatedMintsIDShowsNoWait(t *testing.T) {
 		t.Errorf("held mint with no admitted run: reason %q", got)
 	}
 }
+
+// TestFR14AC2_AnOldSetNeedsDockerOnceAStageUsesIt (#639): a run waits on a
+// set that no stage has any more. A worker takes it only with docker when a
+// stage of the profile uses it (TECHNICAL-SPEC §6.4), so the board asks for
+// docker too.
+func TestFR14AC2_AnOldSetNeedsDockerOnceAStageUsesIt(t *testing.T) {
+	s, db := hostsService(t)
+	s.StageCaps["p"] = map[contract.Stage][]string{contract.StageReview: {"agent", "docker"}}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	if err := db.StartRun(context.Background(), projection.StageRun{RunID: "r42", Project: "p", Item: "42", Stage: contract.StageReview, Attempt: 1, Started: hostsNow, Caps: []string{"agent"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := boardRow(t, s, "42").GetWaitReason(); got != "capable_host agent,docker" {
+		t.Errorf("wait reason %q, want capable_host agent,docker", got)
+	}
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent", "docker"}, LastSeen: hostsNow})
+	if got := boardRow(t, s, "42").GetWaitReason(); got != "" {
+		t.Errorf("wait reason %q with a docker worker, want none", got)
+	}
+}

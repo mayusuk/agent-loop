@@ -176,6 +176,8 @@ capabilities = ["x", "agent"]
 
 Then start one worker with `--capabilities agent` and another with `--capabilities agent,x`. The review runs only on the second one, and the other stages run on either. While no healthy worker has `x`, the review waits, the item stays in `in_review`, and `agent-loop board` shows `capable_host agent,x` as the reason. It doesn't time out or use a retry. Start a worker with `x` and it runs at once. A worker adds `docker` to its capabilities itself when the Docker daemon answers; `--capabilities docker` fails if it doesn't.
 
+An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. When only some stages moved to Docker, a worker without `docker` can still take such an item's moved stage, and that run fails (#650). To avoid it, let items in progress finish before you move a stage, or run only workers with `docker`. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
+
 Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
 
 ## 6. When it needs you
@@ -310,9 +312,10 @@ in it before it shows you a coder's work. This needs the release after 0.5.0.
 
 #### Set up an environment
 
-> **Move stages to Docker only while no item is in progress** (`agent-loop board` shows none). A running item
-> keeps the settings it started with, and once your stages use Docker, a restarted worker may no longer take
-> that item's next run ([#639](https://github.com/mayusuk/agent-loop/issues/639)).
+> **Items in progress go on after you move stages to Docker**, once you restart the workers: a worker with
+> Docker takes their next runs, in the container. If you move only some stages and also run a worker without
+> Docker, let the items in progress finish first (`agent-loop board` shows none). That worker can still take
+> such an item's moved stage, and the run then fails ([#650](https://github.com/mayusuk/agent-loop/issues/650)).
 
 **1. Check Docker** on the machine that runs the worker. An environment needs Docker Engine 23.0 or later:
 
@@ -449,6 +452,14 @@ needs a worker with Docker. The check itself uses no agent run.
 
 `agent-loop init` writes `contract = "1.2"` from the release after 0.5.0. A profile you already have keeps its
 version, so change it in `[stages.implement]` and `[stages.address]` to get the fixes.
+
+The same check runs before a review when the pull request can have a commit of the coder that never passed it:
+
+- A coder run pushed, and a limit, a pause, a crash or another failure cut it short. If you push on top of that
+  commit, the check covers your commit too. Otherwise your own pushes aren't checked. If you rebase, squash or
+  amend the coder's commit, the result counts as your own push, so the check doesn't run on it.
+- You released the item, it was claimed again, and no review covers the pull request's latest commit. That
+  includes a pull request you opened yourself.
 
 If a commit on the branch came from someone else, nothing is built from it until you approve it (§6).
 
