@@ -533,7 +533,7 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 			} `json:"required_status_checks"`
 		}
 		_ = json.Unmarshal(r.Params, &p)
-		out.UpToDate = out.UpToDate || p.Strict
+		out.UpToDate = out.UpToDate || p.Strict && len(p.Checks) > 0 // GitHub ignores strict without checks (#542 D2)
 		for _, c := range p.Checks {
 			checks[c.Context] = true
 		}
@@ -553,7 +553,7 @@ func (s *Setup) UpToDate(ctx context.Context) (BaseChecks, error) {
 		return BaseChecks{}, fmt.Errorf("reading the protection of branch %q: %w", s.base, err)
 	default:
 		hasClassic = len(classic.Contexts) > 0
-		out.UpToDate = out.UpToDate || classic.Strict
+		out.UpToDate = out.UpToDate || classic.Strict && hasClassic
 		for _, c := range classic.Contexts {
 			checks[c] = true
 		}

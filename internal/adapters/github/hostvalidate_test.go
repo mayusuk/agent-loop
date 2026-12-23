@@ -334,6 +334,24 @@ func TestFR13AC4_I542_RequiredChecksMissing(t *testing.T) {
 			p.srv.RequireClassicChecks("test")
 			p.srv.RequireUpToDate(true)
 		}, nil, "", nil},
+		// "Up to date" on a rule with no checks doesn't count for the checks
+		// of another rule.
+		{"StrictWithoutChecksNextToNotStrict", func(t *testing.T, p *stubProject) {
+			own(true)(t, p)
+			p.srv.AddRuleset(checks("widgets: more checks", admin, nil, false, "test"))
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictRulesetWithoutChecksNextToClassic", func(t *testing.T, p *stubProject) {
+			own(true)(t, p)
+			p.srv.RequireClassicChecks("test")
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictClassicWithoutChecksNextToRuleset", func(t *testing.T, p *stubProject) {
+			own(false, "test")(t, p)
+			p.srv.Fail("GET", `/branches/main/protection$`, 200, nil, `{"required_status_checks":{"strict":true,"contexts":[]}}`, 0)
+		}, nil, notStrict, []string{"turn on"}},
+		{"StrictWithChecksNextToNotStrict", func(t *testing.T, p *stubProject) {
+			own(true, "test")(t, p)
+			p.srv.AddRuleset(checks("widgets: more checks", admin, nil, false, "lint"))
+		}, nil, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newStub(t, 100)

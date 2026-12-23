@@ -49,7 +49,7 @@ Three follow-ups, in one PR:
 ## Decisions
 
 - **D1** [gap] INTEGRATION-SPEC §9.7: a base branch with no required checks is the warning `required_checks_missing`, and `up_to_date_not_required` is only for a branch that has some. Why: §9.7 says validate warns when "up to date" is off, but not what to say when there is nothing to turn it on in.
-- **D2** [gap] INTEGRATION-SPEC §9.7: "up to date" set with an empty list of checks counts as no required checks. Why: GitHub's REST docs say the setting has no effect until at least one check is required.
+- **D2** [gap] INTEGRATION-SPEC §9.7: "up to date" set with an empty list of checks counts as no required checks, also when another rule has the checks: only a rule with checks can turn it on. `init` reads it the same way. Why: GitHub's REST docs say the setting has no effect until at least one check is required.
 - **D3** [gap] INTEGRATION-SPEC §9.7: the fix names the profile's `gates` when it lists any, and otherwise says "the checks a merge should wait for". Why: those are the checks the loop already waits for.
 - **D4** [ambiguity] INTEGRATION-SPEC §12.2 step 5: `init` doesn't show the new warning among its push-rule warnings. Why: that step reports rules the loop can't meet, and this isn't one; step 8 runs validate, which shows it once.
 - **D5** [open] INTEGRATION-SPEC §12.2 step 5: whether `init` should offer to create a separate ruleset with the profile's gates as required checks (#542 part 4). Needs the owner.
@@ -71,3 +71,5 @@ Three follow-ups, in one PR:
 - #542 parts 1 to 3, #572 and #553 are done as planned. Part 4 of #542 waits for an owner decision (D5).
 - User docs: a row in GETTING-STARTED §9 and a changelog entry. #572 and #553 change only tests and the test driver, so they need none.
 - No live tests were run: whether #572 is gone will show in the next release gate's tier 2.
+
+**Review round 1 (PR #613).** R2: validate and `init` count "up to date" only on a rule that has checks (D2). R3: the late-feed C15 test delays all three head moves and checks that the delays were used. R1 was only CI waiting for a macOS runner, with no change asked for.

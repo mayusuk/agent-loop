@@ -290,9 +290,10 @@ func (h *Host) validateAdmins(ctx context.Context, owners []ports.OwnerAccount) 
 // baseRules are the base branch's merge rules, from its rulesets and
 // classic protection together.
 type baseRules struct {
-	checks                      bool // at least one required status check
-	strict, threads, codeOwners bool
-	approvals                   int
+	checks              bool // at least one required status check
+	strict              bool // "up to date", on a rule that has checks
+	threads, codeOwners bool
+	approvals           int
 }
 
 // readBaseRules reads the base branch's rules. A rule set it can't read is
@@ -319,8 +320,10 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 	for _, r := range rules {
 		switch r.Type {
 		case "required_status_checks":
-			br.checks = br.checks || len(r.Parameters.Checks) > 0
-			br.strict = br.strict || r.Parameters.Strict
+			if len(r.Parameters.Checks) > 0 { // GitHub ignores strict without checks
+				br.checks = true
+				br.strict = br.strict || r.Parameters.Strict
+			}
 		case "pull_request":
 			br.threads = br.threads || r.Parameters.Threads
 			br.codeOwners = br.codeOwners || r.Parameters.CodeOwners
@@ -347,8 +350,8 @@ func (h *Host) readBaseRules(ctx context.Context, base string) (baseRules, *port
 		return br, &ports.Problem{Severity: ports.SeverityError, Code: "branch_rules_unreadable",
 			Message: fmt.Sprintf("can't read the protection of branch %q: %v", base, err), Hint: "check the loop app has administration: read"}
 	default:
-		if classic.Checks != nil {
-			br.checks = br.checks || len(classic.Checks.Contexts) > 0
+		if classic.Checks != nil && len(classic.Checks.Contexts) > 0 {
+			br.checks = true
 			br.strict = br.strict || classic.Checks.Strict
 		}
 		if classic.Reviews != nil {

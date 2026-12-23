@@ -27,6 +27,7 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   required checks, and adding those to the ruleset `agent-loop: base branch` broke the next validate.
   The new warning `required_checks_missing` says to add the checks in a separate ruleset, and names
   your profile's gates. `up_to_date_not_required` is now only for a branch that has required checks.
+  It is also given, and `init` offers to fix it, when the setting is on only in a rule with no checks.
 - **The `base_update_limit` comment says what to do** (#539): merge the base branch into the change
   before you resume, or the item comes straight back.
 
