@@ -283,7 +283,7 @@ The command is looked up in the image; [Run stages in a container](#run-stages-i
 
 The server and the workers read `.agent-loop.toml` when they start; nothing watches the file. After you edit it:
 
-- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, whether the address stage's `contract` allows gate fixes, whether the project has an `[environment]`, and its `max_fixes`) apply with a server restart, or without one:
+- **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, whether the address stage's `contract` allows gate fixes, whether the implement and address stages' `contract` allows environment fixes, whether the project has an `[environment]`, and its `max_fixes`) apply with a server restart, or without one:
 
   ```sh
   agent-loop project reload <project>
@@ -295,7 +295,7 @@ The server and the workers read `.agent-loop.toml` when they start; nothing watc
 
   `agent-loop board` shows the config each project runs with on its project line, as `config <hash> applied <time>`: the hash changes when a restart or reload applies different settings, and the time is when it did.
 
-- **Worker settings** (a stage's `command`, runner or image, the environment's `dockerfile`, `context` and `check`, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
+- **Worker settings** (a stage's `command`, `contract`, runner or image, the environment's `dockerfile`, `context` and `check`, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server started, so you know a restart is due.
 
 An item, mint or plan that is already running keeps the settings it started with until it ends; new ones get the new settings. For example, an item in its third review round keeps `max_rounds = 3` after you raise it to 5.
 
