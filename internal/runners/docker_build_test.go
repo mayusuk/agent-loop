@@ -494,9 +494,10 @@ func TestD53_TheCopyNeverWritesThroughALink(t *testing.T) {
 	}
 }
 
-// TestD53_SweepRemovesAKilledWorkersBuildDirectories: only those of an
+// TestD53_SweepRemovesAKilledWorkersDirectories: the build directories and
+// the runs' input and result directories, only those of an
 // instance whose lock file proves it gone, and before that file goes.
-func TestD53_SweepRemovesAKilledWorkersBuildDirectories(t *testing.T) {
+func TestD53_SweepRemovesAKilledWorkersDirectories(t *testing.T) {
 	f := newDockerFixture(t)
 	f.d.Worker = "box-1"
 	f.d.TempRoot = t.TempDir()
@@ -517,8 +518,9 @@ func TestD53_SweepRemovesAKilledWorkersBuildDirectories(t *testing.T) {
 		return mk("al-build-" + id + "-1")
 	}
 	// One dead worker left a container too, and the other only files.
-	gone := []string{dead("dead1"), dead("dead2"), mk("al-build-dead2-2")}
-	kept := []string{mk("al-build-" + me + "-1"), mk("al-build-" + alive + "-1"), mk("al-build-nolock-1"), mk("al-build-123"), mk("al-io-dead1-1")}
+	gone := []string{dead("dead1"), dead("dead2"), mk("al-build-dead2-2"), mk("al-io-dead1-1"), mk("al-io-dead2-1")}
+	kept := []string{mk("al-build-" + me + "-1"), mk("al-build-" + alive + "-1"), mk("al-build-nolock-1"), mk("al-build-123"),
+		mk("al-io-" + me + "-1"), mk("al-io-" + alive + "-1"), mk("al-io-nolock-1"), mk("al-io-123"), mk("al-other-dead1-1")}
 	os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\tdead1\n"), 0o600)
 	if _, err := f.d.Sweep(context.Background()); err != nil {
 		t.Fatal(err)
@@ -539,11 +541,12 @@ func TestD53_SweepRemovesAKilledWorkersBuildDirectories(t *testing.T) {
 		}
 	}
 
-	// A process that ends during a build keeps its lock file, or no sweep
-	// could tell that the directory is a dead one's.
+	// A process that ends during a run or a build keeps its lock file, or no
+	// sweep could tell that the directory is a dead one's.
+	removeRunDir(filepath.Join(f.d.TempRoot, "al-build-"+me+"-1")) // the run's alone is enough
 	f.d.Close()
 	if _, err := os.Stat(f.lockPath(me)); err != nil {
-		t.Errorf("the lock file went before the build directory: %v", err)
+		t.Errorf("the lock file went before the run's directory: %v", err)
 	}
 }
 
