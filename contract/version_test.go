@@ -11,7 +11,8 @@ func TestContractVersion_Check(t *testing.T) {
 	cases := map[string]bool{
 		"1.0":   true,
 		"1.1":   true,
-		"1.2":   false, // a newer minor than the core's (§2)
+		"1.2":   true,
+		"1.3":   false, // a newer minor than the core's (§2)
 		"0.9":   false,
 		"2.0":   false,
 		"1":     false,
@@ -77,7 +78,7 @@ func TestContractVersion_InputOtherMajorRejected(t *testing.T) {
 }
 
 func TestInputExamplesParse(t *testing.T) {
-	for _, n := range []string{"input-implement.json", "input-review.json", "input-review-base-update.json", "input-address.json", "input-address-gate-failed.json", "input-mint.json"} {
+	for _, n := range []string{"input-implement.json", "input-review.json", "input-review-base-update.json", "input-address.json", "input-address-gate-failed.json", "input-implement-environment-failed.json", "input-address-environment-failed.json", "input-mint.json"} {
 		in, err := ParseInput(readExample(t, n))
 		if err != nil {
 			t.Errorf("%s: %v", n, err)
@@ -205,6 +206,118 @@ func TestFR5AC8_GateFailedInput(t *testing.T) {
 		b, _ = json.Marshal(d)
 		if err := schemaCheck(t, InputSchema, b); err == nil {
 			t.Errorf("%s: input schema accepted it", name)
+		}
+	}
+}
+
+// TestContractVersion_SupportsEnvironment: only a stage that declares 1.2 or
+// a later 1.x gets the 1.2 fields (INTEGRATION-SPEC §2, §3.6).
+func TestContractVersion_SupportsEnvironment(t *testing.T) {
+	for v, want := range map[string]bool{"1.0": false, "1.1": false, "1.2": true, "1.10": true, "2.2": false, "0.2": false, "": false, "x": false} {
+		if got := SupportsEnvironment(v); got != want {
+			t.Errorf("SupportsEnvironment(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// TestFR3AC5_EnvironmentFailedInput: an environment fix by either coder
+// stage carries the environment and its failed check, and round-trips; the
+// schema refuses the mode without them, the check anywhere else, and every
+// 1.2 field in a 1.0 or 1.1 input (INTEGRATION-SPEC §3.6).
+func TestFR3AC5_EnvironmentFailedInput(t *testing.T) {
+	impl, address := readExample(t, "input-implement-environment-failed.json"), readExample(t, "input-address-environment-failed.json")
+	in, err := ParseInput(impl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Implement == nil || in.Implement.Mode != ImplementEnvironmentFailed || in.Environment == nil || in.Environment.Context != "agent" ||
+		in.EnvironmentCheck == nil || in.EnvironmentCheck.Step != StepCheck || in.EnvironmentCheck.ExitCode != 127 || in.EnvironmentCheck.Log != "environment-check.log" {
+		t.Fatalf("implement input = %+v", in)
+	}
+	in, err = ParseInput(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Address.Mode != ModeEnvironmentFailed || in.EnvironmentCheck.Step != StepBuild || in.EnvironmentCheck.ExitCode != NoExitCode {
+		t.Fatalf("address input = %+v", in)
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schemaCheck(t, InputSchema, b); err != nil {
+		t.Errorf("round-tripped input fails the schema: %v\n%s", err, b)
+	}
+
+	// An input with none of the fields writes none of them.
+	plain, _ := ParseInput(readExample(t, "input-implement.json"))
+	if b, _ := json.Marshal(plain); strings.Contains(string(b), "environment") || strings.Contains(string(b), `"implement":`) {
+		t.Errorf("an ordinary input writes 1.2 fields: %s", b)
+	}
+
+	obj := func(d map[string]any, k string) map[string]any { return d[k].(map[string]any) }
+	fixes := func(d map[string]any) { delete(d, "implement"); delete(d, "environment_check") }
+	cases := []struct {
+		name string
+		raw  []byte
+		edit func(d map[string]any)
+		ok   bool
+	}{
+		{"unchanged implement", impl, func(map[string]any) {}, true},
+		{"environment on an ordinary run", impl, fixes, true},
+		{"later minor", impl, func(d map[string]any) { d["contract_version"] = "1.3" }, true},
+		{"empty later check argument", impl, func(d map[string]any) { obj(d, "environment")["check"] = []any{"x", ""} }, true},
+		{"build exit code", address, func(d map[string]any) { obj(d, "environment_check")["exit_code"] = 1 }, true},
+		{"environment_check of an environment_failed implement run missing", impl, func(d map[string]any) { delete(d, "environment_check") }, false},
+		{"environment_check of an environment_failed address run missing", address, func(d map[string]any) { delete(d, "environment_check") }, false},
+		{"environment missing", impl, func(d map[string]any) { delete(d, "environment") }, false},
+		{"environment_check without the mode", impl, func(d map[string]any) { delete(d, "implement") }, false},
+		{"environment_check in findings mode", address, func(d map[string]any) { obj(d, "address")["mode"] = "findings" }, false},
+		{"other implement mode", impl, func(d map[string]any) { obj(d, "implement")["mode"] = "findings" }, false},
+		{"implement object on address", address, func(d map[string]any) { d["implement"] = map[string]any{"mode": "environment_failed"} }, false},
+		{"answers in environment_failed mode", address, func(d map[string]any) { obj(d, "address")["answer_findings"] = []any{"F1"} }, false},
+		{"failed_gates in environment_failed mode", address, func(d map[string]any) {
+			obj(d, "address")["failed_gates"] = []any{map[string]any{"name": "t", "conclusion": "failure", "url": "", "build_system": ""}}
+		}, false},
+		{"exit code 0", address, func(d map[string]any) { obj(d, "environment_check")["exit_code"] = 0 }, false},
+		{"exit code -2", address, func(d map[string]any) { obj(d, "environment_check")["exit_code"] = -2 }, false},
+		{"no exit code from a check", impl, func(d map[string]any) { obj(d, "environment_check")["exit_code"] = -1 }, false},
+		{"unknown step", impl, func(d map[string]any) { obj(d, "environment_check")["step"] = "pull" }, false},
+		{"log with a path", impl, func(d map[string]any) { obj(d, "environment_check")["log"] = "/run/x.log" }, false},
+		{"log is ..", impl, func(d map[string]any) { obj(d, "environment_check")["log"] = ".." }, false},
+		{"empty command", impl, func(d map[string]any) { obj(d, "environment_check")["command"] = []any{} }, false},
+		{"empty check program", impl, func(d map[string]any) { obj(d, "environment")["check"] = []any{""} }, false},
+		{"context missing", impl, func(d map[string]any) { delete(obj(d, "environment"), "context") }, false},
+		{"dockerfile is the root", impl, func(d map[string]any) { obj(d, "environment")["dockerfile"] = "." }, false},
+		{"dockerfile absolute", impl, func(d map[string]any) { obj(d, "environment")["dockerfile"] = "/Dockerfile" }, false},
+		{"dockerfile with ./", impl, func(d map[string]any) { obj(d, "environment")["dockerfile"] = "./Dockerfile" }, false},
+		{"dockerfile outside", impl, func(d map[string]any) { obj(d, "environment")["dockerfile"] = "a/../../Dockerfile" }, false},
+	}
+	for _, v := range []string{"1.0", "1.1"} {
+		old := func(edit func(d map[string]any)) func(d map[string]any) {
+			return func(d map[string]any) { d["contract_version"] = v; edit(d) }
+		}
+		cases = append(cases, []struct {
+			name string
+			raw  []byte
+			edit func(d map[string]any)
+			ok   bool
+		}{
+			{v + " with every 1.2 field", impl, old(func(map[string]any) {}), false},
+			{v + " with environment", impl, old(fixes), false},
+			{v + " with the address mode", address, old(func(d map[string]any) { delete(d, "environment"); delete(d, "environment_check") }), false},
+			{v + " with none", impl, old(func(d map[string]any) { fixes(d); delete(d, "environment") }), true},
+		}...)
+	}
+	for _, c := range cases {
+		var d map[string]any
+		if err := json.Unmarshal(c.raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		c.edit(d)
+		b, _ := json.Marshal(d)
+		if err := schemaCheck(t, InputSchema, b); (err == nil) != c.ok {
+			t.Errorf("%s: schema error %v, want ok=%v", c.name, err, c.ok)
 		}
 	}
 }

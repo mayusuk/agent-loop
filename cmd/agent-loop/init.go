@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -776,13 +775,19 @@ func profileText(repo, base string, refs map[ports.Identity]string, owners []pro
 		fmt.Fprintf(&b, "{ login = %q, id = %s }", ow.Login, ow.ID)
 	}
 	b.WriteString("]\n")
-	// The contract the core and the starter handler speak, so address takes
-	// gate_failed runs (work plan #489 D1).
+	// The contract the starter handler speaks, so address takes gate_failed
+	// runs (work plan #489 D1).
 	for _, st := range []string{profile.StageImplement, profile.StageReview, profile.StageAddress} {
-		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = %q\n", st, tomlList(stages[st]), contract.Version)
+		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = %q\n", st, tomlList(stages[st]), starterContract)
 	}
 	return b.String()
 }
+
+// starterContract is the contract version init declares for the stages it
+// writes, which run the starter handler. It is the version that handler
+// reports, which can be lower than the core's: a stage that declares 1.2 is
+// sent environment_failed runs (INTEGRATION-SPEC §12.4, work plan #517 D1).
+const starterContract = "1.1"
 
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 

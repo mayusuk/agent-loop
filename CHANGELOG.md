@@ -7,10 +7,26 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ### Added
 
+- **`[environment]` in the profile** (#515): `dockerfile`, `context`, `check` and `max_fixes` describe
+  the container a project's agents work in. For now agent-loop only checks them: `project validate`
+  reports `environment_base`, `environment_missing`, `dockerfile_missing` and `docker_too_old`, and
+  the new `agent-loop project check-environment [<dir>]` checks, without Docker, that the
+  Dockerfile's final stage is built on a pinned agent-loop base image. No image is built yet, so a
+  docker stage still needs its `image`.
+- **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
+  `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
+  them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
 - **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
   a head between owner resumes, 1 to 10, default 2.
 - **The base image names its version** (#514): `ghcr.io/mayusuk/agent-loop-base` carries the label
   `dev.agent-loop.base=<version>`, and an image that extends it inherits the label.
+
+### Changed
+
+- `project validate` reports a docker stage's local `image` that has no `dev.agent-loop.base` label as
+  the error `environment_base` (#515). Base images up to 0.5.0 have no label. Until you
+  rebuild your image on the base image released with this version, `project reload` is refused too,
+  so no setting of that project can be reloaded. Its runs go on working.
 
 ### Fixed
 

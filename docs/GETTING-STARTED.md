@@ -324,6 +324,10 @@ ENV PATH=/usr/local/go/bin:$PATH
 USER agent
 ```
 
+The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
+release after it, so an image built on one of them gives the error `environment_base` (below). From
+that release on, use the base image of the version you run.
+
 For other tools, switch to `USER root` for `apt-get install`, then back. End it with
 `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
 (`docker build -t widgets-agent:1 -f .agent-loop/Dockerfile .`) or push it to a registry the
@@ -337,14 +341,53 @@ runner   = "docker"
 image    = "widgets-agent:1"
 ```
 
-`agent-loop project validate` rejects a docker stage with no `image`, and an `image` on a stage
-that doesn't use `runner = "docker"`. It also checks Docker on the host, asking the daemon once per
+`agent-loop project validate` rejects a docker stage with neither an `image` nor the project's
+`[environment]` (below) as `environment_missing`, and an `image` on a stage that doesn't use `runner = "docker"`. It also checks Docker on the host, asking the daemon once per
 run however many stages use docker:
 
 - `docker_unreachable` (error): the Docker daemon doesn't answer. Start Docker, or run the stage
   on a host where it is available.
 - `image_not_local` (warning): the stage's image isn't in the local store, so the first run pulls
   it. Run `docker pull <image>` to fetch it ahead of time.
+- `environment_base` (error): the stage's image is on this host and has no `dev.agent-loop.base`
+  label, so it doesn't extend an agent-loop base image that carries one. The base images up to
+  0.5.0 don't. Rebuild yours on the base image released with the agent-loop version you run. Until
+  then `project reload` is refused as well, as it is for any error here, but the project's runs go
+  on working.
+
+**Describe the environment in the profile (not finished yet).** From the release after 0.5.0 a
+profile can name the project's Dockerfile and the command that checks it:
+
+```toml
+[environment]
+dockerfile = ".agent-loop/Dockerfile"   # a path in the repository
+context    = "."                        # default: the Dockerfile's directory
+check      = ["go", "test", "./..."]    # run from the repository root, with no shell
+max_fixes  = 2                          # 1 to 10, default 2
+```
+
+Today agent-loop only checks these settings. It doesn't build the image or run `check` yet, so go
+on building the image yourself and naming it in `image`: a docker stage without one passes
+`project validate`, but its runs fail.
+
+The Dockerfile's final stage must be built on the agent-loop base image, pinned to a version
+(`ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`), a digest, or both. Earlier stages may use any image.
+The final `FROM` may name an earlier stage that ends at the base image, and may use an `ARG` that
+is declared once, before the first `FROM`, with a plain default. A few forms that Docker versions
+read differently are refused, such as `# syntax=` with anything but `docker/dockerfile` 1.4 or later.
+When a line further down starts with `FROM`, an instruction with `<<` must be a plain here-document:
+`<<EOF`, `<<'EOF'` or `<<"EOF"`, with no other quotes, `$` or backslashes in the instruction. The
+here-document's own text can be anything, so a command such as `echo $((1 << 3))` can go there. Also
+refused are control characters, and no-break or other Unicode spaces where they could change how a
+line is read. `agent-loop project check-environment [<dir>]` checks the rule from
+the repository's files alone. It needs no Docker, network or secrets, so you can run it in your CI.
+It exits 1 and names the line when the rule is broken. `project validate` checks it too, with these errors:
+
+- `environment_base`: the Dockerfile breaks the rule, on the line it names.
+- `dockerfile_missing`: the Dockerfile or the context isn't in the repository, or is reached
+  through a symbolic link.
+- `docker_unreachable`, `docker_too_old`: an environment needs Docker Engine 23.0 or later on the
+  host, whatever runner the stages use.
 
 What a docker run needs and refuses:
 

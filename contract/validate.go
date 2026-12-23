@@ -225,7 +225,7 @@ func checkSHA(field, s string) error {
 func checkDone(in Input, d *Done, outDir string) error {
 	switch in.Stage {
 	case StageImplement:
-		return checkImplement(d.Implement, outDir)
+		return checkImplement(in, d.Implement, outDir)
 	case StageReview:
 		return checkReview(in, d.Review, outDir)
 	case StageAddress:
@@ -236,9 +236,16 @@ func checkDone(in Input, d *Done, outDir string) error {
 	return fmt.Errorf("stage %q has no handler", in.Stage)
 }
 
-func checkImplement(d *ImplementDone, outDir string) error {
+// errEnvironmentNothingPushed is the reason of an environment fix that left
+// the head where it was (INTEGRATION-SPEC §3.6).
+var errEnvironmentNothingPushed = errors.New("an environment_failed run pushed nothing (FR-3 AC5)")
+
+func checkImplement(in Input, d *ImplementDone, outDir string) error {
 	if err := checkSHA("done.head", d.Head); err != nil {
 		return err
+	}
+	if in.Implement != nil && in.Implement.Mode == ImplementEnvironmentFailed && d.Head == in.Workspace.Head {
+		return errEnvironmentNothingPushed
 	}
 	if d.Change == nil {
 		return errors.New("done.change is missing")
@@ -435,6 +442,14 @@ func checkAddress(in Input, d *AddressDone, outDir string) error {
 		}
 		if d.Head == in.Workspace.Head {
 			return errors.New("a gate_failed address run pushed nothing (FR-5 AC8)")
+		}
+	}
+	if ai.Mode == ModeEnvironmentFailed {
+		if len(d.Replies) > 0 || len(d.ManualReplies) > 0 {
+			return errors.New("an environment_failed address run must not reply (FR-5 AC9); nothing was pushed")
+		}
+		if d.Head == in.Workspace.Head {
+			return errEnvironmentNothingPushed
 		}
 	}
 	findings := newIDSet(ai.AnswerFindings)

@@ -524,6 +524,9 @@ func (r *run) writeInput(ctx context.Context) error {
 		}
 		in.Change = &contract.ChangeRef{Ref: string(r.change.Ref), URL: r.change.URL, Head: string(r.change.Head), BaseTip: string(tip)}
 	}
+	if sc := a.Stages[r.stage]; sc.Runner == "docker" && contract.SupportsEnvironment(sc.Contract) {
+		in.Environment = a.Environment
+	}
 	switch r.stage {
 	case contract.StageReview:
 		rv := rs.Review

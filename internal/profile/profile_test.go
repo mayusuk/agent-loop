@@ -480,7 +480,7 @@ func TestD9_Stages(t *testing.T) {
 		{"duplicate capability", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\ncapabilities = [\"agent\", \"agent\"]", "stages.mint.capabilities", "equal"},
 		{"bad time limit", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\ntime_limit = \"2 hours\"", "stages.mint.time_limit", "duration"},
 		// TECHNICAL-SPEC T10, §13 (work plan #163 D5).
-		{"docker without image", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"", "stages.mint.image", "is required when runner = \"docker\""},
+		{"docker without image", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"docker\"", "stages.mint.image", "runner = \"docker\" needs a container"},
 		{"image on default runner", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local\""},
 		{"image on local runner", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"local\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local\""},
 		{"image on local-unsandboxed", "[stages.mint]\ncommand = [\"m\"]\ncontract = \"1.0\"\nrunner = \"local-unsandboxed\"\nimage = \"x:1\"", "stages.mint.image", "not runner = \"local-unsandboxed\""},

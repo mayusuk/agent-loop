@@ -140,7 +140,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 	stages := map[contract.Stage]workflows.StageConfig{}
 	for n, s := range p.Stages {
 		if len(s.Command) > 0 {
-			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, Image: s.Image, TimeLimit: s.TimeLimit, AgentSecrets: s.AgentSecrets}
+			stages[contract.Stage(n)] = workflows.StageConfig{Command: s.Command, Runner: s.Runner, Image: s.Image, Contract: s.Contract, TimeLimit: s.TimeLimit, AgentSecrets: s.AgentSecrets}
 		}
 	}
 	var owners []ports.OwnerAccount
@@ -155,7 +155,7 @@ func activityConfig(name string, p *profile.Profile, ids github.Identities, requ
 		Repo:     ports.RepoRef{URL: "https://github.com/" + p.CodeHost.Repo + ".git", BaseBranch: p.BaseBranch},
 		RepoName: p.CodeHost.Repo, BranchPrefix: p.BranchPrefix, BlockingThreshold: p.BlockingThreshold,
 		RequireApproval: requireApproval, MergeMethod: ports.MergeMethod(p.MergeMethod), Stages: stages,
-		Egress: p.Egress.Effective, Connectors: connectors(p), Caches: p.Caches, Owners: owners,
+		Egress: p.Egress.Effective, Connectors: connectors(p), Environment: inputEnvironment(p), Caches: p.Caches, Owners: owners,
 		Identities: core.Identities{Owners: ownerIDs, Coder: ids.Coder.ID, Reviewer: ids.Reviewer.ID, Loop: ids.Loop.ID},
 		// GitHub's noreply address of the coder app's bot (INTEGRATION-SPEC
 		// §5.3, work plan D12).
@@ -180,6 +180,7 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 			Project: name,
 			Policy: core.Policy{MaxRounds: p.MaxRounds, ResumeRounds: p.ResumeRounds, BlockingThreshold: p.BlockingThreshold,
 				AddressThreshold: p.AddressThreshold, MaxBaseUpdates: p.MaxBaseUpdates, MaxGateFixes: p.MaxGateFixes, MaxGateReruns: p.MaxGateReruns, NoGateFixes: !gateFixes(p),
+				Environment: p.Environment.Set(), MaxEnvironmentFixes: p.Environment.MaxFixes,
 				Stages: stages, ProviderWait: p.Limits.ProviderWait},
 			StageCaps: caps, PollInterval: p.Intervals.Poll, SupervisorInterval: p.Intervals.Supervisor,
 		},
@@ -369,6 +370,15 @@ func gateFixes(p *profile.Profile) bool {
 	}
 	_, minor, err := contract.ParseVersion(st.Contract)
 	return err == nil && minor >= 1
+}
+
+// inputEnvironment is the environment a handler's input names, nil when the
+// project has none (INTEGRATION-SPEC §3.6).
+func inputEnvironment(p *profile.Profile) *contract.Environment {
+	if !p.Environment.Set() {
+		return nil
+	}
+	return &contract.Environment{Dockerfile: p.Environment.Dockerfile, Context: p.Environment.Context, Check: slices.Clone(p.Environment.Check)}
 }
 
 // connectors are the profile's build-system connectors, in name order

@@ -126,7 +126,7 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 		{name: "array", stage: StageImplement, raw: "[]", want: "not a JSON object"},
 		{name: "trailing data", stage: StageImplement, raw: `{"contract_version":"1.0","run_id":"item/eagain/42#1:implement:1:a","result":"failed","failed":{"reason":"x"}} {}`, want: "not valid JSON"},
 		{name: "contract_version missing", stage: StageImplement, edit: func(in, r doc, _ string) { del(r, "contract_version") }, want: "contract_version is missing", shape: true},
-		{name: "contract 1.2 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.2") }, want: "unsupported contract version", shape: true},
+		{name: "contract 1.3 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.3") }, want: "unsupported contract version", shape: true},
 		{name: "contract 2.0 is unsupported", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "2.0") }, want: "unsupported contract version", shape: true},
 		{name: "contract 1 is malformed", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1") }, want: "unsupported contract version", shape: true},
 		{name: "contract 1.00 is malformed", stage: StageImplement, edit: func(in, r doc, _ string) { set(r, "contract_version", "1.00") }, want: "unsupported contract version", shape: true},
@@ -429,6 +429,39 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 			set(r, "done.head", sha0)
 		}, want: "a gate_failed address run pushed nothing"},
 
+		// §3.6: environment_failed mode (contract 1.2, FR-3 AC5, FR-5 AC9).
+		{name: "implement environment_failed fix", stage: StageImplement, edit: func(in, r doc, _ string) {
+			set(in, "implement", doc{"mode": "environment_failed"})
+		}},
+		{name: "implement environment_failed without a new head", stage: StageImplement, edit: func(in, r doc, _ string) {
+			set(in, "implement", doc{"mode": "environment_failed"})
+			set(in, "workspace.head", sha0)
+			set(r, "done.head", sha0)
+		}, want: "an environment_failed run pushed nothing (FR-3 AC5)"},
+		{name: "implement environment_failed without a change", stage: StageImplement, edit: func(in, r doc, _ string) {
+			set(in, "implement", doc{"mode": "environment_failed"})
+			del(r, "done.change")
+		}, want: "done.change is missing"},
+		{name: "address environment_failed fix", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", environmentFailedAddress())
+			del(r, "done.replies")
+			del(r, "done.manual_replies")
+		}},
+		{name: "address environment_failed with replies", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", environmentFailedAddress())
+			del(r, "done.manual_replies")
+		}, want: "an environment_failed address run must not reply (FR-5 AC9); nothing was pushed"},
+		{name: "address environment_failed with manual replies", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", environmentFailedAddress())
+			del(r, "done.replies")
+		}, want: "an environment_failed address run must not reply"},
+		{name: "address environment_failed without a new head", stage: StageAddress, edit: func(in, r doc, _ string) {
+			set(in, "address", environmentFailedAddress())
+			del(r, "done.replies")
+			del(r, "done.manual_replies")
+			set(r, "done.head", sha0)
+		}, want: "an environment_failed run pushed nothing (FR-3 AC5)"},
+
 		// §5.2 mint.
 		{name: "mint plan_key of 64 characters", stage: StageMint, edit: func(in, r doc, _ string) { set(r, "done.plan_key", strings.Repeat("a", 64)) }},
 		{name: "mint plan_key of 65 characters", stage: StageMint, edit: func(in, r doc, _ string) { set(r, "done.plan_key", strings.Repeat("a", 65)) }, want: "done.plan_key", shape: true},
@@ -518,23 +551,23 @@ func TestFR18AC3_FailedReasonIsShortenedToOneLine(t *testing.T) {
 }
 
 // TestContractVersion_NewerMinorResultIsUnsupported proves §2: a result for
-// contract 1.2 given to a 1.1 core is reported as unsupported, even when it
-// carries fields 1.1 doesn't know.
+// contract 1.3 given to a 1.2 core is reported as unsupported, even when it
+// carries fields 1.2 doesn't know.
 func TestContractVersion_NewerMinorResultIsUnsupported(t *testing.T) {
 	in, err := ParseInput(readExample(t, "input-implement.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := resultFor(t, StageImplement)
-	r["contract_version"] = "1.2"
-	r["field_from_1_2"] = true
+	r["contract_version"] = "1.3"
+	r["field_from_1_3"] = true
 	data, _ := json.Marshal(r)
 	got, err := ValidateResult(in, data, outDir(t))
 	if !errors.Is(err, ErrUnsupportedVersion) {
 		t.Fatalf("error %v, want ErrUnsupportedVersion", err)
 	}
 	checkFailedResult(t, in, got)
-	if !strings.Contains(got.Failed.Reason, "unsupported contract version: 1.2") {
+	if !strings.Contains(got.Failed.Reason, "unsupported contract version: 1.3") {
 		t.Errorf("reason %q does not name the version", got.Failed.Reason)
 	}
 }
@@ -702,4 +735,9 @@ func TestCheckKeysSkipsIgnoredAndUnexportedFields(t *testing.T) {
 func gateFailedAddress() doc {
 	return doc{"mode": "gate_failed", "answer_findings": []any{}, "answer_manual": []any{},
 		"failed_gates": []any{doc{"name": "test", "conclusion": "failure", "url": "https://github.com/o/r/actions/runs/1/job/2", "build_system": "github-actions", "run_ref": "2"}}}
+}
+
+// environmentFailedAddress is the address object of an environment fix.
+func environmentFailedAddress() doc {
+	return doc{"mode": "environment_failed", "answer_findings": []any{}, "answer_manual": []any{}}
 }
