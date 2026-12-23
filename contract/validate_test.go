@@ -97,6 +97,8 @@ type vcase struct {
 	raw string
 	// want is a substring of the error, or "" for a valid result.
 	want string
+	// not, when set, is a substring the error must not have.
+	not string
 	// shape marks a failing case that result.schema.json must reject too.
 	shape bool
 }
@@ -447,10 +449,12 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 			del(r, "done.replies")
 			del(r, "done.manual_replies")
 		}},
+		// The worker reads the result after the run, which may have pushed
+		// (INTEGRATION-SPEC §3.6, #625).
 		{name: "address environment_failed with replies", stage: StageAddress, edit: func(in, r doc, _ string) {
 			set(in, "address", environmentFailedAddress())
 			del(r, "done.manual_replies")
-		}, want: "an environment_failed address run must not reply (FR-5 AC9); nothing was pushed"},
+		}, want: "an environment_failed address run must not reply (FR-5 AC9)", not: "nothing was pushed"},
 		{name: "address environment_failed with manual replies", stage: StageAddress, edit: func(in, r doc, _ string) {
 			set(in, "address", environmentFailedAddress())
 			del(r, "done.replies")
@@ -510,6 +514,9 @@ func TestFR18AC3_ValidateResult(t *testing.T) {
 			}
 			if !errors.Is(err, ErrInvalidResult) {
 				t.Errorf("error %v does not wrap ErrInvalidResult", err)
+			}
+			if c.not != "" && strings.Contains(err.Error(), c.not) {
+				t.Errorf("error %q contains %q", err, c.not)
 			}
 			if !strings.Contains(err.Error(), c.want) {
 				t.Errorf("error %q does not contain %q", err, c.want)
