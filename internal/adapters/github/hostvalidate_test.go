@@ -322,7 +322,7 @@ func TestFR13AC4_I542_RequiredChecksMissing(t *testing.T) {
 		hint  []string // each is in the hint
 	}{
 		{"None", func(*testing.T, *stubProject) {}, nil, missing, []string{"the checks a merge should wait for"}},
-		{"NoneWithGates", func(*testing.T, *stubProject) {}, []string{"build", "test"}, missing, []string{"build, test"}},
+		{"NoneWithGates", func(*testing.T, *stubProject) {}, []string{"build", "test"}, missing, []string{"build, test", "agent-loop init offers to create such a ruleset"}},
 		{"ClassicWithoutChecks", func(t *testing.T, p *stubProject) {
 			must(t, p.driver.RequireApprovals(1)) // classic protection, no checks
 		}, nil, missing + " warning:approvals_required", nil},

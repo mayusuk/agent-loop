@@ -90,15 +90,28 @@ func (h *Host) validateGates(ctx context.Context, gates []string, base, tip stri
 	if len(gates) == 0 {
 		return nil
 	}
-	unreadable := func(err error) []ports.Problem {
+	unknown, err := h.unknownGates(ctx, gates, base, tip)
+	if err != nil {
 		return []ports.Problem{{Severity: ports.SeverityError, Code: "gates_unreadable",
 			Message: fmt.Sprintf("can't read the checks reported on branch %q: %v", base, err),
 			Hint:    "check the loop app has checks: read and statuses: read"}}
 	}
+	var out []ports.Problem
+	for _, g := range unknown {
+		out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "gate_unknown",
+			Message: fmt.Sprintf("gate %q isn't a required check of branch %q and has no check run or status on its tip, so it may be misspelt; an item waits in merging for a gate that never reports, until the merge stage's time limit", g, base),
+			Hint:    "check the name against the checks a pull request shows, or remove it from gates"})
+	}
+	return out
+}
+
+// unknownGates returns the gates that are neither a required check of the
+// base branch nor a check run or status on its tip.
+func (h *Host) unknownGates(ctx context.Context, gates []string, base, tip string) ([]string, error) {
 	known := map[string]bool{}
 	required, err := h.branchRequiredChecks(ctx, base)
 	if err != nil {
-		return unreadable(err)
+		return nil, err
 	}
 	for _, n := range required {
 		known[n] = true
@@ -106,7 +119,7 @@ func (h *Host) validateGates(ctx context.Context, gates []string, base, tip stri
 	if tip != "" {
 		runs, statuses, err := h.commitChecks(ctx, tip)
 		if err != nil {
-			return unreadable(err)
+			return nil, err
 		}
 		for _, r := range runs {
 			known[r.Name] = true
@@ -115,15 +128,13 @@ func (h *Host) validateGates(ctx context.Context, gates []string, base, tip stri
 			known[s.Context] = true
 		}
 	}
-	var out []ports.Problem
+	var out []string
 	for _, g := range gates {
 		if !known[g] {
-			out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "gate_unknown",
-				Message: fmt.Sprintf("gate %q isn't a required check of branch %q and has no check run or status on its tip, so it may be misspelt; an item waits in merging for a gate that never reports, until the merge stage's time limit", g, base),
-				Hint:    "check the name against the checks a pull request shows, or remove it from gates"})
+			out = append(out, g)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // validatePermissions compares each app's installed permissions with §9.1
@@ -396,12 +407,13 @@ func (h *Host) validateBaseRules(ctx context.Context, base string, gates []strin
 	}
 	switch {
 	case !br.checks:
-		which := "the checks a merge should wait for"
+		which, offer := "the checks a merge should wait for", ""
 		if len(gates) > 0 {
 			which = "the profile's gates (" + strings.Join(gates, ", ") + ")"
+			offer = "; agent-loop init offers to create such a ruleset"
 		}
 		add(ports.SeverityWarning, "required_checks_missing", fmt.Sprintf("branch %q has no required status checks, so GitHub can't require branches to be up to date before merging either, and a base that moves during a merge can merge a head without the base tip", base),
-			fmt.Sprintf("require %s, with \"Require branches to be up to date before merging\" on, in a ruleset other than %q or in classic branch protection; the loop app bypasses that ruleset, so a check added there wouldn't apply to its merges", which, RulesetNameBase))
+			fmt.Sprintf("require %s, with \"Require branches to be up to date before merging\" on, in a ruleset other than %q or in classic branch protection; the loop app bypasses that ruleset, so a check added there wouldn't apply to its merges%s", which, RulesetNameBase, offer))
 	case !strict:
 		add(ports.SeverityWarning, "up_to_date_not_required", fmt.Sprintf("branch %q doesn't require branches to be up to date before merging, so a base that moves during a merge can merge a head without the base tip", base),
 			"turn on \"Require branches to be up to date before merging\" in the base branch's required status checks")
