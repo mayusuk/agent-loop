@@ -560,7 +560,7 @@ GitHub Apps can't be assigned to issues, so `Assign` is false. A human assignee 
 
 ### 9.4 Change feed and polling
 
-When the issue events feed no longer reaches back to the cursor's event, or the cursor can't be read, the tracker's `Changes` returns `ErrCursorLost`, a kind of `ErrConflict`: events may have been missed. An empty cursor gives the feed's current end. TECHNICAL-SPEC §6.2 says how a poll recovers (#550). The code host's cursor is a time window, so it can't fall out of its feed.
+When the issue events feed no longer reaches back to the cursor's event, or the cursor can't be read, the tracker's `Changes` returns `ErrCursorLost`, a kind of `ErrConflict`: events may have been missed. When the first page doesn't reach the cursor's event, the adapter reads the feed's last page next, so it finds a lost cursor in two reads instead of walking the whole feed. An empty cursor gives the feed's current end. TECHNICAL-SPEC §6.2 says how a poll recovers (#550). The code host's cursor is a time window, so it can't fall out of its feed.
 
 `Changes` uses these endpoints, each with its own cursor in `Cursor`:
 
@@ -696,7 +696,7 @@ Every `WorkTracker` and `CodeHost` adapter must pass `conformance/` (TECHNICAL-S
 | C9 | `Gates` reports `Pending`, `Missing`, `Pass` and `Fail` correctly for the head commit only |
 | C10 | `Trust` reports a fork, a removed or changed ruleset, a new admin who isn't an owner, a branch outside the prefix, and a push by an account outside the bypass list (on GitHub: the push is refused) |
 | C11 | Text fields from humans come back only as `UntrustedText` |
-| C12 | `Changes` from a cursor never skips an event when the feed has more events than one page |
+| C12 | `Changes` from a cursor never skips an event when the feed has more events than one page. The tracker's `Changes` from a cursor it can't read returns `ErrCursorLost`, a kind of `ErrConflict` (#550) |
 | C13 | With the coder handler token: a push to the base branch, a merge of a pull request, and creating a tag are all refused (I10) |
 | C14 | On a base branch that requires one approval, the reviewer app's `APPROVE` review lets the loop app merge (FR-4 AC7, IQ4) |
 | C15 | Every head move is a `HeadMoved` naming its commit once, whoever pushed it: a push during the item's coder run, the worker's base merge and an owner push (I11, D47) |

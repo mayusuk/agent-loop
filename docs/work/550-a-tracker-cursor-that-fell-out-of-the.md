@@ -40,10 +40,12 @@ When the tracker's change feed no longer reaches back to the stored cursor, a po
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §6.2, §10: a lost tracker cursor is replaced in the poll that finds it, with a full read of the running items, not at the next supervisor interval and not after an escalation. Why: §10 already says a full reconcile replaces cursors; waiting would only add missed events.
-- **D2** [gap] TECHNICAL-SPEC §6.2: the read reports what the items' current state proves: closed, assigned to a human, and a blocking item closed. It doesn't infer label changes, because the state doesn't say who made them and only an owner's count (FR-13 AC7). The notification asks the owner to repeat a pause, resume or abort made in that time. Missed comments are data only (FR-12 AC4).
+- **D2** [gap] TECHNICAL-SPEC §6.2: the read reports what the items' current state proves: closed, assigned to a human, and a blocking item closed. It doesn't infer label changes, because the state doesn't say who made them and only an owner's count (FR-13 AC7). The notification says that every label change made on a running item in that time was missed (pause, resume, abort, release, escalate, unblock) and has to be made again. Missed comments are data only (FR-12 AC4).
 - **D3** [gap] TECHNICAL-SPEC §12: the notification is project-level, with reason `tracker_events_missed` and key `project/<project>:tracker_events_missed:<lost cursor>`. A failed notification is logged and doesn't fail the poll, as for the other project notices.
 - **D4** [gap] INTEGRATION-SPEC §8, §8.2: `ErrCursorLost` is a kind of `ErrConflict`. An adapter returns it from `WorkTracker.Changes` for a cursor whose position is gone or that it can't read.
 - **D5** [open] INTEGRATION-SPEC §9.4: the code host's cursor is a time window that can't fall out of its feed. It fails only when it can't be parsed, for example after its format changes. That still fails the poll; no release has changed the format.
+- **D6** [gap] INTEGRATION-SPEC §9.4: when the first page of the events feed doesn't reach the cursor, the adapter reads the feed's last page next and reports a cursor older than it as lost at once. Why: GitHub's feed goes up to 300 pages of 100, and reading them all took 224 s in the review's measurement, close to the poll's 5-minute limit. A cursor still in the feed costs one more request.
+- **D7** [gap] INTEGRATION-SPEC §11 C12: the case also checks that the tracker's `Changes` from an unreadable cursor is `ErrCursorLost`. It is in C12, not a new case, because C12 is the case for the feed's cursor. It checks the unreadable cursor only: no driver can age a real event out of the feed.
 
 ## Verification
 
@@ -57,3 +59,5 @@ The repository's standard checks, and the cross-platform builds.
 ## Outcome
 
 Done as planned. `Reconcile`, `Candidates` and `Poll` now share the helpers that read a close, a human assignee and a closed dependency, with no change in what they report. #574 also gives the `run` command its three logins and an output directory outside the work tree, which it needs for the same reason. No follow-up issues filed. #554 stays open: there is no owner ruling to record.
+
+**Review round 1 (PR #611).** All seven findings led to changes: the notice, guide and spec name every missed label action (R1), tests for the notification's key (R2) and for polls that fail after the cursor was replaced (R5), the lost cursor found in two reads (R3, D6), the C12 check (R4, D7), the env-file flags in RELEASING (R6), and `RoleOther` for an assignment read from state (R7).

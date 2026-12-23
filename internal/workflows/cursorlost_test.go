@@ -55,7 +55,7 @@ func TestFR12AC1_LostTrackerCursorIsReplaced(t *testing.T) {
 		case core.ItemClosed:
 			got = append(got, fmt.Sprintf("%s closed by %s", r.Item, e.By))
 		case core.Assigned:
-			got = append(got, r.Item+" assigned")
+			got = append(got, fmt.Sprintf("%s assigned by %s", r.Item, e.By))
 		case core.DependencyClosed:
 			got = append(got, fmt.Sprintf("%s dependency %s done=%t", r.Item, e.Dependency, e.Done))
 		default:
@@ -64,7 +64,7 @@ func TestFR12AC1_LostTrackerCursorIsReplaced(t *testing.T) {
 	}
 	want := []string{
 		fmt.Sprintf("%s closed by %s", closed, core.RoleOwner),
-		string(assigned) + " assigned",
+		fmt.Sprintf("%s assigned by %s", assigned, core.RoleOther), // the state doesn't say who
 		fmt.Sprintf("%s dependency %s done=true", blocked, dep),
 		fmt.Sprintf("%s dependency %s done=false", notDone, bad),
 	}
@@ -180,5 +180,109 @@ func TestFR12AC1_ProjectGoesOnAfterALostCursor(t *testing.T) {
 	}
 	if rs := w.notes.reasons(); len(rs) != 1 || rs[0] != ReasonTrackerEventsMissed {
 		t.Errorf("notifications %v, want one %s", rs, ReasonTrackerEventsMissed)
+	}
+}
+
+// TECHNICAL-SPEC §6.2: the notification's key names the project and the lost
+// cursor, and its message names every label action the owner may have to
+// make again (FR-12 AC4).
+func TestFR12AC1_LostCursorNotice(t *testing.T) {
+	w := newWF(t)
+	for _, cur := range []ports.Cursor{lostCursor, "88888"} {
+		if _, err := w.a.Poll(context.Background(), PollRequest{Cursors: Cursors{Tracker: cur}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(w.notes.got) != 2 {
+		t.Fatalf("%d notifications, want one for each lost cursor", len(w.notes.got))
+	}
+	for i, cur := range []string{"99999", "88888"} {
+		n := w.notes.got[i]
+		if want := ProjectID(w.a.Project) + ":tracker_events_missed:" + cur; string(n.Key) != want {
+			t.Errorf("key %q, want %q", n.Key, want)
+		}
+		for _, action := range []string{"pause", "resume", "abort", "release", "escalate", "unblock"} {
+			if !strings.Contains(n.Message, action) {
+				t.Errorf("message %q doesn't name %s", n.Message, action)
+			}
+		}
+	}
+}
+
+// failOnce makes one call fail with ErrTransient.
+type failOnce struct{ failed bool }
+
+func (f *failOnce) err() error {
+	if f.failed {
+		return nil
+	}
+	f.failed = true
+	return ports.ErrTransient
+}
+
+type flakyHost struct {
+	ports.CodeHost
+	once failOnce
+}
+
+func (h *flakyHost) Changes(ctx context.Context, c ports.Cursor) ([]ports.ChangeEvent, ports.Cursor, error) {
+	if err := h.once.err(); err != nil {
+		return nil, c, err
+	}
+	return h.CodeHost.Changes(ctx, c)
+}
+
+type flakyItem struct {
+	ports.WorkTracker
+	once failOnce
+}
+
+func (f *flakyItem) Item(ctx context.Context, ref ports.ItemRef) (ports.Item, error) {
+	if err := f.once.err(); err != nil {
+		return ports.Item{}, err
+	}
+	return f.WorkTracker.Item(ctx, ref)
+}
+
+type flakyDependencies struct {
+	ports.WorkTracker
+	once failOnce
+}
+
+func (f *flakyDependencies) Dependencies(ctx context.Context, ref ports.ItemRef) ([]ports.Dependency, error) {
+	if err := f.once.err(); err != nil {
+		return nil, err
+	}
+	return f.WorkTracker.Dependencies(ctx, ref)
+}
+
+// #550: a poll that fails after the cursor was replaced sends no
+// notification, and its retry, with the same request, sends exactly one.
+func TestFR12AC1_FailedPollAfterALostCursorNotifiesOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(*Activities)
+	}{
+		{"HostChanges", func(a *Activities) { a.Host = &flakyHost{CodeHost: a.Host} }},
+		{"Item", func(a *Activities) { a.Tracker = &flakyItem{WorkTracker: a.Tracker} }},
+		{"Dependencies", func(a *Activities) { a.Tracker = &flakyDependencies{WorkTracker: a.Tracker} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWF(t)
+			req := PollRequest{Cursors: Cursors{Tracker: lostCursor}, Items: []string{string(w.item())}}
+			c.fail(w.a)
+			if _, err := w.a.Poll(context.Background(), req); !errors.Is(err, ports.ErrTransient) {
+				t.Fatalf("first poll: %v, want ErrTransient", err)
+			}
+			if rs := w.notes.reasons(); len(rs) != 0 {
+				t.Errorf("notifications after the failed poll %v, want none", rs)
+			}
+			if _, err := w.a.Poll(context.Background(), req); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if rs := w.notes.reasons(); len(rs) != 1 || rs[0] != ReasonTrackerEventsMissed {
+				t.Errorf("notifications after the retry %v, want one %s", rs, ReasonTrackerEventsMissed)
+			}
+		})
 	}
 }

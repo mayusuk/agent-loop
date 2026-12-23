@@ -355,8 +355,8 @@ func (a *Activities) missedEvents(ctx context.Context, items []string) ([]Routed
 			out = append(out, Routed{Item: item, Signal: MustSignal(e)})
 			continue
 		}
-		if i := slices.IndexFunc(it.Assignees, a.humanAssignee); i >= 0 {
-			out = append(out, Routed{Item: item, Signal: MustSignal(core.Assigned{At: at, By: a.role(it.Assignees[i])})})
+		if slices.ContainsFunc(it.Assignees, a.humanAssignee) {
+			out = append(out, Routed{Item: item, Signal: MustSignal(core.Assigned{At: at, By: core.RoleOther})}) // the state doesn't say who assigned it
 			continue
 		}
 		deps, err := a.Tracker.Dependencies(ctx, ports.ItemRef(item))
@@ -379,7 +379,10 @@ func (a *Activities) notifyEventsMissed(ctx context.Context, cur ports.Cursor) {
 		Key:    fmt.Sprintf("%s:%s:%s", ProjectID(a.Project), ReasonTrackerEventsMissed, cur),
 		Reason: ReasonTrackerEventsMissed,
 		Message: "Some issue changes since the last poll were missed, because the tracker no longer lists them. " +
-			"The running items were read again. If you paused, resumed or aborted one by label in that time, do it again.",
+			"The running items were read again, so closed and assigned ones, and closed blockers, are handled. " +
+			"Any label change you made on a running item in that time (pause, resume, abort, release, escalate or unblock) had no effect. " +
+			"Make it again: undo the label change and repeat it, or use agent-loop item pause, resume or abort. " +
+			"Assigning an item to a person also releases it.",
 	})
 	if activity.IsActivity(ctx) {
 		log := activity.GetLogger(ctx)
