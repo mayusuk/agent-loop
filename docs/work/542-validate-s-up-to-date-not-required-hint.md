@@ -3,7 +3,7 @@
 **Issues:** [#542](https://github.com/mayusuk/agent-loop/issues/542), [#572](https://github.com/mayusuk/agent-loop/issues/572), [#553](https://github.com/mayusuk/agent-loop/issues/553) (bugs)
 **Branch:** `issue/542-validate-s-up-to-date-not-required-hint`
 **Base:** `origin/main @ 4a6a54a` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -65,3 +65,9 @@ Three follow-ups, in one PR:
 - #572 hides nothing the case checked, but a real delay in the feed of up to 30 s now passes.
 - C12 also reads the code-host feed once after its pushes, so it could fail on lag in the same way. It hasn't in the kept results, so it isn't changed here.
 - #553: if the tip read before the write is stale too, a lost write can still look landed. Both reads would have to be stale, and the write lost, in one call.
+
+## Outcome
+
+- #542 parts 1 to 3, #572 and #553 are done as planned. Part 4 of #542 waits for an owner decision (D5).
+- User docs: a row in GETTING-STARTED §9 and a changelog entry. #572 and #553 change only tests and the test driver, so they need none.
+- No live tests were run: whether #572 is gone will show in the next release gate's tier 2.
