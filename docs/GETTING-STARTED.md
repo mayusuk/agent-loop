@@ -310,8 +310,9 @@ in it before it shows you a coder's work. This needs the release after 0.5.0.
 
 #### Set up an environment
 
-Start when no issue is in progress on the board. A running item keeps the settings it started with, and
-once your stages use Docker, a restarted worker may no longer take its next run.
+> **Move stages to Docker only while no item is in progress** (`agent-loop board` shows none). A running item
+> keeps the settings it started with, and once your stages use Docker, a restarted worker may no longer take
+> that item's next run ([#639](https://github.com/mayusuk/agent-loop/issues/639)).
 
 **1. Check Docker** on the machine that runs the worker. An environment needs Docker Engine 23.0 or later:
 
@@ -333,7 +334,8 @@ USER agent
 ```
 
 The base image has git, the GitHub CLI `gh`, Node 22, Claude Code and `agent-loop-claude`. End with
-`USER agent`, and never put a token or key in the file.
+`USER agent`, and never put a token or key in the file. Base images up to 0.5.0 don't work: a run refuses
+them, and `check-environment` (step 4) can't tell, because it reads only the Dockerfile.
 
 **3. Add the environment to `.agent-loop.toml`**, and change your stages to use it:
 
@@ -383,7 +385,7 @@ restart the workers and reload the profile:
 agent-loop project reload my-project
 ```
 
-The next issue runs in the environment. The first build takes a few minutes. After that the image is
+The next issue runs in the environment. An item that was already running finishes without it. The first build takes a few minutes. After that the image is
 used again until the Dockerfile or its context changes.
 
 The other two settings are optional:
@@ -397,27 +399,35 @@ The other two settings are optional:
 
 Agents may install tools while they work, but the container is thrown away after the run. So whatever
 the change needs has to be in the Dockerfile, and agent-loop proves it. When an implement or address run
-finishes, the item goes to `verifying`. The worker builds the environment from the pushed commit and
+finishes its work, the item goes to `verifying`. The worker builds the environment from the pushed commit and
 runs `check` in a fresh container, with no agent, no credentials and the same network limits as a run.
-This happens for every project with `[environment]`, even if its stages use the local runner.
+This happens for every project with `[environment]`, even if its stages use the local runner, so it always
+needs a worker with Docker. The check itself uses no agent run.
 
 - **It passes** (exit code 0): the pull request opens, or the replies are posted, and the item goes on to
   `checking`.
 - **The build or the check fails**: the coder gets the log and the exit code, and fixes the change,
   usually by adding a tool to the Dockerfile. Then the check runs again. You don't need to do anything:
-  a comment on the issue says which fix it is. Each fix counts as an agent run in the daily limit, but
+  a comment on the issue says what failed and which fix it is. Each fix counts as an agent run in the daily limit, but
   not as a review round.
 - **It still fails after `max_fixes` fixes**, or the stage's `contract` is below `"1.2"`: the item stops with
-  `needs-owner` and the reason `environment_check_failed`. The comment names the command and its exit
-  code. Read the log that `agent-loop log <issue>` names, push a fix to the issue's branch, or fix what is
+  `needs-owner` and the reason `environment_check_failed`. The comment says whether the build or the check
+  command failed, and how. Read the log that `agent-loop log <issue>` names, push a fix to the issue's branch, or fix what is
   wrong outside it, and remove `needs-owner`. The check runs again, and the coder gets `max_fixes` more tries.
 
-The check has the stage's time limit, its build included. If a commit on the branch came from someone
-else, nothing is built from it until you approve it (§6).
+- **It gives no answer**, for example because Docker stopped: it runs again, up to 3 times, and then the item
+  stops with `worker_lost`. If it reaches the stage's time limit, its build included, the item stops with
+  `time_limit`. Neither starts a fix.
+
+`agent-loop init` writes `contract = "1.2"` from the release after 0.5.0. A profile you already have keeps its
+version, so change it in `[stages.implement]` and `[stages.address]` to get the fixes.
+
+If a commit on the branch came from someone else, nothing is built from it until you approve it (§6).
 
 A stage whose image doesn't build fails with `the project environment didn't build: <reason>`, and the
-build's output is in the run log. A mint, and a branch that has no such Dockerfile yet, use the
-environment of the default branch.
+build's output is in the run log. A mint, a run on a branch that has no such Dockerfile yet, and a fix of a
+failed build use the environment of the default branch. The environment check never does: a branch without
+the Dockerfile fails it.
 
 #### Rules for the Dockerfile
 
@@ -432,8 +442,40 @@ public image. `project check-environment` and `project validate` report a broken
 | A last `FROM` that names an earlier stage by its number, or by a name that two stages have | Give that stage its own name with `AS`, and use it. It must be built on the base image too |
 | `# syntax=` with anything but `docker/dockerfile` with no tag, `latest`, `1`, or `1.4` and later | Remove the line |
 | A file that starts with `#!`, `//` or `{` | Start with a comment or an instruction |
-| `<<` in an instruction, when a later line starts with `FROM`, unless it is a plain here-document: `<<EOF`, `<<'EOF'` or `<<"EOF"`, and in the rest of the instruction only spaces, letters, digits and `_ . / : = , @ % + - & \| ; >` | Move the command into the here-document: `RUN <<'EOF'`, the command on the next lines, then `EOF`. Its text can be anything. Do the same for a shell shift such as `$((1 << 3))`, which Docker reads as a here-document in any file |
-| Control characters, and no-break or other unusual spaces where they could change how a line is read | Type the line again with plain spaces |
+| `<<` in an instruction that isn't in the plain form, when a later line starts with `FROM` | See [Here-documents](#here-documents) below |
+| `# escape=` after another directive such as `# check=`, or a backslash or backtick in a `FROM` of a file with ``# escape=` `` | Put `# escape=` first, or remove it |
+| Text that isn't UTF-8, control characters except tab, and no-break or other unusual spaces where they could change how a line is read. In a `FROM`, anything but ASCII | Type the line again with plain characters |
+
+##### Here-documents
+
+This rule matters most in a file with several stages, because it applies to every `<<` that has a line
+starting with `FROM` anywhere after it. Such an instruction must be a `RUN`, `COPY` or `ADD` with only:
+
+- `<<EOF`, `<<'EOF'` or `<<"EOF"` (or `<<-`), with a space before and after. The name can have letters, digits and `_`.
+- words of letters, digits and `_ . / : = , @ % + - & | ; >`.
+
+**Every other character is refused** beside the `<<`: `~`, `$`, quotes, backslashes, `*`, `?`, `!`, `#`, `<`,
+brackets, braces, parentheses and anything that isn't ASCII. So these are refused in an earlier stage, though
+Docker accepts them:
+
+```text
+RUN cat > ~/.npmrc <<EOF
+COPY <<EOF ${D}/app.conf
+COPY <<EOF "/etc/app.conf"
+```
+
+Write the path out (`COPY <<EOF /etc/app.conf`), or move the command into the here-document, whose own text can
+be anything:
+
+```dockerfile
+RUN <<'EOF'
+echo "prefix=$HOME/.npm" > ~/.npmrc
+EOF
+```
+
+The search for `FROM` ignores case and looks inside here-documents too, so a Python line `from os import path`
+counts. Docker also reads a shell shift with spaces, such as `$((1 << 3))`, as a here-document in any file. Write it
+inside one as well.
 
 Three more errors from `project validate`:
 
@@ -647,7 +689,8 @@ The release after 0.5.0 refuses an image that isn't built on a labelled agent-lo
 images up to 0.5.0 have no label. If a stage names an `image`, do this after step 2 above, before you
 start the server and the workers again:
 
-1. In your Dockerfile, change `FROM` to the base image of the version you now run.
+1. In your Dockerfile, change `FROM` to the base image of the version you now run. An image built on base 0.5.0
+   or older can't be used again, so it has to be rebuilt.
 2. Build the image under a new tag, and name that tag in each stage's `image`. Or let agent-loop build it:
    [set up an environment](#set-up-an-environment) and remove `image`.
 3. Run `agent-loop project validate <project>` until it reports no `environment_base`.

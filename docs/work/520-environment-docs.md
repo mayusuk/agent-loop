@@ -3,7 +3,7 @@
 **Issue:** [#520](https://github.com/mayusuk/agent-loop/issues/520) (feature)
 **Branch:** `issue/520-environment-docs`
 **Base:** `origin/main @ 8c4adb3`
-**Status:** In progress: waits for #518 (PR #634) and #519 (PR #631)
+**Status:** Ready for review: #518 (PR #634) and #519 (PR #631) are merged
 
 ## Summary
 
@@ -12,7 +12,7 @@ The guide's "Run stages in a container" starts with a path that works from start
 ## Context
 
 - Spec: PRODUCT-SPEC FR-3 AC4 to AC7, FR-5 AC9, D53; TECHNICAL-SPEC §7.2 "Project environments", §8.5, §11, §13; INTEGRATION-SPEC §3.6. Plan: `docs/plans/2026-12-20-per-project-container-environments.md`, T8.
-- #518 and #519 are in review. The text describes how their branches behave.
+- The first draft was written while #518 and #519 were in review. It was then checked against their merged code.
 - The issue's comment lists two leftovers: examples on contract 1.1, and the characters allowed beside a here-document.
 
 ## Steps
@@ -20,7 +20,8 @@ The guide's "Run stages in a container" starts with a path that works from start
 - [x] `docs/GETTING-STARTED.md`: §1 Docker version, §7 container section, contract versions in the examples, §8 upgrade and downgrade, §9
 - [x] `README.md`: the environment and `environment.max_fixes`
 - [x] A test that runs the guide's Dockerfile and profile through `project check-environment` and `project validate`
-- [ ] Merge `origin/main` once #518 and #519 are in, and check the text and both changelogs again
+- [x] Merge `origin/main` with #518 and #519, and check the text and both changelogs again
+- [x] The here-document rule in its own section, with the characters and forms that are refused
 
 ## Acceptance criteria
 
@@ -31,8 +32,9 @@ The guide's "Run stages in a container" starts with a path that works from start
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC T10: the example's `FROM` names 0.5.0, whose image has no label and is refused in a run, with a comment that says to use the installed version, later than 0.5.0. Why: `TestIssue451_GuideNamesTheCurrentReleaseBaseImage` ties the guide to the current release, a release changes it (`docs/RELEASING.md`), and the next number isn't decided.
-- **D2** [gap] TECHNICAL-SPEC §6.4, §13 "Takes effect": the guide says to move stages to Docker while no item is in progress. Why: a running item keeps sending its runs to the queue of its old capabilities (`cap:agent`), and a restarted worker polls only the queues of the new profile, so when no stage needs just `agent` any more, nothing takes them. Found by reading `WorkerQueues` and `item.go`, not by a run. Whether the worker should poll the old queues too is for the owner.
-- **D3** [gap] Issue #520, changelogs: the entries for the feature and contract 1.2 come with #516 to #519. This change adds only the pointer to the upgrade steps, so nothing is listed twice.
+- **D2** [gap] TECHNICAL-SPEC §6.4, §13 "Takes effect": the guide says to move stages to Docker while no item is in progress. Why: a running item keeps sending its runs to the queue of its old capabilities (`cap:agent`), and a restarted worker polls only the queues of the new profile, so when no stage needs just `agent` any more, nothing takes them. Found by reading `WorkerQueues` and `item.go`, not by a run. Filed as #639, which is being fixed separately. The workaround is only in the note at the start of "Set up an environment", so that fix can remove it alone.
+- **D3** [gap] Issue #520, changelogs: the entries for the feature and contract 1.2 come with #516 to #519. This change adds only the pointer to the upgrade steps, so nothing is listed twice. Checked after the merge: `CHANGELOG.md` and `handlers/CHANGELOG.md` both list the feature and contract 1.2.
+- **D4** [reading] TECHNICAL-SPEC §7.2 "The base rule": `project check-environment` accepts a base image of 0.5.0 or older, because it reads only the Dockerfile and the label is checked at the run. The guide says so in words, beside the example.
 
 ## Verification
 
@@ -40,4 +42,11 @@ The standard checks. The example Dockerfile was built on a base image built from
 
 ## Outcome
 
-Written before #518 and #519 merged. Not yet checked against the merged code.
+Every statement in the guide's container and upgrade sections was checked against the code and specs with #518 and #519 in. Changed from the draft:
+
+- What happens when a check gives no answer (`worker_lost`) or reaches the time limit, neither of which starts a fix.
+- What the comments say for a failed build and a failed check command.
+- A fix of a failed build runs in the default branch's environment, and the check never falls back to it.
+- `init` writes contract 1.2, and an existing profile keeps its version.
+- An item that was already running finishes without the check.
+- The Dockerfile rules: which characters are refused beside `<<`, `# escape=`, and non-ASCII text in a `FROM`. The guide's here-document examples and each kind of refused character were tried with the built `agent-loop project check-environment`.
