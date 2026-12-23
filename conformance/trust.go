@@ -271,19 +271,30 @@ func c10Branch(s *suite) {
 		s.addAdmin(s.env().Human)
 		s.untrusted(s.trustBranch(branch, head, at), ports.TrustAdminNotOwner, head)
 	})
-	s.fresh("Branch/ChecksTheCommitItIsGiven", func(s *suite) {
-		// Nothing of a commit is built before its check, so the check must be
-		// about that commit and not the branch's tip (TECHNICAL-SPEC §8.3).
+	// Nothing of a commit is built before its check, so the check must be about
+	// that commit and not the branch's tip (TECHNICAL-SPEC §8.3). The rulesets
+	// change in an environment of their own, since a host may keep what it read
+	// of them for a poll interval (INTEGRATION-SPEC §9.8 step 3).
+	twoCommits := func(s *suite) (branch string, first, second ports.Commit, at time.Time) {
 		it := s.item()
-		branch, first, at := s.loopBranch(it)
-		var second ports.Commit
+		branch, first, at = s.loopBranch(it)
 		s.coderRun(it, func() {
 			var err error
 			second, err = s.env().Driver.Push(s.env().Coder, branch)
 			s.must(err)
 		})
-		s.trustBranch(branch, first, at)
-		s.trustBranch(branch, second, at)
+		return branch, first, second, at
+	}
+	s.fresh("Branch/ChecksTheCommitItIsGiven", func(s *suite) {
+		branch, first, second, at := twoCommits(s)
+		for _, head := range []ports.Commit{first, second} {
+			if r := s.trustBranch(branch, head, at); len(r.Causes) != 0 {
+				s.t.Errorf("%s is untrusted: %+v", head, r)
+			}
+		}
+	})
+	s.fresh("Branch/NamesTheCommitsOfTheCommitItIsGiven", func(s *suite) {
+		branch, first, second, at := twoCommits(s)
 		s.setRuleset(RulesetLoopBranches, RulesetRemove)
 		if r := s.trustBranch(branch, first, at); !slices.Equal(r.Commits, []ports.Commit{first}) {
 			s.t.Errorf("commits of the first head = %v, want only %s", r.Commits, first)
