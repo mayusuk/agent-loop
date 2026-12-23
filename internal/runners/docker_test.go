@@ -1646,7 +1646,7 @@ func TestNFR7AC1_ASweepCallThatNeverReturnsIsGivenUpAndTheNextSweepRuns(t *testi
 			os.WriteFile(hangs, []byte(tc.hangs), 0o600)
 			// Only the call that hangs is cut short, so a slow machine can't
 			// fail the others.
-			f.d.sweepLimit = func(args []string) time.Duration {
+			f.d.limits = func(args []string) time.Duration {
 				if _, err := os.Stat(hangs); err == nil && strings.HasPrefix(strings.Join(args, " "), tc.hangs) {
 					return 300 * time.Millisecond
 				}
@@ -1745,6 +1745,74 @@ func TestNFR7AC1_ASigtermCallThatNeverReturnsIsLogged(t *testing.T) {
 	}
 	if got := f.logged.String(); !strings.Contains(got, "docker kill --signal TERM failed") || !strings.Contains(got, "no answer within 300ms") {
 		t.Errorf("log = %q", got)
+	}
+}
+
+// TestNFR7AC1_AKillOrRemoveThatNeverReturnsIsGivenUpAndLogged: the run's
+// outcome doesn't change (#596 D2).
+func TestNFR7AC1_AKillOrRemoveThatNeverReturnsIsGivenUpAndLogged(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, hangs, msg string
+		timedOut               bool
+	}{
+		{"SIGKILL", "ignore-term", "kill " + fakeContainer, "docker kill failed", true},
+		{"removal", "exit 0", "rm --force", "docker rm failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			f.mode(tc.mode)
+			os.WriteFile(filepath.Join(f.fake, "hangs"), []byte(tc.hangs), 0o600)
+			f.spec.TimeLimit = time.Minute
+			if tc.timedOut {
+				f.spec.TimeLimit = time.Second
+			}
+			f.d.limits = func(args []string) time.Duration {
+				if strings.HasPrefix(strings.Join(args, " "), tc.hangs) {
+					return 300 * time.Millisecond
+				}
+				return time.Minute
+			}
+			f.d.after = func(d time.Duration) <-chan time.Time {
+				if d == killWait {
+					d = 100 * time.Millisecond // the fake CLI then goes, though SIGKILL hung
+				}
+				return time.After(d)
+			}
+			out, err := f.d.Run(context.Background(), f.spec)
+			if err != nil || out.TimedOut != tc.timedOut {
+				t.Fatalf("timed out %v, err %v, want timed out %v", out.TimedOut, err, tc.timedOut)
+			}
+			got := f.logged.String()
+			for _, want := range []string{tc.msg, "run_id=" + f.spec.RunID, fakeContainer, "no answer within 300ms"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("log has no %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+// TestNFR7AC1_BoundedDockerCallsGetOneMinute: the limit a real worker uses
+// (#596 D1).
+func TestNFR7AC1_BoundedDockerCallsGetOneMinute(t *testing.T) {
+	if got := (&Docker{}).limit([]string{"ps"}); got != time.Minute {
+		t.Errorf("limit = %s, want 1m", got)
+	}
+}
+
+// TestNFR7AC1_OnlyAKillMayFindTheContainerStopped: a container that exits
+// just before the kill is no failure, but one that rm leaves is (#596 D3).
+func TestNFR7AC1_OnlyAKillMayFindTheContainerStopped(t *testing.T) {
+	f := newDockerFixture(t)
+	err := errors.New("Error response from daemon: cannot kill container: a: container 1f is not running")
+	f.d.logFailed("docker kill", "r", err, "a")
+	f.d.logFailed("docker kill --signal TERM", "r", err, "a")
+	if got := f.logged.String(); got != "" {
+		t.Errorf("a kill logged %q", got)
+	}
+	f.d.logFailed("docker rm", "r", err, "a")
+	if f.logged.String() == "" {
+		t.Error("a failed rm was not logged")
 	}
 }
 

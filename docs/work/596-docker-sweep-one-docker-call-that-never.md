@@ -39,9 +39,9 @@ Three failures that agent-loop met in silence or never recovered from. A docker 
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC §7.2 "Sweep": each docker call of a sweep may take 1 minute (`SweepCallLimit`), and the report then says `docker <call>: no answer within 1m0s`. The limit is per call, not per sweep. Why: the spec sets no limit; 1 minute is what the runner already gives `docker kill` and `docker rm`.
+- **D1** [gap] TECHNICAL-SPEC §7.2 "Sweep": each docker call of a sweep may take 1 minute (`CallLimit`), and the report then says `docker <call>: no answer within 1m0s`. The limit is per call, not per sweep. Why: the spec sets no limit; 1 minute is what the runner already gives `docker kill` and `docker rm`.
 - **D2** [gap] TECHNICAL-SPEC §7.2: a `docker kill` or `docker rm` that fails or gets no answer is a warning in the worker's log with `run_id`, `container` and the error. It doesn't change the run's outcome. A SIGTERM call still open when the container ends isn't logged. Why: the spec doesn't say where such a failure shows; the run's result is unaffected and a later sweep removes the container.
-- **D3** [gap] TECHNICAL-SPEC §7.2: a stop or removal isn't logged when every line of docker's error says `No such container`. Why: the runner removes possible leftovers before every run, and some docker versions fail that call when there are none, which would warn on every run.
+- **D3** [gap] TECHNICAL-SPEC §7.2: a stop or removal isn't logged when every line of docker's error says `No such container`, or, for a `docker kill` only, `is not running`. Why: a container that exits just before the kill is no failure; the runner removes possible leftovers before every run, and some docker versions fail that call when there are none, which would warn on every run.
 - **D4** [gap] TECHNICAL-SPEC §6.4 "Build wait": a `hosts.build_id` that isn't a JSON object of builds counts as empty. Until the workers under that name heartbeat again, the host counts as last seen running an unknown build. The value is logged once per process, not on each read. Why: the builds really are unknown then, so no item is shown as waiting for a build that may be running; and the board reads the hosts over and over.
 
 ## Verification

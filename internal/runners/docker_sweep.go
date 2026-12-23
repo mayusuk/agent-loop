@@ -12,20 +12,6 @@ import (
 // SweepInterval is how often a docker worker sweeps (work plan #207 D2).
 const SweepInterval = 5 * time.Minute
 
-// SweepCallLimit is how long one docker call of a sweep may take. A daemon
-// that never answers then fails that sweep, and the next one still runs
-// (work plan #596 D1).
-const SweepCallLimit = time.Minute
-
-// sweepCall runs one docker call of a sweep within its time limit.
-func (d *Docker) sweepCall(ctx context.Context, args ...string) (string, error) {
-	limit := SweepCallLimit
-	if d.sweepLimit != nil {
-		limit = d.sweepLimit(args)
-	}
-	return d.dockerWithin(ctx, limit, args...)
-}
-
 // track marks a run active until the returned function is called, so a
 // sweep never removes a container of a run this runner is running.
 func (d *Docker) track(runID string) func() {
@@ -59,7 +45,7 @@ func (d *Docker) isActive(runID string) bool {
 // the run's tree and the proxy (TECHNICAL-SPEC §7.2, NFR-7 AC1, work plan
 // #164 D11, #207). It returns how many it removed. Resources of other live
 // processes, unlabelled ones and ones it can't read are never touched. Each
-// docker call has a time limit (SweepCallLimit).
+// docker call has a time limit (CallLimit).
 func (d *Docker) Sweep(ctx context.Context) (int, error) {
 	if d.Worker == "" {
 		return 0, nil
@@ -107,7 +93,7 @@ func (d *Docker) Sweep(ctx context.Context) (int, error) {
 		if kind[0] == "network" {
 			rm = []string{"network", "rm"}
 		}
-		if _, err := d.sweepCall(ctx, append(rm, ids...)...); err != nil {
+		if _, err := d.dockerBounded(ctx, append(rm, ids...)...); err != nil {
 			errs = append(errs, err)
 			for _, o := range owners {
 				failed[o] = true
@@ -174,7 +160,7 @@ type leftover struct{ id, run, instance string }
 func (d *Docker) instanceHasResources(ctx context.Context, id string) (bool, error) {
 	for _, kind := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
 		args := append(append([]string{}, kind...), "--filter", "label="+InstanceLabel+"="+id, "--format", "{{.ID}}")
-		out, err := d.sweepCall(ctx, args...)
+		out, err := d.dockerBounded(ctx, args...)
 		if err != nil {
 			return true, err
 		}
@@ -191,7 +177,7 @@ func (d *Docker) instanceHasResources(ctx context.Context, id string) (bool, err
 func (d *Docker) leftovers(ctx context.Context, list []string, label string) ([]leftover, error) {
 	args := append(append([]string{}, list...), "--filter", "label="+label,
 		"--format", `{{.ID}}	{{.Label "`+RunLabel+`"}}	{{.Label "`+InstanceLabel+`"}}`)
-	out, err := d.sweepCall(ctx, args...)
+	out, err := d.dockerBounded(ctx, args...)
 	if err != nil {
 		return nil, err
 	}

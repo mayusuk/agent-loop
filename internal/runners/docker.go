@@ -133,9 +133,9 @@ type Docker struct {
 	// after starts the timers of a run's time limit and of its stop. Nil
 	// means time.After. Tests use it to see what the runner waits for.
 	after func(time.Duration) <-chan time.Time
-	// sweepLimit is how long a sweep's docker call with these arguments may
-	// take. Nil means SweepCallLimit. Tests shorten it for a call that hangs.
-	sweepLimit func(args []string) time.Duration
+	// limits is how long a bounded docker call with these arguments may take.
+	// Nil means CallLimit. Tests shorten it for a call that hangs.
+	limits func(args []string) time.Duration
 }
 
 // killWait is how long after SIGKILL the runner waits for the attached
@@ -344,9 +344,22 @@ func (d *Docker) docker(ctx context.Context, stdin io.Reader, args ...string) (s
 	return strings.TrimSpace(out.String()), nil
 }
 
-// dockerWithin is docker with a time limit of its own, and an error that
+// CallLimit is how long one docker call may take that stops or removes a run's
+// containers, or belongs to a sweep. A daemon that never answers then fails
+// that call, and the worker goes on (work plan #596 D1).
+const CallLimit = time.Minute
+
+func (d *Docker) limit(args []string) time.Duration {
+	if d.limits != nil {
+		return d.limits(args)
+	}
+	return CallLimit
+}
+
+// dockerBounded is docker with a time limit of its own, and an error that
 // says so when the limit, and not ctx, ended the call.
-func (d *Docker) dockerWithin(ctx context.Context, limit time.Duration, args ...string) (string, error) {
+func (d *Docker) dockerBounded(ctx context.Context, args ...string) (string, error) {
+	limit := d.limit(args)
 	lctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	out, err := d.docker(lctx, nil, args...)
@@ -362,9 +375,14 @@ func noAnswer(call string, limit time.Duration) error {
 
 // logFailed logs a stop or removal that failed, with the run and its
 // containers (work plan #596 D2). One that failed only because the
-// containers are gone already did its job.
+// containers are gone already, or a kill of one that has stopped, did its job
+// (D3).
 func (d *Docker) logFailed(call, run string, err error, containers ...string) {
-	if err == nil || alreadyGone(err) {
+	fine := []string{"No such container"}
+	if strings.HasPrefix(call, "docker kill") {
+		fine = append(fine, "is not running")
+	}
+	if err == nil || onlySays(err, fine...) {
 		return
 	}
 	l := d.Logger
@@ -374,11 +392,11 @@ func (d *Docker) logFailed(call, run string, err error, containers ...string) {
 	l.Warn(call+" failed", "run_id", run, "container", strings.Join(containers, " "), "error", err)
 }
 
-// alreadyGone reports whether every line of a docker call's error says that
-// there is no such container.
-func alreadyGone(err error) bool {
+// onlySays reports whether every line of a docker call's error has one of
+// these texts.
+func onlySays(err error, texts ...string) bool {
 	for _, line := range strings.Split(err.Error(), "\n") {
-		if !strings.Contains(line, "No such container") {
+		if !slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(line, t) }) {
 			return false
 		}
 	}
@@ -772,7 +790,7 @@ func (d *Docker) stop(p runPaths, grace time.Duration, cmd *exec.Cmd, done <-cha
 		terr = noAnswer("kill", grace)
 	}
 	logTerm(terr)
-	_, kerr := d.dockerWithin(context.Background(), time.Minute, "kill", p.name)
+	_, kerr := d.dockerBounded(context.Background(), "kill", p.name)
 	d.logFailed("docker kill", p.run, kerr, p.name)
 	select {
 	case err := <-done:
@@ -899,7 +917,7 @@ func (d *Docker) tunnel(ctx context.Context, p runPaths, log io.Writer) {
 // remove removes the run's containers, with a context the run's
 // cancellation doesn't end (D8).
 func (d *Docker) remove(p runPaths) {
-	_, err := d.dockerWithin(context.Background(), time.Minute, "rm", "--force", p.name, p.proxy)
+	_, err := d.dockerBounded(context.Background(), "rm", "--force", p.name, p.proxy)
 	d.logFailed("docker rm", p.run, err, p.name, p.proxy)
 }
 
