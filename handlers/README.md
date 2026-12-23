@@ -21,8 +21,8 @@ contract = "1.2"
 
 Release: **0.5.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
 version 1.1. It ships with agent-loop 0.5.0 and covers every stage: `implement`, `review`, `address`
-and `mint`. This page describes the source in this directory, which will be the next release, for
-contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles below.
+and `mint`. This page describes the source in this directory, which will be the next release,
+for contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles below.
 
 ## Install
 
