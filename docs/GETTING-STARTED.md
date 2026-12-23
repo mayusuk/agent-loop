@@ -494,12 +494,30 @@ A worker from before 0.5.0 doesn't record its version, so while one runs, the bo
 
 Running a second `server start` moves nothing twice and notifies nothing again.
 
+### Going back to 0.5.0
+
+Going back isn't tested, so do it only if you must. A release after 0.5.0 adds two things that 0.5.0
+doesn't accept:
+
+1. Stop the server and every worker.
+2. Remove `max_gate_reruns` from `.agent-loop.toml` if you set it. 0.5.0 refuses a profile with a key
+   it doesn't know.
+3. If you gave the loop app the Actions permission ("Letting the loop rerun CI jobs" in §3), set it
+   back to **No access**. Otherwise 0.5.0's `agent-loop project validate` reports it as an error. The
+   loop itself still runs.
+4. Install 0.5.0 of both programs from the GitHub release `v0.5.0`, and on macOS run
+   `agent-loop sign`. Then start the server and the workers.
+
+0.5.0 checks the items the newer version left running in the same way as an upgrade does. One it
+can't take over waits as `build <newer version>` until a worker of that version runs it or you abort it.
+
 ## 9. Troubleshooting
 
 | Symptom | Check |
 |---|---|
 | Nothing gets picked | Run `agent-loop run --dry-run <project>`: it gives the rule that excludes each issue |
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
+| You get a `tracker_events_missed` notification | The server was away so long that GitHub no longer lists every issue change since its last poll. The loop read the running items again, so closed and assigned issues are handled. Label changes from that time were missed: check `agent-loop board`, and repeat any pause, resume or abort with `agent-loop item pause\|resume\|abort <issue>` |
 | A stage keeps failing | `agent-loop log <issue>` shows each run's log and result |
 | `project validate` reports `handler_not_sandboxed` | The stage uses your own handler with the default `local` runner. Run it in a container ("Use your own handler" in §7) |
 | Every agent run fails on Linux | Claude Code's sandbox can't start. Install `bubblewrap` and `socat` (§1), and read the run's log, which `agent-loop log <issue>` names |

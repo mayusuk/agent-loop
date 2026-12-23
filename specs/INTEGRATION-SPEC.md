@@ -437,7 +437,7 @@ type WorkTracker interface {
 
     Item(ctx context.Context, ref ItemRef) (Item, error)               // markers, state, close reason, assignees, Version
     Candidates(ctx context.Context) ([]Item, error)                   // open items with the ready marker
-    Changes(ctx context.Context, since Cursor) ([]ItemEvent, Cursor, error)
+    Changes(ctx context.Context, since Cursor) ([]ItemEvent, Cursor, error) // ErrCursorLost if the feed can't continue from since
 
     Claim(ctx context.Context, ref ItemRef, expect Version, key IdemKey) (Version, error) // ErrConflict if the item changed
     SetMarker(ctx context.Context, ref ItemRef, m Marker, on bool, key IdemKey) error
@@ -559,6 +559,8 @@ GitHub has no compare-and-set on issues. Only the `ProjectWorkflow` claims items
 GitHub Apps can't be assigned to issues, so `Assign` is false. A human assignee is still read for FR-2 AC1.
 
 ### 9.4 Change feed and polling
+
+When the issue events feed no longer reaches back to the cursor's event, or the cursor can't be read, the tracker's `Changes` returns `ErrCursorLost`, a kind of `ErrConflict`: events may have been missed. An empty cursor gives the feed's current end. TECHNICAL-SPEC §6.2 says how a poll recovers (#550). The code host's cursor is a time window, so it can't fall out of its feed.
 
 `Changes` uses these endpoints, each with its own cursor in `Cursor`:
 

@@ -12,6 +12,12 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ### Fixed
 
+- **A project no longer stops when GitHub's events feed has moved past its last poll** (#550), for
+  example after the server was stopped for a long time. The poll failed with `tracker cursor event ...
+  is no longer in the events feed` and was retried forever. Now it starts from the feed's current end,
+  reads the running items again for closes, assignments and closed blockers it missed, and notifies you
+  with `tracker_events_missed`, since a pause, resume or abort made by label in that time has to be
+  repeated. A project stuck this way recovers on upgrade.
 - **A CI job that never got a runner is no longer treated as a failed check** (#581): the loop started a
   gate fix, the coder found nothing to fix, and the item waited for you. Now the loop asks GitHub to
   run the job again, with no agent run and no gate fix used, both in `checking` and in `merging`. When

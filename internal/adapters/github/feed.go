@@ -30,7 +30,7 @@ func (c cursor) String() string {
 
 func parseCursor(s ports.Cursor) (cursor, error) {
 	parts := strings.Split(string(s), ":")
-	bad := fmt.Errorf("github: bad tracker cursor %q: %w", s, ports.ErrConflict)
+	bad := fmt.Errorf("github: bad tracker cursor %q: %w", s, ports.ErrCursorLost)
 	if len(parts) != 4 || parts[0] != cursorVersion {
 		return cursor{}, bad
 	}
@@ -163,7 +163,7 @@ func (t *Tracker) feedEnd(ctx context.Context) (cursor, error) {
 
 // eventsAfter reads the repository's issue events, newest first, until the
 // event after; it returns the newer ones oldest first. If after is set and
-// no longer in the feed, events were lost: ErrConflict (work plan D5).
+// no longer in the feed, events were lost: ErrCursorLost (work plan D5).
 func (t *Tracker) eventsAfter(ctx context.Context, after int64) ([]issueEvent, error) {
 	var newer []issueEvent
 	found := after == 0
@@ -185,7 +185,7 @@ func (t *Tracker) eventsAfter(ctx context.Context, after int64) ([]issueEvent, e
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("github: tracker cursor event %d is no longer in the events feed: %w", after, ports.ErrConflict)
+		return nil, fmt.Errorf("github: tracker cursor event %d is no longer in the events feed: %w", after, ports.ErrCursorLost)
 	}
 	sort.Slice(newer, func(i, j int) bool { return newer[i].ID < newer[j].ID })
 	return newer, nil

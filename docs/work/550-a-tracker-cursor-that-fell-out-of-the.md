@@ -3,7 +3,7 @@
 **Issue:** [#550](https://github.com/mayusuk/agent-loop/issues/550) (bug)
 **Branch:** `issue/550-a-tracker-cursor-that-fell-out-of-the`
 **Base:** `origin/main @ 4a6a54a` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 Also covers [#574](https://github.com/mayusuk/agent-loop/issues/574) and [#603](https://github.com/mayusuk/agent-loop/issues/603). [#554](https://github.com/mayusuk/agent-loop/issues/554) stays open (see Risks and open questions).
 
@@ -26,9 +26,9 @@ When the tracker's change feed no longer reaches back to the stored cursor, a po
 
 ## Steps
 
-- [ ] #550: failing tests, then the fix, specs, guide and changelog
-- [ ] #574: the full manual `status --post` command
-- [ ] #603: going back to 0.5.0, and the conformance range
+- [x] #550: failing tests, then the fix, specs, guide and changelog
+- [x] #574: the full manual `status --post` command
+- [x] #603: going back to 0.5.0, and the conformance range
 
 ## Acceptance criteria
 
@@ -56,4 +56,4 @@ The repository's standard checks, and the cross-platform builds.
 
 ## Outcome
 
-_To be filled in._
+Done as planned. `Reconcile`, `Candidates` and `Poll` now share the helpers that read a close, a human assignee and a closed dependency, with no change in what they report. #574 also gives the `run` command its three logins and an output directory outside the work tree, which it needs for the same reason. No follow-up issues filed. #554 stays open: there is no owner ruling to record.
