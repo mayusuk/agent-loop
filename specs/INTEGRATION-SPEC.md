@@ -41,8 +41,9 @@ If this spec seems to change product behaviour, `PRODUCT-SPEC.md` wins and this 
 | I15 | A merge call refused as not mergeable is re-checked from the top of the merge-failure order before it escalates (§8.3, TECHNICAL-SPEC §8.1) |
 | I16 | A finding on a line that isn't in the diff, or in a file that isn't in the diff, is posted at the nearest level GitHub accepts, with its location in the text (§5.2) |
 | I17 | A gate fix's input carries **pointers to each failed gate, never its log**: name, conclusion, URL, build system and run reference. The coder reads the build system itself, through read-only connectors (§4.2, §8.3, TECHNICAL-SPEC §7.3). Owner decisions 2026-12-17 (#478, product spec D48) |
+| I18 | **Contract 1.2** tells a handler which Dockerfile describes its environment (`environment`), and adds the mode `environment_failed`, whose input carries the failed check's result and its log as a file (§3.6). The log is given, unlike a gate's (I17), because the worker ran the check itself and no build system holds it. Owner decisions 2026-12-20 (#512, product spec D53) |
 
-I1 to I9 are confirmed by the owner. I10 to I16 were added by the review of 2026-11-15 to fix gaps, and were confirmed by the owner on 2026-11-15. I17 is the owner's decision of 2026-12-17. The owner decisions from that review are listed in §14.
+I1 to I9 are confirmed by the owner. I10 to I16 were added by the review of 2026-11-15 to fix gaps, and were confirmed by the owner on 2026-11-15. I17 is the owner's decision of 2026-12-17. I18 follows from the owner's decisions of 2026-12-20; its field names and formats are this spec's. The owner decisions from that review are listed in §14.
 
 ## 2. Versioning
 

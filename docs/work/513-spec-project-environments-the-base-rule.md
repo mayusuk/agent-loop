@@ -3,7 +3,7 @@
 **Issue:** [#513](https://github.com/mayusuk/agent-loop/issues/513) (feature), with [#521](https://github.com/mayusuk/agent-loop/issues/521) (spec)
 **Branch:** `issue/513-spec-project-environments-the-base-rule`
 **Base:** `origin/main @ 4a6a54a` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -38,10 +38,10 @@ No user doc changes: nothing a user can see changes until #514 to #519 are built
 
 ## Steps
 
-- [ ] PRODUCT-SPEC (#513, #521)
-- [ ] INTEGRATION-SPEC (#513, #521)
-- [ ] TECHNICAL-SPEC (#513, #521)
-- [ ] Verify
+- [x] PRODUCT-SPEC (#513, #521)
+- [x] INTEGRATION-SPEC (#513, #521)
+- [x] TECHNICAL-SPEC (#513, #521)
+- [x] Verify
 
 ## Acceptance criteria
 
@@ -87,3 +87,6 @@ Plan D1 to D12 are the owner's and aren't repeated. These are the details this w
 - D1 is a reading of plan D3 that the owner may want to confirm. The gap it leaves is the one plan D3 accepts.
 - An agent can edit the Dockerfile, so build steps are a way out to any network the Docker daemon reaches, the LAN included. Plan D3 accepts this, and TECHNICAL-SPEC §7.2 says it plainly.
 
+## Outcome
+
+The three specs hold plan D1 to D12 and the details above. No deviation from the approach.
