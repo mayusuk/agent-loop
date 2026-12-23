@@ -3,7 +3,7 @@
 **Issue:** [#630](https://github.com/mayusuk/agent-loop/issues/630) (feature)
 **Branch:** `issue/630-spec-follow-up-from-519-agent-loop`
 **Base:** `origin/main @ 249e971` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -50,4 +50,4 @@ None.
 
 ## Outcome
 
-_Not done yet._
+Done as in Approach. No decision contradicts PRODUCT-SPEC. #648 and #554 are finished; #630 stays open for D5 only. The guide changes in two places: which settings the server and the workers read, and, in the last commit, what happens to items in progress when stages move to Docker.
