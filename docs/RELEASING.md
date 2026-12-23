@@ -24,7 +24,14 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    ```
 
    `scripts/release-gate-bootstrap.sh run` sets all of this itself, from
-   `~/.config/agent-loop/release-gate.conf`, and offers to post the status.
+   `~/.config/agent-loop/release-gate.conf`, and offers to post the status. It
+   also builds the base image from the commit and passes `--docker-image
+   agent-loop-base:dev`; without that flag, tier 4 uses the published `latest`.
+
+   If the bootstrap did the setup, the apps' keys are in its env file, not in
+   the Keychain, which is the default. Add
+   `--secrets env-file --secrets-file ~/.config/agent-loop/release-gate.secrets.env`
+   to the `run` line.
 
    A major release (`vX.0.0` with X ≥ 1) needs tiers 0 to 4; any other,
    including every `v0.Y.0`, needs tiers 0, 1, 2 and 4 (#392). `--release`
