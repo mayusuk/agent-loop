@@ -14,8 +14,9 @@ import (
 // project's environment, built if this host doesn't have it (TECHNICAL-SPEC
 // §7.2 "What it is built from"). It builds from the run's fresh tree, or for
 // a mint, for a commit with no such Dockerfile, and for the fix of an
-// environment that didn't build, from the base branch's tip. A report means the run has ended without its handler; an error is a
-// fault of the host, so the run is made again.
+// environment that didn't build, from the base branch's tip. A report means
+// the run has ended without its handler; an error is a fault of the host, so
+// the run is made again.
 func (r *run) environmentImage(ctx context.Context, logPath string) (string, *StageReport, error) {
 	a := r.a
 	if a.Environment == nil || a.Environments == nil {
