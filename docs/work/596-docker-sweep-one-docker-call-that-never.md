@@ -28,7 +28,7 @@ Three failures that agent-loop met in silence or never recovered from. A docker 
 
 - [ ] #596: failing tests, then the time limits and the logging.
 - [x] #595: failing test, then the message.
-- [ ] #555: failing test, then the repair.
+- [x] #555: failing test, then the repair.
 
 ## Acceptance criteria
 

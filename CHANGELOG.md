@@ -40,6 +40,9 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   was merged twice, or a gate fix followed the merge, `resolved_paths` listed only the paths of the
   reviewed commit's own merge.
 - **The release gate says when it can't read a kept handler run's `result.json` or `run.log`** (#595).
+- **A corrupt `hosts.build_id` in the projection database no longer breaks a worker's heartbeats, the
+  `hosts` command and the board** (#555): the value is ignored and logged, and the host's next
+  heartbeat rewrites it.
 
 ## 0.5.0
 
