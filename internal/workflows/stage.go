@@ -105,6 +105,8 @@ type run struct {
 	// runner enforces.
 	limit    time.Duration
 	deadline time.Time
+	// inputFiles are the files beside input.json the handler reads too.
+	inputFiles []string
 	// checked is the commit that last passed a trust check.
 	checked ports.Commit
 }
@@ -117,7 +119,12 @@ func (r *run) key(parts ...string) ports.IdemKey {
 	if r.stage == contract.StageMint {
 		return ports.IdemKey(fmt.Sprintf("%s#%s:%s", r.req.WorkflowID, r.req.MintID, strings.Join(parts, ":")))
 	}
-	return ports.IdemKey(fmt.Sprintf("%s#%d:%s", r.req.WorkflowID, r.req.Claim, strings.Join(parts, ":")))
+	return recordKey(r.req.WorkflowID, r.req.Claim, parts...)
+}
+
+// recordKey is a record's idempotency key for an item (run.key).
+func recordKey(workflowID string, claim int, parts ...string) ports.IdemKey {
+	return ports.IdemKey(fmt.Sprintf("%s#%d:%s", workflowID, claim, strings.Join(parts, ":")))
 }
 
 // itemBranch is the implement branch: <prefix><item> for n <= 1, otherwise
@@ -270,16 +277,15 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		return StageReport{}, fmt.Errorf("workflows: workspace: %w", err)
 	}
 	defer a.Workspace.Release(context.WithoutCancel(ctx), r.dir)
+	if rep := r.inputMoved(); rep != nil {
+		return *rep, nil
+	}
 	if mint {
 		// The tip Prepare fetched, which a new plan branch starts from, read
 		// before the handler runs, so it can't move it (#157 D5, review R6).
 		if r.baseTip, err = a.Git.FetchedHead(ctx, r.dir, a.Repo.BaseBranch); err != nil {
 			return StageReport{}, fmt.Errorf("workflows: base tip: %w", err)
 		}
-	}
-
-	if rep := r.gatesMoved(); rep != nil {
-		return *rep, nil
 	}
 
 	image := sc.Image
@@ -292,8 +298,9 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		}
 	}
 	// The workflow's trust check covers the commit it was made on only, and
-	// the tree can be at a later one (FR-13 AC5).
-	if req.Run.Trust != nil && req.Run.Change != "" && r.checked != r.dir.Head {
+	// the tree can be at a later one (FR-13 AC5). This also covers the fix of
+	// an environment that didn't build, whose image isn't built from its tree.
+	if req.Run.Trust != nil && r.checked != r.dir.Head {
 		if rep, err := r.refusedTree(ctx, false); err != nil {
 			return StageReport{}, err
 		} else if rep != nil {
@@ -372,6 +379,7 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 		Dir:        r.dir,
 		RepoURL:    a.Repo.URL,
 		InputPath:  inputPath,
+		InputFiles: r.inputFiles,
 		ResultPath: filepath.Join(r.runDir, "result.json"),
 		OutDir:     r.outDir,
 		LogPath:    logPath,
@@ -596,6 +604,13 @@ func (r *run) writeInput(ctx context.Context) error {
 		in.Address = &contract.AddressInput{Mode: ad.Mode, AnswerFindings: nonNil(ad.AnswerFindings), AnswerManual: nonNil(ad.AnswerManual),
 			FailedGates: r.a.withHints(ad.FailedGates)}
 	}
+	if rs.EnvironmentCheck != nil {
+		log, err := r.fixInput(&in)
+		if err != nil {
+			return err
+		}
+		r.inputFiles = []string{log}
+	}
 	r.in = in
 	data, err := json.MarshalIndent(in, "", "  ")
 	if err != nil {
@@ -734,7 +749,8 @@ func (r *run) branchN() int {
 
 // postImplement checks that done.head is the branch's remote head, then
 // opens the change as the coder identity, linked to the item, or adopts the
-// one that appeared meanwhile (INTEGRATION-SPEC §5.2 implement).
+// one that appeared meanwhile (INTEGRATION-SPEC §5.2 implement). A held
+// result is kept for PostHeld instead (TECHNICAL-SPEC §8.5).
 func (r *run) postImplement(ctx context.Context, d *contract.ImplementDone) (StageReport, error) {
 	a := r.a
 	head, err := a.Git.RemoteHead(ctx, a.Repo, r.branch)
@@ -754,24 +770,16 @@ func (r *run) postImplement(ctx context.Context, d *contract.ImplementDone) (Sta
 	if err != nil {
 		return StageReport{}, err
 	}
-	key := r.key("open_change", r.branch)
-	rec, err := record(contract.Record{Type: contract.RecordChange, Key: string(key), Item: r.req.Item, N: r.branchN()})
-	if err != nil {
-		return StageReport{}, err
-	}
-	n := ports.NewChange{
-		Item: ports.ItemRef(r.req.Item), Branch: r.branch, Base: a.Repo.BaseBranch,
-		Title: a.text(d.Change.Title), Body: a.text(body), Record: rec,
-	}
-	var ref ports.ChangeRef
-	err = a.retry(ctx, func() (err error) {
-		ref, err = a.Host.OpenChange(ctx, n, ports.IdentityCoder, key)
-		return err
-	})
-	if err != nil {
-		return StageReport{}, err
-	}
 	res := r.result(contract.OutcomeDone)
+	if r.req.Run.Hold {
+		res.Held = true
+		res.Implement = &core.ImplementOutcome{Head: d.Head}
+		return StageReport{Result: res}, r.hold(heldFile{Title: d.Change.Title, Body: body})
+	}
+	ref, err := a.openChange(ctx, r.req.Item, r.branch, r.branchN(), r.key("open_change", r.branch), d.Change.Title, body)
+	if err != nil {
+		return StageReport{}, err
+	}
 	res.Implement = &core.ImplementOutcome{Change: string(ref), Head: d.Head}
 	return StageReport{Result: res}, nil
 }

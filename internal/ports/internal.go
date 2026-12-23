@@ -71,23 +71,33 @@ type EnvironmentError struct {
 	Reason string
 	// NoDockerfile: the commit has no such Dockerfile at all.
 	NoDockerfile bool
+	// ExitCode is docker build's, or contract.NoExitCode when docker build
+	// itself didn't fail. It is never 0.
+	ExitCode int
 }
 
 func (e *EnvironmentError) Error() string {
 	return "the project environment didn't build: " + e.Reason
 }
 
-// RunSpec is one handler run.
+// RunSpec is one handler run, or with Check one environment check.
 type RunSpec struct {
+	// Check: the run is the project's environment check, in the docker
+	// runner (TECHNICAL-SPEC §7.2 "The environment check's container"). It
+	// uses only RunID, Command, Dir, LogPath, TimeLimit, Runner, Image,
+	// Egress and Caches. The outcome's exit code is the command's own; an
+	// error is a host fault, which says nothing about the commit.
+	Check      bool
 	RunID      string // INTEGRATION-SPEC §4.1 run_id
 	Command    []string
 	Dir        Dir
 	RepoURL    string // the repository's URL; the credential helper serves only its host
 	Env        map[string]string
-	InputPath  string // AGENT_LOOP_INPUT
-	ResultPath string // AGENT_LOOP_RESULT
-	OutDir     string // AGENT_LOOP_OUT
-	LogPath    string // where the redacted stdout and stderr go
+	InputPath  string   // AGENT_LOOP_INPUT
+	InputFiles []string // files of InputPath's directory that the handler may read too
+	ResultPath string   // AGENT_LOOP_RESULT
+	OutDir     string   // AGENT_LOOP_OUT
+	LogPath    string   // where the redacted stdout and stderr go
 	TimeLimit  time.Duration
 	// Runner is the stage's runner from the profile: "local" (also when
 	// empty), "local-unsandboxed" or "docker" (TECHNICAL-SPEC §7.2).

@@ -32,10 +32,11 @@ type Policy struct {
 	// Environment: the project has a container environment, and
 	// MaxEnvironmentFixes is its environment.max_fixes (product spec FR-3
 	// AC4, AC6, TECHNICAL-SPEC §8.5). With an environment a review also
-	// needs the trust check (§8.3). No rule reads the rest until the
-	// environment check is built (#518).
-	Environment         bool `json:",omitempty"`
-	MaxEnvironmentFixes int  `json:",omitempty"`
+	// needs the trust check (§8.3). EnvironmentFixStages are the coder stages
+	// whose contract has environment fixes (1.2 or later).
+	Environment          bool             `json:",omitempty"`
+	MaxEnvironmentFixes  int              `json:",omitempty"`
+	EnvironmentFixStages []contract.Stage `json:",omitempty"`
 	// Stages holds each stage's limits, keyed by stage (implement, review,
 	// address, merge, mint, materialise; work plan #155 D9).
 	Stages map[contract.Stage]StageLimits
@@ -58,15 +59,16 @@ type StageLimits struct {
 
 // The defaults (TECHNICAL-SPEC §13, FR-16 AC1).
 const (
-	DefaultMaxRounds         = 3
-	DefaultResumeRounds      = 1
-	DefaultBlockingThreshold = 4
-	DefaultAddressThreshold  = 1
-	DefaultMaxBaseUpdates    = 3
-	DefaultMaxGateFixes      = 2
-	DefaultMaxGateReruns     = 2
-	DefaultTimeLimit         = 2 * time.Hour
-	DefaultAttempts          = 2
+	DefaultMaxRounds           = 3
+	DefaultResumeRounds        = 1
+	DefaultBlockingThreshold   = 4
+	DefaultAddressThreshold    = 1
+	DefaultMaxBaseUpdates      = 3
+	DefaultMaxGateFixes        = 2
+	DefaultMaxGateReruns       = 2
+	DefaultMaxEnvironmentFixes = 2
+	DefaultTimeLimit           = 2 * time.Hour
+	DefaultAttempts            = 2
 )
 
 func orDefault(v, d int) int {
@@ -87,6 +89,10 @@ func (p Policy) addressThreshold() int {
 func (p Policy) maxBaseUpdates() int { return orDefault(p.MaxBaseUpdates, DefaultMaxBaseUpdates) }
 func (p Policy) maxGateFixes() int   { return orDefault(p.MaxGateFixes, DefaultMaxGateFixes) }
 func (p Policy) maxGateReruns() int  { return orDefault(p.MaxGateReruns, DefaultMaxGateReruns) }
+
+func (p Policy) maxEnvironmentFixes() int {
+	return orDefault(p.MaxEnvironmentFixes, DefaultMaxEnvironmentFixes)
+}
 
 func (p Policy) limits(st contract.Stage) StageLimits {
 	l := p.Stages[st]

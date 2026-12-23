@@ -253,22 +253,25 @@ func TestMarker_FindInBody(t *testing.T) {
 
 func TestRecordsSchemaRejects(t *testing.T) {
 	bad := map[string]string{
-		"no key":                `{"type":"followup","change":"57"}`,
-		"unknown type":          `{"type":"vote","key":"k"}`,
-		"review without commit": `{"type":"review","key":"k","item":"42","change":"57","kind":"round","findings":[]}`,
-		"review bad score":      `{"type":"review","key":"k","item":"42","change":"57","commit":"c","kind":"round","findings":[{"id":"F1","score":9,"status":"open"}]}`,
-		"status bad event":      `{"type":"status","key":"k","event":"poke"}`,
-		"status bad reason":     `{"type":"status","key":"k","event":"escalate","reason":"Round Limit"}`,
-		"status bad cause":      `{"type":"status","key":"k","event":"escalate","reason":"untrusted_commit","trust_causes":["unknown"]}`,
-		"gate_fix no attempt":   `{"type":"status","key":"k","event":"gate_fix","gates":["test"]}`,
-		"gate_fix attempt 0":    `{"type":"status","key":"k","event":"gate_fix","attempt":0,"gates":["test"]}`,
-		"gate_fix no gates":     `{"type":"status","key":"k","event":"gate_fix","attempt":1}`,
-		"gate_fix empty gates":  `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[]}`,
-		"gate_fix blank gate":   `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[""]}`,
-		"reply bad kind":        `{"type":"reply","key":"k","finding":"F1","kind":"done"}`,
-		"change without n":      `{"type":"change","key":"k","item":"42"}`,
-		"v 2":                   `{"type":"followup","key":"k","change":"57","v":2}`,
-		"plan bad key":          `{"type":"plan","key":"k","plan":"Plan A","tasks":[]}`,
+		"no key":                      `{"type":"followup","change":"57"}`,
+		"unknown type":                `{"type":"vote","key":"k"}`,
+		"review without commit":       `{"type":"review","key":"k","item":"42","change":"57","kind":"round","findings":[]}`,
+		"review bad score":            `{"type":"review","key":"k","item":"42","change":"57","commit":"c","kind":"round","findings":[{"id":"F1","score":9,"status":"open"}]}`,
+		"status bad event":            `{"type":"status","key":"k","event":"poke"}`,
+		"status bad reason":           `{"type":"status","key":"k","event":"escalate","reason":"Round Limit"}`,
+		"status bad cause":            `{"type":"status","key":"k","event":"escalate","reason":"untrusted_commit","trust_causes":["unknown"]}`,
+		"environment_fix no attempt":  `{"type":"status","key":"k","event":"environment_fix","commits":["c1"]}`,
+		"environment_fix no commits":  `{"type":"status","key":"k","event":"environment_fix","attempt":1}`,
+		"environment_fix two commits": `{"type":"status","key":"k","event":"environment_fix","attempt":1,"commits":["c1","c2"]}`,
+		"gate_fix no attempt":         `{"type":"status","key":"k","event":"gate_fix","gates":["test"]}`,
+		"gate_fix attempt 0":          `{"type":"status","key":"k","event":"gate_fix","attempt":0,"gates":["test"]}`,
+		"gate_fix no gates":           `{"type":"status","key":"k","event":"gate_fix","attempt":1}`,
+		"gate_fix empty gates":        `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[]}`,
+		"gate_fix blank gate":         `{"type":"status","key":"k","event":"gate_fix","attempt":1,"gates":[""]}`,
+		"reply bad kind":              `{"type":"reply","key":"k","finding":"F1","kind":"done"}`,
+		"change without n":            `{"type":"change","key":"k","item":"42"}`,
+		"v 2":                         `{"type":"followup","key":"k","change":"57","v":2}`,
+		"plan bad key":                `{"type":"plan","key":"k","plan":"Plan A","tasks":[]}`,
 	}
 	for name, doc := range bad {
 		if err := schemaCheck(t, RecordsSchema, []byte(doc)); err == nil {
@@ -313,6 +316,28 @@ func TestIssue401_StatusRecordTrustCauses(t *testing.T) {
 	none, _ := EncodeMarker(Record{Type: RecordStatus, Key: "k", Event: EventClaim})
 	if strings.Contains(none, "trust_causes") {
 		t.Errorf("a record with no causes writes the field: %s", none)
+	}
+}
+
+// TestFR3AC6_EnvironmentFixRecords: an environment_fix record and an
+// environment_check_failed escalation validate and round-trip
+// (INTEGRATION-SPEC §6.5).
+func TestFR3AC6_EnvironmentFixRecords(t *testing.T) {
+	for _, rec := range []Record{
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventEnvironmentFix, Claim: 1, Attempt: 2, Commits: []string{"c1"}},
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventEscalate, Reason: ReasonEnvironmentCheckFailed, Claim: 1, Attempt: 2, Commits: []string{"c1"}},
+		{Type: RecordStatus, Key: "k", Item: "42", Event: EventEscalate, Reason: ReasonEnvironmentCheckFailed, Claim: 1, Commits: []string{"c1"}},
+	} {
+		m, err := EncodeMarker(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schemaCheck(t, RecordsSchema, []byte(m[len("<!-- agent-loop:v1 "):len(m)-len(" -->")])); err != nil {
+			t.Errorf("%s fails records.schema.json: %v", m, err)
+		}
+		if back, err := DecodeMarker(m); err != nil || back.Attempt != rec.Attempt || strings.Join(back.Commits, ",") != "c1" {
+			t.Errorf("round trip %+v, %v", back, err)
+		}
 	}
 }
 

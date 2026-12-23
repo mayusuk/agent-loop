@@ -428,10 +428,17 @@ func (l *Local) configureHelper(ctx context.Context, dir, socket string) error {
 // repository in dir: an empty entry first clears every helper from the
 // owner's global or system config.
 func setCredentialHelper(ctx context.Context, dir, helper string) error {
-	if _, err := gitIn(ctx, dir, "config", "--local", "--replace-all", "credential.helper", ""); err != nil {
+	if err := clearCredentialHelper(ctx, dir); err != nil {
 		return err
 	}
 	_, err := gitIn(ctx, dir, "config", "--local", "--add", "credential.helper", helper)
+	return err
+}
+
+// clearCredentialHelper leaves the git repository in dir with no credential
+// helper.
+func clearCredentialHelper(ctx context.Context, dir string) error {
+	_, err := gitIn(ctx, dir, "config", "--local", "--replace-all", "credential.helper", "")
 	return err
 }
 

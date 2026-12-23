@@ -127,6 +127,9 @@ func ConfigChanges(a, b ProjectConfig) []string {
 	add(pa.NoGateFixes != pb.NoGateFixes, "stages.address.contract")
 	add(pa.Environment != pb.Environment, "environment.dockerfile")
 	add(pa.MaxEnvironmentFixes != pb.MaxEnvironmentFixes, "environment.max_fixes")
+	for _, st := range slices.Concat(pa.EnvironmentFixStages, pb.EnvironmentFixStages) {
+		add(slices.Contains(pa.EnvironmentFixStages, st) != slices.Contains(pb.EnvironmentFixStages, st), "stages."+string(st)+".contract")
+	}
 	add(pa.ProviderWait != pb.ProviderWait, "limits.provider_wait")
 	add(pa.NoGateCheck != pb.NoGateCheck, "gate check before review")
 	for _, st := range stageUnion(pa.Stages, pb.Stages) {

@@ -65,7 +65,7 @@ func (a *Activities) PostStatus(ctx context.Context, req StatusRequest) (string,
 	if err != nil {
 		return "", err
 	}
-	body := a.statusText(act)
+	body := a.statusText(req.Item, act)
 	if req.DetailFile != "" {
 		b, err := os.ReadFile(req.DetailFile)
 		if err != nil {
@@ -118,6 +118,7 @@ var reasonText = map[string]string{
 	core.ReasonForkChange:                "the change is from a fork, which the loop never trusts",
 	core.ReasonEmptyReviewNeedsDismissal: "an empty \"changes requested\" review blocks the merge; only dismissing it clears it",
 	core.ReasonGateFailed:                "a required gate failed, and the coder has no gate fix left (or the address handler can't fix gates)",
+	core.ReasonEnvironmentCheckFailed:    "the project's environment check failed, and the coder can't fix it any more",
 	core.ReasonBaseGateFailed:            "a required gate failed, and it fails on the base branch too, so the change didn't cause it",
 	core.ReasonGateNotStarted:            "a required gate's job never got a runner, so nothing was tested, and the loop can't run it again",
 	core.ReasonMergeRefused:              "the code host refused the merge",
@@ -149,7 +150,7 @@ var rerunStopText = map[core.RerunStop]string{
 
 // statusText is the comment's plain-language text. It names references
 // only: reason codes, stages and IDs.
-func (a *Activities) statusText(act core.PostStatus) string {
+func (a *Activities) statusText(item string, act core.PostStatus) string {
 	var b strings.Builder
 	why := reasonText[act.Reason]
 	if why == "" && act.Reason != "" {
@@ -169,6 +170,8 @@ func (a *Activities) statusText(act core.PostStatus) string {
 		b.WriteString(".")
 	case contract.EventGateFix:
 		fmt.Fprintf(&b, "agent-loop: a required gate failed, so the coder is fixing it before the review (gate fix %d).", act.Attempt)
+	case contract.EventEnvironmentFix:
+		fmt.Fprintf(&b, "agent-loop: the environment check failed at this commit, so the coder is fixing it before the result is posted (environment fix %d).", act.Attempt)
 	case contract.EventResume:
 		b.WriteString("agent-loop resumed this item.")
 		if act.RoundsAdded != nil && *act.RoundsAdded > 0 {
@@ -201,6 +204,20 @@ func (a *Activities) statusText(act core.PostStatus) string {
 	list("Gates", act.Gates)
 	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateFailed && act.Attempt > 0 {
 		fmt.Fprintf(&b, "\n\nGate fixes tried: %d.", act.Attempt)
+	}
+	if c := act.EnvironmentCheck; c != nil {
+		what := a.checkText(*c)
+		b.WriteString("\n\n" + strings.ToUpper(what[:1]) + what[1:] + ".")
+		if act.Event == contract.EventEscalate {
+			if act.NoEnvironmentFixes {
+				b.WriteString("\n\nThe " + string(act.Stage) + " handler doesn't support environment fixes (it declares a contract below 1.2).")
+			}
+			if act.Attempt > 0 {
+				fmt.Fprintf(&b, "\n\nEnvironment fixes tried: %d.", act.Attempt)
+			}
+			b.WriteString("\n\nResuming runs the check again on the branch's head, so push a fix first if the change needs one.")
+		}
+		b.WriteString("\n\nThe check's log is on the worker: `agent-loop log " + item + "`.")
 	}
 	if act.Event == contract.EventEscalate && act.Reason == core.ReasonGateNotStarted {
 		list("Jobs that never started", act.Links)

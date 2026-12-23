@@ -15,9 +15,10 @@ import (
 // environmentImage is the image of a docker stage that names none: the
 // project's environment, built if this host doesn't have it (TECHNICAL-SPEC
 // §7.2 "What it is built from"). It builds from the run's fresh tree, or for
-// a mint, and for a commit with no such Dockerfile, from the base branch's
-// tip. A report means the run has ended without its handler; an error is a
-// fault of the host, so the run is made again.
+// a mint, for a commit with no such Dockerfile, and for the fix of an
+// environment that didn't build, from the base branch's tip. A report means
+// the run has ended without its handler; an error is a fault of the host, so
+// the run is made again.
 func (r *run) environmentImage(ctx context.Context, logPath string) (string, *StageReport, error) {
 	a := r.a
 	if a.Environment == nil || a.Environments == nil {
@@ -31,7 +32,12 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 		}
 	}
 	mint := r.stage == contract.StageMint
-	if !mint && r.dir.Head != tip {
+	// An environment fix can't run in the environment it has to fix: nothing
+	// is built from its tree then, and runStage checks the tree's commit
+	// before the handler runs on it.
+	c := r.req.Run.EnvironmentCheck
+	broken := c != nil && c.Step == contract.StepBuild
+	if !mint && !broken && r.dir.Head != tip {
 		if rep, err := r.refusedTree(ctx, true); err != nil || rep != nil {
 			return "", rep, err
 		}
@@ -63,9 +69,13 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 
 	var image string
 	var err error
-	if mint {
+	switch {
+	case mint:
 		image, err = fromBase("")
-	} else {
+	case broken:
+		image, err = fromBase(fmt.Sprintf("the environment of %s didn't build, so its fix uses the environment of %s at %s",
+			c.Head, a.Repo.BaseBranch, tip))
+	default:
 		image, err = build(r.dir.Path, "")
 		var ee *ports.EnvironmentError
 		if errors.As(err, &ee) && ee.NoDockerfile && r.dir.Head != tip {
@@ -89,19 +99,27 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	return "", nil, fmt.Errorf("workflows: project environment: %w", err)
 }
 
-// gatesMoved ends a gate fix whose tree isn't at the head its gates failed on,
-// for any runner and whatever commit was checked: the core reads the new
-// head's gates first (FR-5 AC8, TECHNICAL-SPEC §8.4). Nil for other runs.
-func (r *run) gatesMoved() *StageReport {
+// inputHead is the head that the failure in the run's input was found on: a
+// gate fix's gates or an environment fix's check. Empty for other runs.
+func (r *run) inputHead() string {
 	rs := r.req.Run
-	if rs.Address == nil || rs.Address.Mode != contract.ModeGateFailed {
-		return nil
+	switch {
+	case rs.EnvironmentCheck != nil:
+		return rs.EnvironmentCheck.Head
+	case rs.Address == nil || rs.Address.Mode != contract.ModeGateFailed:
+		return ""
+	case rs.Address.GatesHead != "":
+		return rs.Address.GatesHead
 	}
-	head := rs.Address.GatesHead
-	if head == "" {
-		head = rs.Head
-	}
-	if head == "" || string(r.dir.Head) == head {
+	return rs.Head
+}
+
+// inputMoved ends a fix whose tree isn't at that head, for any runner and
+// whatever commit was checked, before anything is built: the core reads the
+// new head's gates (FR-5 AC8, TECHNICAL-SPEC §8.4) or checks its environment
+// (§8.5) first. Nil for other runs.
+func (r *run) inputMoved() *StageReport {
+	if head := r.inputHead(); head == "" || string(r.dir.Head) == head {
 		return nil
 	}
 	return r.moved(r.dir.Head)
@@ -127,12 +145,6 @@ const maxTrustDelay = 30 * time.Second
 // the run waits for it, within its time limit.
 func (r *run) refusedTree(ctx context.Context, exact bool) (*StageReport, error) {
 	a, rs := r.a, r.req.Run
-	if rs.Change == "" {
-		// CodeHost.TrustBranch, the check of a branch with no change, comes
-		// with the environment check (#518).
-		rep := r.failed(fmt.Sprintf("the project environment wasn't built: branch %s has commits but no change yet, and agent-loop can't check who pushed them", r.branch))
-		return &rep, nil
-	}
 	if exact && rs.Head != "" && string(r.dir.Head) != rs.Head {
 		return r.moved(r.dir.Head), nil
 	}
@@ -175,7 +187,14 @@ func (r *run) refusedTree(ctx context.Context, exact bool) (*StageReport, error)
 // code host still shows the head before the push of that commit.
 func (r *run) checkTree(ctx context.Context) (rep *StageReport, late bool, err error) {
 	a, rs := r.a, r.req.Run
-	tr, err := a.Host.Trust(ctx, ports.ChangeRef(rs.Change))
+	what := rs.Change
+	var tr ports.TrustReport
+	if what == "" {
+		what = r.branch
+		tr, err = a.trustBranch(ctx, r.req.Item, what, r.dir.Head)
+	} else {
+		tr, err = a.Host.Trust(ctx, ports.ChangeRef(what))
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -193,7 +212,7 @@ func (r *run) checkTree(ctx context.Context) (rep *StageReport, late bool, err e
 		return nil, true, nil
 	}
 	if cr := trustReport(tr); cr.Check(rs.Approved).Untrusted {
-		logUntrusted(ctx, rs.Change, tr)
+		logUntrusted(ctx, what, tr)
 		return &StageReport{Refused: &core.TrustRefused{At: core.At{Time: a.now()}, RunID: rs.RunID, Report: cr}}, false, nil
 	}
 	r.checked = r.dir.Head
