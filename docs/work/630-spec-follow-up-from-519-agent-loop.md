@@ -26,7 +26,7 @@ INTEGRATION is "INT", TECHNICAL is "TECH".
 ## Steps
 
 - [x] #630: INTEGRATION-SPEC
-- [ ] #648: TECHNICAL-SPEC
+- [x] #648: TECHNICAL-SPEC
 - [ ] #554: the ruling
 - [ ] Leftovers
 - [ ] Last, on its own: the guide's note for #639
