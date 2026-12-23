@@ -310,9 +310,9 @@ in it before it shows you a coder's work. This needs the release after 0.5.0.
 
 #### Set up an environment
 
-> **Items in progress don't have to finish before you move your stages to Docker.** Restart the workers in
-> step 5, with Docker running: a worker looks for Docker only when it starts. A restarted worker also takes
-> the next runs of those items, and a stage you moved then runs in the container.
+> **Move stages to Docker only while no item is in progress** (`agent-loop board` shows none). A running item
+> keeps the settings it started with, and once your stages use Docker, a restarted worker may no longer take
+> that item's next run ([#639](https://github.com/mayusuk/agent-loop/issues/639)).
 
 **1. Check Docker** on the machine that runs the worker. An environment needs Docker Engine 23.0 or later:
 

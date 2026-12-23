@@ -18,7 +18,7 @@ Earlier folds: #266, #466, #605, #610, #625 (PR #643). Each entry was checked ag
 INTEGRATION is "INT", TECHNICAL is "TECH".
 
 - **#630** (#519). D1: already in INT §12.4 "Contract versions" (PR #631), and complete: it says what `resultVersion` does. Only its sentence on which release reports which version was out of date. D2: INT §12.4 "Project environments", because it is a rule of the starter handler and not of the contract. D3: INT §12.4, the bullet on the contract versions a release names. D4: INT §12.4 "Project environments". D5 (open): needs the owner; no text changes. D6: INT §12.2 step 6, and §12.4's profile example, its note and "Gate fix".
-- **#648** (#520). D1: TECH T10. D2: a workaround for #639, which PR #647 fixes; the guide's note changes in the last commit. D3: about what that change listed in the changelogs, so nothing for a spec. D4: TECH §7.2 "The base rule". D5: already in TECH §7.2 "When it is built".
+- **#648** (#520). D1: TECH T10. D2: a workaround for #639, which PR #647 fixes; that PR also rewrites the guide's note. D3: about what that change listed in the changelogs, so nothing for a spec. D4: TECH §7.2 "The base rule". D5: already in TECH §7.2 "When it is built".
 - **#554**: the ruling in `docs/work/524-*.md` D8, and the two phrases it makes stale. The change it suggests to `wf.py` isn't in this repository.
 - **Leftovers**: TECH §8.1 (PR #643 R5): `CheckMerge` reads 3 times in all, not once and 3 times again. The guide's settings lists (PR #649 R11): the server reads the implement and address stages' `contract` for environment fixes. The worker reads `contract` too, so its list names it (TECH §13).
 - **The plan `docs/plans/2026-12-20-per-project-container-environments.md`** doesn't change: plans here keep "Issues created" after their work is done, and have no task states. The tracking issue #512 has them.
@@ -29,7 +29,6 @@ INTEGRATION is "INT", TECHNICAL is "TECH".
 - [x] #648: TECHNICAL-SPEC
 - [x] #554: the ruling
 - [x] Leftovers
-- [x] Last, on its own: the guide's note for #639
 
 ## Acceptance criteria
 
@@ -46,8 +45,7 @@ None.
 ## Risks and open questions
 
 - #630 D5 is the owner's to settle: whether review and mint prompts say anything about the environment. #630 stays open for it.
-- The last commit is true only once PR #647 is merged. If this merges first, drop that commit.
 
 ## Outcome
 
-Done as in Approach. No decision contradicts PRODUCT-SPEC. #648 and #554 are finished; #630 stays open for D5 only. The guide changes in two places: which settings the server and the workers read, and, in the last commit, what happens to items in progress when stages move to Docker.
+Done as in Approach. No decision contradicts PRODUCT-SPEC. #648 and #554 are finished; #630 stays open for D5 only. The guide changes only in which settings the server and the workers read. Review round 1: R2 took out the guide's note for #639, which PR #647 rewrites; R3 corrected a count in TECH §13.
