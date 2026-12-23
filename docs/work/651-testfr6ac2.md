@@ -48,4 +48,4 @@ None.
 
 ## Outcome
 
-Done as planned. The failure was in the tests, not the product: no product code changed, and no user docs or changelog entry are needed. The TECHNICAL-SPEC sentence now matches `internal/releasegate/runconfig.go`, which writes `contract.Version` in every profile, and the e2e seed's `1.1`. No follow-up issues.
+Done as planned. The failure was in the tests, not the product: no product code changed, and no user docs or changelog entry are needed. The TECHNICAL-SPEC sentence now matches `internal/releasegate/runconfig.go`, which writes `contract.Version` on every stage of the scripted, Claude and starter profiles and on `mint` in the mint profile, and the e2e seed's `1.1` (review R2). `docs/LIVE-SCENARIO.md` had the same old version (review R3). No follow-up issues.
