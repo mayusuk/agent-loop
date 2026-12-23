@@ -4,13 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
@@ -28,13 +38,13 @@ func TestTECH64_AWorkerStartsTheQueuesOfWaitingRuns(t *testing.T) {
 	var out, errOut strings.Builder
 	q := &queueSet{
 		caps: []string{"agent", "docker", "x"}, stages: stages, project: "p", runs: db,
-		polled: workflows.WorkerQueues([]string{"agent", "docker", "x"}, stages, false),
-		start: func(q string) error {
+		profile: workflows.WorkerQueues([]string{"agent", "docker", "x"}, stages, false), added: map[string]func(){},
+		start: func(q string) (func(), error) {
 			if fail != nil {
-				return fmt.Errorf("queue %s: %w", q, fail)
+				return nil, fmt.Errorf("queue %s: %w", q, fail)
 			}
 			started = append(started, q)
-			return nil
+			return func() { t.Errorf("stopped %s", q) }, nil
 		},
 		outdated: func() error { return outdated },
 		stdout:   &out, stderr: &errOut,
@@ -75,6 +85,170 @@ func TestTECH64_AWorkerStartsTheQueuesOfWaitingRuns(t *testing.T) {
 	q.poll(ctx)
 	if !strings.Contains(errOut.String(), "disk") {
 		t.Errorf("stderr %q doesn't say why", errOut.String())
+	}
+}
+
+// TestTECH64_AWorkerStopsTheQueuesItAdded (#639, #640 D9): it no longer polls an
+// added queue once its profile is outdated, since a new item's run can wait
+// there by then, or once no run waits on it. The profile's own queues stay.
+func TestTECH64_AWorkerStopsTheQueuesItAdded(t *testing.T) {
+	// The stages used docker when the item started, and are local now.
+	waiting := waitingSets{{"agent", "docker"}}
+	var outdated error
+	var log []string
+	var out, errOut strings.Builder
+	stages := map[contract.Stage][]string{contract.StageReview: {"agent"}}
+	caps := []string{"agent", "docker"}
+	q := &queueSet{caps: caps, stages: stages, project: "p", runs: &waiting,
+		profile: workflows.WorkerQueues(caps, stages, false), added: map[string]func(){},
+		start: func(q string) (func(), error) {
+			log = append(log, "start "+q)
+			return func() { log = append(log, "stop "+q) }, nil
+		},
+		outdated: func() error { return outdated }, stdout: &out, stderr: &errOut}
+	step := func(what string, want ...string) {
+		t.Helper()
+		log = nil
+		q.poll(context.Background())
+		q.poll(context.Background())
+		if !slices.Equal(log, want) {
+			t.Errorf("%s: %v, want %v", what, log, want)
+		}
+	}
+	const queue = "cap:agent+docker"
+	step("an item's run waits", "start "+queue)
+
+	// The owner moves the stages back to docker and reloads the project: a new
+	// item's run now waits on the same queue, for the docker runner.
+	outdated = errors.New("restart it")
+	step("the profile changed", "stop "+queue)
+	if s := errOut.String(); strings.Count(s, "no longer polls "+queue+", which items in progress use: restart it") != 1 ||
+		strings.Count(s, "not polling "+queue+", which a waiting run uses: restart it") != 1 {
+		t.Errorf("stderr %q doesn't say it once", s)
+	}
+	outdated = nil
+	step("the profile is the loaded one again", "start "+queue)
+
+	waiting = nil
+	step("no run waits any more", "stop "+queue)
+	if !strings.Contains(out.String(), "no longer polls "+queue+": no run waits on it") {
+		t.Errorf("stdout %q doesn't say so", out.String())
+	}
+	waiting = waitingSets{{"agent", "docker"}}
+	step("the item's next run", "start "+queue)
+
+	// A read that fails says nothing about the queues, but the profile does.
+	q.runs = failingRuns{}
+	step("the runs can't be read")
+	outdated = errors.New("restart it")
+	step("and the profile changed", "stop "+queue)
+}
+
+type waitingSets [][]string
+
+func (w *waitingSets) WaitingCaps(context.Context, string) ([][]string, error) { return *w, nil }
+
+// TestLiveTECH64_StoppingAQueueLeavesItsRun (#640 D9): on a real Temporal server,
+// a run in progress on an added queue goes on after the queue's worker stopped,
+// past its heartbeat timeout, while no new run is taken; closing the workers
+// cancels the run that is left. It needs AGENT_LOOP_LIVE=1.
+func TestLiveTECH64_StoppingAQueueLeavesItsRun(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
+		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
+	}
+	ctx := context.Background()
+	srv, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{Stdout: io.Discard, Stderr: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	c := srv.Client()
+	wf := func(ctx workflow.Context, name string) (string, error) {
+		ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{TaskQueue: "cap:old", StartToCloseTimeout: time.Minute,
+			HeartbeatTimeout: 2 * time.Second, RetryPolicy: &temporal.RetryPolicy{MaximumAttempts: 1}})
+		var head string
+		err := workflow.ExecuteActivity(ctx, "BranchHead", name).Get(ctx, &head)
+		return head, err
+	}
+	core := worker.New(c, "core", worker.Options{})
+	core.RegisterWorkflowWithOptions(wf, workflow.RegisterOptions{Name: "wf"})
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer core.Stop()
+
+	git := &slowGit{started: make(chan string, 4), end: make(chan struct{}), cancelled: make(chan string, 4)}
+	added := newItemWorkers(c, worker.Options{}, &workflows.Activities{Git: git})
+	run := func(name string) client.WorkflowRun {
+		r, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: "core"}, "wf", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	took := func(name string) {
+		t.Helper()
+		select {
+		case got := <-git.started:
+			if got != name {
+				t.Fatalf("started %s, want %s", got, name)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s didn't start", name)
+		}
+	}
+	stop, err := added.start("cap:old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := run("first")
+	took("first")
+	stop()
+	second := run("second")
+	select {
+	case got := <-git.started:
+		t.Fatalf("%s started on a stopped queue", got)
+	case got := <-git.cancelled:
+		t.Fatalf("stopping the queue cancelled %s", got)
+	case <-time.After(5 * time.Second): // more than two heartbeat timeouts
+	}
+	git.end <- struct{}{}
+	var head string
+	if err := first.Get(ctx, &head); err != nil || head != "first" {
+		t.Fatalf("the run in progress ended with %q, %v", head, err)
+	}
+	if _, err := added.start("cap:old"); err != nil {
+		t.Fatal(err)
+	}
+	took("second")
+	added.close()
+	if got := <-git.cancelled; got != "second" {
+		t.Errorf("closing cancelled %s, want second", got)
+	}
+	_ = c.TerminateWorkflow(ctx, second.GetID(), "", "done")
+}
+
+// slowGit holds each RemoteHead, with heartbeats, until end or its context.
+type slowGit struct {
+	workflows.GitOps
+	started, cancelled chan string
+	end                chan struct{}
+}
+
+func (g *slowGit) RemoteHead(ctx context.Context, _ ports.RepoRef, branch string) (ports.Commit, error) {
+	g.started <- branch
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-g.end:
+			return ports.Commit(branch), nil
+		case <-ctx.Done():
+			g.cancelled <- branch
+			return "", ctx.Err()
+		case <-tick.C:
+			activity.RecordHeartbeat(ctx)
+		}
 	}
 }
 

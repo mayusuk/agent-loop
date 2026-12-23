@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -15,9 +14,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
-	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/ports"
-	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -240,22 +237,17 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 			w.Stop()
 		}
 	}()
-	start := func(q string) error {
-		w := worker.New(c, q, opts)
-		workflows.RegisterActivities(w, acts)
-		if err := w.Start(); err != nil {
-			return fmt.Errorf("queue %s: %w", q, err)
-		}
-		workers = append(workers, w)
-		return nil
-	}
 	for _, q := range queues {
-		if err := start(q); err != nil {
+		w, err := startWorker(c, q, opts, acts)
+		if err != nil {
 			return fail(err)
 		}
+		workers = append(workers, w)
 	}
+	added := newItemWorkers(c, opts, acts)
+	defer added.close()
 	items := &queueSet{caps: caps, stages: stageCaps(prof), project: name, runs: db,
-		polled: slices.Clone(queues), start: start, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
+		profile: queues, added: map[string]func(){}, start: added.start, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
 	beat := func() error {
 		if err := heartbeat(ctx, check, db, host, caps, time.Now(), stderr); err != nil {
 			return err
@@ -268,81 +260,6 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
 	return heartbeatLoop(ctx, tick.C, fatal, beat, stderr)
-}
-
-// waitingRuns is the projection's record of the runs no worker has taken.
-type waitingRuns interface {
-	WaitingCaps(ctx context.Context, project string) ([][]string, error)
-}
-
-// queueSet is the queues a worker polls. poll adds those that items in
-// progress still use after the profile's stages moved to other capabilities
-// (TECHNICAL-SPEC §6.4, #639).
-type queueSet struct {
-	caps    []string
-	stages  map[contract.Stage][]string
-	project string
-	runs    waitingRuns
-	polled  []string
-	start   func(queue string) error
-	// outdated says why the profile on disk isn't the one the worker runs
-	// stages by, or nil. A set the worker doesn't know may then be a new
-	// one, whose stage it would run under the old runner, so it adds none
-	// (work plan #640 D9).
-	outdated       func() error
-	said           string // the last refusal, printed once
-	stdout, stderr io.Writer
-}
-
-// poll starts the queue of every waiting run that this worker covers and
-// doesn't poll yet; it then polls it until it stops. A failure is logged and
-// the next heartbeat tries again.
-func (s *queueSet) poll(ctx context.Context) {
-	waiting, err := s.runs.WaitingCaps(ctx, s.project)
-	if err != nil {
-		fmt.Fprintf(s.stderr, "agent-loop worker: reading the queues of items in progress: %v\n", err)
-		return
-	}
-	add := slices.DeleteFunc(workflows.ItemQueues(s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.polled, q) })
-	if len(add) == 0 {
-		return
-	}
-	if err := s.outdated(); err != nil {
-		if m := fmt.Sprintf("agent-loop worker: not polling %s, which a waiting run uses: %v\n", strings.Join(add, ", "), err); m != s.said {
-			s.said = m
-			fmt.Fprint(s.stderr, m)
-		}
-		return
-	}
-	s.said = ""
-	for _, q := range add {
-		if err := s.start(q); err != nil {
-			fmt.Fprintf(s.stderr, "agent-loop worker: %v\n", err)
-			continue
-		}
-		s.polled = append(s.polled, q)
-		fmt.Fprintf(s.stdout, "agent-loop worker: also polls %s, which an item in progress uses\n", q)
-	}
-}
-
-// stagesChanged reports whether the project's profile on disk gives a stage
-// another runner or other capabilities than the loaded one, or can't be read.
-func stagesChanged(config string, loaded *profile.Profile) error {
-	dep, err := loadDeployment(config)
-	if err != nil {
-		return err
-	}
-	_, now, err := onlyProject(dep)
-	if err != nil {
-		return err
-	}
-	same := maps.EqualFunc(now.Stages, loaded.Stages, func(a, b profile.Stage) bool {
-		return a.Runner == b.Runner && slices.Equal(a.Capabilities, b.Capabilities)
-	})
-	if !same || now.Environment.Set() != loaded.Environment.Set() {
-		return errors.New("the profile's stages changed since this worker started: restart it")
-	}
-	return nil
 }
 
 // claimName claims the worker's name before its queues start: it is the
