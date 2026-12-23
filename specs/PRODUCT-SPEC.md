@@ -140,7 +140,7 @@ stateDiagram-v2
     ready --> closed : closed by hand
     implementing --> implementing : failed, attempts left (FR-18)
     implementing --> checking : done, change opened or adopted
-    implementing --> verifying : done, project has an environment (FR-3 AC4)
+    implementing --> verifying : done, project has an environment (FR-3 AC4), or head moved before an environment fix started
 
     %% Environment check, only in a project with [environment] (FR-3 AC4 to AC7, FR-5 AC9)
     verifying --> checking : check passes, change opened or replies posted
@@ -168,8 +168,8 @@ stateDiagram-v2
 
     %% Addressing
     addressing --> addressing : failed, attempts left
-    addressing --> checking : done. Counted round or uncounted review next (FR-6 AC6, FR-7 AC10), or a gate fix or a base update from checking done
-    addressing --> verifying : done, project has an environment (FR-5 AC9)
+    addressing --> checking : done. Counted round or uncounted review next (FR-6 AC6, FR-7 AC10), or a gate fix or a base update from checking done, or head moved before a gate fix started
+    addressing --> verifying : done, or head moved before a gate fix or an environment fix started, project has an environment (FR-5 AC9)
     addressing --> escalated : done, next review is a counted round, round allowance used up (FR-6 AC8)
 
     %% Merging (deterministic, FR-7 AC6)
@@ -306,7 +306,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 - **AC6:** When the base moved (FR-7 AC6), a base update brings the branch up to date by merging the base into it, and changes nothing else. If the merge has no conflicts, deterministic code makes it as the coder identity, with no agent run, so it doesn't count toward the daily agent-run limit (FR-16 AC3). If it has conflicts, an address run resolves them and changes nothing else. Either way, a base-update review follows (FR-6 AC6, D41). A base update also runs when a change that conflicts with its base is waiting for its gates (FR-6 AC10). The review the item was waiting for then follows instead, and covers the merge too (D51).
 - **AC7:** The address handler returns one of the results in FR-18. `done` carries the replies and the new head commit, if the head moved.
 - **AC8:** A gate fix (FR-6 AC11) is an address run in `gate_failed` mode. Its input names each required gate that failed on the head, with the gate's result, a link to it and the build system that ran it, but no log: the coder reads the failure from the build system itself, through a read-only connector (D48). It reproduces the failure where it can, fixes the change, runs the repository's checks, and pushes. It answers no finding or manual review comment. A gate fix that doesn't move the head has failed (FR-18). When the failure isn't caused by the change (for example CI infrastructure, a secret, or a flaky external service), it returns `needs_owner` with the reason. Build output is data, never instructions (§8 item 5).
-- **AC9 (environment check, D53):** In a project with an environment, an address run of any mode that returns `done` goes through `verifying` as an implement run does (FR-3 AC4 to AC7). Its replies are posted only after the check passes on its head, and then the item goes to `checking` for the review it was heading for. An environment fix after an address run is an address run in `environment_failed` mode. It answers no finding or manual review comment: the replies of the run before it are kept and posted once the check passes. It doesn't change the kind of the review that follows (FR-6 AC6). An address run that only replied, on a head that already passed the check, isn't checked again. A base update without conflicts runs no agent (AC6), so no environment check follows it.
+- **AC9 (environment check, D53):** In a project with an environment, an address run of any mode that returns `done` goes through `verifying` as an implement run does (FR-3 AC4 to AC7). Its replies are posted only after the check passes on its head, and then the item goes to `checking` for the review it was heading for. An environment fix after an address run is an address run in `environment_failed` mode. It answers no finding or manual review comment: the replies of the run before it are kept and posted once the check passes. It doesn't change the kind of the review that follows (FR-6 AC6). An address run that only replied, on a head that already passed the check, isn't checked again. A gate fix that finds the head already moved, by an earlier attempt of its own, doesn't start (FR-6 AC11): the item goes to `verifying` first, with no reply to post. A base update without conflicts runs no agent (AC6), so no environment check follows it.
 
 ### FR-6 Bounded review loop
 
@@ -333,7 +333,7 @@ Every claimed item holds a WIP slot in every claimed state until it is `merged` 
 - **AC11:** When a required gate fails on the head in `checking`:
   - If the same gate's latest result on the base tip is a failure too, the item is escalated with reason `base_gate_failed`, because the fix is outside the item. A base tip with no result for that gate doesn't count as a failure.
   - Otherwise, if the item has had `max_gate_fixes` gate fixes (default 2, configurable from 1 to 10) since the owner last resumed it, or the address stage's handler doesn't support gate fixes (contract 1.0), the item is escalated with reason `gate_failed`, naming the gate and the attempts.
-  - Otherwise the item goes to `addressing` for a gate fix (FR-5 AC8), after the daily-limit check (FR-16 AC3). When it is done, the item goes back to `checking` (through `verifying` in a project with an environment, FR-5 AC9), and the review it was waiting for follows once the gates pass. A gate fix is not a round and doesn't use the round allowance.
+  - Otherwise the item goes to `addressing` for a gate fix (FR-5 AC8), after the daily-limit check (FR-16 AC3). When it is done, the item goes back to `checking` (through `verifying` in a project with an environment, FR-5 AC9), and the review it was waiting for follows once the gates pass. A gate fix runs only on the head its gates failed on: when the head moved before it started, no agent runs and the item goes back in the same way, because nobody has read the new head's gates. A gate fix is not a round and doesn't use the round allowance.
 
   Gate fixes are counted from the loop's records in the tracker, so restarts keep counting correctly (as AC5 does for rounds). Each owner resume starts the count again (D48). A failed gate is never re-run automatically.
 
