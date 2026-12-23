@@ -19,8 +19,8 @@ Three failures that agent-loop met in silence or never recovered from. A docker 
 
 ## Approach
 
-- `internal/runners/docker.go`: `dockerWithin` runs one docker call with a time limit and an error that says so. `stop` and `remove` use it and log what failed through a new `Docker.Logger`, as `Local` does.
-- `internal/runners/docker_sweep.go`: every sweep call goes through `sweepCall`, with a limit of 1 minute.
+- `internal/runners/docker.go`: `dockerBounded` runs one docker call with a time limit and an error that says so. `stop` and `remove` use it and log what failed through a new `Docker.Logger`, as `Local` does.
+- `internal/runners/docker_sweep.go`: every sweep call goes through `dockerBounded` too. `limit` gives the time: 1 minute (`CallLimit`), which tests shorten.
 - `internal/releasegate/runoutputs.go`: report a read error unless the file is missing.
 - `internal/projection/runs.go`: `hostBuilds` replaces `parseBuilds`; a bad value counts as empty and is logged.
 
