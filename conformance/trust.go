@@ -172,6 +172,77 @@ func c10(s *suite) {
 			s.t.Errorf("a refused push made the change untrusted: %+v", r)
 		}
 	})
+	c10Branch(s)
+}
+
+// loopBranch claims the item and pushes its branch as the coder, with no
+// change. It returns the branch, its head and when the item was claimed.
+func (s *suite) loopBranch(item ports.ItemRef) (branch string, head ports.Commit, claimed time.Time) {
+	s.t.Helper()
+	e := s.env()
+	it, err := e.Tracker.Item(s.ctx(), item)
+	s.must(err)
+	_, err = e.Tracker.Claim(s.ctx(), item, it.Version, s.key("claim"))
+	s.must(err)
+	recs, err := e.Tracker.FindRecords(s.ctx(), item, ports.RecordStatus)
+	s.must(err)
+	if len(recs) == 0 || recs[0].At.IsZero() {
+		s.t.Fatalf("the claim record has no time: %+v", recs)
+	}
+	branch = e.BranchPrefix + string(item)
+	s.coderRun(item, func() {
+		head, err = e.Driver.Push(e.Coder, branch)
+		s.must(err)
+	})
+	return branch, head, recs[0].At
+}
+
+func (s *suite) trustBranch(branch string, head ports.Commit, since time.Time) ports.TrustReport {
+	s.t.Helper()
+	r, err := s.env().Host.TrustBranch(s.ctx(), branch, head, since)
+	s.must(err)
+	return r
+}
+
+// c10Branch: TrustBranch reports the causes of Trust, except the fork, for a
+// branch with no change (INTEGRATION-SPEC §9.8 step 3a).
+func c10Branch(s *suite) {
+	s.fresh("Branch/Trusted", func(s *suite) {
+		branch, head, at := s.loopBranch(s.item())
+		if r := s.trustBranch(branch, head, at); len(r.Causes) != 0 || len(r.Commits) != 0 {
+			s.t.Errorf("a coder branch is untrusted: %+v", r)
+		}
+	})
+	for _, c := range []struct {
+		name   string
+		action RulesetAction
+		cause  ports.TrustCause
+	}{
+		{"Branch/RulesetRemoved", RulesetRemove, ports.TrustRulesetMissing},
+		{"Branch/RulesetDisabled", RulesetDisable, ports.TrustRulesetMissing},
+		{"Branch/RulesetChanged", RulesetChange, ports.TrustRulesetChanged},
+	} {
+		s.fresh(c.name, func(s *suite) {
+			branch, head, at := s.loopBranch(s.item())
+			s.setRuleset(RulesetLoopBranches, c.action)
+			s.untrusted(s.trustBranch(branch, head, at), c.cause, head)
+		})
+	}
+	s.fresh("Branch/AdminNotOwner", func(s *suite) {
+		if s.env().OwnerIsUser {
+			s.t.Log("AdminNotOwner is impossible on a personal account: only the owner can be admin")
+			return
+		}
+		branch, head, at := s.loopBranch(s.item())
+		s.addAdmin(s.env().Human)
+		s.untrusted(s.trustBranch(branch, head, at), ports.TrustAdminNotOwner, head)
+	})
+	s.fresh("Branch/OutsidePrefix", func(s *suite) {
+		_, _, at := s.loopBranch(s.item())
+		head, err := s.env().Driver.Push(s.env().Owner, "conformance-branch")
+		s.must(err)
+		s.untrusted(s.trustBranch("conformance-branch", head, at), ports.TrustBranchOutsidePrefix, head)
+	})
 }
 
 // c17: an actor added to a required ruleset's bypass list, which §9.8

@@ -576,10 +576,42 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		return ports.TrustReport{}, err
 	}
 	own := cmp.Commits
-	var rep ports.TrustReport
 	if len(own) == 0 {
+		return ports.TrustReport{}, nil
+	}
+	v, err := h.view(ctx, p)
+	if err != nil {
+		return ports.TrustReport{}, err
+	}
+	if v.Fork {
+		rep := ports.TrustReport{Causes: []ports.TrustCause{ports.TrustFork}}
+		for _, c := range own {
+			rep.Commits = append(rep.Commits, ports.Commit(c.SHA))
+		}
 		return rep, nil
 	}
+	return h.trustCommits(ctx, p.Head.Ref, own, time.Time{})
+}
+
+// TrustBranch makes the checks of Trust, except the fork check, for a branch
+// with no change. The change feed lists no push to it, so its commits all
+// count as pushed at since (INTEGRATION-SPEC §9.8 step 3a).
+func (h *Host) TrustBranch(ctx context.Context, branch string, head ports.Commit, since time.Time) (ports.TrustReport, error) {
+	cmp, err := h.compare(ctx, h.base, string(head))
+	if err != nil || len(cmp.Commits) == 0 {
+		return ports.TrustReport{}, err
+	}
+	if since.IsZero() {
+		since = time.Unix(0, 0) // before every ruleset, never trusted
+	}
+	return h.trustCommits(ctx, branch, cmp.Commits, since)
+}
+
+// trustCommits checks the commits own, which aren't on the base branch, oldest
+// first. With since set they all count as pushed then; otherwise the change
+// feed dates them.
+func (h *Host) trustCommits(ctx context.Context, branch string, own []compareCommit, since time.Time) (ports.TrustReport, error) {
+	var rep ports.TrustReport
 	named := map[string]bool{}
 	add := func(cause ports.TrustCause, pred func(i int) bool) {
 		hit := false
@@ -601,14 +633,6 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		}
 		return rep
 	}
-	v, err := h.view(ctx, p)
-	if err != nil {
-		return ports.TrustReport{}, err
-	}
-	if v.Fork {
-		add(ports.TrustFork, all)
-		return finish(), nil
-	}
 	st, err := h.trustState(ctx)
 	if err != nil {
 		return ports.TrustReport{}, err
@@ -617,7 +641,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	adminSeen := h.adminSeen
 	from, read := h.windowStart(), h.hasRead()
 	h.mu.Unlock()
-	if !read {
+	if !read && since.IsZero() {
 		// No push window yet: every commit would count as pushed at the
 		// zero time. Retry once this host has read the feed (work plan #16
 		// D2, review R6).
@@ -630,6 +654,10 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 	obs := make([]time.Time, len(own))
 	var later *time.Time
 	for i := len(own) - 1; i >= 0; i-- {
+		if !since.IsZero() {
+			obs[i] = since
+			continue
+		}
 		sha := own[i].SHA
 		h.mu.Lock()
 		o, seen := h.pushers[sha]
@@ -648,7 +676,7 @@ func (h *Host) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustRepor
 		later = &obs[i]
 	}
 
-	if !strings.HasPrefix(p.Head.Ref, h.prefix) {
+	if !strings.HasPrefix(branch, h.prefix) {
 		add(ports.TrustBranchOutsidePrefix, all)
 	}
 	missing := st.found[rulesetLoop] == nil || st.found[rulesetBase] == nil || st.found[rulesetTags] == nil
