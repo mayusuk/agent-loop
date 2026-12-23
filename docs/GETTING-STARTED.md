@@ -176,6 +176,8 @@ capabilities = ["x", "agent"]
 
 Then start one worker with `--capabilities agent` and another with `--capabilities agent,x`. The review runs only on the second one, and the other stages run on either. While no healthy worker has `x`, the review waits, the item stays in `in_review`, and `agent-loop board` shows `capable_host agent,x` as the reason. It doesn't time out or use a retry. Start a worker with `x` and it runs at once. A worker adds `docker` to its capabilities itself when the Docker daemon answers; `--capabilities docker` fails if it doesn't.
 
+An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. A worker you didn't restart logs `the profile's stages changed since this worker started: restart it`.
+
 Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
 
 ## 6. When it needs you

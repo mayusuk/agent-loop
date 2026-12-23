@@ -45,6 +45,13 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ### Fixed
 
+- **An item in progress no longer waits forever after its stages moved to Docker** (#639): it waited on
+  the queue of its old capabilities, which no worker polled any more. A worker now polls such a queue
+  too when it has the capabilities, plus `docker` once a stage uses it, and runs the stage under the
+  runner the profile gives it now. Restart the workers after you change a stage's runner or capabilities,
+  as before.
+- **The reason for an environment fix that replied no longer says "nothing was pushed"** (#625, #633)
+  when agent-loop itself finds it: the run may have pushed.
 - **A project no longer stops when GitHub's events feed has moved past its last poll** (#550), for
   example after the server was stopped for a long time. The poll failed with `tracker cursor event ...
   is no longer in the events feed` and was retried forever. Now it starts from the feed's current end,

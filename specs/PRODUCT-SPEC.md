@@ -462,7 +462,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 ### FR-14 Hosts and capabilities
 
 - **AC1:** A host joins by running a worker with its capability list. No workflow change is needed.
-- **AC2:** A stage runs only on a host that has every capability it requires. Stages wait, and the board shows why, while no such host is healthy. This holds for the mint's planning row too. A slot wait (FR-16 AC2) shows before a capable-host wait, because the slot is taken before the stage queues for a host. The planning row shows no host wait until the loop has granted the mint's run, so not while the mint is held, waiting for a slot or at the daily limit.
+- **AC2:** A stage runs only on a host that has every capability it requires. Stages wait, and the board shows why, while no such host is healthy. An item in progress keeps the capabilities it started with when the profile changes, and its stages still run then, on a host that has them, under the runner the profile now gives the stage (#639). This holds for the mint's planning row too. A slot wait (FR-16 AC2) shows before a capable-host wait, because the slot is taken before the stage queues for a host. The planning row shows no host wait until the loop has granted the mint's run, so not while the mint is held, waiting for a slot or at the daily limit.
 - **AC3:** Moving a project from one host to another needs no state migration.
 - **AC4:** A bootstrap procedure prepares a new host (tools, handlers, credentials, caches) and checks it with `agent-loop host check`.
 

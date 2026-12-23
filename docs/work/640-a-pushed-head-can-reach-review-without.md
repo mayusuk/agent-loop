@@ -3,7 +3,7 @@
 **Issue:** [#640](https://github.com/mayusuk/agent-loop/issues/640) (bug)
 **Branch:** `issue/640-a-pushed-head-can-reach-review-without`
 **Base:** `origin/main @ b43028b` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 Also covers [#639](https://github.com/mayusuk/agent-loop/issues/639), and the decisions left open in [#625](https://github.com/mayusuk/agent-loop/issues/625) (D11) and [#633](https://github.com/mayusuk/agent-loop/issues/633) (D1).
 
@@ -31,9 +31,9 @@ In a project with `[environment]`, a commit that a coder run pushed before it wa
 - [x] #640: record the history of a cut-short run on the code before the change
 - [x] #640: the core rule, tests first
 - [x] #640: read the pushed head in the workflow, with the version gate and both histories
-- [ ] #639: the queues of waiting runs, tests first, and the board
-- [ ] #625 D11, #633 D1: the worker's words
-- [ ] Specs, docs and changelog
+- [x] #639: the queues of waiting runs, tests first, and the board
+- [x] #625 D11, #633 D1: the worker's words
+- [x] Specs, docs and changelog
 
 ## Acceptance criteria
 
@@ -52,6 +52,12 @@ In a project with `[environment]`, a commit that a coder run pushed before it wa
 - **D5** [gap] TECHNICAL-SPEC §8.4, §8.5: the check comes after the round-allowance check and before the gates are read. An address or implement run that comes next starts first: its own result is checked.
 - **D6** [gap] TECHNICAL-SPEC §6.3: the head read is behind `workflow.GetVersion("coder-push-read")`. Why: no release has items with an environment yet, but a build of `main` can, and without the read the core decides as before.
 - **D7** [open] TECHNICAL-SPEC §8.5 "A lost result": only the workflow knows the commit. An item that is released, or whose workflow is lost, and is then claimed again reviews an unchecked head, as §8.5 already says for a lost workflow.
+- **D8** [gap] TECHNICAL-SPEC §6.4: which queues items in progress use. Owner: 2026-12-23, workers also poll those queues, only for sets their own capabilities cover. The worker reads the sets from `stage_runs` (runs that haven't ended and have no host), at its start and on each 15 s heartbeat. Why: the set is already recorded there for the board (#525 D9), so no workflow changes, and an item's next run shows up when it starts to wait. A row left by a terminated workflow costs one idle poller.
+- **D9** [gap] TECHNICAL-SPEC §6.4, §13: which runner such a run gets. The specs settle it: `stages.<stage>.runner` is a worker key, so it is the worker's profile's. Two rules keep the run off a weaker sandbox. A retired set needs `docker` too once a stage of the profile uses it. And a worker whose stages differ from the profile on disk adds no queue, since a set it doesn't know may belong to an item newer than its profile. A queue it already polls is as before: after a reload without a restart, a run there uses the old runner until the worker restarts (§13).
+- **D10** [gap] TECHNICAL-SPEC §6.4 "Capable-host wait": the board counts `docker` for a retired set by the same rule, so it names what the item waits for. It doesn't show that a worker's profile is outdated: the worker's log does.
+- **D11** [open] TECHNICAL-SPEC §6.4: when only some stages moved to Docker, a worker without `docker` still polls `cap:agent` for the others, so it can take an older item's stage that moved. That run can't start without Docker and fails; it doesn't run on a weaker sandbox. This was so before.
+- **D12** [conflict] INTEGRATION-SPEC §3.6: "The worker and the starter handler use the same words". Owner: 2026-12-23, the worker's reason for an environment fix that replied no longer ends with "nothing was pushed", and the starter handler keeps the words, because it checks before it pushes (#517 D11, #518 D1).
+- **D13** [open] INTEGRATION-SPEC §5.2: it says the worker's reason for a gate fix that replied ends with "; nothing was pushed" too, but `contract/validate.go` never had that ending. Left as it is: the ruling is about §3.6. Proposal: correct §5.2 to the code.
 
 ## Verification
 
@@ -63,4 +69,6 @@ None that block.
 
 ## Outcome
 
-_Filled in at the end._
+A cut-short coder run's commit is read from the branch by the item workflow, kept in the item state and checked before its gates are read. Workers add the queues of waiting runs on each heartbeat. The worker's wording changed; `handlers/` didn't.
+
+The environment guide in `docs/GETTING-STARTED.md` is left to #520: its workaround for #639 goes away.
