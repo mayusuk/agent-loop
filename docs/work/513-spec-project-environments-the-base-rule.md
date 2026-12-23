@@ -92,7 +92,7 @@ No user doc changes: nothing a user can see changes until #514 to #519 are built
 
 - D1 is a reading of plan D3 that the owner may want to confirm. The gap it leaves is the one plan D3 accepts.
 - D25 states an exposure plan D3 didn't name: build steps can read images already on the host, private ones included.
-- D23 adds a port method, which #518 has to build in the GitHub and fake adapters.
+- D23 adds a port method, which #518 has to build in the GitHub and fake adapters and add to the INTEGRATION-SPEC §8.3 block (`internal/ports` tests hold that block to the code, so it isn't there yet).
 - An agent can edit the Dockerfile, so build steps are a way out to any network the Docker daemon reaches, the LAN included. Plan D3 accepts this, and TECHNICAL-SPEC §7.2 says it plainly.
 
 ## Outcome
