@@ -11,6 +11,11 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    the release too: `TestI12_4_VersionIsTheRelease`, the version lines in
    `handlers/README.md`, and the base image tag in the guide's example
    (`agent-loop-base:X.Y.Z`). Merge that to `main`.
+   Check that the latest `base-image-check` run on `main` passed: it builds the
+   base image from scratch every week, so a pin that upstream removed shows up
+   there and not after the release (#455). If that run failed, is missing or is
+   older than the last change to `images/base`, start a new one and wait for it:
+   `gh workflow run base-image-check.yml --ref main`.
 2. For a minor or major release (`vX.Y.0`), run the release gate on the
    commit you will tag, as the owner account (TECHNICAL-SPEC §14, §15):
 

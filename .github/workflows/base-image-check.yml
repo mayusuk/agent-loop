@@ -1,0 +1,42 @@
+# Builds the base image without publishing it (#455), so a Dockerfile that no
+# longer builds, or a pinned version that upstream has removed (#451), shows
+# up on a pull request or within a week, not after a release.
+#
+# It builds what base-image.yml publishes: images/base/Dockerfile for
+# linux/amd64 and linux/arm64, with --pull and --no-cache so every download
+# is made again. It pushes nothing, logs in to no registry and needs no
+# secret. It is its own workflow, so code from a pull request never runs in
+# one that can write packages.
+#
+# Actions are pinned to full commit SHAs (version in the comment), as in
+# base-image.yml.
+name: base-image-check
+on:
+  pull_request:
+    paths:
+      - images/base/**
+      - .github/workflows/base-image-check.yml
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, 06:17 UTC
+  workflow_dispatch:       # before a release, when the latest run on main is no use
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/base/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          no-cache: true
+          push: false
+          outputs: type=cacheonly
