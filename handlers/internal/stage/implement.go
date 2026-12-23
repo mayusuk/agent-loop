@@ -34,6 +34,8 @@ type Env struct {
 	// InContainer checks that the run is in the docker runner's
 	// container (claude.SandboxMode). Nil means claude.InContainer.
 	InContainer func() error
+	// withDeadline is claude.Options.WithDeadline. Nil outside tests.
+	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
 // Implement runs the implement stage (plan T5).
@@ -166,6 +168,8 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		StopAt: stopAt,
 		Stdout: r.Log(),
 		Stderr: r.Log(),
+
+		WithDeadline: env.withDeadline,
 	})
 	if err != nil && errors.Is(err, claude.ErrTimeLimit) {
 		return withUsage(run.Failed("time limit reached"), out.Usage)

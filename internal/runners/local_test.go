@@ -88,7 +88,7 @@ func fakeHandler(args []string) int {
 			fmt.Fprintln(os.Stderr, err)
 			return 9
 		}
-		readPidsQuietly(args[1], 2)
+		waitForPids(args[1], 2)
 		switch args[2] {
 		case "hang":
 			time.Sleep(time.Hour)
@@ -136,13 +136,16 @@ func fakeHandler(args []string) int {
 	return 0
 }
 
-// readPidsQuietly waits up to 5s for n pids in path.
-func readPidsQuietly(path string, n int) {
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+// waitForPids waits until path has n pids. It has no limit of its own: a
+// busy machine can take long to start them, and the run's time limit stops
+// a handler whose child never does (#624).
+func waitForPids(path string, n int) {
+	for {
 		b, _ := os.ReadFile(path)
 		if len(strings.Fields(string(b))) == n {
 			return
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
