@@ -13,6 +13,9 @@ Contract versions: 1.2
   the run facts of `implement` and `address` name the project's Dockerfile and check command, and say
   that every tool the change needs must be added to that Dockerfile in the same change. In a docker
   run they also say that Claude may install what it needs in the container.
+- `review` is told about the project's environment too (#630): when the input has `environment`, the
+  run facts name the Dockerfile and the check command, and ask for a finding when the change needs a
+  tool that the environment lacks. Other review prompts, and all mint prompts, are unchanged.
 - `implement` and `address` handle the `environment_failed` mode (#519): Claude reads the environment
   check's log as data, reproduces the failure, fixes the change and commits, and the stage pushes the
   fix. A run that commits nothing, or an address run that replies, is `failed`. `needs_owner` hands a

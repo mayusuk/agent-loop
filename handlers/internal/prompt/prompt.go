@@ -274,7 +274,9 @@ type facts struct {
 	Mint          *contract.MintInput
 	PlansDir      string
 	DraftPath     string
-	// Environment is set for implement and address when the input has it,
+	// Environment is set for implement, review and address when the input
+	// has it. A review reports a tool the environment lacks and changes
+	// nothing (#630 D5). InContainer is set only for implement and address,
 	// and EnvironmentCheck and EnvironmentLog, the log's path, in an
 	// environment fix (INTEGRATION-SPEC §3.6, §12.4).
 	Environment      *contract.Environment
@@ -303,7 +305,7 @@ func newFacts(opts Options) facts {
 		DraftPath:     opts.DraftPath,
 	}
 	if in.Stage == contract.StageReview {
-		f.Review = in.Review
+		f.Review, f.Environment = in.Review, in.Environment
 	}
 	if in.Stage == contract.StageAddress {
 		f.Address = in.Address

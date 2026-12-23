@@ -25,7 +25,7 @@ The fourth ruling, on #653, is **not built**: it relies on a default contract ve
 
 ## Steps
 
-- [ ] #630 D5: a failing test, the review text, its golden file, spec and handler docs
+- [x] #630 D5: a failing test, the review text, its golden file, spec and handler docs
 - [ ] #646 D13, #640 D16: correct §5.2 and state the ruling in §8.5
 - [ ] Fold the decisions that #630 and #646 still lack in a cited section
 

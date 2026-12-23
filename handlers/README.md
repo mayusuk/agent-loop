@@ -128,7 +128,12 @@ describes the container that the agents work in, and which command checks it (IN
 The run facts of an implement or address run then name both, and say that every tool the change
 needs must be added to that Dockerfile in the same change. In a docker run they also say that Claude
 may install what it needs in the container, that nothing installed there is kept, and that a system
-package goes in the Dockerfile, because Claude isn't root. Without `environment` they say none of this.
+package goes in the Dockerfile, because Claude isn't root.
+
+The run facts of a review run name both too, and ask for a finding when the change needs a tool that
+the environment lacks. The reviewer never edits the Dockerfile. A mint run is told nothing about the
+environment. Without `environment` in the input, no run is. agent-loop sends it to an ordinary run
+only when the stage uses the docker runner and declares `contract = "1.2"`.
 
 In `environment_failed` mode, the environment of the pushed change couldn't be built, or its check
 command failed. The run facts give the step that failed, the check command, the exit code and the
