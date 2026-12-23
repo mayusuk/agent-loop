@@ -231,16 +231,34 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	opts.DisableWorkflowWorker = true // the server runs the workflows
 	opts.Identity = fmt.Sprintf("%d@%s", os.Getpid(), host)
 	queues := workflows.WorkerQueues(caps, stageCaps(prof), prof.Environment.Set())
-	for _, q := range queues {
-		w := worker.New(c, q, opts)
-		workflows.RegisterActivities(w, acts)
-		if err := w.Start(); err != nil {
-			return fail(fmt.Errorf("queue %s: %w", q, err))
+	var workers []worker.Worker
+	defer func() {
+		for _, w := range slices.Backward(workers) {
+			w.Stop()
 		}
-		defer w.Stop()
+	}()
+	for _, q := range queues {
+		w, err := startWorker(c, q, opts, acts)
+		if err != nil {
+			return fail(err)
+		}
+		workers = append(workers, w)
 	}
-	beat := func() error { return heartbeat(ctx, check, db, host, caps, time.Now(), stderr) }
+	added := newItemWorkers(opts, func(q string, o worker.Options) (worker.Worker, error) {
+		return startWorker(c, q, o, acts)
+	})
+	defer added.close()
+	items := &queueSet{caps: caps, stages: stageCaps(prof), project: name, runs: db,
+		profile: queues, added: map[string]func(){}, start: added.start, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
+	beat := func() error {
+		if err := heartbeat(ctx, check, db, host, caps, time.Now(), stderr); err != nil {
+			return err
+		}
+		items.poll(ctx)
+		return nil
+	}
 	fmt.Fprintf(stdout, "agent-loop worker %s: project %s, capabilities %s, queues %s\n", host, name, strings.Join(caps, ","), strings.Join(queues, ", "))
+	items.poll(ctx)
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
 	return heartbeatLoop(ctx, tick.C, fatal, beat, stderr)

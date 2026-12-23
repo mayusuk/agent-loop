@@ -132,6 +132,7 @@ func ConfigChanges(a, b ProjectConfig) []string {
 	}
 	add(pa.ProviderWait != pb.ProviderWait, "limits.provider_wait")
 	add(pa.NoGateCheck != pb.NoGateCheck, "gate check before review")
+	add(pa.NoPushCheck != pb.NoPushCheck, "environment check of a coder's push")
 	for _, st := range stageUnion(pa.Stages, pb.Stages) {
 		la, lb := pa.Stages[st], pb.Stages[st]
 		add(la.TimeLimit != lb.TimeLimit, "stages."+string(st)+".time_limit")

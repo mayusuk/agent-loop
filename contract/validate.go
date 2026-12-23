@@ -446,7 +446,7 @@ func checkAddress(in Input, d *AddressDone, outDir string) error {
 	}
 	if ai.Mode == ModeEnvironmentFailed {
 		if len(d.Replies) > 0 || len(d.ManualReplies) > 0 {
-			return errors.New("an environment_failed address run must not reply (FR-5 AC9); nothing was pushed")
+			return errors.New("an environment_failed address run must not reply (FR-5 AC9)")
 		}
 		if d.Head == in.Workspace.Head {
 			return errEnvironmentNothingPushed

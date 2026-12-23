@@ -103,22 +103,63 @@ func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string, environm
 		}
 	}
 	for _, sc := range sets {
-		need := sc
-		if len(need) == 0 {
-			need = []string{"agent"}
-		}
-		ok := true
-		for _, c := range need {
-			if !slices.Contains(caps, c) {
-				ok = false
-			}
-		}
-		if q := CapabilityQueue(sc); ok && !slices.Contains(out, q) {
+		if q := CapabilityQueue(sc); covers(caps, sc) && !slices.Contains(out, q) {
 			out = append(out, q)
 		}
 	}
 	slices.Sort(out[1:])
 	return out
+}
+
+// covers reports whether caps have every capability of the set, which is
+// agent when it is empty.
+func covers(caps, set []string) bool {
+	if len(set) == 0 {
+		set = []string{"agent"}
+	}
+	return !slices.ContainsFunc(set, func(c string) bool { return !slices.Contains(caps, c) })
+}
+
+// ItemQueues are the queues that a worker with caps polls besides the
+// profile's: those of the runs that wait with the sets in waiting, which no
+// stage of the profile has any more, where caps cover what the run needs
+// (TECHNICAL-SPEC §6.4, #639).
+func ItemQueues(caps []string, stageCaps map[contract.Stage][]string, waiting [][]string) []string {
+	var out []string
+	for _, set := range waiting {
+		q := CapabilityQueue(set)
+		if !currentQueue(stageCaps, q) && covers(caps, RunNeeds(stageCaps, set)) && !slices.Contains(out, q) {
+			out = append(out, q)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// RunNeeds are the capabilities a worker needs to take a run that waits with
+// the given set. A stage's runner is the profile's, not the item's, so once a
+// stage uses docker, a run whose set no stage has any more needs docker too:
+// its stage may be the one that moved (work plan #640 D9).
+func RunNeeds(stageCaps map[contract.Stage][]string, set []string) []string {
+	if currentQueue(stageCaps, CapabilityQueue(set)) {
+		return set
+	}
+	for _, sc := range stageCaps {
+		if slices.Contains(sc, dockerCap) {
+			return environmentCheckCaps(set)
+		}
+	}
+	return set
+}
+
+// currentQueue reports whether q is the queue of a stage in stageCaps.
+func currentQueue(stageCaps map[contract.Stage][]string, q string) bool {
+	for _, sc := range stageCaps {
+		if CapabilityQueue(sc) == q {
+			return true
+		}
+	}
+	return false
 }
 
 // ItemSignal is an event for an item's core.Decide, as a signal carries

@@ -268,3 +268,61 @@ func TestFileLines(t *testing.T) {
 		}
 	}
 }
+
+// TestTECH85_MergeBasesAndACommitNoBranchHas (#640 D16): the worker can tell
+// which commits of a push a force-push left, also when the push itself is on no
+// branch any more.
+func TestTECH85_MergeBasesAndACommitNoBranchHas(t *testing.T) {
+	r := newRemote(t)
+	run(t, r.bare, "config", "uploadpack.allowAnySHA1InWant", "true") // as GitHub does
+	run(t, r.work, "checkout", "--quiet", "agent/42")
+	first := r.commit(t, "c.txt", "first of the push")
+	second := r.commit(t, "c.txt", "second of the push")
+	run(t, r.work, "push", "--quiet", "origin", "agent/42")
+	run(t, r.work, "reset", "--quiet", "--hard", first)
+	mine := r.commit(t, "d.txt", "in place of the second")
+	run(t, r.work, "push", "--quiet", "--force", "origin", "agent/42")
+
+	g := newGit(t)
+	ctx := t.Context()
+	from := repo(r)
+	d, err := g.Prepare(ctx, from, ports.Branch{Detach: ports.Commit(mine)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Release(ctx, d)
+	if _, err := g.MergeBases(ctx, d, ports.Commit(mine), ports.Commit(second)); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("merge base with a commit the tree doesn't have: %v, want ErrNotFound", err)
+	}
+	for range 2 { // the second finds it in the tree
+		if err := g.FetchCommit(ctx, d, from, ports.Commit(second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ a, b, want string }{{mine, second, first}, {mine, r.main, r.main}, {second, first, first}} {
+		if got, err := g.MergeBases(ctx, d, ports.Commit(c.a), ports.Commit(c.b)); err != nil || !slices.Equal(got, []ports.Commit{ports.Commit(c.want)}) {
+			t.Errorf("merge bases of %s and %s: %v, %v; want %s", c.a, c.b, got, err, c.want)
+		}
+	}
+	run(t, r.work, "checkout", "--quiet", "--orphan", "alone")
+	alone := r.commit(t, "e.txt", "no history")
+	run(t, r.work, "push", "--quiet", "origin", "alone")
+	if err := g.FetchCommit(ctx, d, from, ports.Commit(alone)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := g.MergeBases(ctx, d, ports.Commit(mine), ports.Commit(alone)); err != nil || len(got) != 0 {
+		t.Errorf("merge bases with another history: %v, %v; want none", got, err)
+	}
+
+	missing := ports.Commit(strings.Repeat("ab", 20))
+	if err := g.FetchCommit(ctx, d, from, missing); !errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("a commit the remote doesn't have: %v, want ErrNotFound", err)
+	}
+	if err := g.FetchCommit(ctx, d, from, "--upload-pack=x"); err == nil || errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("no SHA: %v", err)
+	}
+	from.URL = r.bare + "-gone"
+	if err := g.FetchCommit(ctx, d, from, missing); err == nil || errors.Is(err, ports.ErrNotFound) {
+		t.Errorf("no remote: %v, want an error that is retried", err)
+	}
+}

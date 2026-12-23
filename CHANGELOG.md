@@ -23,7 +23,10 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   commit and runs `check` in it, and only a pass opens the pull request or posts the replies. A failure
   goes back to the coder, up to `max_fixes` times, when the stage declares `contract = "1.2"`. Otherwise,
   and after the last try, the item escalates with `environment_check_failed`. An item that already runs
-  finishes without the check.
+  finishes without the check. A commit that a coder run pushed before a limit, a pause, a crash or
+  another failure cut it short is checked too, before it is reviewed (#640). A commit you push isn't,
+  unless the branch still contains such a commit. When you release an item and it is claimed again, its
+  pull request's latest commit is checked if no review covers it, also when you opened the pull request.
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
   them. `agent-loop-claude` speaks 1.2, and `agent-loop init` writes `"1.2"` for its stages (#519). An
@@ -46,6 +49,13 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 
 ### Fixed
 
+- **An item in progress no longer waits forever after its stages moved to Docker** (#639): it waited on
+  the queue of its old capabilities, which no worker polled any more. A worker now polls such a queue
+  too when it has the capabilities, plus `docker` once a stage uses it, and runs the stage under the
+  runner the profile gives it now. Restart the workers after you change a stage's runner or capabilities,
+  as before: until then a worker takes no run from such a queue, and logs why.
+- **The reason for an environment fix that replied no longer says "nothing was pushed"** (#625, #633)
+  when agent-loop itself finds it: the run may have pushed.
 - **A project no longer stops when GitHub's events feed has moved past its last poll** (#550), for
   example after the server was stopped for a long time. The poll failed with `tracker cursor event ...
   is no longer in the events feed` and was retried forever. Now it starts from the feed's current end,

@@ -616,6 +616,44 @@ func (f *Fake) IsAncestor(a, b ports.Commit) bool {
 	return f.reachable(b)[a]
 }
 
+// MergeBases returns the best common ancestors of a and b (`git merge-base
+// --all`).
+func (f *Fake) MergeBases(a, b ports.Commit) []ports.Commit {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ofB := f.reachable(b)
+	var common, best []ports.Commit
+	for c := range f.reachable(a) {
+		if ofB[c] {
+			common = append(common, c)
+		}
+	}
+	for _, c := range common {
+		if !slices.ContainsFunc(common, func(x ports.Commit) bool { return x != c && f.reachable(x)[c] }) {
+			best = append(best, c)
+		}
+	}
+	slices.Sort(best)
+	return best
+}
+
+// ForcePush replaces branch with one new commit on top of onto, as the actor:
+// what the branch had besides is gone from it.
+func (f *Fake) ForcePush(as ports.Actor, branch string, onto ports.Commit) (ports.Commit, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.commits[onto] == nil || f.branches[branch] == "" {
+		return "", fmt.Errorf("fake: force-push %s onto %s: %w", branch, onto, ports.ErrNotFound)
+	}
+	old := f.branches[branch]
+	f.branches[branch] = onto
+	c, err := f.push(as, branch, nil, nil)
+	if err != nil {
+		f.branches[branch] = old
+	}
+	return c, err
+}
+
 // Parents returns the commit's parents, or ErrNotFound.
 func (f *Fake) Parents(c ports.Commit) ([]ports.Commit, error) {
 	f.mu.Lock()

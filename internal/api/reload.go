@@ -47,13 +47,14 @@ type reloads struct {
 // runCaps are the capabilities the board judges a queued run's wait
 // against: those recorded with the run, from its item's own settings, or
 // the project's current set for a run recorded without them, by a build
-// before 0.5.0 (TECHNICAL-SPEC §6.4, work plan #525 D9).
+// before 0.5.0 (TECHNICAL-SPEC §6.4, work plan #525 D9). A set that no stage
+// has any more needs docker too when a stage uses it (work plan #640 D10).
 func (s *Service) runCaps(project string, st contract.Stage, caps []string, recorded bool) []string {
-	if recorded {
-		return caps
-	}
 	s.reload.mu.RLock()
 	defer s.reload.mu.RUnlock()
+	if recorded {
+		return workflows.RunNeeds(s.StageCaps[project], caps)
+	}
 	return s.StageCaps[project][st]
 }
 

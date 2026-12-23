@@ -171,6 +171,7 @@ func (d *decision) started(e Started) {
 	d.s.WorkflowID, d.s.Item, d.s.Claim = e.WorkflowID, e.Item, e.Claim
 	if e.Change != nil {
 		d.adopt(*e.Change, e.Reviews)
+		d.tookUp()
 	}
 	d.s.RoundsAdded = e.RoundsAdded
 	d.s.ApprovedCommits = slices.Clone(e.ApprovedCommits)
@@ -186,9 +187,11 @@ func (d *decision) headMoved(e HeadMoved) {
 	d.s.Change.Head = e.Commit
 	if d.stopped() {
 		d.s.OwnerPushed = true
+		d.settle(e.Commit)
 		d.rule = "FR-12 AC4 head moved while the item is stopped: an owner push (D47)"
 		return
 	}
+	d.coderHead(e.Commit)
 	d.rule = "FR-12 AC4 head moved while the item runs: the coder's push (D47)"
 }
 
