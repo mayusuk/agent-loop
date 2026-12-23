@@ -13,15 +13,24 @@ import (
 // commit SHA, with the version it stands for in a trailing comment.
 var pinnedUse = regexp.MustCompile(`^\s*-?\s*uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$`)
 
-// unpinnedUses returns the uses: lines of a workflow that are not pinned to
-// a full commit SHA with a version comment.
-func unpinnedUses(workflow string) []string {
-	var bad []string
+// usesLines returns the lines of a workflow that use an action. A key that only
+// ends in "uses:", such as the permission "statuses:", isn't one.
+func usesLines(workflow string) []string {
+	var lines []string
 	for _, l := range strings.Split(workflow, "\n") {
 		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "-"))
-		if !strings.HasPrefix(t, "uses:") {
-			continue
+		if strings.HasPrefix(t, "uses:") {
+			lines = append(lines, l)
 		}
+	}
+	return lines
+}
+
+// unpinnedUses returns the uses: lines of a workflow that are not pinned to
+// a commit SHA with a version comment.
+func unpinnedUses(workflow string) []string {
+	var bad []string
+	for _, l := range usesLines(workflow) {
 		if !pinnedUse.MatchString(l) {
 			bad = append(bad, strings.TrimSpace(l))
 		}
@@ -38,11 +47,44 @@ func TestIssue124_ReleaseWorkflowPinsActionsToCommitSHAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf := string(b)
-	if n := strings.Count(wf, "uses:"); n < 3 {
+	if n := len(usesLines(wf)); n < 3 {
 		t.Fatalf("release.yml has %d uses: steps, want at least 3 (checkout, setup-go, goreleaser)", n)
 	}
 	if bad := unpinnedUses(wf); len(bad) > 0 {
 		t.Fatalf("actions not pinned to a commit SHA with a version comment: %q", bad)
+	}
+}
+
+// TestIssue577_EveryWorkflowPinsActionsToCommitSHAs: ci.yml used tags while
+// the other workflows were pinned.
+func TestIssue577_EveryWorkflowPinsActionsToCommitSHAs(t *testing.T) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses := map[string]int{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses[e.Name()] = len(usesLines(string(b)))
+		if bad := unpinnedUses(string(b)); len(bad) > 0 {
+			t.Errorf("%s: actions not pinned to a commit SHA with a version comment: %q", e.Name(), bad)
+		}
+	}
+	for _, name := range []string{"ci.yml", "release.yml", "release-gate.yml", "base-image.yml"} {
+		if uses[name] == 0 {
+			t.Errorf("%s uses no action: the check is vacuous", name)
+		}
+	}
+}
+
+func TestIssue577_UsesLinesCountsOnlyActionSteps(t *testing.T) {
+	wf := "permissions:\n  statuses: read\nsteps:\n  - uses: a/b@v1\n  - name: x\n    uses: c/d@v1\n"
+	if got := usesLines(wf); len(got) != 2 {
+		t.Errorf("got %q, want the two action steps", got)
 	}
 }
 
