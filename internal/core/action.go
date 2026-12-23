@@ -49,6 +49,9 @@ type RunStage struct {
 	// EnvironmentCheck, when set, makes the run an environment fix, in
 	// environment_failed mode.
 	EnvironmentCheck *FailedCheck `json:",omitempty"`
+	// Bypass: the project's provider-limit hold doesn't refuse the run
+	// (FR-16 AC5).
+	Bypass bool `json:",omitempty"`
 }
 
 // TrustCheck is what the workflow needs for the pre-stage trust check: the

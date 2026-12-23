@@ -105,7 +105,8 @@ type ProjectState struct {
 	ProviderHolds map[string]time.Time      `json:",omitempty"`
 	StageScopes   map[contract.Stage]string `json:",omitempty"`
 	// HoldBypass are the items whose next agent stage the hold doesn't
-	// refuse, once (work plan #178 D7).
+	// refuse, once (work plan #178 D7). Only an item on code before #637
+	// signals it; any other sends it with its request (AdmitRequest.Bypass).
 	HoldBypass []string `json:",omitempty"`
 	// ConfigHash names the config the project runs with (ConfigHash), and
 	// ConfigApplied is when the project took it: at a start, or at a config

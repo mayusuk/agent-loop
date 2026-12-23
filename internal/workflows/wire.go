@@ -252,9 +252,9 @@ type AdmitRequest struct {
 	// Stage is the stage to start; a provider-limit hold covers it by its
 	// handler's last reported scope (work plan #178 D8).
 	Stage contract.Stage `json:",omitempty"`
-	// Bypass is set by the project, never the item: the owner ended the
-	// item's provider wait, so the hold doesn't refuse this request (work
-	// plan #178 D7).
+	// Bypass: the owner ended the item's provider wait, so the hold doesn't
+	// refuse this request (work plan #178 D7). The item sets it; for an item
+	// on older code, which signals the bypass, the project does.
 	Bypass bool `json:",omitempty"`
 }
 

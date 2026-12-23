@@ -121,7 +121,8 @@ func TestD13_SlotGrantedDuringHoldIsRefused(t *testing.T) {
 
 // FR-10 AC2, work plan #178 D7: an owner resume's bypass lets that item's
 // next agent stage start despite the hold, once; the hold stays for every
-// other item and for the same item's later stage.
+// other item and for the same item's later stage. A request brings its own
+// bypass; an item on code before #637 signals it.
 func TestD13_BypassIsOnceForOneItem(t *testing.T) {
 	w := newWF(t)
 	w.cfg.AgentRuns = 2
@@ -135,8 +136,12 @@ func TestD13_BypassIsOnceForOneItem(t *testing.T) {
 	w.signalAt(2*time.Minute, SignalAdmit, implementReq("b", "b1", false))
 	w.signalAt(3*time.Minute, SignalAdmit, implementReq("a", "a1", false))
 	w.signalAt(4*time.Minute, SignalAdmit, implementReq("a", "a2", false))
+	own := implementReq("b", "b2", false)
+	own.Bypass = true
+	w.signalAt(5*time.Minute, SignalAdmit, own)
+	w.signalAt(6*time.Minute, SignalAdmit, implementReq("b", "b3", false))
 	end := w.runProjectFrom(st)
-	want := []string{"b b1 waiting_limit", "a a1 granted", "a a2 waiting_limit"}
+	want := []string{"b b1 waiting_limit", "a a1 granted", "a a2 waiting_limit", "b b2 granted", "b b3 waiting_limit"}
 	if got := r.list(); !slices.Equal(got, want) {
 		t.Fatalf("admissions %v, want %v", got, want)
 	}

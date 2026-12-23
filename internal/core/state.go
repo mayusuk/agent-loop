@@ -106,9 +106,8 @@ type ItemState struct {
 	ProviderWaited time.Duration `json:",omitempty"`
 	// HoldBypass: the owner ended a provider-limit wait, so the next agent
 	// stage starts despite the project's hold (FR-16 AC5). A gate check or a
-	// base update can come before it and must not use that up, so the project
-	// hears of it only when the stage starts. A held result has its own
-	// (Held.Bypass).
+	// base update can come before it and doesn't use that up. A held result
+	// has its own (Held.Bypass).
 	HoldBypass bool `json:",omitempty"`
 
 	// RoundsUsed counts non-stale round reviews (FR-6 AC5). RoundsAdded is
@@ -232,6 +231,9 @@ type Run struct {
 	EnvironmentCheck  *FailedCheck `json:",omitempty"`
 	EnvironmentFix    int          `json:",omitempty"`
 	EnvironmentFixKey string       `json:",omitempty"`
+	// Bypass: the run has the owner's bypass of the project's provider hold
+	// (HoldBypass).
+	Bypass bool `json:",omitempty"`
 }
 
 func (r Run) clone() Run {

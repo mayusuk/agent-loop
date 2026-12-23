@@ -19,23 +19,38 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
-// lateHost is an address run whose tree is at a pushed commit that the code
-// host doesn't show for the first n checks. shown is the head it shows.
-func lateHost(t *testing.T, n int) (h *harness, req StageRequest, tip, shown string) {
+// lateHost is a run whose tree is at a pushed commit that the code host
+// doesn't show for the first n checks. shown is the head it shows. It is an
+// address run, or with noChange an implement run whose branch has commits and
+// no change. what names the change or the branch.
+func lateHost(t *testing.T, n int, noChange bool) (h *harness, req StageRequest, what, tip, shown string) {
 	h = newHarness(t)
-	ch := h.implemented(h.item())
-	pushed := h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
-	h.a.Host = &trustHost{CodeHost: h.a.Host, reps: append(slices.Repeat([]ports.TrustReport{{Head: ch.Head}}, n), ports.TrustReport{Head: pushed})}
 	h.a.RetryDelay = time.Millisecond
-	return h, h.req("1", core.RunStage{RunID: "r", Attempt: 1, Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head),
-		Trust: &core.TrustCheck{}, Address: &core.AddressSpec{Mode: contract.ModeFindings}}), string(pushed), string(ch.Head)
+	item := h.item()
+	run := core.RunStage{RunID: "r", Attempt: 1, Stage: contract.StageImplement, Trust: &core.TrustCheck{}}
+	branch := "agent/" + string(item)
+	var old ports.Commit
+	if what = branch; noChange {
+		old = h.pushFiles(fake.Owner, branch, map[string]string{"x": "x"})
+	} else {
+		ch := h.implemented(item)
+		what, old = string(ch.Ref), ch.Head
+		run.Stage, run.Change, run.Head, run.Address = contract.StageAddress, what, string(old), &core.AddressSpec{Mode: contract.ModeFindings}
+	}
+	pushed := h.pushFiles(fake.Owner, branch, map[string]string{"x": "y"})
+	h.a.Host = &trustHost{CodeHost: h.a.Host, reps: append(slices.Repeat([]ports.TrustReport{{Head: old}}, n), ports.TrustReport{Head: pushed})}
+	return h, h.req(item, run), what, string(pushed), string(old)
 }
 
 // TestFR13AC5_ALateCodeHostIsLoggedOnce: the first late check logs a warning
-// that names the change and both commits, and the run's log says it too.
+// that names the change, or a branch with none, and both commits, and the run's log says it too.
 func TestFR13AC5_ALateCodeHostIsLoggedOnce(t *testing.T) {
-	for _, late := range []int{0, 4} {
-		h, req, tip, shown := lateHost(t, late)
+	for _, c := range []struct {
+		late     int
+		noChange bool
+	}{{0, false}, {4, false}, {4, true}} {
+		late := c.late
+		h, req, what, tip, shown := lateHost(t, late, c.noChange)
 		h.next = func(_ *harness, in contract.Input, _ string) string {
 			return resultJSON(in, "failed", map[string]any{"reason": "no"})
 		}
@@ -64,7 +79,7 @@ func TestFR13AC5_ALateCodeHostIsLoggedOnce(t *testing.T) {
 		if late == 0 {
 			continue
 		}
-		for _, w := range []string{"level=WARN", "change=" + req.Run.Change, "commit=" + tip, "shown=" + shown} {
+		for _, w := range []string{"level=WARN", "change=" + what, "commit=" + tip, "shown=" + shown} {
 			if !strings.Contains(logs.String(), w) {
 				t.Errorf("the warning lacks %q:\n%s", w, logs.String())
 			}
@@ -80,23 +95,25 @@ func TestFR13AC5_ALateCodeHostIsLoggedOnce(t *testing.T) {
 // activity's own deadline, which on a worker is a little before the run's and
 // would end the activity with no report.
 func TestFR10AC1_AWaitToTheTimeLimitSaysWhy(t *testing.T) {
-	h, req, tip, shown := lateHost(t, 1<<12)
-	const limit = time.Second
-	sc := h.a.Stages[contract.StageAddress]
-	sc.TimeLimit = limit
-	h.a.Stages[contract.StageAddress] = sc
-	h.next = refuseToReview
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
-	rep, err := h.a.RunStage(ctx, req)
-	if err != nil || rep.TimedOut == nil {
-		t.Fatalf("report = %+v, err = %v; want the time limit", rep, err)
-	}
-	if l := rep.TimedOut.LateHost; l == nil || l.Commit != tip || l.Shown != shown {
-		t.Errorf("late host = %+v, want %s and %s", l, tip, shown)
-	}
-	if b, err := os.ReadFile(rep.LogPath); err != nil || !strings.Contains(string(b), tip) {
-		t.Errorf("run log %q, err %v", b, err)
+	for _, noChange := range []bool{false, true} {
+		h, req, what, tip, shown := lateHost(t, 1<<12, noChange)
+		const limit = time.Second
+		sc := h.a.Stages[req.Run.Stage]
+		sc.TimeLimit = limit
+		h.a.Stages[req.Run.Stage] = sc
+		h.next = refuseToReview
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		rep, err := h.a.RunStage(ctx, req)
+		if err != nil || rep.TimedOut == nil {
+			t.Fatalf("%s: report = %+v, err = %v; want the time limit", what, rep, err)
+		}
+		if l := rep.TimedOut.LateHost; l == nil || l.Commit != tip || l.Shown != shown {
+			t.Errorf("%s: late host = %+v, want %s and %s", what, l, tip, shown)
+		}
+		if b, err := os.ReadFile(rep.LogPath); err != nil || !strings.Contains(string(b), what+" is at "+tip) {
+			t.Errorf("%s: run log %q, err %v", what, b, err)
+		}
 	}
 }
 

@@ -37,8 +37,7 @@ type Held struct {
 	Fix *FixRun `json:",omitempty"`
 	// Bypass: the owner ended a provider-limit wait, so the next environment
 	// fix starts despite the project's hold (FR-16 AC5). The check before it
-	// is no agent stage and must not use that up, so the project hears of it
-	// only when the fix starts.
+	// is no agent stage and doesn't use that up.
 	Bypass bool `json:",omitempty"`
 }
 
@@ -311,10 +310,6 @@ func (d *decision) environmentFailed(c FailedCheck) {
 		pl.mode = contract.ModeEnvironmentFailed
 	}
 	d.rule = "TECHNICAL-SPEC §8.5 rule 4: the environment check failed: environment fix by the coder (FR-3 AC5)"
-	if h.Bypass {
-		h.Bypass = false
-		d.emit(BypassProviderHold{})
-	}
 	if f := h.Fix; f != nil {
 		h.Fix = nil
 		d.run(pl, f.Attempt, f.Crashes)

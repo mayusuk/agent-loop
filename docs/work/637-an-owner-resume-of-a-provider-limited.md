@@ -17,7 +17,7 @@ Two small bugs found in the reviews of #634 and #636. An owner's resume of a pro
 
 ## Approach
 
-- **#637:** as #518 D14 does for the environment fix, the core keeps the bypass (`ItemState.HoldBypass`) and emits `BypassProviderHold` right before the next `RunStage`. The project doesn't change. When a stage starts at the resume itself, the commands are the same as before. When it doesn't, the item workflow takes `GetVersion("provider-bypass-at-stage")` at that resume. A run that took such a resume on older code gives the bypass at the resume again, so its history replays, and any other item in flight gets the fix.
+- **#637:** the core keeps the bypass (`ItemState.HoldBypass`, or `Held.Bypass` for an environment fix, as #518 D14 does) and gives it to the next agent stage's run (`Run.Bypass`, `RunStage.Bypass`). The item sends it with that run's admission request, after the trust check, so the project keeps no copy. A run that ends before its handler gives it back, and an escalation drops it (D1, D2). The item workflow takes `GetVersion("provider-bypass-at-stage")` at such a resume. A run that took one on older code signals the bypass to the project as before, so its history replays, and any other item in flight gets the fix.
 - **#638:** the first late check logs a warning and adds a line to the run's log. The wait ends shortly before the time limit, so its report arrives. The report carries the two commits and the log's path, and the core passes the commits to the escalation's text.
 
 ## Steps
@@ -36,12 +36,14 @@ Two small bugs found in the reviews of #634 and #636. An owner's resume of a pro
 
 ## Decisions
 
-- **D1** [ambiguity] TECHNICAL-SPEC §6.3: the bypass that a resume of a provider-limit wait gives is "used up by the item's next admission". That now means the next agent stage: a gate check, a base update or a merge check before it doesn't use it up, and a pause before it keeps it. Why: FR-16 AC5 lets the item's stage start despite the hold, and none of those is an agent stage. #518 D14 reads it the same way for the environment check.
-- **D2** [gap] TECHNICAL-SPEC §6.3: when the item escalates before that agent stage starts, the resume of that escalation drops the bypass. Why: that resume is of something else, and the bypass was for the wait that the owner ended.
-- **D3** [gap] TECHNICAL-SPEC §6.3: an item workflow run that already took such a resume on older code keeps the old behaviour until it continues as new. Why: its recorded history must replay.
+- **D1** [ambiguity] TECHNICAL-SPEC §6.3: an owner's resume of a provider-limit wait gives the item a bypass of the hold, which §6.3 keeps "in the project's state" and says is "used up by the item's next admission". That now means: the item keeps it, its next agent stage asks for admission with it, and it is used up when that stage's handler starts. A gate check, a merge check, a base update or a pause before the stage doesn't use it up. Neither does a run that ends before its handler: one whose head moved (§8.3), or one the daily limit refused. Why: FR-16 AC5 lets the item's stage start despite the hold, and in none of these did an agent stage start. #518 D14 reads it the same way for the environment check.
+- **D2** [gap] TECHNICAL-SPEC §6.3: an escalation drops the bypass, whatever its cause and however it ends (a resume, or a closed change that is reopened). That includes a trust check that refuses the resumed run, and a wait for a late code host that takes the whole time limit. Why: the bypass was for the wait that the owner ended, and the resume of an escalation is of something else.
+- **D3** [gap] TECHNICAL-SPEC §6.3: an item workflow run that already took such a resume on older code keeps the old behaviour until it continues as new: it signals the bypass to the project, which gives it to the item's next admission. Why: its recorded history must replay.
 - **D4** [gap] PRODUCT-SPEC FR-10 AC1, TECHNICAL-SPEC §6.5: a run whose wait for a late code host (#632 D6) reaches the time limit still escalates as `time_limit`. The comment adds that no handler ran, the pushed commit, the head the code host showed and what to do; the status record and the notification stay as they are. Why: FR-10 AC1 asks for the cause and the next step, and a new reason code would change the record's contract.
 - **D5** [gap] TECHNICAL-SPEC §6.5: that wait ends a tenth of the time left before the time limit, at most 10 seconds. Why: a worker's activity reaches its own deadline a little before the run's, and Temporal then ends it with no report, so the comment couldn't say why.
 - **D6** [gap] TECHNICAL-SPEC §8.3: the warning is logged once in a run, at the first late check, also when the code host catches up later. Why: a wait can last hours, and checks up to 30 seconds apart would fill the log.
+- **D7** [gap] TECHNICAL-SPEC §6.3: a run that crashed uses the bypass up, so its rerun waits for a live hold. Why: the core can't tell whether the handler had started, and the bypass is for one start.
+- **D8** [gap] TECHNICAL-SPEC §6.3: the bypass has no end time. If the hold ends while the item waits for its gates and another one starts, the stage starts despite that one too. Why: FR-16 AC5 gives the bypass to the item's stage and sets no time, and the item doesn't know the project's holds.
 
 ## Verification
 
@@ -54,3 +56,5 @@ Beyond the standard checks: `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=
 ## Outcome
 
 As planned. The history from before #637 was recorded by running the new recorder on the old code. The fix of a late wait that reported nothing on a real worker (D5) came up while writing the test for #638.
+
+Review round 1: R2, R3 and R4 were three routes of one mistake, two copies of the bypass with no single lifetime. The project's copy is gone for new item runs, D1 and D2 state the rule, and D7 and D8 settle what it left open. R5 added the merge check before the stage, and a late code host for a branch with no change. R1 needed no change. `item_resumed_review.json` was recorded again, since the item no longer signals the bypass.

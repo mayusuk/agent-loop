@@ -1,7 +1,6 @@
 package core
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +12,15 @@ func (h *harness) limited(retryAt time.Time, scope string) *harness {
 	h.t.Helper()
 	return h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: h.s.Run.Stage, Outcome: contract.OutcomeFailed,
 		Reason: "usage limit", RetryAt: retryAt, Scope: scope})
+}
+
+// wantBypass checks whether the stage the decision starts has the bypass.
+func (h *harness) wantBypass(want bool) *harness {
+	h.t.Helper()
+	if got := h.runStage().Bypass; got != want {
+		h.t.Fatalf("bypass = %t, want %t (rule %q)", got, want, h.record().Rule)
+	}
+	return h
 }
 
 func (h *harness) act(kind string) Action {
@@ -117,10 +125,7 @@ func TestFR10AC2_OwnerResumeEndsProviderWait(t *testing.T) {
 	h := inReview(t, Policy{})
 	retry := t0.Add(time.Hour)
 	h.limited(retry, "claude:me")
-	h.do(OwnerCommand{At: h.at(), Command: CommandResume}).reviewKind(contract.KindRound)
-	if _, ok := h.act("bypass_provider_hold").(BypassProviderHold); !ok {
-		t.Fatalf("hold not bypassed: %v", h.record().Actions)
-	}
+	h.do(OwnerCommand{At: h.at(), Command: CommandResume}).reviewKind(contract.KindRound).wantBypass(true)
 
 	p := inReview(t, Policy{})
 	p.limited(retry, "")
@@ -248,31 +253,18 @@ func TestFR16AC5_HoldLastsUntilRetryAt(t *testing.T) {
 	}
 }
 
-// TestFR16AC5_TheBypassIsForTheNextAgentStage: the project hears of an owner's
-// resume of a provider wait right before the next agent stage asks for
-// admission. The gate check, a base update and a pause before it don't use the
+// TestFR16AC5_TheBypassIsForTheNextAgentStage: the next agent stage after an
+// owner's resume of a provider wait asks for admission with the bypass. The
+// gate check, a merge check, a base update and a pause before it don't use the
 // bypass up (issue #637).
 func TestFR16AC5_TheBypassIsForTheNextAgentStage(t *testing.T) {
-	bypassed := func(h *harness) bool { _, ok := action[BypassProviderHold](h); return ok }
 	resumed := func(t *testing.T) *harness {
 		h := checkingH1(t, Policy{}).gates("h1", pass("test")).reviewKind(contract.KindRound)
-		h.limited(t0.Add(3*time.Hour), "").cmd(CommandResume).state(StateChecking)
-		if bypassed(h) {
-			t.Fatal("the gate check would use up the bypass")
-		}
-		return h
+		return h.limited(t0.Add(3*time.Hour), "").cmd(CommandResume).state(StateChecking)
 	}
 	atStart := func(t *testing.T, h *harness) {
 		t.Helper()
-		h.runStage()
-		kinds := h.record().Actions
-		if b := slices.Index(kinds, "bypass_provider_hold"); b < 0 || b > slices.Index(kinds, "run_stage") {
-			t.Fatalf("actions %v, want the bypass before the run", kinds)
-		}
-		h.result(contract.OutcomeFailed)
-		if h.runStage(); bypassed(h) || h.s.HoldBypass {
-			t.Error("a second bypass")
-		}
+		h.wantBypass(true).result(contract.OutcomeFailed).wantBypass(false)
 	}
 	t.Run("review", func(t *testing.T) {
 		atStart(t, resumed(t).gates("h1", pending("test")).gates("h1", pass("test")).state(StateInReview))
@@ -288,19 +280,120 @@ func TestFR16AC5_TheBypassIsForTheNextAgentStage(t *testing.T) {
 		h := conflict(t)
 		atStart(t, h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate))
 	})
+	t.Run("merge check", func(t *testing.T) {
+		behind := clean()
+		behind.ContainsBase = false
+		h := inReview(t, Policy{}).reviewed(nil).state(StateMerging).check(behind)
+		h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate)
+		h.limited(t0.Add(3*time.Hour), "").cmd(CommandResume).state(StateMerging).checkMerge()
+		h.check(behind).state(StateAddressing).noRunStage()
+		atStart(t, h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate))
+	})
 	t.Run("paused before the stage", func(t *testing.T) {
 		h := conflict(t).cmd(CommandPause)
-		if h.do(BaseConflicts{At: h.at()}).state(StatePaused).noRunStage(); bypassed(h) {
-			t.Fatal("bypass with no stage")
-		}
+		h.do(BaseConflicts{At: h.at()}).state(StatePaused).noRunStage()
 		atStart(t, h.cmd(CommandResume).state(StateChecking).gates("h1", pass("test")).state(StateInReview))
 	})
 	t.Run("escalated before the stage", func(t *testing.T) {
 		// That wait is over, and this resume is of something else.
 		h := resumed(t).owner(MarkerNeedsOwner, true).state(StateEscalated)
-		h.owner(MarkerNeedsOwner, false).state(StateChecking).gates("h1", pass("test")).state(StateInReview)
-		if bypassed(h) {
-			t.Error("the bypass outlived the escalation")
-		}
+		h.owner(MarkerNeedsOwner, false).state(StateChecking).gates("h1", pass("test")).wantBypass(false)
 	})
+}
+
+// TestFR16AC5_TheBypassLastsUntilAHandlerStarts: every way a resumed stage's
+// run can end, or its item can stop, before the next agent stage. The bypass
+// is still there when no handler started. A handler that ran, or may have,
+// uses it up, and an escalation drops it.
+func TestFR16AC5_TheBypassLastsUntilAHandlerStarts(t *testing.T) {
+	retry := t0.Add(3 * time.Hour)
+	review := func(t *testing.T) *harness {
+		h := inReview(t, Policy{}).limited(retry, "").cmd(CommandResume).state(StateInReview)
+		return h.wantBypass(true)
+	}
+	address := func(t *testing.T) *harness {
+		h := inReview(t, Policy{}).reviewed([]Finding{open4}).limited(retry, "").cmd(CommandResume).state(StateAddressing)
+		return h.wantBypass(true)
+	}
+	gateFix := func(t *testing.T) *harness {
+		h := checkingH1(t, Policy{}).gates("h1", pass("test")).limited(retry, "").cmd(CommandResume)
+		h.gates("h1", fail("test")).addressMode(contract.ModeGateFailed).wantBypass(true)
+		h.manualGates = false
+		return h
+	}
+	checking := func(t *testing.T) *harness { // no stage yet
+		h := checkingH1(t, Policy{}).gates("h1", pass("test")).limited(retry, "").cmd(CommandResume)
+		return h.state(StateChecking)
+	}
+	fix := func(t *testing.T) *harness {
+		h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).limited(retry, "").cmd(CommandResume)
+		return h.env(EnvironmentFailed).state(StateImplementing).wantBypass(true)
+	}
+	moved := func(h *harness) *harness { return h.do(RunMoved{At: h.at(), RunID: h.runID(), Head: "h2"}) }
+	daily := func(h *harness) *harness {
+		return h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).state(StateWaitingLimit)
+	}
+	nextDay := func(h *harness) *harness { return h.do(DayBoundary{At: h.at()}) }
+	late := func(h *harness) *harness {
+		return h.do(StageTimedOut{At: h.at(), RunID: h.runID(), LateHost: &LateHost{Commit: "h2", Shown: "h1"}})
+	}
+	resolved := func(h *harness) *harness { return h.state(StateEscalated).owner(MarkerNeedsOwner, false) }
+	closed := func(h *harness) *harness { return h.do(ChangeClosed{At: h.at(), Change: "57"}) }
+	reopened := func(h *harness) *harness {
+		return h.do(ChangeReopened{At: h.at(), Change: Change{Ref: "57", Head: "h1"}})
+	}
+	for _, c := range []struct {
+		name  string
+		stage func(*testing.T) *harness
+		then  func(*harness) *harness // to the next agent stage's start
+		want  bool
+	}{
+		// No handler started.
+		{"review, head moved", review, moved, true},
+		{"address, head moved", address, moved, true},
+		{"gate fix, head moved", gateFix, moved, true},
+		{"environment fix, head moved", fix, func(h *harness) *harness { return moved(h).state(StateVerifying).env(EnvironmentFailed) }, true},
+		{"review, daily limit", review, func(h *harness) *harness { return nextDay(daily(h)) }, true},
+		{"address, daily limit", address, func(h *harness) *harness { return nextDay(daily(h)) }, true},
+		{"environment fix, daily limit", fix, func(h *harness) *harness { return nextDay(daily(h)).env(EnvironmentFailed) }, true},
+		{"head moved, then daily limit", review, func(h *harness) *harness { return nextDay(daily(moved(h))) }, true},
+		{"daily limit, then a pause", review, func(h *harness) *harness {
+			return daily(h).cmd(CommandPause).cmd(CommandResume)
+		}, true},
+		{"head moved under a pause", review, func(h *harness) *harness {
+			return moved(h.cmd(CommandPause)).state(StatePaused).cmd(CommandResume)
+		}, true},
+		{"daily limit under a pause", address, func(h *harness) *harness {
+			return h.cmd(CommandPause).do(DailyLimitReached{At: h.at(), RunID: h.s.Run.RunID}).state(StatePaused).cmd(CommandResume)
+		}, true},
+		{"refused, but the owner approved it", address, func(h *harness) *harness {
+			h.s.ApprovedCommits = []string{"h1"}
+			return h.refuse(untrusted("h1")).state(StateAddressing)
+		}, true},
+		// The item escalated.
+		{"untrusted address", address, func(h *harness) *harness { return resolved(h.refuse(untrusted("h1"))) }, false},
+		{"untrusted environment fix", fix, func(h *harness) *harness { return resolved(h.refuse(untrusted("h1"))).env(EnvironmentFailed) }, false},
+		{"late code host", address, func(h *harness) *harness { return resolved(late(h)) }, false},
+		{"daily limit, then needs-owner", review, func(h *harness) *harness {
+			return resolved(daily(h).owner(MarkerNeedsOwner, true))
+		}, false},
+		{"needs-owner, then daily limit", review, func(h *harness) *harness {
+			h.owner(MarkerNeedsOwner, true)
+			return resolved(h.do(DailyLimitReached{At: h.at(), RunID: h.s.Run.RunID}))
+		}, false},
+		{"change closed, then reopened", review, func(h *harness) *harness { return reopened(closed(h)) }, false},
+		{"daily limit, then change closed and reopened", review, func(h *harness) *harness { return reopened(closed(daily(h))) }, false},
+		{"change closed in the gate check, then reopened", checking, func(h *harness) *harness {
+			return reopened(closed(h)).gates("h1", pass("test"))
+		}, false},
+		{"the same on a paused item", review, func(h *harness) *harness {
+			return reopened(closed(daily(h).cmd(CommandPause))).state(StatePaused).cmd(CommandResume)
+		}, false},
+		// A handler ran, or may have.
+		{"crash", review, func(h *harness) *harness { return h.do(StageCrashed{At: h.at(), RunID: h.runID()}) }, false},
+		{"failed", review, func(h *harness) *harness { return h.result(contract.OutcomeFailed) }, false},
+		{"failed environment fix", fix, func(h *harness) *harness { return h.result(contract.OutcomeFailed) }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) { c.then(c.stage(t)).wantBypass(c.want) })
+	}
 }

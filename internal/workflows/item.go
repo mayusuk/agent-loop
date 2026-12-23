@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -35,10 +36,10 @@ const gatesBeforeReviewVersion = "gates-before-review"
 // the coder only for blocking findings, as it did, so its history replays.
 const addressThresholdVersion = "address-threshold"
 
-// bypassAtStageVersion marks the item runs that keep the owner's bypass of a
-// provider hold for the next agent stage when a check or a base update comes
-// before it. Runs that took such a resume on older code told the project at
-// the resume, and their histories must replay (work plan #637 D1).
+// bypassAtStageVersion marks the item runs that send the owner's bypass of a
+// provider hold with their agent stages' admission requests. Runs that took
+// such a resume on older code signalled it to the project instead, and their
+// histories must replay (work plan #637 D3).
 const bypassAtStageVersion = "provider-bypass-at-stage"
 
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
@@ -300,11 +301,7 @@ func (w *itemWF) decide(e core.Event) {
 		e = m
 	}
 	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
-	if s.HoldBypass && !w.s.HoldBypass &&
-		workflow.GetVersion(ctx, bypassAtStageVersion, workflow.DefaultVersion, 1) < 1 {
-		s.HoldBypass = false
-		actions = append([]core.Action{core.BypassProviderHold{}}, actions...)
-	}
+	signalBypass := w.oldBypass(&s, actions)
 	changed := s.State != w.s.State
 	w.s = s
 	w.deciding = nil
@@ -333,6 +330,9 @@ func (w *itemWF) decide(e core.Event) {
 			w.deciding = &DecisionRequest{State: w.s, Policy: w.in.Settings.Policy, Record: rd.Record, View: w.view}
 		}
 	}
+	if signalBypass {
+		w.log(signalProviderWait(ctx, w.in.Settings.Project, ProviderWaitSignal{WorkflowID: w.in.WorkflowID, Item: w.in.Item, Bypass: true}))
+	}
 	for _, a := range actions {
 		if err := w.do(a); err != nil {
 			workflow.GetLogger(ctx).Error("action failed", "action", a.Kind(), "error", err)
@@ -341,6 +341,24 @@ func (w *itemWF) decide(e core.Event) {
 	if w.s.State == core.StateMerged && !w.ended {
 		w.mergedByLoop()
 	}
+}
+
+// oldBypass reports whether this decision signals the owner's bypass of a
+// provider hold to the project, as code before #637 did: at the resume, or at
+// the start of an environment fix. It then takes the bypass from the item.
+func (w *itemWF) oldBypass(s *core.ItemState, actions []core.Action) bool {
+	resumed := w.s.Held == nil && w.s.State == core.StateWaitingLimit && w.s.ProviderWaited > 0 && s.ProviderWaited == 0
+	i := slices.IndexFunc(actions, func(a core.Action) bool { r, ok := a.(core.RunStage); return ok && r.Bypass })
+	if !resumed && i < 0 || workflow.GetVersion(w.ctx, bypassAtStageVersion, workflow.DefaultVersion, 1) >= 1 {
+		return false
+	}
+	s.HoldBypass = false
+	if i >= 0 {
+		r := actions[i].(core.RunStage)
+		r.Bypass, s.Run.Bypass = false, false
+		actions[i] = r
+	}
+	return true
 }
 
 // mergedByLoop ends the item after the loop's own merge (#11 D13, work
@@ -428,9 +446,6 @@ func (w *itemWF) do(a core.Action) error {
 	case core.ProviderHold:
 		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
 			Stage: a.Stage, Scope: a.Scope, Until: a.Until})
-	case core.BypassProviderHold:
-		return signalProviderWait(w.ctx, in.Settings.Project, ProviderWaitSignal{WorkflowID: in.WorkflowID, Item: in.Item,
-			Bypass: true})
 	case core.Wait:
 	}
 	return nil
@@ -479,18 +494,18 @@ func (w *itemWF) start(id string, f func(workflow.Context) (core.Event, string))
 // admit asks the project to start a stage (TECHNICAL-SPEC §6.3, work plan
 // D4) and waits for its answer. ok is false when the task was stopped.
 func (w *itemWF) admit(ctx workflow.Context, id string, agent bool) (core.Admission, bool) {
-	r, ok := w.admitSlots(ctx, id, "", agent, false)
+	r, ok := w.admitSlots(ctx, AdmitRequest{RunID: id, Agent: agent})
 	return r.Admission, ok
 }
 
 // admitSlots is admit for an agent stage that, with slots set, takes an
 // agent-run slot: a wait_slot answer keeps it waiting in its state (FR-16
 // AC2, work plan #161).
-func (w *itemWF) admitSlots(ctx workflow.Context, id string, stage contract.Stage, agent, slots bool) (AdmissionReply, bool) {
+func (w *itemWF) admitSlots(ctx workflow.Context, req AdmitRequest) (AdmissionReply, bool) {
 	ch := workflow.NewBufferedChannel(ctx, 4)
-	w.waiting[id] = ch
-	defer delete(w.waiting, id)
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, RunID: id, Agent: agent, Slots: slots, Stage: stage}
+	w.waiting[req.RunID] = ch
+	defer delete(w.waiting, req.RunID)
+	req.WorkflowID, req.Item = w.in.WorkflowID, w.in.Item
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
@@ -583,7 +598,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		a.Head, checked = head.Head, head.Report.Head
 	}
 	slots := slotsOn(ctx)
-	adm, ok := w.admitSlots(ctx, a.RunID, a.Stage, true, slots)
+	adm, ok := w.admitSlots(ctx, AdmitRequest{RunID: a.RunID, Agent: true, Slots: slots, Stage: a.Stage, Bypass: a.Bypass})
 	if !ok {
 		if slots {
 			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)

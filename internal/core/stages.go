@@ -106,14 +106,13 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 	}
 	r.RunID = d.runID(pl.stage, attempt)
 	r.Deadline = d.at.Add(d.p.limits(pl.stage).TimeLimit)
+	if d.holdState == "" { // under a hold the run doesn't start
+		r.Bypass = d.takeBypass()
+	}
 	d.s.State = stateFor(pl.stage)
 	d.s.Run = &r
 	d.s.Merge = nil
 	d.s.GateWait = nil
-	if d.s.HoldBypass && d.holdState == "" { // under a hold the run doesn't start
-		d.s.HoldBypass = false
-		d.emit(BypassProviderHold{})
-	}
 	d.emit(d.runStageAction(&r))
 }
 
@@ -121,7 +120,7 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 // on an existing change and address ask for the pre-stage trust check
 // (FR-13 AC5, work plan #11 D2).
 func (d *decision) runStageAction(r *Run) RunStage {
-	a := RunStage{RunID: r.RunID, Stage: r.Stage, Attempt: r.Attempt, Deadline: r.Deadline, Review: r.Review, Address: r.Address}
+	a := RunStage{RunID: r.RunID, Stage: r.Stage, Attempt: r.Attempt, Deadline: r.Deadline, Review: r.Review, Address: r.Address, Bypass: r.Bypass}
 	if d.needsTrust(r.Stage) {
 		a.Trust = &TrustCheck{Approved: slices.Clone(d.s.ApprovedCommits)}
 	}
@@ -312,6 +311,7 @@ func (d *decision) runMoved(e RunMoved) {
 	case r.Stage != contract.StageImplement:
 		return // only an implement run has a branch with no change
 	}
+	d.returnBypass(r)
 	if r.EnvironmentCheck != nil && d.s.Held != nil {
 		d.fixMoved(e.Head)
 		return
@@ -352,6 +352,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	if r == nil {
 		return
 	}
+	d.returnBypass(r)
 	if r.GateFix > 0 {
 		// Refused before its gate_fix record was posted: it isn't a gate
 		// fix yet. The next read of the gates starts it again.

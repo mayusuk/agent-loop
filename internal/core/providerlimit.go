@@ -61,16 +61,51 @@ type ProviderHold struct {
 	Until time.Time
 }
 
-// BypassProviderHold tells the project the owner ended this item's
-// provider-limit wait, so the item's next agent stage starts once despite
-// the project's hold. The hold itself stays until its end for every other
-// item (FR-16 AC5, work plan #178 D7).
-type BypassProviderHold struct{}
+func (ProviderHold) Kind() string { return "provider_hold" }
+func (ProviderHold) isAction()    {}
 
-func (ProviderHold) Kind() string       { return "provider_hold" }
-func (BypassProviderHold) Kind() string { return "bypass_provider_hold" }
-func (ProviderHold) isAction()          {}
-func (BypassProviderHold) isAction()    {}
+// The owner's bypass of the project's hold (FR-16 AC5, work plan #178 D7,
+// #637 D1, D2). The owner's resume of a provider-limit wait gives it to the
+// item's next agent stage, whose run asks for admission with it
+// (RunStage.Bypass). It is used up when a handler starts, or may have: a run
+// that ends before its handler gives it back (returnBypass). An escalation
+// drops it (Decide). Only the item keeps it; the project keeps the hold, for
+// every other item.
+
+// giveBypass keeps the bypass for the next agent stage. A held result has its
+// own, for the environment fix: the check before it is no agent stage.
+func (d *decision) giveBypass() {
+	if d.s.Held != nil {
+		d.s.Held.Bypass = true
+	} else {
+		d.s.HoldBypass = true
+	}
+}
+
+// takeBypass moves the bypass, if there is one, to the run that starts.
+func (d *decision) takeBypass() bool {
+	had := d.s.HoldBypass || d.s.Held != nil && d.s.Held.Bypass
+	d.dropBypass()
+	return had
+}
+
+// returnBypass takes the bypass back from a run whose handler didn't start.
+func (d *decision) returnBypass(r *Run) {
+	if r.Bypass {
+		r.Bypass = false
+		d.giveBypass()
+	}
+}
+
+func (d *decision) dropBypass() {
+	d.s.HoldBypass = false
+	if d.s.Held != nil {
+		d.s.Held.Bypass = false
+	}
+	if d.s.Run != nil {
+		d.s.Run.Bypass = false
+	}
+}
 
 // ProviderWaitText is the board's text for a provider-limit wait (FR-11
 // AC1, work plan #178 D10).
@@ -167,14 +202,10 @@ func (d *decision) resumeProviderWait() bool {
 		return false
 	}
 	d.s.Run = nil // a new attempt count and time limit (FR-10 AC8)
-	if h := d.s.Held; h != nil {
-		h.Bypass = true // for the environment fix, after its check
-		if h.Fix != nil {
-			h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
-		}
-	} else {
-		d.s.HoldBypass = true // for the next agent stage (run)
+	if h := d.s.Held; h != nil && h.Fix != nil {
+		h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
 	}
+	d.giveBypass()
 	d.s.ProviderWaited = 0
 	d.nextStage(false)
 	if d.s.State != StateEscalated {

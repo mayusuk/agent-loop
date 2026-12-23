@@ -27,6 +27,9 @@ func Decide(s ItemState, e Event, p Policy) (ItemState, []Action) {
 	if d.s.State != StateAddressing && d.s.Running != StateAddressing && d.s.State != StateWaitingLimit && d.s.Held == nil {
 		d.s.BaseUpdateFrom = nil
 	}
+	if d.s.Escalation != nil {
+		d.dropBypass() // it was for the wait an earlier resume ended
+	}
 	rec := DecisionRecord{
 		Seq:    d.s.Seq,
 		At:     d.at,
@@ -272,7 +275,6 @@ func (d *decision) resumed() {
 	// new attempt count (FR-10 AC8, work plan #178 D6), and new gate fixes
 	// (FR-6 AC11, plan #481 D2).
 	d.s.ProviderWaited = 0
-	d.s.HoldBypass = false // that was for the wait an earlier resume ended
 	d.s.GateFixes, d.s.GateReruns = 0, nil
 	d.newFixCount()
 	d.emit(
