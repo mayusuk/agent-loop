@@ -527,7 +527,7 @@ func (d *decision) release(rule string) {
 		d.rule = rule + " after the running work"
 		return
 	}
-	if h := d.s.Held; h != nil && !h.Answered {
+	if d.s.Held.owed() {
 		d.hold(StateReleased)
 		d.s.Escalation, d.s.PendingEscalation, d.s.BlockedOn = nil, false, ""
 		d.emit(Wait{Reason: "release after the environment check"})

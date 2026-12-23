@@ -28,9 +28,9 @@ In a project with `[environment]`, a commit that a coder run pushed before it wa
 
 ## Steps
 
-- [ ] #640: record the history of a cut-short run on the code before the change
-- [ ] #640: the core rule, tests first
-- [ ] #640: read the pushed head in the workflow, with the version gate and both histories
+- [x] #640: record the history of a cut-short run on the code before the change
+- [x] #640: the core rule, tests first
+- [x] #640: read the pushed head in the workflow, with the version gate and both histories
 - [ ] #639: the queues of waiting runs, tests first, and the board
 - [ ] #625 D11, #633 D1: the worker's words
 - [ ] Specs, docs and changelog

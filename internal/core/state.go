@@ -128,6 +128,10 @@ type ItemState struct {
 	// PassedHead the last head that passed one (TECHNICAL-SPEC §8.5).
 	Held       *Held  `json:",omitempty"`
 	PassedHead string `json:",omitempty"`
+	// Unchecked is the commit a coder run pushed before it ended with no
+	// held result, until it passes the environment check (TECHNICAL-SPEC
+	// §8.5).
+	Unchecked *CoderPush `json:",omitempty"`
 	// GateReruns are the reruns of never-started gate jobs on one head
 	// since the item's last resume (TECHNICAL-SPEC §8.4 rule 4a).
 	GateReruns *GateReruns `json:",omitempty"`
@@ -449,6 +453,10 @@ func (s ItemState) Clone() ItemState {
 		c.Run = &r
 	}
 	c.Held = s.Held.clone()
+	if s.Unchecked != nil {
+		u := *s.Unchecked
+		c.Unchecked = &u
+	}
 	if s.LimitWait != nil {
 		w := *s.LimitWait
 		c.LimitWait = &w

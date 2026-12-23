@@ -71,6 +71,10 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check}
 	switch pl.stage {
 	case contract.StageReview:
+		if d.unchecked() {
+			d.check(pl.kind, attempt, crashes)
+			return
+		}
 		// The chosen kind is kept for every rerun until a non-stale review
 		// completes (work plan D25).
 		d.s.NextKind = pl.kind
@@ -237,6 +241,7 @@ func (d *decision) stageResult(e StageResult) {
 	if e.NotStarted {
 		d.returnBypass(r)
 	}
+	d.coderPushed(r, e.Pushed)
 	if e.Stage != r.Stage || !contract.Allowed(r.Stage, e.Outcome) {
 		d.failed("FR-18 AC3 result not allowed for the stage: failed")
 		return
@@ -286,6 +291,7 @@ func (d *decision) crashed(e StageCrashed) {
 	if r == nil {
 		return
 	}
+	d.coderPushed(r, e.Pushed)
 	d.rerunCrashed("FR-16 AC1 crash rerun with the same attempt (D42)")
 }
 
@@ -345,6 +351,7 @@ func (d *decision) timedOut(e StageTimedOut) {
 	if r == nil {
 		return
 	}
+	d.coderPushed(r, e.Pushed)
 	d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: r.Stage, LateHost: e.LateHost}, "FR-18 AC4 time limit")
 }
 

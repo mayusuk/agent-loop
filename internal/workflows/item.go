@@ -42,6 +42,10 @@ const addressThresholdVersion = "address-threshold"
 // histories must replay (work plan #637 D3).
 const bypassAtStageVersion = "provider-bypass-at-stage"
 
+// coderPushReadVersion guards the read of the branch's head after a coder run
+// that ended with no held result (TECHNICAL-SPEC §8.5, work plan #640 D6).
+const coderPushReadVersion = "coder-push-read"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -639,7 +643,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	if ok && rep.Resolve != nil {
 		w.resolveFindings(ctx, *rep.Resolve)
 	}
-	return e, rep.DetailFile
+	return w.coderPush(ctx, a, checked, e), rep.DetailFile
 }
 
 // stageRun runs one admitted agent stage (TECHNICAL-SPEC §6.5): it records

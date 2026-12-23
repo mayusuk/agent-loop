@@ -69,6 +69,10 @@ func (d *decision) check(kind contract.ReviewKind, attempt, crashes int) {
 			"FR-6 AC8 counted round refused, round allowance used up")
 		return
 	}
+	if d.unchecked() {
+		d.checkPushed(kind, attempt, crashes)
+		return
+	}
 	d.s.State = StateChecking
 	d.s.Run = nil
 	d.s.Merge = nil

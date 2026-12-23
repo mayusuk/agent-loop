@@ -89,6 +89,10 @@ type StageResult struct {
 	// because its environment's image didn't build, or because it adopted an
 	// open change (#637 D1).
 	NotStarted bool `json:",omitempty"`
+	// Pushed is the branch's head after a coder run that ended with no held
+	// result, when the run didn't start on it: the commit it left there
+	// (TECHNICAL-SPEC §8.5). StageCrashed and StageTimedOut have it too.
+	Pushed string `json:",omitempty"`
 }
 
 // ImplementOutcome is a done implement: the change the worker opened or
@@ -153,7 +157,8 @@ type BlockedOutcome struct {
 // no result (FR-16 AC1, D42).
 type StageCrashed struct {
 	At
-	RunID string
+	RunID  string
+	Pushed string `json:",omitempty"`
 }
 
 // RunMoved: the run's handler didn't start, because the change's head was no
@@ -172,6 +177,7 @@ type StageTimedOut struct {
 	// LateHost: the whole limit went to a wait for the code host, and no
 	// handler started.
 	LateHost *LateHost `json:",omitempty"`
+	Pushed   string    `json:",omitempty"`
 }
 
 // LateHost is a code host that is behind a push: it still shows the head

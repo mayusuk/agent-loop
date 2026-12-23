@@ -610,6 +610,12 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 					if gateFix {
 						seen["gate fix"]++
 					}
+					switch {
+					case r.Intn(8) == 0:
+						e = StageCrashed{At: at, RunID: s.Run.RunID, Pushed: head}
+					case r.Intn(8) == 0:
+						e = StageResult{At: at, RunID: s.Run.RunID, Stage: s.Run.Stage, Outcome: contract.OutcomeFailed, RetryAt: at.Time.Add(time.Minute), Pushed: head}
+					}
 					if (s.Run.EnvironmentCheck != nil || gateFix) && r.Intn(5) == 0 {
 						e = RunMoved{At: at, RunID: s.Run.RunID, Head: head}
 					}
@@ -646,7 +652,18 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			if next.Held != nil && next.State == StateAborted && next.Running == "" {
 				fail("an aborted item holds a result it never settles")
 			}
+			if h := next.Held; h != nil && h.Kept != nil {
+				seen["cut short"]++
+			}
 			for _, a := range acts {
+				if u := next.Unchecked; u != nil {
+					if rs, ok := a.(RunStage); ok && rs.Review != nil && rs.Review.Commit == u.Head {
+						fail("reviews an unchecked commit of a cut-short coder run")
+					}
+					if m, ok := a.(Merge); ok && m.Pinned == u.Head {
+						fail("merges an unchecked commit of a cut-short coder run")
+					}
+				}
 				switch a := a.(type) {
 				case PostHeld:
 					seen["post"]++
@@ -667,7 +684,7 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 			s = next
 		}
 	}
-	for _, k := range []string{"post", "fix", "gate fix", "check in verifying", "check in aborted", "check in released"} {
+	for _, k := range []string{"post", "fix", "gate fix", "cut short", "check in verifying", "check in aborted", "check in released"} {
 		if seen[k] == 0 {
 			t.Errorf("the events never reach %q: %v", k, seen)
 		}

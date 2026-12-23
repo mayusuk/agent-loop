@@ -25,6 +25,9 @@ type Held struct {
 	Head string
 	// Address is what a held address result replied.
 	Address *AddressOutcome `json:",omitempty"`
+	// Kept is set for the pushed commit of a cut-short coder run, which has
+	// no result to post: the review that waits for its check.
+	Kept *GateWait `json:",omitempty"`
 	// Answered: the last coder run's result was checked and didn't pass, so
 	// an abort or a release drops it without another check.
 	Answered bool `json:",omitempty"`
@@ -49,6 +52,10 @@ func (h *Held) clone() *Held {
 	c.Run = h.Run.clone()
 	if h.Address != nil {
 		c.Address = &AddressOutcome{Head: h.Address.Head, Replies: slices.Clone(h.Address.Replies), ManualReplies: slices.Clone(h.Address.ManualReplies)}
+	}
+	if h.Kept != nil {
+		k := *h.Kept
+		c.Kept = &k
 	}
 	if h.Check != nil {
 		r := *h.Check
@@ -192,6 +199,46 @@ func (d *decision) holdResult(head string, o *AddressOutcome) {
 	d.rule = "TECHNICAL-SPEC §8.5 coder run done: hold its result and check the environment (FR-3 AC4)"
 }
 
+// CoderPush is a commit that a coder run left on the item's branch, and the
+// run's attempt.
+type CoderPush struct {
+	Head    string
+	Attempt int
+}
+
+// coderPushed takes note of the commit a coder run pushed before it ended
+// with no held result. It is known from now on, so a late feed event for it is
+// no owner push.
+func (d *decision) coderPushed(r *Run, head string) {
+	if head == "" || !d.p.Environment || r.Stage != contract.StageImplement && r.Stage != contract.StageAddress {
+		return
+	}
+	if head != d.s.PassedHead {
+		d.s.Unchecked = &CoderPush{Head: head, Attempt: r.Attempt}
+	}
+	d.headMoved(HeadMoved{Commit: head})
+}
+
+// unchecked reports whether the change's head is a commit of a cut-short
+// coder run that hasn't passed the environment check. A head the owner pushed
+// on top of one isn't (work plan #640 D3).
+func (d *decision) unchecked() bool {
+	u := d.s.Unchecked
+	return u != nil && d.s.Change != nil && d.s.Change.Head == u.Head
+}
+
+// checkPushed sends such a head to verifying before the review of kind: it is
+// held with nothing to post. The change exists, so a fix is an address run,
+// whichever stage pushed the commit.
+func (d *decision) checkPushed(kind contract.ReviewKind, attempt, crashes int) {
+	u := d.s.Unchecked
+	d.s.BaseUpdateFrom = nil // its review is the kept one
+	d.s.Held = &Held{Stage: contract.StageAddress, Attempt: u.Attempt, Head: u.Head,
+		Kept: &GateWait{Kind: kind, Attempt: attempt, Crashes: crashes}}
+	d.verify()
+	d.rule = "TECHNICAL-SPEC §8.5 a cut-short coder run pushed this head: check the environment before the review (FR-3 AC4)"
+}
+
 // verify enters verifying with the held result and starts a check.
 func (d *decision) verify() {
 	d.s.State = StateVerifying
@@ -246,6 +293,17 @@ func (d *decision) environmentChecked(e EnvironmentChecked) {
 	case EnvironmentPassed:
 		h.Answered = false
 		d.s.PassedHead = e.Head
+		if u := d.s.Unchecked; u != nil && u.Head == e.Head {
+			d.s.Unchecked = nil
+		}
+		if k := h.Kept; k != nil {
+			d.s.Held = nil
+			d.check(k.Kind, k.Attempt, k.Crashes)
+			if d.s.State != StateEscalated {
+				d.rule = "TECHNICAL-SPEC §8.5 rule 2: the environment check passed, nothing to post: check the gates for the kept review"
+			}
+			return
+		}
 		h.Posting = d.key("post_held")
 		p := PostHeld{Key: h.Posting, Stage: h.Stage, RunID: h.Run.RunID, Head: e.Head}
 		if h.Run.Address != nil {
@@ -412,15 +470,18 @@ func (d *decision) heldUnder(hold State, before string) bool {
 	return false
 }
 
-// settleHeld starts the one check an abort or a release owes a held result
-// that has had no answer, and drops any other held result with nothing in
-// flight.
+// owed reports whether an abort or a release checks the held result once: it
+// has had no answer, and there is something to post on a pass.
+func (h *Held) owed() bool { return h != nil && !h.Answered && h.Kept == nil }
+
+// settleHeld starts the one check an abort or a release owes a held result,
+// and drops any other held result with nothing in flight.
 func (d *decision) settleHeld() {
 	h := d.s.Held
 	if h == nil || d.s.Running != "" {
 		return
 	}
-	if h.Answered {
+	if !h.owed() {
 		d.s.Held = nil
 		return
 	}

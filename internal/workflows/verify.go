@@ -129,6 +129,48 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 	return ev(e)
 }
 
+// coderPush adds to the end of a coder run with no held result the commit the
+// run left on the branch: its head now, when that isn't started, the commit
+// the run was started on (TECHNICAL-SPEC §8.5). Only an item in a project with
+// an environment reads it.
+func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string, e core.Event) core.Event {
+	if !w.in.Settings.Policy.Environment || a.Stage != contract.StageImplement && a.Stage != contract.StageAddress {
+		return e
+	}
+	switch e := e.(type) {
+	case core.StageResult:
+		if e.Held {
+			return e
+		}
+	case core.StageCrashed, core.StageTimedOut:
+	default:
+		return e // stopped, refused or moved
+	}
+	if workflow.GetVersion(ctx, coderPushReadVersion, workflow.DefaultVersion, 1) < 1 {
+		return e
+	}
+	var head string
+	req := BranchHeadRequest{Item: w.in.Item, Change: a.Change, Branch: a.Branch}
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.PushedHead, req).Get(ctx, &head); err != nil {
+		return nil // the run was stopped meanwhile
+	}
+	if head == started {
+		return e
+	}
+	switch e := e.(type) {
+	case core.StageResult:
+		e.Pushed = head
+		return e
+	case core.StageCrashed:
+		e.Pushed = head
+		return e
+	case core.StageTimedOut:
+		e.Pushed = head
+		return e
+	}
+	return e
+}
+
 // postHeld posts the held result. It waits for no pause: a check that passes
 // during one is posted (TECHNICAL-SPEC §8.5 "Holds").
 func (w *itemWF) postHeld(ctx workflow.Context, a core.PostHeld) core.Event {
@@ -200,6 +242,20 @@ func (a *Activities) TrustedHead(ctx context.Context, req BranchHeadRequest) (Br
 	logUntrusted(ctx, req.Change, tr)
 	out.Report = trustReport(tr)
 	return out, nil
+}
+
+// PushedHead is the remote head of the item's branch after a coder run, empty
+// when it has none. A fork's branch isn't read: no coder run pushes there.
+func (a *Activities) PushedHead(ctx context.Context, req BranchHeadRequest) (string, error) {
+	branch := itemBranch(a.BranchPrefix, req.Item, req.Branch)
+	if req.Change != "" {
+		ch, err := a.Host.Change(ctx, ports.ChangeRef(req.Change))
+		if err != nil || ch.Fork {
+			return "", err
+		}
+		branch = ch.Branch
+	}
+	return a.BranchHead(ctx, branch)
 }
 
 // trustBranch is the trust check of a branch with no change: its commits
