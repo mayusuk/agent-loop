@@ -53,7 +53,7 @@ func newFixture(t *testing.T, input string) *fixture {
 		EnvInput:    in,
 		EnvResult:   filepath.Join(dir, "result.json"),
 		EnvOut:      out,
-		EnvContract: "1.0",
+		EnvContract: Version,
 	}}
 }
 
@@ -244,8 +244,8 @@ func TestD7_LaterMinorIsAccepted(t *testing.T) {
 	if !ran {
 		t.Fatalf("body did not run; stderr:\n%s", f.stderr.String())
 	}
-	if r := f.result(contract.StageImplement); r.ContractVersion != "1.1" {
-		t.Errorf("contract_version = %q, want 1.1, the handler's own", r.ContractVersion)
+	if r := f.result(contract.StageImplement); r.ContractVersion != "1.2" {
+		t.Errorf("contract_version = %q, want 1.2, the handler's own", r.ContractVersion)
 	}
 }
 
@@ -411,11 +411,45 @@ func TestFailedReasonIsOneValidLine(t *testing.T) {
 	}
 }
 
-// TestContractsListsVersionOneOne: agent-loop-claude serves contract 1.1,
-// the address stage's gate_failed mode included (work plan #487 D5).
-func TestContractsListsVersionOneOne(t *testing.T) {
-	if len(Contracts) != 1 || Contracts[0] != "1.1" {
-		t.Errorf("Contracts = %v, want [1.1]", Contracts)
+// TestI2_ResultVersionIsNoneTheWorkerRejects: a result names the worker's
+// contract version when it is lower than the handler's, on every path that
+// writes one, because the worker rejects a later minor (INTEGRATION-SPEC §2).
+func TestI2_ResultVersionIsNoneTheWorkerRejects(t *testing.T) {
+	for worker, want := range map[string]string{"1.0": "1.0", "1.1": "1.1", "1.2": "1.2", "1.3": "1.2", "2.0": "1.2", "x": "1.2", "": "1.2"} {
+		if got := resultVersion(worker); got != want {
+			t.Errorf("resultVersion(%q) = %q, want %q", worker, got, want)
+		}
+	}
+	for name, body := range map[string]Body{
+		"failed":   func(*Run) contract.Result { return Failed("x") },
+		"rejected": func(*Run) contract.Result { return contract.Result{Result: contract.OutcomeDone} },
+		"panic":    func(*Run) contract.Result { panic("boom") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, inputJSON(contract.StageImplement, "1.1"))
+			f.env[EnvContract] = "1.1"
+			f.main(contract.StageImplement, body)
+			data, err := os.ReadFile(f.env[EnvResult])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res contract.Result
+			if err := json.Unmarshal(data, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.ContractVersion != "1.1" || res.Failed == nil {
+				t.Errorf("result = %s", data)
+			}
+		})
+	}
+}
+
+// TestContractsListsVersionOneTwo: agent-loop-claude serves contract 1.2,
+// environment and the environment_failed mode included (INTEGRATION-SPEC
+// §12.4).
+func TestContractsListsVersionOneTwo(t *testing.T) {
+	if len(Contracts) != 1 || Contracts[0] != "1.2" {
+		t.Errorf("Contracts = %v, want [1.2]", Contracts)
 	}
 }
 

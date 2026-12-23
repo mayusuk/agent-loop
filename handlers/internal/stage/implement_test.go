@@ -17,6 +17,7 @@ import (
 	"github.com/mayusuk/agent-loop/handlers/internal/prompt"
 	"github.com/mayusuk/agent-loop/handlers/internal/run"
 	"github.com/mayusuk/agent-loop/handlers/internal/testing/fakeclaude/fakebin"
+	"github.com/mayusuk/agent-loop/handlers/internal/testing/stopwhen"
 )
 
 var fakeBin string
@@ -71,6 +72,8 @@ type fixture struct {
 	// inContainer stands in for the docker container check; nil checks
 	// the test's own host, which is never the docker runner's container.
 	inContainer func() error
+	// withDeadline stands in for the stop time claude gets.
+	withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)
 }
 
 // newFixture makes a bare remote with main, and a workspace cloned from it
@@ -192,7 +195,7 @@ func (f *fixture) runStage(in contract.Input, body stageFunc, shell, draft strin
 	getenv := func(k string) string { return vars[k] }
 	var stderr bytes.Buffer
 	code := run.Main(in.Stage, nil, getenv, &stderr, func(r *run.Run) contract.Result {
-		return body(context.Background(), r, f.flags, Env{Getenv: getenv, Environ: os.Environ(), InContainer: f.inContainer})
+		return body(context.Background(), r, f.flags, Env{Getenv: getenv, Environ: os.Environ(), InContainer: f.inContainer, withDeadline: f.withDeadline})
 	})
 	if code != run.ExitResultWritten {
 		t.Fatalf("exit = %d\n%s", code, stderr.String())
@@ -478,26 +481,31 @@ func TestD3_UncommittedChangesAreNotPushed(t *testing.T) {
 // draft (FR-18 AC4, plan D3, work plan D5).
 func TestFR18AC4_TimeLimitIsFailed(t *testing.T) {
 	f := newFixture(t, false)
-	// The deadline is written in whole seconds, so up to 1s is lost; 8s
-	// leaves the fake about 5s to commit before the stop at deadline-2s,
-	// and is still well inside the 2m default margin, so claude running at
-	// all shows the 2s margin was used.
-	f.deadline = time.Now().Add(8 * time.Second)
-	f.flags = prompt.Flags{DeadlineMargin: 2 * time.Second, MarginSet: true}
-	start := time.Now()
-	// The fake commits and writes a done draft, then hangs past the stop
-	// time.
-	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_SLEEP", "30s")
+	// Neither the 2m default nor any other time in the test.
+	const margin = 10 * time.Minute
+	f.flags = prompt.Flags{DeadlineMargin: margin, MarginSet: true}
+	// The fake commits and writes a done draft, then hangs. The stop time
+	// passes once it has done both, however slow the machine is (#624).
+	hanging := filepath.Join(t.TempDir(), "hanging")
+	stop := stopwhen.Deadline(func() bool { _, err := os.Stat(hanging); return err == nil })
+	var stopAt time.Time
+	f.withDeadline = func(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+		stopAt = at
+		return stop(ctx, at)
+	}
+	o := f.implement(commitAndDraft+` && : > `+hanging, doneDraft, "FAKECLAUDE_SLEEP", "60s")
 	if r := failedReason(t, o); r != "time limit reached" {
 		t.Errorf("reason = %q", r)
 	}
-	// claude ran (the 2s margin, not the 2m default, set the stop time)
-	// and committed, but nothing was pushed.
-	if git(t, f.ws, "rev-parse", "HEAD") == f.head {
-		t.Error("claude did not run: --deadline-margin was not used")
+	deadline, err := time.Parse(time.RFC3339, o.in.Deadline)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 15*time.Second {
-		t.Errorf("took %s; claude was not stopped at the margin", took)
+	if want := deadline.Add(-margin); !stopAt.Equal(want) {
+		t.Errorf("claude's stop time = %s, want %s: --deadline-margin was not used", stopAt, want)
+	}
+	if git(t, f.ws, "rev-parse", "HEAD") == f.head {
+		t.Error("claude did not commit before it was stopped")
 	}
 	if h := f.remoteHead(); h != "" {
 		t.Errorf("remote branch = %s, want none", h)

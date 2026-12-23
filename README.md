@@ -104,7 +104,7 @@ The loop decides *when* an agent runs and *what happens* with its answer. It doe
 ```toml
 [stages.implement]
 command  = ["agent-loop-claude", "implement", "--", "--model", "opus"]
-contract = "1.1"
+contract = "1.2"   # "1.1" with release 0.5.0
 
 [stages.review]
 command  = ["my-reviewer"]
