@@ -23,6 +23,8 @@ The runtime was read from each release's `action.yml`, not from its release note
 
 - `setup-go` v6.0.0's notes announce Node 24, but v6.0.0 and v6.1.0 still declare `node20`. The same holds for `upload-artifact` v5 and `download-artifact` v5 and v6, which had only preliminary support.
 - `download-artifact` v5 changed the output path for a single artifact downloaded by ID. The gate downloads by `pattern`, so it isn't affected.
+- `setup-go` v6 sets `GOTOOLCHAIN=local` for the whole job, so Go no longer downloads a newer toolchain. Nothing needs one now, but a step that does will fail instead.
+- The release gate's seed project (`testdata/e2e-project`) gets the same `checkout` and `setup-go` pins: the gate's delivery tier depends on its `ci` check. (Review of PR #608.)
 - The `docker/*` actions in `base-image.yml` already run on Node 24.
 - These releases need Actions Runner 2.327.1 or newer, which matters only if `MACOS_RUNS_ON` points at a self-hosted runner.
 
