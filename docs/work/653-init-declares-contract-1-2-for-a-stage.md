@@ -3,7 +3,7 @@
 **Issue:** [#653](https://github.com/mayusuk/agent-loop/issues/653) (bug), with [#630](https://github.com/mayusuk/agent-loop/issues/630) (D5) and [#646](https://github.com/mayusuk/agent-loop/issues/646) (D13)
 **Branch:** `issue/653-init-declares-contract-1-2-for-a-stage`
 **Base:** `origin/main @ 5ec82f6` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -26,8 +26,8 @@ The fourth ruling, on #653, is **not built**: it relies on a default contract ve
 ## Steps
 
 - [x] #630 D5: a failing test, the review text, its golden file, spec and handler docs
-- [ ] #646 D13, #640 D16: correct §5.2 and state the ruling in §8.5
-- [ ] Fold the decisions that #630 and #646 still lack in a cited section
+- [x] #646 D13, #640 D16: correct §5.2 and state the ruling in §8.5
+- [x] Fold the decisions that #630 and #646 still lack in a cited section
 
 ## Acceptance criteria
 
@@ -54,4 +54,7 @@ The golden files: only `review-environment.golden.md` is new, and no existing on
 
 ## Outcome
 
-_Filled in before shipping._
+- #630 D5, #646 D13 and the ruling on #640 D16 are done as planned.
+- Of the other decisions in #630 and #646, two were missing from a section they cite and are added: #630 D2 in INTEGRATION-SPEC §3.6 (it was only in §12.4), and #640 D6 in TECHNICAL-SPEC §6.3 (it was only in §8.5). The rest were already there.
+- #653 is not done. Its ruling needs a default contract version that doesn't exist (D4), so `init`, §12.2 step 6 and the guide are unchanged.
+- No change to `docs/GETTING-STARTED.md`: no command, key, state or default changes. `handlers/README.md` has the new review text.
