@@ -3,7 +3,7 @@
 **Issue:** [#596](https://github.com/mayusuk/agent-loop/issues/596) (bug), with [#595](https://github.com/mayusuk/agent-loop/issues/595) and [#555](https://github.com/mayusuk/agent-loop/issues/555)
 **Branch:** `issue/596-docker-sweep-one-docker-call-that-never`
 **Base:** `origin/main @ 7398624` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -54,4 +54,6 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. Each test failed before its fix: a hung call in any of the four places held the sweep for good, the failed kills and removals and the unreadable gate files gave no message, and the bad build values failed the host list or, for `null`, crashed the heartbeat.
+
+The user docs don't change: `docs/GETTING-STARTED.md` and `README.md` say nothing about sweep failures, the gate's messages or `hosts.build_id`, and no command, flag, key or state changes. `CHANGELOG.md` has an entry for each issue.

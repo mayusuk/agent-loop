@@ -1638,13 +1638,20 @@ func TestNFR7AC1_ASweepCallThatNeverReturnsIsGivenUpAndTheNextSweepRuns(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDockerFixture(t)
 			f.d.Worker = "box-1"
-			f.d.sweepLimit = 2 * time.Second
 			me := f.ownInstance()
 			stale := f.lockPath("0123456789abcdef0123456789abcdef")
 			os.WriteFile(stale, nil, 0o600)
 			os.WriteFile(filepath.Join(f.fake, "ps-out"), []byte("c1\trun-x\t"+me+"\n"), 0o600)
 			hangs := filepath.Join(f.fake, "hangs")
 			os.WriteFile(hangs, []byte(tc.hangs), 0o600)
+			// Only the call that hangs is cut short, so a slow machine can't
+			// fail the others.
+			f.d.sweepLimit = func(args []string) time.Duration {
+				if _, err := os.Stat(hangs); err == nil && strings.HasPrefix(strings.Join(args, " "), tc.hangs) {
+					return 300 * time.Millisecond
+				}
+				return time.Minute
+			}
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -1662,7 +1669,7 @@ func TestNFR7AC1_ASweepCallThatNeverReturnsIsGivenUpAndTheNextSweepRuns(t *testi
 			timeout := time.After(time.Minute)
 			select {
 			case m := <-msgs:
-				if !strings.Contains(m, tc.call+": no answer within 2s") {
+				if !strings.Contains(m, tc.call+": no answer within 300ms") {
 					t.Errorf("report = %q, want the call that timed out", m)
 				}
 			case <-timeout:

@@ -133,9 +133,9 @@ type Docker struct {
 	// after starts the timers of a run's time limit and of its stop. Nil
 	// means time.After. Tests use it to see what the runner waits for.
 	after func(time.Duration) <-chan time.Time
-	// sweepLimit is how long one docker call of a sweep may take. Zero
-	// means SweepCallLimit. Tests shorten it.
-	sweepLimit time.Duration
+	// sweepLimit is how long a sweep's docker call with these arguments may
+	// take. Nil means SweepCallLimit. Tests shorten it for a call that hangs.
+	sweepLimit func(args []string) time.Duration
 }
 
 // killWait is how long after SIGKILL the runner waits for the attached

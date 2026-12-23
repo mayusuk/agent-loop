@@ -19,9 +19,9 @@ const SweepCallLimit = time.Minute
 
 // sweepCall runs one docker call of a sweep within its time limit.
 func (d *Docker) sweepCall(ctx context.Context, args ...string) (string, error) {
-	limit := d.sweepLimit
-	if limit <= 0 {
-		limit = SweepCallLimit
+	limit := SweepCallLimit
+	if d.sweepLimit != nil {
+		limit = d.sweepLimit(args)
 	}
 	return d.dockerWithin(ctx, limit, args...)
 }
