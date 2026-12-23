@@ -3,7 +3,7 @@
 **Issue:** [#517](https://github.com/mayusuk/agent-loop/issues/517) (feature), with [#515](https://github.com/mayusuk/agent-loop/issues/515) (feature)
 **Branch:** `issue/517-contract-1-2-environment-input-and`
 **Base:** `origin/main @ 1b4d29c`
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -20,7 +20,7 @@ Adds handler contract 1.2 (the `environment` input, the `environment_failed` mod
 
 - `contract/`: `Version` 1.2, the input types and schema, the result rules of §3.6 in `ValidateResult`, and `SupportsEnvironment(version)`.
 - `internal/workflows`, `cmd/agent-loop/wire.go`: the worker writes `environment` for a docker run of a stage that declares 1.2 or later.
-- `internal/profile/dockerfile.go`: `CheckDockerfile(content)` returns the base reference or a `*BaseRuleError` with the line. It parses with BuildKit's own parser. `Environment.Check(root)` applies the path rules and `CheckDockerfile` to a tree. The worker (#516) can call either.
+- `internal/profile/dockerfile.go`: `CheckDockerfile(content)` returns the base reference or a `*BaseRuleError` with the line. It parses with BuildKit's own parser. `Environment.CheckTree(root)` applies the path rules and `CheckDockerfile` to a tree. The worker (#516) can call either.
 - `cmd/agent-loop`: the validate codes and `project check-environment`.
 
 ## Steps
@@ -61,4 +61,9 @@ Beyond the standard checks: `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=
 
 ## Outcome
 
-_Filled in before shipping._
+As planned. Two things the approach didn't name:
+
+- `core.Policy` has `Environment` and `MaxEnvironmentFixes` (§8.5 "Older items"), because §13 makes `environment.dockerfile` and `max_fixes` server settings. No rule reads them until #518.
+- The branch includes #622's spec branch at 907ec7d, since `TestFR12AC5_ProfileEffectsMatchTheSpec` checks the new keys against §13's table.
+
+For #516: `profile.CheckDockerfile(content)`, `Environment.CheckTree(root)`, `runners.DockerVersion`, `runners.DockerBuildsEnvironments` and `runners.DockerImageBaseLabel`. For #518: the worker sends `environment` only to a docker stage, so an `environment_failed` run under another runner still has to be given it, and `records.schema.json` needs the values in D12. For #519: raise `starterContract` in `cmd/agent-loop/init.go`.
