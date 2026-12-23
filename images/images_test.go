@@ -19,6 +19,7 @@ import (
 const (
 	dockerfile = "base/Dockerfile"
 	workflow   = "../.github/workflows/base-image.yml"
+	checkFlow  = "../.github/workflows/base-image-check.yml"
 	baseImage  = "ghcr.io/mayusuk/agent-loop-base"
 )
 
@@ -317,6 +318,130 @@ func TestIssue451_GhInstallProblemsFindsTheAptPin(t *testing.T) {
 	}
 }
 
+// npmCacheProblems returns why the Dockerfile's npm installs would warn on
+// every build or leave npm's cache in the image: each must use a cache
+// outside the image's home, removed in the same RUN, since npm cache clean
+// works only with --force (#579).
+func npmCacheProblems(ins []instruction) []string {
+	var bad []string
+	installs := 0
+	for _, in := range finalStage(ins) {
+		if in.op != "RUN" || !strings.Contains(in.args, "npm ") {
+			continue
+		}
+		if strings.Contains(in.args, "--force") {
+			bad = append(bad, "npm runs with --force: "+in.args)
+		}
+		_, after, ok := strings.Cut(in.args, "npm install ")
+		if !ok {
+			continue
+		}
+		installs++
+		if !strings.Contains(after, "--cache /tmp/npm-cache") || !strings.Contains(after, "&& rm -rf /tmp/npm-cache") {
+			bad = append(bad, "npm's cache stays in the layer: "+in.args)
+		}
+	}
+	if installs == 0 {
+		bad = append(bad, "no npm install in the final stage")
+	}
+	return bad
+}
+
+// TestIssue579_NpmCacheStaysOutOfTheImageWithoutForce: the Claude Code
+// install leaves no npm cache in the image and doesn't log npm's --force
+// warning.
+func TestIssue579_NpmCacheStaysOutOfTheImageWithoutForce(t *testing.T) {
+	if bad := npmCacheProblems(parseDockerfile(read(t, dockerfile))); len(bad) > 0 {
+		t.Fatalf("npm install: %q", bad)
+	}
+}
+
+func TestIssue579_NpmCacheProblemsFindsForceAndLeftovers(t *testing.T) {
+	good := "FROM n\nRUN npm install -g --cache /tmp/npm-cache x \\\n && rm -rf /tmp/npm-cache\n"
+	if bad := npmCacheProblems(parseDockerfile(good)); len(bad) != 0 {
+		t.Fatalf("the good install reported: %q", bad)
+	}
+	for name, src := range map[string]string{
+		"cache clean --force":    "FROM n\nRUN npm install -g x && npm cache clean --force\n",
+		"force in its own RUN":   good + "RUN npm cache clean --force\n",
+		"default cache":          "FROM n\nRUN npm install -g x\n",
+		"cache not removed":      "FROM n\nRUN npm install -g --cache /tmp/npm-cache x\n",
+		"removed in a later RUN": "FROM n\nRUN npm install -g --cache /tmp/npm-cache x\nRUN rm -rf /tmp/npm-cache\n",
+		"no install":             "FROM n\n",
+	} {
+		if bad := npmCacheProblems(parseDockerfile(src)); len(bad) == 0 {
+			t.Errorf("%s: not reported", name)
+		}
+	}
+}
+
+// baseLabelProblems returns why the final stage doesn't label the image with
+// the version it is built as: ARG AGENT_LOOP_VERSION=dev, then LABEL
+// dev.agent-loop.base with its value (#514). An ARG in an earlier stage, after
+// the LABEL or without a default can give an empty label, and Docker keeps the
+// last of several labels.
+func baseLabelProblems(ins []instruction) []string {
+	var bad []string
+	arg, label := false, false
+	for _, in := range finalStage(ins) {
+		switch in.op {
+		case "ARG":
+			if name, _, _ := strings.Cut(in.args, "="); name != "AGENT_LOOP_VERSION" {
+				continue
+			}
+			arg = true
+			if in.args != "AGENT_LOOP_VERSION=dev" {
+				bad = append(bad, "AGENT_LOOP_VERSION doesn't default to dev: ARG "+in.args)
+			}
+		case "LABEL":
+			if in.args != "dev.agent-loop.base=$AGENT_LOOP_VERSION" {
+				if strings.Contains(in.args, "dev.agent-loop.base") {
+					bad = append(bad, "another version label: LABEL "+in.args)
+				}
+				continue
+			}
+			label = true
+			if !arg {
+				bad = append(bad, "no ARG AGENT_LOOP_VERSION before the label")
+			}
+		}
+	}
+	if !label {
+		bad = append(bad, "no LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION in the final stage")
+	}
+	return bad
+}
+
+// TestIssue514_BaseImageIsLabelledWithItsVersion: the image, and every image
+// that extends it, carries dev.agent-loop.base=<version> (per-project
+// container environments plan, D2 and T2).
+func TestIssue514_BaseImageIsLabelledWithItsVersion(t *testing.T) {
+	if bad := baseLabelProblems(parseDockerfile(read(t, dockerfile))); len(bad) > 0 {
+		t.Fatalf("base label: %q", bad)
+	}
+}
+
+func TestIssue514_BaseLabelProblemsFindsAMissingLabelOrArg(t *testing.T) {
+	const arg, label = "ARG AGENT_LOOP_VERSION=dev\n", "LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION\n"
+	for src, want := range map[string]bool{ // Dockerfile → labelled
+		"FROM a\n" + arg + label:                                              true,
+		"FROM a\nARG AGENT_LOOP_VERSION\n" + label:                            false,
+		"FROM a\nARG AGENT_LOOP_VERSION=\n" + label:                           false,
+		"FROM a\n" + arg + label + "LABEL other=1\n":                          true,
+		"FROM a\n" + arg + label + "LABEL x=1 \"dev.agent-loop.base\"=oops\n": false,
+		"FROM a\n" + arg:                                     false,
+		"FROM a\n" + label:                                   false,
+		"FROM a\n" + label + arg:                             false,
+		arg + "FROM a\n" + label:                             false,
+		"FROM a\n" + arg + label + "FROM b\n":                false,
+		"FROM a\n" + arg + "LABEL dev.agent-loop.base=1.0\n": false,
+	} {
+		if got := len(baseLabelProblems(parseDockerfile(src))) == 0; got != want {
+			t.Errorf("%q: labelled = %v, want %v", src, got, want)
+		}
+	}
+}
+
 // fromDigestProblems returns the FROM instructions whose image isn't pinned
 // by digest (D3).
 func fromDigestProblems(ins []instruction) []string {
@@ -410,8 +535,9 @@ type workflowFile struct {
 	On          map[string]any    `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
-		If    string `yaml:"if"`
-		Steps []struct {
+		If          string            `yaml:"if"`
+		Permissions map[string]string `yaml:"permissions"`
+		Steps       []struct {
 			Uses string            `yaml:"uses"`
 			Env  map[string]string `yaml:"env"`
 			With map[string]string `yaml:"with"`
@@ -493,6 +619,8 @@ func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 		"platforms": "linux/amd64,linux/arm64",
 		"tags":      baseImage + ":${{ steps.version.outputs.version }}",
 		"push":      "true",
+		// The version label (#514).
+		"build-args": "AGENT_LOOP_VERSION=${{ steps.version.outputs.version }}",
 	} {
 		if push[k] != want {
 			t.Errorf("build-push %s = %q, want %q", k, push[k], want)
@@ -504,6 +632,77 @@ func TestT10_WorkflowPublishesAfterReleaseWithPinnedActions(t *testing.T) {
 	} {
 		if !strings.Contains(push["labels"], want) {
 			t.Errorf("build-push labels %q have no %q", push["labels"], want)
+		}
+	}
+}
+
+// TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing: the check
+// builds the image base-image.yml publishes, from scratch, on pull requests
+// that touch images/base, every week and by hand. It can't push: it has read access
+// only, no secret and no registry login.
+func TestIssue455_CheckWorkflowBuildsTheBaseImageWithoutPublishing(t *testing.T) {
+	src := read(t, checkFlow)
+	if bad := unpinnedUses(src); len(bad) > 0 {
+		t.Errorf("actions not pinned to a commit SHA with a version comment: %q", bad)
+	}
+	var wf workflowFile
+	if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if _, manual := wf.On["workflow_dispatch"]; len(wf.On) != 3 || !manual {
+		t.Errorf("workflow triggers %v, want pull_request, schedule and workflow_dispatch only", wf.On)
+	}
+	pr, _ := wf.On["pull_request"].(map[string]any)
+	if paths, _ := pr["paths"].([]any); !slices.Contains(paths, any("images/base/**")) {
+		t.Errorf("pull_request %v, want paths with images/base/**", pr)
+	}
+	weekly := regexp.MustCompile(`^\d+ \d+ \* \* [0-6]$`)
+	sched, _ := wf.On["schedule"].([]any)
+	if len(sched) != 1 {
+		t.Fatalf("schedule %v, want one entry", sched)
+	}
+	if e, _ := sched[0].(map[string]any); !weekly.MatchString(fmt.Sprint(e["cron"])) {
+		t.Errorf("schedule %v, want once a week", e)
+	}
+
+	if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
+		t.Errorf("permissions %v, want contents: read only", wf.Permissions)
+	}
+	if regexp.MustCompile(`\$\{\{[^}]*(secrets\b|github\.token)`).MatchString(src) || strings.Contains(src, "docker/login-action") {
+		t.Error("the check must use no secret and log in to no registry")
+	}
+	if len(wf.Jobs) != 1 {
+		t.Fatalf("jobs %d, want 1", len(wf.Jobs))
+	}
+	var build map[string]string
+	for name, j := range wf.Jobs {
+		if j.If != "" {
+			t.Errorf("job %s runs only if %q", name, j.If)
+		}
+		if j.Permissions != nil {
+			t.Errorf("job %s sets its own permissions %v", name, j.Permissions)
+		}
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "docker/build-push-action@") {
+				build = s.With
+			}
+		}
+	}
+	if build == nil {
+		t.Fatal("no docker/build-push-action step")
+	}
+	for k, want := range map[string]string{
+		"context":   ".",
+		"file":      "images/base/Dockerfile",
+		"platforms": "linux/amd64,linux/arm64", // what base-image.yml publishes
+		"pull":      "true",
+		"no-cache":  "true",
+		"push":      "false",
+		"outputs":   "type=cacheonly",
+		"tags":      "",
+	} {
+		if build[k] != want {
+			t.Errorf("build-push %s = %q, want %q", k, build[k], want)
 		}
 	}
 }
@@ -547,8 +746,21 @@ func TestT10_LiveBaseImageBuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run("build", "-t", tag, "-f", filepath.Join(root, "images", dockerfile), root)
+	run("build", "-t", tag, "--build-arg", "AGENT_LOOP_VERSION=0.0.0-test", "-f", filepath.Join(root, "images", dockerfile), root)
 	t.Cleanup(func() { _ = exec.Command(docker, "rmi", "-f", tag).Run() })
+	// An image that extends the base inherits its version label (#514).
+	project := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(project, []byte("FROM "+tag+"\nENV PROJECT=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	derived := tag + "-project"
+	run("build", "-t", derived, "-f", project, filepath.Dir(project))
+	t.Cleanup(func() { _ = exec.Command(docker, "rmi", "-f", derived).Run() })
+	for _, image := range []string{tag, derived} {
+		if got := run("image", "inspect", "--format", `{{index .Config.Labels "dev.agent-loop.base"}}`, image); got != "0.0.0-test" {
+			t.Errorf("%s: label dev.agent-loop.base = %q, want 0.0.0-test", image, got)
+		}
+	}
 	if uid := run("run", "--rm", tag, "id", "-u"); uid != "10001" {
 		t.Errorf("uid %s, want 10001", uid)
 	}

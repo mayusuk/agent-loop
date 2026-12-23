@@ -16,7 +16,8 @@
 #
 # Build: docker build -f images/base/Dockerfile .
 # .github/workflows/base-image.yml publishes it for each v* tag whose release
-# succeeded (D6).
+# succeeded (D6). base-image-check.yml builds it, without publishing, on pull
+# requests that touch images/base and every week (#455).
 #
 # Base images are pinned by digest, with the tag in the comment (D3).
 
@@ -60,8 +61,10 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && npm cache clean --force
+# npm's cache goes in a directory this layer removes: npm cache clean needs
+# --force, which logs a warning on every build (#579).
+RUN npm install -g --cache /tmp/npm-cache "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && rm -rf /tmp/npm-cache
 
 COPY --from=handlers /out/agent-loop-claude /usr/local/bin/agent-loop-claude
 
@@ -71,6 +74,13 @@ RUN groupadd --gid 10001 agent \
  && chown agent:agent /workspace
 
 LABEL org.opencontainers.image.source="https://github.com/mayusuk/agent-loop"
+
+# The released version, which base-image.yml passes. Images that extend this
+# one inherit the label, which shows what they are built on. A local build
+# without the argument is labelled "dev". It comes after the installs, so a
+# new version keeps their cached layers (#514).
+ARG AGENT_LOOP_VERSION=dev
+LABEL dev.agent-loop.base=$AGENT_LOOP_VERSION
 
 # The image never updates its own agent at run time (D3).
 ENV DISABLE_AUTOUPDATER=1

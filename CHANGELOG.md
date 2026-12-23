@@ -18,6 +18,8 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
 - **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
   a head between owner resumes, 1 to 10, default 2.
+- **The base image names its version** (#514): `ghcr.io/mayusuk/agent-loop-base` carries the label
+  `dev.agent-loop.base=<version>`, and an image that extends it inherits the label.
 
 ### Changed
 

@@ -51,6 +51,7 @@ jobs:
           context: .
           file: images/base/Dockerfile
           platforms: linux/amd64,linux/arm64
+          build-args: AGENT_LOOP_VERSION=${{ steps.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/mayusuk/agent-loop
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
