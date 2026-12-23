@@ -381,7 +381,9 @@ pushed, for example), because agent-loop can't check yet who pushed them.
   already on the worker's host. A build gets no secret, no token and no registry login, so it can't
   pull a private image. If you need one, build the image yourself and name it in `image`.
 - Before a review in a project with `[environment]`, agent-loop checks who pushed the change's
-  commits, as it does before an address run, because it builds from them.
+  commits, as it does before an address run, because it builds from them. An untrusted commit
+  escalates the item, and nothing is built from it until you resume the item, which approves it.
+- `.dockerignore` can have at most 1,000 patterns and 256 KiB.
 - agent-loop never deletes these images. To build one again, for example to get newer packages,
   remove it with `docker image rm`.
 

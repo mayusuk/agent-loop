@@ -40,6 +40,9 @@ type EnvironmentProblem struct {
 	// Line is the Dockerfile's line for CodeEnvironmentBase, else 0.
 	Line    int
 	Message string
+	// Absent is true when the repository has nothing at the path, and false
+	// when what is there, a symbolic link for example, can't be used.
+	Absent bool
 }
 
 // CheckTree checks the environment against the repository tree at root: the
@@ -50,7 +53,8 @@ type EnvironmentProblem struct {
 // Dockerfile's content calls CheckDockerfile.
 func (e Environment) CheckTree(root string) (base string, probs []EnvironmentProblem) {
 	missing := func(key string, err error) {
-		probs = append(probs, EnvironmentProblem{Code: CodeDockerfileMissing, Key: key, Message: err.Error()})
+		var absent absentError
+		probs = append(probs, EnvironmentProblem{Code: CodeDockerfileMissing, Key: key, Message: err.Error(), Absent: errors.As(err, &absent)})
 	}
 	if err := checkRepoFile(root, e.Dockerfile, false); err != nil {
 		missing("environment.dockerfile", err)
@@ -73,6 +77,12 @@ func (e Environment) CheckTree(root string) (base string, probs []EnvironmentPro
 	return base, nil
 }
 
+// absentError says that the repository has nothing at a path. A symbolic link
+// on the way is something, wherever it leads.
+type absentError string
+
+func (e absentError) Error() string { return string(e) }
+
 // checkRepoFile checks that rel, a cleaned slash path, is a directory (dir)
 // or a regular file inside root, with no symbolic link on the way.
 func checkRepoFile(root, rel string, dir bool) error {
@@ -87,7 +97,7 @@ func checkRepoFile(root, rel string, dir bool) error {
 		at := strings.Join(parts[:i+1], "/")
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("%s doesn't exist in the repository", rel)
+			return absentError(fmt.Sprintf("%s doesn't exist in the repository", rel))
 		case err != nil:
 			return fmt.Errorf("%s can't be read: %w", rel, err)
 		case rel == ".":
@@ -95,7 +105,7 @@ func checkRepoFile(root, rel string, dir bool) error {
 		case fi.Mode()&fs.ModeSymlink != 0:
 			return fmt.Errorf("%s is a symbolic link: it must be in the repository itself", at)
 		case i < len(parts)-1 && !fi.IsDir():
-			return fmt.Errorf("%s doesn't exist in the repository: %s isn't a directory", rel, at)
+			return absentError(fmt.Sprintf("%s doesn't exist in the repository: %s isn't a directory", rel, at))
 		case i == len(parts)-1 && dir && !fi.IsDir():
 			return fmt.Errorf("%s isn't a directory", rel)
 		case i == len(parts)-1 && !dir && !fi.Mode().IsRegular():

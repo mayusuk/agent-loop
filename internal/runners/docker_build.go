@@ -168,7 +168,7 @@ func (d *Docker) lockBuild(ctx context.Context, image string) (func(), error) {
 // build runs one `docker build` of the image from a private copy of the
 // files that were hashed, with the proxy hint.
 func (d *Docker) build(ctx context.Context, b ports.EnvironmentBuild, env profile.Environment, image, sum string, log io.Writer) error {
-	tmp, err := os.MkdirTemp(d.TempRoot, "al-build-")
+	tmp, err := os.MkdirTemp(d.TempRoot, buildDirs(d.instanceID())+"*")
 	if err != nil {
 		return err
 	}
@@ -220,6 +220,46 @@ func (d *Docker) build(ctx context.Context, b ports.EnvironmentBuild, env profil
 	return err
 }
 
+// buildDirs is the start of the names of an instance's private build
+// directories. The instance is what lets a sweep remove those of a worker
+// that was killed.
+func buildDirs(instance string) string {
+	if instance == "" {
+		return "al-build-" // no worker name, so nothing is swept
+	}
+	return "al-build-" + instance + "-"
+}
+
+// buildDirsLeft lists the private build directories of an instance.
+func (d *Docker) buildDirsLeft(instance string) ([]string, error) {
+	root := d.TempRoot
+	if root == "" {
+		root = os.TempDir()
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if instance != "" && e.IsDir() && strings.HasPrefix(e.Name(), buildDirs(instance)) {
+			out = append(out, filepath.Join(root, e.Name()))
+		}
+	}
+	return out, nil
+}
+
+// removeBuildDirs removes what a dead instance left. The caller holds the
+// instance's lock, which proves that its process is gone.
+func (d *Docker) removeBuildDirs(instance string) error {
+	dirs, err := d.buildDirsLeft(instance)
+	errs := []error{err}
+	for _, p := range dirs {
+		errs = append(errs, removeRunDir(p))
+	}
+	return errors.Join(errs...)
+}
+
 // buildArgs is the `docker build` command line (TECHNICAL-SPEC §7.2 "How it
 // is built"). It must never carry a secret.
 func buildArgs(image, sum, proxy, tmp string) []string {
@@ -251,9 +291,8 @@ const (
 func readEnvironment(ctx context.Context, tree string, env profile.Environment, dir string) (sum, base string, err error) {
 	// The paths. The Dockerfile's content is checked below, as it is read.
 	if _, probs := env.CheckTree(tree); len(probs) > 0 && probs[0].Code != profile.CodeEnvironmentBase {
-		_, serr := os.Lstat(filepath.Join(tree, filepath.FromSlash(env.Dockerfile)))
 		return "", "", &ports.EnvironmentError{Reason: probs[0].Message,
-			NoDockerfile: probs[0].Key == "environment.dockerfile" && (errors.Is(serr, fs.ErrNotExist) || errors.Is(serr, syscall.ENOTDIR))}
+			NoDockerfile: probs[0].Key == "environment.dockerfile" && probs[0].Absent}
 	}
 	// A Root keeps every read inside the tree.
 	root, err := os.OpenRoot(tree)
@@ -287,14 +326,19 @@ func readEnvironment(ctx context.Context, tree string, env profile.Environment, 
 		return "", "", err
 	}
 
+	var out *buildCopy // nil hashes only
 	if dir != "" {
-		if err := writeFile(filepath.Join(dir, buildFile), dockerfile, 0o644); err != nil {
+		if out, err = newBuildCopy(dir); err != nil {
 			return "", "", err
 		}
-		if err := writeFile(filepath.Join(dir, buildFile+".dockerignore"), []byte("# The ignore rules are applied already.\n"), 0o644); err != nil {
+		defer out.root.Close()
+		if err := out.file(buildFile, dockerfile, 0o644); err != nil {
 			return "", "", err
 		}
-		if err := makeDir(filepath.Join(dir, buildContext)); err != nil {
+		if err := out.file(buildFile+".dockerignore", []byte("# The ignore rules are applied already.\n"), 0o644); err != nil {
+			return "", "", err
+		}
+		if err := out.dir(buildContext); err != nil {
 			return "", "", err
 		}
 	}
@@ -305,11 +349,7 @@ func readEnvironment(ctx context.Context, tree string, env profile.Environment, 
 		if err := ctx.Err(); err != nil {
 			return "", "", err
 		}
-		to := ""
-		if dir != "" {
-			to = filepath.Join(dir, buildContext, filepath.FromSlash(f.path))
-		}
-		if err := f.add(croot, h, to); err != nil {
+		if err := f.add(croot, h, out); err != nil {
 			return "", "", err
 		}
 	}
@@ -328,22 +368,19 @@ type contextFile struct {
 	link bool
 }
 
-// add hashes the file and, when to is set, writes what it hashed there.
-func (f contextFile) add(root *os.Root, h hash.Hash, to string) error {
-	name := filepath.FromSlash(f.path)
+// add hashes the file and, when out is set, writes what it hashed there.
+func (f contextFile) add(root *os.Root, h hash.Hash, out *buildCopy) error {
+	name, to := filepath.FromSlash(f.path), path.Join(buildContext, f.path)
 	if f.link {
 		target, err := root.Readlink(name)
 		if err != nil {
 			return err
 		}
 		entry(h, "link\x00"+f.path, []byte(target))
-		if to == "" {
+		if out == nil {
 			return nil
 		}
-		if err := makeDir(filepath.Dir(to)); err != nil {
-			return err
-		}
-		return os.Symlink(target, to)
+		return out.link(to, target)
 	}
 	in, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -366,36 +403,80 @@ func (f contextFile) add(root *os.Root, h hash.Hash, to string) error {
 		mode = 0o755
 	}
 	entry(h, fmt.Sprintf("file\x00%s\x00%o", f.path, mode), data)
-	if to == "" {
+	if out == nil {
 		return nil
 	}
-	return writeFile(to, data, mode)
+	return out.file(to, data, mode)
 }
 
-// writeFile and makeDir set the modes whatever the umask, since COPY keeps
-// them.
-func writeFile(p string, data []byte, mode os.FileMode) error {
-	if err := makeDir(filepath.Dir(p)); err != nil {
-		return err
-	}
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(p, mode)
+// buildCopy writes a build's private directory. Every name is made by it, new:
+// a name that is already there is another name of the same commit that this
+// file system can't tell apart, such as a and A where case doesn't count. To
+// use it would build other files than the ones hashed or, when it is a
+// symbolic link, write through it, so it is the change's fault. The Root also
+// keeps every write inside the directory.
+type buildCopy struct {
+	root *os.Root
+	made map[string]bool // the directories made
 }
 
-func makeDir(p string) error {
-	if _, err := os.Lstat(p); err == nil {
+func newBuildCopy(dir string) (*buildCopy, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &buildCopy{root: root, made: map[string]bool{".": true}}, nil
+}
+
+// file, link and dir take slash paths and make the directories on the way.
+// They set the modes whatever the umask, since COPY keeps them.
+func (c *buildCopy) file(p string, data []byte, mode os.FileMode) error {
+	if err := c.dir(path.Dir(p)); err != nil {
+		return err
+	}
+	f, err := c.root.OpenFile(filepath.FromSlash(p), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return collision(p, err)
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Chmod(mode), f.Close())
+}
+
+func (c *buildCopy) link(p, target string) error {
+	if err := c.dir(path.Dir(p)); err != nil {
+		return err
+	}
+	return collision(p, c.root.Symlink(target, filepath.FromSlash(p)))
+}
+
+func (c *buildCopy) dir(p string) error {
+	if c.made[p] {
 		return nil
 	}
-	if err := makeDir(filepath.Dir(p)); err != nil {
+	if err := c.dir(path.Dir(p)); err != nil {
 		return err
 	}
-	if err := os.Mkdir(p, 0o700); err != nil {
-		return err
+	name := filepath.FromSlash(p)
+	if err := c.root.Mkdir(name, 0o700); err != nil {
+		return collision(p, err)
 	}
-	return os.Chmod(p, 0o755)
+	c.made[p] = true
+	return c.root.Chmod(name, 0o755)
 }
+
+func collision(p string, err error) error {
+	if errors.Is(err, fs.ErrExist) {
+		return envErr("the context has two names that are the same on the worker's host: %s", strings.TrimPrefix(p, buildContext+"/"))
+	}
+	return err
+}
+
+// The limits of an ignore file. Each pattern is matched against every path of
+// the context, in the worker that serves every project.
+const (
+	maxIgnoreBytes    = 256 << 10
+	maxIgnorePatterns = 1000
+)
 
 // ignoreRules reads the ignore file Docker would choose:
 // <Dockerfile>.dockerignore, else .dockerignore in the context's root. Nil
@@ -412,6 +493,9 @@ func ignoreRules(root *os.Root, env profile.Environment) (*patternmatcher.Patter
 		if !fi.Mode().IsRegular() {
 			return nil, envErr("%s isn't a regular file", p)
 		}
+		if fi.Size() > maxIgnoreBytes {
+			return nil, envErr("%s is larger than %d KiB", p, maxIgnoreBytes>>10)
+		}
 		data, err := root.ReadFile(filepath.FromSlash(p))
 		if err != nil {
 			return nil, err
@@ -419,6 +503,9 @@ func ignoreRules(root *os.Root, env profile.Environment) (*patternmatcher.Patter
 		patterns, err := ignorefile.ReadAll(bytes.NewReader(data))
 		if err != nil {
 			return nil, envErr("%s: %v", p, err)
+		}
+		if len(patterns) > maxIgnorePatterns {
+			return nil, envErr("%s has %d patterns, more than %d", p, len(patterns), maxIgnorePatterns)
 		}
 		m, err := patternmatcher.New(patterns)
 		if err != nil {
@@ -429,11 +516,35 @@ func ignoreRules(root *os.Root, env profile.Environment) (*patternmatcher.Patter
 	return nil, nil
 }
 
+// ignoredParents are the match results of the directories above the walk's
+// place, outermost first. One holds a value for each pattern, so those of the
+// directories the walk has left are dropped.
+type ignoredParents []ignoredParent
+
+type ignoredParent struct {
+	dir  string
+	info patternmatcher.MatchInfo
+}
+
+// of is the result of p's directory, the zero one for the context's root. It
+// drops the directories that p isn't in.
+func (ps *ignoredParents) of(p string) patternmatcher.MatchInfo {
+	dir := path.Dir(p)
+	for n := len(*ps); n > 0; n-- {
+		if last := (*ps)[n-1]; last.dir == dir {
+			return last.info
+		}
+		(*ps)[n-1] = ignoredParent{}
+		*ps = (*ps)[:n-1]
+	}
+	return patternmatcher.MatchInfo{}
+}
+
 // contextFiles lists the context's files after the ignore rules, sorted by
 // their paths' bytes. .git is always left out.
 func contextFiles(ctx context.Context, root *os.Root, ignore *patternmatcher.PatternMatcher) ([]contextFile, error) {
 	var out []contextFile
-	parents := map[string]patternmatcher.MatchInfo{}
+	var parents ignoredParents
 	err := fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -451,12 +562,12 @@ func contextFiles(ctx context.Context, root *os.Root, ignore *patternmatcher.Pat
 			return nil
 		}
 		if ignore != nil {
-			skip, info, err := ignore.MatchesUsingParentResults(filepath.FromSlash(p), parents[path.Dir(p)])
+			skip, info, err := ignore.MatchesUsingParentResults(filepath.FromSlash(p), parents.of(p))
 			if err != nil {
 				return envErr("the ignore file: %v", err)
 			}
 			if e.IsDir() {
-				parents[p] = info
+				parents = append(parents, ignoredParent{p, info})
 				if skip && !ignore.Exclusions() {
 					return fs.SkipDir // no ! pattern can bring a file back
 				}
