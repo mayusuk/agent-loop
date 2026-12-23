@@ -325,8 +325,9 @@ USER agent
 ```
 
 The base images up to 0.5.0 don't have the label that `project validate` has looked for since the
-release after it, so an image built on one of them gives the error `environment_base` (below). From
-that release on, use the base image of the version you run.
+release after it, so an image built on one of them gives the error `environment_base` (below), and
+its runs fail with `image <ref> doesn't extend the agent-loop base image`. From that release on, use
+the base image of the version you run.
 
 For other tools, switch to `USER root` for `apt-get install`, then back. End it with
 `USER agent`, and don't put tokens or keys in it. Build it where the worker runs
@@ -355,8 +356,8 @@ run however many stages use docker:
   then `project reload` is refused as well, as it is for any error here, but the project's runs go
   on working.
 
-**Describe the environment in the profile (not finished yet).** From the release after 0.5.0 a
-profile can name the project's Dockerfile and the command that checks it:
+**Let agent-loop build the image (not finished yet).** From the release after 0.5.0 a profile can name
+the project's Dockerfile, and the command that checks the environment:
 
 ```toml
 [environment]
@@ -366,9 +367,23 @@ check      = ["go", "test", "./..."]    # run from the repository root, with no 
 max_fixes  = 2                          # 1 to 10, default 2
 ```
 
-Today agent-loop only checks these settings. It doesn't build the image or run `check` yet, so go
-on building the image yourself and naming it in `image`: a docker stage without one passes
-`project validate`, but its runs fail.
+A docker stage without an `image` then runs in this environment. The worker builds it from the commit
+the run works on, as `agent-loop-env/<project>:<hash>`, where the hash covers the Dockerfile and the
+context's files after `.dockerignore`. So the same files are built once on a host, and a branch that
+changes them gets an image of its own. Two parts are still to come: `check` isn't run yet, and an
+implement run fails when its branch already has commits but no change (after a failed attempt that
+pushed, for example), because agent-loop can't check yet who pushed them.
+
+- A mint, and a commit that has no such Dockerfile, use the environment of the base branch.
+- A build that fails fails the run with `the project environment didn't build: <reason>`, and the
+  build's output is in the run log. The build counts against the stage's time limit.
+- **Build steps can reach any host**, not only the egress allowlist's, and can use any image that is
+  already on the worker's host. A build gets no secret, no token and no registry login, so it can't
+  pull a private image. If you need one, build the image yourself and name it in `image`.
+- Before a review in a project with `[environment]`, agent-loop checks who pushed the change's
+  commits, as it does before an address run, because it builds from them.
+- agent-loop never deletes these images. To build one again, for example to get newer packages,
+  remove it with `docker image rm`.
 
 The Dockerfile's final stage must be built on the agent-loop base image, pinned to a version
 (`ghcr.io/mayusuk/agent-loop-base:<X.Y.Z>`), a digest, or both. Earlier stages may use any image.
