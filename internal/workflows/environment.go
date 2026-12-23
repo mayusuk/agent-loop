@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -31,7 +32,7 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	}
 	mint := r.stage == contract.StageMint
 	if !mint && r.dir.Head != tip {
-		if rep, err := r.refusedTree(ctx); err != nil || rep != nil {
+		if rep, err := r.refusedTree(ctx, true); err != nil || rep != nil {
 			return "", rep, err
 		}
 	}
@@ -88,56 +89,113 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	return "", nil, fmt.Errorf("workflows: project environment: %w", err)
 }
 
-// refusedTree says why nothing may be built from the run's tree, or nil when
-// its commit passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The check is
-// made here, after the tree was made, for every build: only a report about
-// the tree's own commit lets it be built, whatever the workflow checked
-// before. An untrusted commit is the owner's to approve, and a head that
-// moved starts the run again, so neither uses an attempt.
-func (r *run) refusedTree(ctx context.Context) (*StageReport, error) {
-	a, rs, at := r.a, r.req.Run, core.At{Time: r.a.now()}
+// gatesMoved ends a gate fix whose tree isn't at the head its gates failed on,
+// for any runner and whatever commit was checked: the core reads the new
+// head's gates first (FR-5 AC8, TECHNICAL-SPEC §8.4). Nil for other runs.
+func (r *run) gatesMoved() *StageReport {
+	rs := r.req.Run
+	if rs.Address == nil || rs.Address.Mode != contract.ModeGateFailed {
+		return nil
+	}
+	head := rs.Address.GatesHead
+	if head == "" {
+		head = rs.Head
+	}
+	if head == "" || string(r.dir.Head) == head {
+		return nil
+	}
+	return r.moved(r.dir.Head)
+}
+
+func (r *run) moved(head ports.Commit) *StageReport {
+	return &StageReport{Moved: &core.RunMoved{At: core.At{Time: r.a.now()}, RunID: r.req.Run.RunID, Head: string(head)}}
+}
+
+// maxTrustDelay is the longest pause between two trust checks of a run that
+// waits for the code host to show its commit.
+const maxTrustDelay = 30 * time.Second
+
+// refusedTree says why the run's tree may not be used, or nil when its commit
+// passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The check is made here,
+// after the tree was made, for every build, and before a handler whose tree
+// isn't at the commit the workflow checked: only a report about the tree's
+// own commit counts. With exact, the tree must also be at the head the run
+// was started for; a handler may go on from a later one that is trusted, as
+// a crash rerun does from its own push. An untrusted commit is the owner's to
+// approve, and a head that moved starts the run again, so neither uses an
+// attempt. A code host that still shows the head before a push is no fault:
+// the run waits for it, within its time limit.
+func (r *run) refusedTree(ctx context.Context, exact bool) (*StageReport, error) {
+	a, rs := r.a, r.req.Run
 	if rs.Change == "" {
 		// CodeHost.TrustBranch, the check of a branch with no change, comes
 		// with the environment check (#518).
 		rep := r.failed(fmt.Sprintf("the project environment wasn't built: branch %s has commits but no change yet, and agent-loop can't check who pushed them", r.branch))
 		return &rep, nil
 	}
-	moved := func(head ports.Commit) *StageReport {
-		return &StageReport{Moved: &core.RunMoved{At: at, RunID: rs.RunID, Head: string(head)}}
+	if exact && rs.Head != "" && string(r.dir.Head) != rs.Head {
+		return r.moved(r.dir.Head), nil
 	}
-	if rs.Head != "" && string(r.dir.Head) != rs.Head {
-		return moved(r.dir.Head), nil
+	wctx, cancel := context.WithTimeout(ctx, max(r.deadline.Sub(a.now()), 0))
+	defer cancel()
+	defer a.heartbeat(ctx)()
+	delay := a.RetryDelay
+	if delay <= 0 {
+		delay = time.Second
 	}
-	var rep *StageReport
-	err := a.retry(ctx, func() error {
-		tr, err := a.Host.Trust(ctx, ports.ChangeRef(rs.Change))
-		if err != nil {
+	for {
+		var rep *StageReport
+		var late bool
+		err := a.retry(wctx, func() (err error) {
+			rep, late, err = r.checkTree(wctx)
 			return err
+		})
+		if err == nil && !late {
+			return rep, nil
 		}
-		// A fork is never trusted, on any head, and its branch isn't here.
-		fork := slices.Contains(tr.Causes, ports.TrustFork)
-		if tr.Head != r.dir.Head && !fork {
-			// The report is about another commit. The branch's tip says
-			// whether the head moved, or the code host still shows the one
-			// before a push (as movedFrom).
-			tip, err := a.Git.RemoteHead(ctx, a.Repo, r.branch)
-			if err != nil {
-				return err
+		if err == nil {
+			select {
+			case <-wctx.Done():
+			case <-time.After(delay):
 			}
-			if tip != r.dir.Head {
-				rep = moved(tip)
-				return nil
-			}
-			return fmt.Errorf("%w: the code host checked %s, not the run's commit %s", ports.ErrTransient, tr.Head, r.dir.Head)
+			delay = min(2*delay, maxTrustDelay)
 		}
-		if cr := trustReport(tr); cr.Check(rs.Approved).Untrusted {
-			logUntrusted(ctx, rs.Change, tr)
-			rep = &StageReport{Refused: &core.TrustRefused{At: at, RunID: rs.RunID, Report: cr}}
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case wctx.Err() != nil:
+			return &StageReport{TimedOut: &core.StageTimedOut{At: core.At{Time: a.now()}, RunID: rs.RunID}}, nil
+		case err != nil:
+			return nil, fmt.Errorf("workflows: trust check: %w", err)
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("workflows: trust check: %w", err)
 	}
-	return rep, nil
+}
+
+// checkTree makes one trust check of the tree's commit. late says that the
+// code host still shows the head before the push of that commit.
+func (r *run) checkTree(ctx context.Context) (rep *StageReport, late bool, err error) {
+	a, rs := r.a, r.req.Run
+	tr, err := a.Host.Trust(ctx, ports.ChangeRef(rs.Change))
+	if err != nil {
+		return nil, false, err
+	}
+	// A fork is never trusted, on any head, and its branch isn't here.
+	if tr.Head != r.dir.Head && !slices.Contains(tr.Causes, ports.TrustFork) {
+		// The report is about another commit. The branch's tip says whether
+		// the head moved, or the code host is late (as movedFrom).
+		tip, err := a.Git.RemoteHead(ctx, a.Repo, r.branch)
+		if err != nil {
+			return nil, false, err
+		}
+		if tip != r.dir.Head {
+			return r.moved(tip), false, nil
+		}
+		return nil, true, nil
+	}
+	if cr := trustReport(tr); cr.Check(rs.Approved).Untrusted {
+		logUntrusted(ctx, rs.Change, tr)
+		return &StageReport{Refused: &core.TrustRefused{At: core.At{Time: a.now()}, RunID: rs.RunID, Report: cr}}, false, nil
+	}
+	r.checked = r.dir.Head
+	return nil, false, nil
 }

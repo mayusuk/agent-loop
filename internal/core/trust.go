@@ -22,6 +22,9 @@ const (
 // causes, and the commits not reachable from the base tip that they make
 // untrusted. A report with no causes is trusted. It applies no approvals.
 type TrustReport struct {
+	// Head is the change's head the check was made on. A report recorded
+	// before this field existed has none.
+	Head    string `json:",omitempty"`
 	Causes  []string
 	Commits []string
 }
@@ -76,8 +79,8 @@ func trustReason(causes []string) string {
 
 // TrustRefused: a trust check found the change untrusted, so the handler of
 // the run RunID names didn't start: the workflow's pre-stage check (work plan
-// #11 D2), or the worker's before it builds the project's environment
-// (TECHNICAL-SPEC §8.3).
+// #11 D2), or the worker's before it builds the project's environment or runs
+// a handler on another commit than the checked one (TECHNICAL-SPEC §8.3).
 type TrustRefused struct {
 	At
 	RunID  string

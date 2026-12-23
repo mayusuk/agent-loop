@@ -543,6 +543,7 @@ func stageLimit(p core.Policy, st contract.Stage) time.Duration {
 // with it in one transaction (work plan #255).
 func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRequest) (core.Event, string) {
 	cctx := w.coreCtx(ctx)
+	checked := ""
 	if a.Trust != nil && a.Change != "" {
 		var tr core.TrustReport
 		if err := workflow.ExecuteActivity(cctx, acts.TrustCheck, a.Change).Get(ctx, &tr); err != nil {
@@ -551,6 +552,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		if tr.Check(a.Trust.Approved).Untrusted {
 			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
 		}
+		checked = tr.Head
 	}
 	slots := slotsOn(ctx)
 	adm, ok := w.admitSlots(ctx, a.RunID, a.Stage, true, slots)
@@ -580,7 +582,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	// set when it decided isn't passed on (#12 D17).
 	rs := a
 	rs.Deadline = time.Time{}
-	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs}
+	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs, Checked: checked}
 	e, rep, ok := stageRun(ctx, w.in.Settings, run, req, dec)
 	if slots {
 		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)

@@ -459,7 +459,7 @@ func onlySays(err error, texts ...string) bool {
 func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	name := "al-" + nameRE.ReplaceAllString(s.RunID, "-")
 	p := runPaths{run: s.RunID, name: name, proxy: name + "-egress"}
-	dir, err := os.MkdirTemp(d.TempRoot, "al-io-")
+	dir, err := os.MkdirTemp(d.TempRoot, instanceDirs(runDirs, d.instanceID())+"*")
 	if err != nil {
 		return p, err
 	}

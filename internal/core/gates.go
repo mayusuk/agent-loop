@@ -235,7 +235,7 @@ func (d *decision) gateFailed(e GatesChecked, failed []string) {
 		}
 	}
 	d.s.GateFixes++
-	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates}, 1, 0)
+	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates, gatesHead: e.Head}, 1, 0)
 	if r := d.s.Run; r != nil && d.s.State == StateAddressing {
 		// The record is posted when the run is admitted (RunStage.Status).
 		r.GateFix, r.GateFixKey = d.s.GateFixes, d.key("gate_fix")

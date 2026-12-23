@@ -294,7 +294,7 @@ func logUntrusted(ctx context.Context, change string, tr ports.TrustReport) {
 }
 
 func trustReport(tr ports.TrustReport) core.TrustReport {
-	var r core.TrustReport
+	r := core.TrustReport{Head: string(tr.Head)}
 	for _, c := range tr.Causes {
 		r.Causes = append(r.Causes, string(c))
 	}
@@ -315,11 +315,22 @@ type MergeCheckRequest struct {
 // #25 D3).
 func (a *Activities) CheckMerge(ctx context.Context, req MergeCheckRequest) (core.MergeChecked, error) {
 	ref := ports.ChangeRef(req.Action.Change)
-	ch, err := a.Host.Change(ctx, ref)
-	if err != nil {
-		return core.MergeChecked{}, err
-	}
-	tr, err := a.Host.Trust(ctx, ref)
+	// The two are read apart, so a push can land between them. A trust
+	// report counts only for the head it was made on (§8.3).
+	var ch ports.Change
+	var tr ports.TrustReport
+	err := a.retry(ctx, func() (err error) {
+		if ch, err = a.Host.Change(ctx, ref); err != nil {
+			return err
+		}
+		if tr, err = a.Host.Trust(ctx, ref); err != nil {
+			return err
+		}
+		if tr.Head != ch.Head {
+			return fmt.Errorf("%w: change %s: the trust check was made on %s, not the head %s", ports.ErrTransient, ref, tr.Head, ch.Head)
+		}
+		return nil
+	})
 	if err != nil {
 		return core.MergeChecked{}, err
 	}

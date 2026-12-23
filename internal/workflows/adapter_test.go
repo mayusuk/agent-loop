@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -760,4 +761,44 @@ func TestFR7_CheckMergeKeepsTheHeadWhenThePullRequestIsLate(t *testing.T) {
 	if err != nil || mc.Head != string(ch.Head) || len(mc.Gates) != 1 || mc.Gates[0].State != core.GateFail || host.reads != 2 {
 		t.Fatalf("checked = %+v, %v after %d reads of the change", mc, err, host.reads)
 	}
+}
+
+// TestFR13AC5_CheckMergePairsTheHeadWithItsOwnTrustReport: a push between
+// the reads of the head and of the trust report makes both be read again,
+// up to a bound.
+func TestFR13AC5_CheckMergePairsTheHeadWithItsOwnTrustReport(t *testing.T) {
+	setup := func(t *testing.T) (*harness, *trustHost, func() (core.MergeChecked, error), ports.Change) {
+		h := newHarness(t)
+		ch := h.implemented(h.item())
+		host := &trustHost{CodeHost: h.a.Host}
+		h.a.Host = host
+		return h, host, func() (core.MergeChecked, error) {
+			return h.a.CheckMerge(context.Background(), MergeCheckRequest{Action: core.CheckMerge{Change: string(ch.Ref), Head: string(ch.Head)}})
+		}, ch
+	}
+	t.Run("a push between the reads", func(t *testing.T) {
+		h, _, check, ch := setup(t)
+		var tip ports.Commit
+		h.a.Host = &pushedBeforeTrust{CodeHost: h.a.Host.(*trustHost).CodeHost, push: func() {
+			tip = h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+		}}
+		if mc, err := check(); err != nil || tip == "" || mc.Head != string(tip) {
+			t.Fatalf("checked = %+v, %v; want the facts of %s", mc, err, tip)
+		}
+	})
+	t.Run("a report on another head", func(t *testing.T) {
+		_, host, check, ch := setup(t)
+		host.reps = []ports.TrustReport{{Head: "other"}, changedRuleset(ch.Head)}
+		mc, err := check()
+		if err != nil || host.asked != 2 || mc.Head != string(ch.Head) || !slices.Equal(mc.Trust.Commits, []string{string(ch.Head)}) {
+			t.Fatalf("checked = %+v, %v after %d checks", mc, err, host.asked)
+		}
+	})
+	t.Run("they never agree", func(t *testing.T) {
+		_, host, check, _ := setup(t)
+		host.reps = []ports.TrustReport{{Head: "other"}}
+		if mc, err := check(); !errors.Is(err, ports.ErrTransient) || host.asked != 3 {
+			t.Fatalf("checked = %+v, %v after %d checks; want an error, which Temporal retries", mc, err, host.asked)
+		}
+	})
 }
