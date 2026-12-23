@@ -56,7 +56,7 @@ jobs:
     outputs:
       sha: ${{ steps.sha.outputs.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -70,11 +70,11 @@ jobs:
     environment: release-gate
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -102,7 +102,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 0 (preflight)
         run: scripts/release-gate.sh --tiers 0 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier0
@@ -118,14 +118,14 @@ jobs:
     environment: release-gate
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
           # TestLiveTemporal_Upgrade builds the previous release from its tag.
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -153,7 +153,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 1 (Temporal)
         run: scripts/release-gate.sh --tiers 1 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier1
@@ -169,11 +169,11 @@ jobs:
     environment: release-gate
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -201,7 +201,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 2 (GitHub adapter)
         run: scripts/release-gate.sh --tiers 2 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier2
@@ -220,12 +220,12 @@ jobs:
     environment: release-gate
     timeout-minutes: 345
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         if: ${{ inputs.release == 'major' }}
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         if: ${{ inputs.release == 'major' }}
         with:
           go-version-file: go.mod
@@ -258,7 +258,7 @@ jobs:
       - name: gate, tier 3 (scenario)
         if: ${{ inputs.release == 'major' }}
         run: scripts/release-gate.sh --tiers 3 --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() && inputs.release == 'major' }}
         with:
           name: gate-tier3
@@ -274,11 +274,11 @@ jobs:
     environment: release-gate
     timeout-minutes: 345
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -311,7 +311,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 4 (real delivery, local runner)
         run: scripts/release-gate.sh --tiers 4local --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier4local
@@ -327,11 +327,11 @@ jobs:
     environment: release-gate
     timeout-minutes: 345
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -361,7 +361,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 4 (real delivery, docker runner)
         run: scripts/release-gate.sh --tiers 4docker --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate" --docker-image agent-loop-base:dev
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier4docker
@@ -379,11 +379,11 @@ jobs:
     # more (#430 D7).
     timeout-minutes: 200
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
       - name: temporal CLI
@@ -416,7 +416,7 @@ jobs:
         run: scripts/release-gate-setup.sh --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env"
       - name: gate, tier 4 (§11.2 step 10, real mint)
         run: scripts/release-gate.sh --tiers 4mint --secrets env-file --secrets-file "$RUNNER_TEMP/secrets.env" --out "$RUNNER_TEMP/gate"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() }}
         with:
           name: gate-tier4mint
@@ -434,14 +434,14 @@ jobs:
     environment: release-gate
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: gate-*
           path: ${{ runner.temp }}/parts
@@ -455,7 +455,7 @@ jobs:
           AGENT_LOOP_GATE_OWNER_TOKEN: ${{ secrets.AGENT_LOOP_GATE_OWNER_TOKEN }}
       - name: post the status
         run: go run ./tools/release-gate status --post --dir "$RUNNER_TEMP/merged"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-gate-report
           path: ${{ runner.temp }}/merged

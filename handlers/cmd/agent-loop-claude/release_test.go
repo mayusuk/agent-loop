@@ -357,7 +357,7 @@ func TestI12_4_ReleaseWorkflowCheckCatchesBrokenWorkflows(t *testing.T) {
 		"no tests":             strings.Replace(good, "        run: go test -race -count=1 ./...\n", "        run: true\n", 1),
 		"branch trigger":       strings.Replace(good, "on:\n  push:\n", "on:\n  push:\n    branches: [main]\n", 1),
 		"another trigger":      strings.Replace(good, "on:\n", "on:\n  workflow_dispatch:\n", 1),
-		"action pinned to tag": strings.Replace(good, goreleaser+"e435ccd777264be153ace6237001ef4d979d3a7a", goreleaser+"v6", 1),
+		"action pinned to tag": strings.Replace(good, goreleaser+"ec59f474b9834571250b370d4735c50f8e2d1e29", goreleaser+"v6", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if broken == good {
