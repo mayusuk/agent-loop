@@ -176,7 +176,7 @@ capabilities = ["x", "agent"]
 
 Then start one worker with `--capabilities agent` and another with `--capabilities agent,x`. The review runs only on the second one, and the other stages run on either. While no healthy worker has `x`, the review waits, the item stays in `in_review`, and `agent-loop board` shows `capable_host agent,x` as the reason. It doesn't time out or use a retry. Start a worker with `x` and it runs at once. A worker adds `docker` to its capabilities itself when the Docker daemon answers; `--capabilities docker` fails if it doesn't.
 
-An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
+An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. When only some stages moved to Docker, a worker without `docker` can still take such an item's moved stage, and that run fails (#650). To avoid it, let items in progress finish before you move a stage, or run only workers with `docker`. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
 
 Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
 
@@ -382,6 +382,14 @@ pull request opens, or the replies are posted, only once it passes. When the bui
 the coder gets its log and exit code and fixes it, up to `max_fixes` times. That needs a stage with
 `contract = "1.2"`; with a lower one the first failure comes to you. The check runs on a worker with
 the stage's capabilities and `docker`, within the stage's time limit, and uses no agent run.
+
+The same check runs before a review when the pull request can have a commit of the coder that never
+passed it:
+
+- a coder run pushed, and a limit, a pause, a crash or another failure cut it short. When you push on
+  top of that commit, your commit is checked with it. Your pushes are not checked otherwise.
+- you released the item and it was claimed again, and no review covers the pull request's latest
+  commit. That includes a pull request you opened yourself.
 
 - A mint, and a commit that has no such Dockerfile, use the environment of the base branch.
 - A build that fails fails the run with `the project environment didn't build: <reason>`, and the

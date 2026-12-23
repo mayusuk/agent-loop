@@ -24,7 +24,9 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   goes back to the coder, up to `max_fixes` times, when the stage declares `contract = "1.2"`. Otherwise,
   and after the last try, the item escalates with `environment_check_failed`. An item that already runs
   finishes without the check. A commit that a coder run pushed before a limit, a pause, a crash or
-  another failure cut it short is checked too, before it is reviewed (#640). A commit you push isn't.
+  another failure cut it short is checked too, before it is reviewed (#640). A commit you push isn't,
+  unless the branch still contains such a commit. When you release an item and it is claimed again, its
+  pull request's latest commit is checked if no review covers it, also when you opened the pull request.
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
   them. `agent-loop-claude` speaks 1.2, and `agent-loop init` writes `"1.2"` for its stages (#519). An

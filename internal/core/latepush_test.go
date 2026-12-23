@@ -1,7 +1,10 @@
 package core
 
 import (
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
 )
@@ -63,11 +66,37 @@ func TestTECH85_AnotherPushOfTheCodersIsChecked(t *testing.T) {
 	})
 	t.Run("a late event for an older commit", func(t *testing.T) {
 		h := findingsRun(t, envPolicy()).held("h2").env(EnvironmentPassed).posted().checking(contract.KindRound)
-		moved(h, "h1")
-		h.do(GatesChecked{At: h.at(), Head: "h1", Gates: []Gate{pass("test")}}).state(StateVerifying)
-		// The worker finds the branch at h2, which has passed.
-		h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h2", Answer: EnvironmentPassed}).checking(contract.KindRound)
+		moved(h, "g2") // the commit before h2 in the same push
+		h.do(GatesChecked{At: h.at(), Head: "g2", Gates: []Gate{pass("test")}}).asks("g2")
+		if c, _ := action[CheckEnvironment](h); !slices.Equal(c.Unchecked[0].After, []string{"h1", "h2"}) {
+			t.Errorf("asks about %+v, want g2 after h1 and h2", c.Unchecked)
+		}
+		h.notNeeded("h2", "g2").checking(contract.KindRound)
+		if len(h.s.Unchecked) != 0 {
+			t.Errorf("unchecked %+v", h.s.Unchecked)
+		}
 	})
+	for name, e := range map[string]func(h *harness) Event{
+		"the daily limit": func(h *harness) Event { return DailyLimitReached{At: h.at(), RunID: h.runID(), Pushed: "h2"} },
+		"the provider's hold": func(h *harness) Event {
+			return ProviderLimitReached{At: h.at(), RunID: h.runID(), Until: t0.Add(100 * time.Hour), Pushed: "h2"}
+		},
+		"the trust check": func(h *harness) Event {
+			return TrustRefused{At: h.at(), RunID: h.runID(), Pushed: "h2",
+				Report: TrustReport{Head: "h2", Causes: []string{CauseRulesetChanged}, Commits: []string{"h2"}}}
+		},
+	} {
+		t.Run("found by a rerun that "+name+" refused", func(t *testing.T) {
+			h := findingsRun(t, envPolicy()).crash("")
+			h.do(e(h))
+			if h.s.State == StateWaitingLimit {
+				h.owner(MarkerPaused, true).do(HeadMoved{At: h.at(), Commit: "h2"}).owner(MarkerPaused, false)
+			} else {
+				h.owner(MarkerNeedsOwner, false)
+			}
+			h.checkedThen("h2", contract.KindRound)
+		})
+	}
 }
 
 // TestTECH85_PushesThatGetNoCheck: the owner's own (D47), and the loop's
@@ -85,6 +114,14 @@ func TestTECH85_PushesThatGetNoCheck(t *testing.T) {
 		if len(h.s.Unchecked) != 0 {
 			t.Fatalf("unchecked %+v", h.s.Unchecked)
 		}
+	})
+	t.Run("the owner's, listed late commit by commit", func(t *testing.T) {
+		// The worker read o2 before the resume. The feed names o1 only now.
+		h := checkingH1(t, envPolicy()).owner(MarkerPaused, true)
+		h.do(HeadMoved{At: h.at(), Commit: "o2"}).owner(MarkerPaused, false).noCheck().checking(contract.KindRound)
+		h.do(HeadMoved{At: h.at(), Commit: "o1"}).do(HeadMoved{At: h.at(), Commit: "o2"})
+		h.do(GatesChecked{At: h.at(), Head: "o2", Gates: []Gate{pass("test")}}).asks("o2")
+		h.notNeeded("o2", "o1").checking(contract.KindRound)
 	})
 	t.Run("a base merge", func(t *testing.T) {
 		h := checkingH1(t, envPolicy())
@@ -167,5 +204,63 @@ func TestTECH85_AnAbortOrAReleaseStartsNoCheckOfACutShortPush(t *testing.T) {
 				t.Errorf("still running %s", h.s.Running)
 			}
 		})
+	}
+}
+
+// TestTECH85_AnItemClaimedAgainChecksItsChange (#640 D7): an earlier claim's
+// coder can have pushed any commit of the change, and nothing remembers which.
+func TestTECH85_AnItemClaimedAgainChecksItsChange(t *testing.T) {
+	claimed := func(p Policy, claim int, head string, reviews ...ReviewRecord) *harness {
+		h := newHarness(t, p).manual()
+		return h.do(Started{At: h.at(), WorkflowID: "item/p/42", Item: "42", Claim: claim, Change: &Change{Ref: "57", Head: head}, Reviews: reviews})
+	}
+	review := func(commit string, stale bool) ReviewRecord {
+		return ReviewRecord{Commit: commit, Kind: contract.KindRound, Stale: stale}
+	}
+	always := func(h *harness) *harness {
+		t.Helper()
+		if c, ok := action[CheckEnvironment](h); !ok || c.OnlyCoders {
+			t.Fatalf("check %+v, want one of any head", c)
+		}
+		return h
+	}
+	always(claimed(envPolicy(), 2, "h2")).checkedThen("h2", contract.KindRound)
+	always(claimed(envPolicy(), 2, "h2", review("h1", false))).checkedThen("h2", contract.KindRound)
+	always(claimed(envPolicy(), 2, "h2", review("h2", true))).checkedThen("h2", contract.KindRound)
+	claimed(envPolicy(), 2, "h2", review("h2", false)).noCheck().state(StateMerging)
+	claimed(envPolicy(), 1, "h2").noCheck().checking(contract.KindRound)
+	claimed(Policy{}, 2, "h2").noCheck().checking(contract.KindRound)
+	old := envPolicy()
+	old.NoPushCheck = true
+	claimed(old, 2, "h2").noCheck().checking(contract.KindRound)
+
+	t.Run("the owner pushes before the check ended", func(t *testing.T) {
+		h := claimed(envPolicy(), 2, "h2").owner(MarkerPaused, true).do(HeadMoved{At: At{t0.Add(time.Hour)}, Commit: "o1"}).env(EnvironmentNotStarted)
+		always(h.owner(MarkerPaused, false))
+		h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "o1", Answer: EnvironmentPassed}).nothingHeld().
+			checking(contract.KindRound).gates("o1", pass("test")).reviewKind(contract.KindRound)
+		// One pass is enough: the owner's next push is the owner's.
+		h.owner(MarkerPaused, true).reviewedUnderHold(nil)
+		h.do(HeadMoved{At: h.at(), Commit: "o2"}).owner(MarkerPaused, false).noCheck().checking(contract.KindOwnerPush)
+	})
+	t.Run("the change is found or reopened after the claim", func(t *testing.T) {
+		start := func() *harness {
+			h := newHarness(t, envPolicy()).manual()
+			return h.do(Started{At: h.at(), WorkflowID: "item/p/42", Item: "42", Claim: 2, ClosedChanges: 1})
+		}
+		always(start().implemented("h1")).checkedThen("h1", contract.KindRound)
+		h := start().owner(MarkerPaused, true)
+		h.do(StageCrashed{At: h.at(), RunID: h.runID()})
+		h.do(ChangeReopened{At: h.at(), Change: Change{Ref: "57", Head: "h1"}})
+		always(h.owner(MarkerPaused, false)).checkedThen("h1", contract.KindRound)
+	})
+}
+
+// TestTECH85_TheRuleSaysWhyACrashedReviewDoesntRunAgain (NFR-5).
+func TestTECH85_TheRuleSaysWhyACrashedReviewDoesntRunAgain(t *testing.T) {
+	h := inReview(t, envPolicy()).manual()
+	h.do(HeadMoved{At: h.at(), Commit: "h2"}).crash("").asks("h2")
+	if rule := h.record().Rule; !strings.Contains(rule, "§8.5") {
+		t.Errorf("rule %q", rule)
 	}
 }

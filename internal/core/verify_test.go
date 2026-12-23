@@ -41,6 +41,8 @@ func (h *harness) env(a EnvironmentAnswer) *harness {
 	}
 	e := EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: h.s.Held.Head, Answer: a}
 	switch a {
+	case EnvironmentNotStarted:
+		e.Head = "" // the workflow answers so without one
 	case EnvironmentFailed:
 		e.Step, e.ExitCode = contract.StepCheck, 1
 	case EnvironmentUntrusted:

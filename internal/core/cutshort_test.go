@@ -149,11 +149,31 @@ func TestFR3AC4_ACutShortImplementsPushIsChecked(t *testing.T) {
 	h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageImplement, Outcome: contract.OutcomeDone, Pushed: "h1",
 		Implement: &ImplementOutcome{Change: "57", Head: "h1"}}).checkedThen("h1", contract.KindRound)
 
-	// Another change, which no coder run of the item pushed.
-	newHarness(t, envPolicy()).manual().start(nil).cutLimited("h1").waitEnds().implemented("x1").nothingHeld().checking(contract.KindRound)
+	// Another change, which no coder run of the item pushed: git says so.
+	newHarness(t, envPolicy()).manual().start(nil).cutLimited("h1").waitEnds().implemented("x1").asks("x1").
+		notNeeded("x1").checking(contract.KindRound)
 }
 
-// TestFR12AC4_AnOwnersPushStaysOutOfTheCheck (D3).
+// asks wants verifying to ask whether head has an unchecked commit of a coder,
+// before any check.
+func (h *harness) asks(head string) *harness {
+	h.t.Helper()
+	h.state(StateVerifying).noRunStage()
+	c, ok := action[CheckEnvironment](h)
+	if !ok || !c.OnlyCoders || len(c.Unchecked) == 0 || h.s.Change.Head != head {
+		h.t.Fatalf("check %+v of %s, want the question about %s", c, h.s.Change.Head, head)
+	}
+	return h
+}
+
+// notNeeded answers that the head has none.
+func (h *harness) notNeeded(head string, settled ...string) *harness {
+	h.t.Helper()
+	return h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: head, Answer: EnvironmentNotNeeded, Settled: settled}).noCheck().nothingHeld()
+}
+
+// TestFR12AC4_AnOwnersPushStaysOutOfTheCheck (D3): it is checked only while the
+// branch still has a coder's unchecked commit.
 func TestFR12AC4_AnOwnersPushStaysOutOfTheCheck(t *testing.T) {
 	paused := func(h *harness, pushed string) *harness {
 		run := h.runID()
@@ -164,7 +184,43 @@ func TestFR12AC4_AnOwnersPushStaysOutOfTheCheck(t *testing.T) {
 		paused(findingsRun(t, envPolicy()), "").noCheck().nothingHeld().checking(contract.KindOwnerPush)
 	})
 	t.Run("on top of the coder's push", func(t *testing.T) {
-		paused(findingsRun(t, envPolicy()), "h2").noCheck().nothingHeld().checking(contract.KindOwnerPush)
+		h := paused(findingsRun(t, envPolicy()), "h2").asks("o1")
+		h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "o1", Answer: EnvironmentPassed, Contains: []string{"h2"}})
+		h.nothingHeld().checking(contract.KindOwnerPush)
+		if len(h.s.Unchecked) != 0 {
+			t.Errorf("unchecked %+v after the pass", h.s.Unchecked)
+		}
+	})
+	t.Run("on top, and the check fails", func(t *testing.T) {
+		h := paused(findingsRun(t, envPolicy()), "h2").asks("o1").env(EnvironmentFailed).addressMode(contract.ModeEnvironmentFailed)
+		if c := h.runStage().EnvironmentCheck; c == nil || c.Head != "o1" {
+			t.Errorf("fix of %+v, want o1", c)
+		}
+	})
+	t.Run("in place of the coder's push", func(t *testing.T) {
+		h := paused(findingsRun(t, envPolicy()), "h2").asks("o1").notNeeded("o1").checking(contract.KindOwnerPush)
+		// A later owner's push is asked about once, and a base merge isn't.
+		h.owner(MarkerPaused, true).do(HeadMoved{At: h.at(), Commit: "o2"}).owner(MarkerPaused, false).asks("o2").notNeeded("o2")
+		h.do(GatesChecked{At: h.at(), Head: "o2", Gates: []Gate{{Name: "test", State: GateMissing}}, Conflicts: true})
+		h.do(BaseUpdated{At: h.at(), Head: "m1"}).noCheck().checking(contract.KindOwnerPush).gates("m1", pass("test")).reviewKind(contract.KindOwnerPush)
+	})
+	t.Run("back to the coder's push", func(t *testing.T) {
+		h := paused(findingsRun(t, envPolicy()), "h2").asks("o1").notNeeded("o1")
+		h.owner(MarkerPaused, true).do(HeadMoved{At: h.at(), Commit: "h2"}).owner(MarkerPaused, false).checkedThen("h2", contract.KindOwnerPush)
+	})
+	t.Run("in place of it, during its check", func(t *testing.T) {
+		h := findingsRun(t, envPolicy()).cutLimited("h2").waitEnds().owner(MarkerPaused, true)
+		h.do(HeadMoved{At: h.at(), Commit: "o1"}).env(EnvironmentNotStarted).owner(MarkerPaused, false).asks("o1")
+		h.notNeeded("o1").checking(contract.KindRound)
+	})
+	t.Run("another coder's push during the question", func(t *testing.T) {
+		h := paused(findingsRun(t, envPolicy()), "h2").asks("o1")
+		h.do(HeadMoved{At: h.at(), Commit: "h3"}).owner(MarkerPaused, true).do(HeadMoved{At: h.at(), Commit: "o2"}).owner(MarkerPaused, false)
+		// The answer is about h2 only.
+		h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "o2", Answer: EnvironmentNotNeeded}).asks("o2")
+		if c, _ := action[CheckEnvironment](h); len(c.Unchecked) != 2 {
+			t.Errorf("asks about %+v", c.Unchecked)
+		}
 	})
 	t.Run("with no coder run", func(t *testing.T) {
 		h := inReview(t, envPolicy()).manual().owner(MarkerPaused, true)

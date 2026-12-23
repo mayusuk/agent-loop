@@ -189,6 +189,12 @@ func (d *decision) baseUpdated(e BaseUpdated) {
 	d.s.UpdatingBase = false
 	d.s.Change.Head = e.Head
 	d.checked(e.Head) // the feed can name the loop's own merge first
+	if d.tracksPushes() {
+		// The merge is on the head the update started from, which had
+		// nothing left to check.
+		d.s.ClearHead = e.Head
+		d.settle(e.Head)
+	}
 	if from := d.s.BaseUpdateFrom; from != nil {
 		d.backToChecking(e.Head != from.Head)
 		return
@@ -303,7 +309,9 @@ func (d *decision) rerunCrashed(rule string) {
 		return
 	}
 	d.run(planOf(r), r.Attempt, r.Crashes+1)
-	d.rule = rule
+	if !d.diverted() {
+		d.rule = rule
+	}
 }
 
 // runMoved starts the run again on the head its worker found, with the same
@@ -365,6 +373,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	if r == nil {
 		return
 	}
+	d.seenHead(e.Pushed)
 	d.returnBypass(r)
 	if r.GateFix > 0 {
 		// Refused before its gate_fix record was posted: it isn't a gate
@@ -426,6 +435,7 @@ func (d *decision) implementDone(o *ImplementOutcome, held bool) {
 	bypass := d.takeBypass()     // given back by an adoption, for the next stage
 	d.s.Run, d.s.Held = nil, nil // an adopted change replaces a held result
 	d.s.HoldBypass = bypass
+	d.tookUp()
 	d.nextStage(false)
 }
 

@@ -43,6 +43,8 @@ type ProviderLimitReached struct {
 	RunID string
 	Scope string
 	Until time.Time
+	// Pushed is as in DailyLimitReached.
+	Pushed string `json:",omitempty"`
 }
 
 // ProviderLimitEnded: the timer of a provider-limit wait fired. Only one at
@@ -172,6 +174,7 @@ func (d *decision) providerLimitReached(e ProviderLimitReached) {
 	if d.current(e.RunID) == nil {
 		return
 	}
+	d.seenHead(e.Pushed)
 	d.providerLimit(e.Scope, e.Until, false)
 	if d.s.State == StateWaitingLimit {
 		d.rule = "D13 the project's provider-limit hold refused the agent stage: wait (work plan #178 D9)"

@@ -129,9 +129,18 @@ type ItemState struct {
 	Held       *Held  `json:",omitempty"`
 	PassedHead string `json:",omitempty"`
 	// Unchecked are the coder's commits that haven't passed the environment
-	// check. A change whose head is one goes through verifying before its
-	// gates are read for a review (TECHNICAL-SPEC §8.5).
+	// check. A change whose head contains one goes through verifying before
+	// its gates are read for a review (TECHNICAL-SPEC §8.5).
 	Unchecked []CoderPush `json:",omitempty"`
+	// ClearHead is the last head found to need no environment check without
+	// having passed one, and SettledHead the last one known to be no coder's
+	// push: the owner's, the loop's base merge, or an adopted change's.
+	ClearHead   string `json:",omitempty"`
+	SettledHead string `json:",omitempty"`
+	// CheckChange is a change taken up by an item that was claimed before,
+	// with a head that no review covers: every head of it is checked until
+	// one passes (work plan #640 D7).
+	CheckChange string `json:",omitempty"`
 	// StoppedOn is the change, with its head, on which closing it stopped a
 	// coder run: what that run pushed is known only when the change is
 	// reopened (work plan #640 D15).

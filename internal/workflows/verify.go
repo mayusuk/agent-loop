@@ -66,11 +66,26 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 	if err := workflow.ExecuteActivity(cctx, acts.TrustedHead, hreq).Get(ctx, &head); err != nil {
 		return nil
 	}
+	var cc CoderCommitsReport
+	if head.Head != "" && !w.onHold() && len(a.Unchecked) > 0 {
+		req := CoderCommitsRequest{Head: head.Head, Passed: a.Passed, Unchecked: a.Unchecked}
+		if err := workflow.ExecuteActivity(treeOpts(ctx), acts.CoderCommits, req).Get(ctx, &cc); err != nil {
+			return nil
+		}
+		// Every answer below says what this one found.
+		plain := ev
+		ev = func(e core.EnvironmentChecked) core.Event {
+			e.Contains, e.Settled = cc.Contains, cc.Settled
+			return plain(e)
+		}
+	}
 	switch {
 	case w.onHold():
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentNotStarted})
-	case head.Head == "":
-		return ev(noAnswer) // no branch
+	case head.Head == "", cc.Gone:
+		return ev(noAnswer) // no branch, or the head was replaced meanwhile
+	case a.OnlyCoders && !cc.Needs:
+		return ev(core.EnvironmentChecked{Answer: core.EnvironmentNotNeeded, Head: head.Head})
 	case head.Report.Check(a.Approved).Untrusted:
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentUntrusted, Head: head.Head, Report: head.Report})
 	case head.Head == a.Passed:
@@ -129,9 +144,38 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 	return ev(e)
 }
 
+// refused adds to a run's refusal before its start the change's head, if the
+// trust check found another one than the core knows: the core must hear of it
+// before a pause or an escalation makes it the owner's (D47).
+func (w *itemWF) refused(ctx workflow.Context, a core.RunStage, checked string, e core.Event) core.Event {
+	if p := w.in.Settings.Policy; !p.Environment || p.NoPushCheck || a.Change == "" || checked == "" || checked == a.Head {
+		return e
+	}
+	// The trust check reads the change, which can be behind the branch.
+	var head string
+	if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.PushedHead, BranchHeadRequest{Item: w.in.Item, Change: a.Change}).Get(ctx, &head); err != nil {
+		return nil // the run was stopped meanwhile
+	}
+	if head == a.Head {
+		return e
+	}
+	switch e := e.(type) {
+	case core.DailyLimitReached:
+		e.Pushed = head
+		return e
+	case core.ProviderLimitReached:
+		e.Pushed = head
+		return e
+	case core.TrustRefused:
+		e.Pushed = head
+		return e
+	}
+	return e
+}
+
 // coderPush adds to the end of a coder run with no held result the commit the
-// run left on the branch (pushedBy). started is the commit the run was started
-// on. Only an item in a project with an environment reads it.
+// run left on the branch (pushedByCoder). started is the commit the run was
+// started on. Only an item in a project with an environment reads it.
 func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string, first bool, e core.Event) core.Event {
 	if p := w.in.Settings.Policy; !p.Environment || p.NoPushCheck || a.Stage != contract.StageImplement && a.Stage != contract.StageAddress {
 		return e
@@ -168,12 +212,16 @@ func (w *itemWF) coderPush(ctx workflow.Context, a core.RunStage, started string
 }
 
 // pushedByCoder reports whether head, the branch's after the coder run a, is a
-// coder's commit: the run wasn't started on it. An implement run with no change
-// that isn't the claim's first can also find one that an earlier run pushed
-// after its own read, which no event names (TECHNICAL-SPEC §8.5, work plan
-// #640 D14).
+// coder's commit: the run wasn't started on it. A run can also start on one that
+// an earlier run pushed after its own read. With a change, that is a head the
+// core doesn't know yet. With none it is any head an implement run finds, unless
+// it is the claim's first, since no event names it (TECHNICAL-SPEC §8.5, work
+// plan #640 D14).
 func pushedByCoder(a core.RunStage, started, head string, first bool) bool {
-	return head != started || a.Stage == contract.StageImplement && a.Change == "" && !first
+	if a.Change != "" {
+		return head != started || head != a.Head
+	}
+	return head != started || a.Stage == contract.StageImplement && !first
 }
 
 // postHeld posts the held result. It waits for no pause: a check that passes
@@ -261,6 +309,103 @@ func (a *Activities) PushedHead(ctx context.Context, req BranchHeadRequest) (str
 		branch = ch.Branch
 	}
 	return a.BranchHead(ctx, branch)
+}
+
+// CoderCommitsRequest asks what the branch's head has of the coder's unchecked
+// commits. Passed is the last head that passed its environment check.
+type CoderCommitsRequest struct {
+	Head      string
+	Passed    string `json:",omitempty"`
+	Unchecked []core.CoderPush
+}
+
+// CoderCommitsReport is the answer. Contains and Settled are as in
+// core.EnvironmentChecked. Needs: the head has a commit of a coder that still
+// needs its environment check. Gone: the head is no longer in the repository.
+type CoderCommitsReport struct {
+	Contains []string `json:",omitempty"`
+	Settled  []string `json:",omitempty"`
+	Needs    bool     `json:",omitempty"`
+	Gone     bool     `json:",omitempty"`
+}
+
+// CoderCommits looks for the coder's unchecked commits in the history of the
+// branch's head (TECHNICAL-SPEC §8.5). A force-push can remove the commit the
+// core knows and leave earlier ones of the same push: what counts is any commit
+// the two histories share that wasn't there before the coder's push. When the
+// repository no longer has the coder's commit nobody can tell, so the head
+// counts as having it.
+func (a *Activities) CoderCommits(ctx context.Context, req CoderCommitsRequest) (CoderCommitsReport, error) {
+	defer a.heartbeat(ctx)()
+	var rep CoderCommitsReport
+	d, err := a.Workspace.Prepare(ctx, a.Repo, ports.Branch{Detach: ports.Commit(req.Head)})
+	if errors.Is(err, ports.ErrNotFound) {
+		return CoderCommitsReport{Gone: true}, nil
+	}
+	if err != nil {
+		return rep, fmt.Errorf("workflows: workspace: %w", err)
+	}
+	defer a.Workspace.Release(context.WithoutCancel(ctx), d)
+	base, err := a.Git.FetchedHead(ctx, d, a.Repo.BaseBranch)
+	if err != nil {
+		return rep, err
+	}
+	for _, u := range req.Unchecked {
+		commit := ports.Commit(u.Head)
+		if err := a.Git.FetchCommit(ctx, d, a.Repo, commit); errors.Is(err, ports.ErrNotFound) {
+			rep.Contains, rep.Needs = append(rep.Contains, u.Head), true
+			continue
+		} else if err != nil {
+			return rep, err
+		}
+		known := []ports.Commit{base}
+		for _, k := range append([]string{req.Passed}, u.After...) {
+			if k == "" {
+				continue
+			}
+			if err := a.Git.FetchCommit(ctx, d, a.Repo, ports.Commit(k)); err == nil {
+				known = append(known, ports.Commit(k))
+			} else if !errors.Is(err, ports.ErrNotFound) {
+				return rep, err
+			}
+		}
+		if old, err := a.inHistory(ctx, d, commit, known...); err != nil {
+			return rep, err
+		} else if old {
+			rep.Settled = append(rep.Settled, u.Head)
+			continue
+		}
+		in, err := a.inHistory(ctx, d, commit, ports.Commit(req.Head))
+		if err != nil {
+			return rep, err
+		}
+		if in {
+			rep.Contains, rep.Needs = append(rep.Contains, u.Head), true
+			continue
+		}
+		shared, err := a.Git.MergeBases(ctx, d, ports.Commit(req.Head), commit)
+		if err != nil {
+			return rep, err
+		}
+		for _, c := range shared {
+			old, err := a.inHistory(ctx, d, c, known...)
+			if err != nil {
+				return rep, err
+			}
+			rep.Needs = rep.Needs || !old
+		}
+	}
+	return rep, nil
+}
+
+// inHistory reports whether one of heads has commit c in its history.
+func (a *Activities) inHistory(ctx context.Context, d ports.Dir, c ports.Commit, heads ...ports.Commit) (bool, error) {
+	for _, h := range heads {
+		if ok, err := a.Git.IsAncestor(ctx, d, c, h); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 // trustBranch is the trust check of a branch with no change: its commits

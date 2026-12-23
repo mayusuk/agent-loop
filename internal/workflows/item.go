@@ -589,7 +589,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 			return nil, ""
 		}
 		if tr.Check(a.Trust.Approved).Untrusted {
-			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
+			return w.refused(ctx, a, tr.Head, core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}), ""
 		}
 		checked = tr.Head
 	}
@@ -614,7 +614,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		return nil, ""
 	}
 	if adm.Admission == core.AdmitWaitingLimit {
-		return adm.event(workflow.Now(ctx)), ""
+		return w.refused(ctx, a, checked, adm.event(workflow.Now(ctx))), ""
 	}
 	if a.Status != nil {
 		// A gate or environment fix's record, now that the run is
@@ -743,20 +743,25 @@ func (w *itemWF) resolveFindings(ctx workflow.Context, req ResolveRequest) {
 	}
 }
 
+// treeOpts are the options of an activity on the core queue that makes a tree
+// of the repository.
+func treeOpts(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		TaskQueue:           CoreQueue,
+		StartToCloseTimeout: 30 * time.Minute,
+		HeartbeatTimeout:    heartbeatTimeout,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
+	})
+}
+
 // updateBase is the agent-free base merge (D41). It needs no daily-limit
 // unit but waits out a pause (FR-10 AC3).
 func (w *itemWF) updateBase(ctx workflow.Context, a core.UpdateBase) core.Event {
 	if _, ok := w.admit(ctx, a.Key, false); !ok {
 		return nil
 	}
-	sctx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
-		StartToCloseTimeout: 30 * time.Minute,
-		HeartbeatTimeout:    heartbeatTimeout,
-		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
-	})
 	var rep BaseUpdateReport
-	if err := workflow.ExecuteActivity(sctx, acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
+	if err := workflow.ExecuteActivity(treeOpts(ctx), acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
 		return nil
 	}
 	return rep.Event()

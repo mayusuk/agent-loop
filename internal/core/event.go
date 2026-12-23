@@ -192,6 +192,10 @@ type LateHost struct {
 type DailyLimitReached struct {
 	At
 	RunID string
+	// Pushed is the change's head when the run was refused, if it wasn't the
+	// one the run was to start on: no event has named it yet
+	// (TECHNICAL-SPEC §8.5).
+	Pushed string `json:",omitempty"`
 }
 
 // HeadMoved: the change's head moved (FR-12 AC4 owner-push row). The event

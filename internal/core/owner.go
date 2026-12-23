@@ -692,6 +692,7 @@ func (d *decision) changeReopened(e ChangeReopened) {
 	}
 	d.adopt(e.Change, e.Reviews)
 	d.stoppedReopened()
+	d.tookUp()
 	if d.s.ClosedChanges > 0 {
 		d.s.ClosedChanges--
 	}

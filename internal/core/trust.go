@@ -85,6 +85,8 @@ type TrustRefused struct {
 	At
 	RunID  string
 	Report TrustReport
+	// Pushed is as in DailyLimitReached.
+	Pushed string `json:",omitempty"`
 }
 
 // needsTrust reports whether a stage start needs the pre-stage trust check:
@@ -106,6 +108,7 @@ func (d *decision) trustRefused(e TrustRefused) {
 	if r == nil || d.s.Change == nil && r.Stage != contract.StageImplement {
 		return
 	}
+	d.seenHead(e.Pushed)
 	v := e.Report.Check(d.s.ApprovedCommits)
 	if !v.Untrusted {
 		// Every named commit is approved: start the run after all.

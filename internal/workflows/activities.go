@@ -30,6 +30,8 @@ type GitOps interface {
 	Push(ctx context.Context, d ports.Dir, repo ports.RepoRef, commit ports.Commit, branch string, tok ports.Token) error
 	Parents(ctx context.Context, d ports.Dir, c ports.Commit) ([]ports.Commit, error)
 	IsAncestor(ctx context.Context, d ports.Dir, a, b ports.Commit) (bool, error)
+	MergeBases(ctx context.Context, d ports.Dir, a, b ports.Commit) ([]ports.Commit, error)
+	FetchCommit(ctx context.Context, d ports.Dir, repo ports.RepoRef, c ports.Commit) error
 	FileLines(ctx context.Context, d ports.Dir, c ports.Commit, path string) (int, error)
 	ResolvedPaths(ctx context.Context, d ports.Dir, c, since, base ports.Commit) ([]string, error)
 	ChangedPaths(ctx context.Context, d ports.Dir, base, head ports.Commit) ([]string, error)

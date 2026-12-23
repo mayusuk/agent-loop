@@ -289,7 +289,19 @@ func (a *Activities) Poll(ctx context.Context, req PollRequest) (PollReport, err
 		return rep, err
 	}
 	changes := map[ports.ChangeRef]ports.Change{}
-	for _, ev := range cevs {
+	// The feed names every commit of a push. Only the last is the head: the
+	// ones before it, listed after a resume, would look like the coder's
+	// (D47, TECHNICAL-SPEC §8.5).
+	last := map[ports.ChangeRef]int{}
+	for i, ev := range cevs {
+		if _, ok := ev.Detail.(ports.HeadMoved); ok {
+			last[ev.Change] = i
+		}
+	}
+	for i, ev := range cevs {
+		if _, ok := ev.Detail.(ports.HeadMoved); ok && i != last[ev.Change] {
+			continue
+		}
 		ch, ok := changes[ev.Change]
 		if !ok {
 			if ch, err = a.Host.Change(ctx, ev.Change); err != nil {
