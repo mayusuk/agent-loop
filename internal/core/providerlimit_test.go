@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -245,4 +246,61 @@ func TestFR16AC5_HoldLastsUntilRetryAt(t *testing.T) {
 	if got := hold.Until.Sub(p.record().At); got != MinProviderWait {
 		t.Fatalf("past retry_at holds %v", got)
 	}
+}
+
+// TestFR16AC5_TheBypassIsForTheNextAgentStage: the project hears of an owner's
+// resume of a provider wait right before the next agent stage asks for
+// admission. The gate check, a base update and a pause before it don't use the
+// bypass up (issue #637).
+func TestFR16AC5_TheBypassIsForTheNextAgentStage(t *testing.T) {
+	bypassed := func(h *harness) bool { _, ok := action[BypassProviderHold](h); return ok }
+	resumed := func(t *testing.T) *harness {
+		h := checkingH1(t, Policy{}).gates("h1", pass("test")).reviewKind(contract.KindRound)
+		h.limited(t0.Add(3*time.Hour), "").cmd(CommandResume).state(StateChecking)
+		if bypassed(h) {
+			t.Fatal("the gate check would use up the bypass")
+		}
+		return h
+	}
+	atStart := func(t *testing.T, h *harness) {
+		t.Helper()
+		h.runStage()
+		kinds := h.record().Actions
+		if b := slices.Index(kinds, "bypass_provider_hold"); b < 0 || b > slices.Index(kinds, "run_stage") {
+			t.Fatalf("actions %v, want the bypass before the run", kinds)
+		}
+		h.result(contract.OutcomeFailed)
+		if h.runStage(); bypassed(h) || h.s.HoldBypass {
+			t.Error("a second bypass")
+		}
+	}
+	t.Run("review", func(t *testing.T) {
+		atStart(t, resumed(t).gates("h1", pending("test")).gates("h1", pass("test")).state(StateInReview))
+	})
+	t.Run("gate fix", func(t *testing.T) {
+		atStart(t, resumed(t).gates("h1", fail("test")).addressMode(contract.ModeGateFailed))
+	})
+	conflict := func(t *testing.T) *harness {
+		h := resumed(t)
+		return h.do(GatesChecked{At: h.at(), Head: "h1", Gates: []Gate{pending("test")}, Conflicts: true}).state(StateAddressing)
+	}
+	t.Run("base update", func(t *testing.T) {
+		h := conflict(t)
+		atStart(t, h.do(BaseConflicts{At: h.at()}).addressMode(contract.ModeBaseUpdate))
+	})
+	t.Run("paused before the stage", func(t *testing.T) {
+		h := conflict(t).cmd(CommandPause)
+		if h.do(BaseConflicts{At: h.at()}).state(StatePaused).noRunStage(); bypassed(h) {
+			t.Fatal("bypass with no stage")
+		}
+		atStart(t, h.cmd(CommandResume).state(StateChecking).gates("h1", pass("test")).state(StateInReview))
+	})
+	t.Run("escalated before the stage", func(t *testing.T) {
+		// That wait is over, and this resume is of something else.
+		h := resumed(t).owner(MarkerNeedsOwner, true).state(StateEscalated)
+		h.owner(MarkerNeedsOwner, false).state(StateChecking).gates("h1", pass("test")).state(StateInReview)
+		if bypassed(h) {
+			t.Error("the bypass outlived the escalation")
+		}
+	})
 }

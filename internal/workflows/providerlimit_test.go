@@ -1,11 +1,15 @@
 package workflows
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -384,6 +388,39 @@ func TestFR10AC2_OwnerResumeEndsProviderWait(t *testing.T) {
 	}
 	if !slices.Contains(w.rec.states(), core.StateMerged) {
 		t.Fatalf("states %v", w.rec.states())
+	}
+}
+
+// TestFR16AC5_AnOwnerResumeLetsTheReviewStart: the gate check before a review
+// is no agent stage, so it doesn't use up the resume's bypass (issue #637). An
+// item workflow that already took a resume on older code keeps the old order.
+func TestFR16AC5_AnOwnerResumeLetsTheReviewStart(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprintf("old=%t", old), func(t *testing.T) {
+			w := newWF(t)
+			w.cfg.SupervisorInterval = 6 * time.Hour
+			item := w.item()
+			if old {
+				w.env.OnGetVersion(bypassAtStageVersion, workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+				w.env.OnGetVersion(mock.Anything, workflow.DefaultVersion, 1).Return(workflow.Version(1))
+			}
+			w.handle(contract.StageImplement, passing("agent/"+string(item)))
+			w.handle(contract.StageReview, limitedThen(1, 3*time.Hour, "claude:me", approving()))
+			w.ownerAt(30*time.Minute, item, core.CommandResume)
+			var early []contract.Stage
+			w.env.RegisterDelayedCallback(func() { early, _ = w.rec.stages() }, time.Hour)
+			w.runProject()
+			want := []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageReview}
+			if old {
+				want = want[:2]
+			}
+			if !slices.Equal(early, want) {
+				t.Errorf("runs an hour in: %v, want %v", early, want)
+			}
+			if !slices.Contains(w.rec.states(), core.StateMerged) {
+				t.Errorf("states %v", w.rec.states())
+			}
+		})
 	}
 }
 

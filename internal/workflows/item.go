@@ -35,6 +35,12 @@ const gatesBeforeReviewVersion = "gates-before-review"
 // the coder only for blocking findings, as it did, so its history replays.
 const addressThresholdVersion = "address-threshold"
 
+// bypassAtStageVersion marks the item runs that keep the owner's bypass of a
+// provider hold for the next agent stage when a check or a base update comes
+// before it. Runs that took such a resume on older code told the project at
+// the resume, and their histories must replay (work plan #637 D1).
+const bypassAtStageVersion = "provider-bypass-at-stage"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -294,6 +300,11 @@ func (w *itemWF) decide(e core.Event) {
 		e = m
 	}
 	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
+	if s.HoldBypass && !w.s.HoldBypass &&
+		workflow.GetVersion(ctx, bypassAtStageVersion, workflow.DefaultVersion, 1) < 1 {
+		s.HoldBypass = false
+		actions = append([]core.Action{core.BypassProviderHold{}}, actions...)
+	}
 	changed := s.State != w.s.State
 	w.s = s
 	w.deciding = nil

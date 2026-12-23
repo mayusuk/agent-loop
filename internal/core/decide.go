@@ -272,6 +272,7 @@ func (d *decision) resumed() {
 	// new attempt count (FR-10 AC8, work plan #178 D6), and new gate fixes
 	// (FR-6 AC11, plan #481 D2).
 	d.s.ProviderWaited = 0
+	d.s.HoldBypass = false // that was for the wait an earlier resume ended
 	d.s.GateFixes, d.s.GateReruns = 0, nil
 	d.newFixCount()
 	d.emit(

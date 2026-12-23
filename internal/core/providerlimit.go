@@ -173,7 +173,7 @@ func (d *decision) resumeProviderWait() bool {
 			h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
 		}
 	} else {
-		d.emit(BypassProviderHold{})
+		d.s.HoldBypass = true // for the next agent stage (run)
 	}
 	d.s.ProviderWaited = 0
 	d.nextStage(false)

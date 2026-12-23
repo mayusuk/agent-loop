@@ -110,6 +110,10 @@ func (d *decision) run(pl plan, attempt, crashes int) {
 	d.s.Run = &r
 	d.s.Merge = nil
 	d.s.GateWait = nil
+	if d.s.HoldBypass && d.holdState == "" { // under a hold the run doesn't start
+		d.s.HoldBypass = false
+		d.emit(BypassProviderHold{})
+	}
 	d.emit(d.runStageAction(&r))
 }
 
