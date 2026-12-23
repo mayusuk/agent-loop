@@ -82,59 +82,146 @@ func (h *Host) Validate(ctx context.Context, p ports.ProfileCodeHost) []ports.Pr
 }
 
 // validateGates warns about each profile gate that the repository has
-// never reported: no check run or status of that name on the base tip, and
-// not a required check of the base branch (FR-1 AC2, work plan #23 D11).
-// A misspelt gate would otherwise hold an item in merging until the merge
+// never reported (FR-1 AC2, work plan #23 D11), and about differences
+// between the gates and the checks GitHub requires (gateDifferences). A
+// misspelt gate would otherwise hold an item in merging until the merge
 // stage's time limit.
+//
+// That the base branch requires a gate doesn't show that it exists: init
+// copies the names from the profile. But while the repository has reported
+// no check at all, its CI may just not have run yet, so a required gate
+// isn't warned about then (work plan #612 D9).
 func (h *Host) validateGates(ctx context.Context, gates []string, base, tip string) []ports.Problem {
 	if len(gates) == 0 {
 		return nil
 	}
-	unknown, err := h.unknownGates(ctx, gates, base, tip)
-	if err != nil {
+	unreadable := func(err error) []ports.Problem {
 		return []ports.Problem{{Severity: ports.SeverityError, Code: "gates_unreadable",
 			Message: fmt.Sprintf("can't read the checks reported on branch %q: %v", base, err),
-			Hint:    "check the loop app has checks: read and statuses: read"}}
+			Hint:    "check the loop app has checks: read, statuses: read and pull_requests: write"}}
+	}
+	required, err := h.baseRequiredChecks(ctx, base)
+	if err != nil {
+		return unreadable(err)
+	}
+	unseen, anySeen, err := h.unseenGates(ctx, gates, base, tip)
+	if err != nil {
+		return unreadable(err)
 	}
 	var out []ports.Problem
-	for _, g := range unknown {
+	for _, g := range unseen {
+		where, hint := "", "check the name against the checks a pull request shows, or remove it from gates"
+		if slices.ContainsFunc(required, func(c requiredCheck) bool { return c.name == g }) {
+			if !anySeen {
+				continue
+			}
+			where = ", although the branch requires it"
+			hint = "check the name against the checks a pull request shows, and correct it both in gates and in the ruleset or branch protection that requires it"
+		}
 		out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "gate_unknown",
-			Message: fmt.Sprintf("gate %q isn't a required check of branch %q and has no check run or status on its tip, so it may be misspelt; an item waits in merging for a gate that never reports, until the merge stage's time limit", g, base),
-			Hint:    "check the name against the checks a pull request shows, or remove it from gates"})
+			Message: fmt.Sprintf("gate %q has no check run or status on the tip of branch %q or its latest pull requests%s, so it may be misspelt; an item waits in merging for a gate that never reports, until the merge stage's time limit", g, base, where),
+			Hint:    hint})
+	}
+	return append(out, h.gateDifferences(ctx, gates, base, required)...)
+}
+
+// gateDifferences warns where a non-empty gates and the base branch's
+// required checks disagree (work plan #612 D10). GitHub refuses a merge
+// until every required check passes, but the loop waits only for its gates.
+// The other way round, a gate that GitHub doesn't require is fine next to
+// rules the owner wrote, and is reported only when the ruleset that init
+// made for the gates requires others.
+func (h *Host) gateDifferences(ctx context.Context, gates []string, base string, required []requiredCheck) []ports.Problem {
+	names := map[string]bool{}
+	for _, c := range required {
+		names[c.name] = true
+	}
+	same := len(names) == len(gates)
+	for _, g := range gates {
+		same = same && names[g]
+	}
+	if len(required) == 0 || same {
+		return nil
+	}
+	// validateRulesets reports rulesets that can't be read. Every check
+	// then counts as binding.
+	ds, _, _ := readRulesets(ctx, h.c)
+	ours, bypassed := map[int64]bool{}, map[int64]bool{}
+	for _, d := range ds {
+		ours[d.ID] = d.Name == RulesetNameChecks && isRepoRuleset(d)
+		bypassed[d.ID] = h.loopBypasses(d)
+	}
+	var out []ports.Problem
+	fromInit, reported := false, map[string]bool{}
+	for _, c := range required {
+		fromInit = fromInit || ours[c.ruleset]
+		// A check the loop app bypasses doesn't hold its merges, and
+		// validateRulesets reports the bypass.
+		if bypassed[c.ruleset] || slices.Contains(gates, c.name) || reported[c.name] {
+			continue
+		}
+		reported[c.name] = true
+		out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "required_check_not_in_gates",
+			Message: fmt.Sprintf("branch %q requires the check %q, which isn't in the profile's gates: the loop doesn't wait for it, and GitHub refuses the loop's merges until it passes", base, c.name),
+			Hint:    "add it to gates, or remove it from the ruleset or branch protection that requires it"})
+	}
+	if !fromInit {
+		return out
+	}
+	for _, g := range gates {
+		if !names[g] {
+			out = append(out, ports.Problem{Severity: ports.SeverityWarning, Code: "gate_not_required",
+				Message: fmt.Sprintf("ruleset %q doesn't require the gate %q on branch %q, so only the loop waits for it, not GitHub", RulesetNameChecks, g, base),
+				Hint:    fmt.Sprintf("add it to the ruleset's checks on GitHub (agent-loop init never changes them), or delete ruleset %q and run agent-loop init again", RulesetNameChecks)})
+		}
 	}
 	return out
 }
 
-// unknownGates returns the gates that are neither a required check of the
-// base branch nor a check run or status on its tip.
-func (h *Host) unknownGates(ctx context.Context, gates []string, base, tip string) ([]string, error) {
-	known := map[string]bool{}
-	required, err := h.branchRequiredChecks(ctx, base)
-	if err != nil {
-		return nil, err
-	}
-	for _, n := range required {
-		known[n] = true
+// recentPulls is how many pull requests unseenGates reads.
+const recentPulls = 5
+
+// unseenGates returns the gates with no check run or status on the base
+// branch's tip or, for those the tip doesn't have, on the heads of the
+// pull requests into it that were updated last: a gate that runs only on
+// pull requests never reports on the tip. anySeen says whether any of the
+// commits it read has a check at all.
+func (h *Host) unseenGates(ctx context.Context, gates []string, base, tip string) (unseen []string, anySeen bool, err error) {
+	unseen = slices.Clone(gates)
+	read := func(sha string) error {
+		runs, statuses, err := h.commitChecks(ctx, sha)
+		if err != nil {
+			return err
+		}
+		anySeen = anySeen || len(runs)+len(statuses) > 0
+		unseen = slices.DeleteFunc(unseen, func(g string) bool {
+			return slices.ContainsFunc(runs, func(r checkRun) bool { return r.Name == g }) ||
+				slices.ContainsFunc(statuses, func(s commitStatus) bool { return s.Context == g })
+		})
+		return nil
 	}
 	if tip != "" {
-		runs, statuses, err := h.commitChecks(ctx, tip)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range runs {
-			known[r.Name] = true
-		}
-		for _, s := range statuses {
-			known[s.Context] = true
+		if err := read(tip); err != nil {
+			return nil, false, err
 		}
 	}
-	var out []string
-	for _, g := range gates {
-		if !known[g] {
-			out = append(out, g)
+	if len(unseen) == 0 {
+		return nil, anySeen, nil
+	}
+	var pulls []pullRequest
+	q := url.Values{"state": {"all"}, "base": {base}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {strconv.Itoa(recentPulls)}}
+	if err := h.c.Get(ctx, asLoop, h.c.RepoPath("/pulls"), q, &pulls); err != nil {
+		return nil, false, err
+	}
+	for _, p := range pulls[:min(len(pulls), recentPulls)] {
+		if len(unseen) == 0 {
+			break
+		}
+		if err := read(p.Head.SHA); err != nil {
+			return nil, false, err
 		}
 	}
-	return out, nil
+	return unseen, anySeen, nil
 }
 
 // validatePermissions compares each app's installed permissions with §9.1

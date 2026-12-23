@@ -125,7 +125,8 @@ func TestFR1AC5_RequiredChecksOfferNotTaken(t *testing.T) {
 // TestFR1AC5_RequiredChecksNotOffered: there is no offer, and no write even
 // with --yes, when the profile has no gates, when the base branch already
 // requires a check (even one that isn't a gate), or when a ruleset of the
-// offer's name exists that the owner turned off.
+// offer's name exists that the owner turned off. The checks can come from
+// classic protection too.
 func TestFR1AC5_RequiredChecksNotOffered(t *testing.T) {
 	add := func(name, enforcement string) func(*initEnv) {
 		return func(e *initEnv) {
@@ -143,6 +144,10 @@ func TestFR1AC5_RequiredChecksNotOffered(t *testing.T) {
 		{"GatesUnset", "", none, "merges wait only on review"},
 		{"GatesEmpty", "gates = []", none, "merges wait only on review"},
 		{"OwnersRuleset", `gates = ["test"]`, add("ci", "active"), "required checks on main: lint"},
+		{"ClassicProtection", `gates = ["test"]`, func(e *initEnv) {
+			e.srv.RequireClassicChecks("lint")
+			e.srv.RequireUpToDate(true)
+		}, "required checks on main: lint"},
 		{"OwnRulesetEdited", `gates = ["test"]`, add(github.RulesetNameChecks, "active"), "required checks on main: lint"},
 		{"OwnRulesetTurnedOff", `gates = ["test"]`, add(github.RulesetNameChecks, "disabled"), "exists (enforcement: disabled) but requires no check"},
 	} {
@@ -191,9 +196,64 @@ func TestFR1AC5_RequiredChecksRefused(t *testing.T) {
 func TestFR1AC5_RequiredChecksWarnsAboutUnseenGates(t *testing.T) {
 	e := newChecksEnv(t, `gates = ["test", "biuld"]`)
 	_, out, _ := e.run(t, "n\n")
-	warn, offer := strings.Index(out, "no check run or status on the tip of main is named biuld:"), strings.Index(out, offerChecks)
+	warn, offer := strings.Index(out, "no check run or status on the tip of main or its latest pull requests is named biuld:"), strings.Index(out, offerChecks)
 	if warn < 0 || offer < warn {
 		t.Errorf("warning at %d, offer at %d\n%s", warn, offer, out)
+	}
+}
+
+// TestFR1AC5_RequiredChecksYesWithUnseenGate: --yes requires a gate nobody
+// has seen, after naming it, and validate goes on warning about it, in that
+// run and the next (work plan #612 D4, D9).
+func TestFR1AC5_RequiredChecksYesWithUnseenGate(t *testing.T) {
+	e := newChecksEnv(t, `gates = ["test", "biuld"]`)
+	_, out, errOut := e.run(t, "", "--yes")
+	if !strings.Contains(out, "is named biuld:") || errOut != "" {
+		t.Errorf("output\n%s\n%s", out, errOut)
+	}
+	got := checksRulesets(e.srv)
+	if len(got) != 1 {
+		t.Fatalf("rulesets %+v", got)
+	}
+	want := []any{map[string]any{"context": "test"}, map[string]any{"context": "biuld"}}
+	if !reflect.DeepEqual(got[0].Params["required_status_checks"]["required_status_checks"], want) {
+		t.Errorf("params %v", got[0].Params)
+	}
+	_, check, _ := e.run(t, "", "--check")
+	for name, out := range map[string]string{"--yes": out, "--check": check} {
+		if !strings.Contains(out, "gate_unknown") || !strings.Contains(out, `gate "biuld"`) || strings.Contains(out, `gate "test"`) {
+			t.Errorf("%s: step 8 doesn't warn about biuld alone\n%s", name, out)
+		}
+	}
+}
+
+// TestFR1AC5_RequiredChecksGatesChanged: when gates changes after init made
+// the ruleset, init reports each difference and leaves the ruleset alone
+// (work plan #612 D6, D10).
+func TestFR1AC5_RequiredChecksGatesChanged(t *testing.T) {
+	e := newChecksEnv(t, `gates = ["test"]`)
+	if code, out, _ := e.run(t, "", "--yes"); code != 0 || len(checksRulesets(e.srv)) != 1 {
+		t.Fatalf("setup: code %d\n%s", code, out)
+	}
+	p := filepath.Join(e.repo, ".agent-loop.toml")
+	text, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(text), `gates = ["test"]`, `gates = ["build"]`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"--check", "--yes"} {
+		from := len(e.srv.Requests())
+		_, out, _ := e.run(t, "", arg)
+		for _, want := range []string{"required_check_not_in_gates", "gate_not_required", "the loop waits for the profile's gates: build"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s doesn't say %q\n%s", arg, want, out)
+			}
+		}
+		if w := writes(e.srv, from); len(w) != 0 {
+			t.Errorf("%s: writes %v", arg, w)
+		}
 	}
 }
 
@@ -216,6 +276,44 @@ func TestFR1AC5_RequiredChecksOfferedOnFirstRun(t *testing.T) {
 // run then offers the separate ruleset.
 func TestFR1AC5_RequiredChecksMovedOutOfBaseRuleset(t *testing.T) {
 	e := newChecksEnv(t, `gates = ["test"]`)
+	requireInBaseRuleset(t, e, true)
+	code, out, _ := e.run(t, "y\ny\n")
+	got := checksRulesets(e.srv)
+	if code != 0 || len(got) != 1 || got[0].Name != github.RulesetNameChecks {
+		t.Errorf("code %d, rulesets %+v\n%s", code, got, out)
+	}
+}
+
+// TestFR1AC5_RequiredChecksReadAgainAfterFailedStep: the same holds when a
+// later push-rule change fails, since the repair is already made (work plan
+// #612 D5).
+func TestFR1AC5_RequiredChecksReadAgainAfterFailedStep(t *testing.T) {
+	e := newChecksEnv(t, `gates = ["test"]`)
+	requireInBaseRuleset(t, e, false)
+	c, err := github.NewOwnerClient(e.srv.URL, "acme/widgets", ownerSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rs := range e.srv.Rulesets() {
+		if rs.Name == github.RulesetNameTags {
+			if err := c.Send(context.Background(), github.AsOwner, "DELETE", c.RepoPath("/rulesets/%d", rs.ID), nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	e.srv.Fail("POST", `/rulesets$`, 403, nil, `{"message":"refused"}`, 1) // the tags ruleset
+	code, out, _ := e.run(t, "", "--yes")
+	got := checksRulesets(e.srv)
+	if code != 1 || !strings.Contains(out, "1 step(s) failed") || strings.Contains(out, "+ turn on") ||
+		len(got) != 1 || got[0].Name != github.RulesetNameChecks {
+		t.Errorf("code %d, rulesets %+v\n%s", code, got, out)
+	}
+}
+
+// requireInBaseRuleset puts the required check test in the ruleset that the
+// loop app bypasses.
+func requireInBaseRuleset(t *testing.T, e *initEnv, strict bool) {
+	t.Helper()
 	c, err := github.NewOwnerClient(e.srv.URL, "acme/widgets", ownerSecret)
 	if err != nil {
 		t.Fatal(err)
@@ -225,17 +323,12 @@ func TestFR1AC5_RequiredChecksMovedOutOfBaseRuleset(t *testing.T) {
 			continue
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{
-			"strict_required_status_checks_policy": true, "required_status_checks": []any{map[string]any{"context": "test"}}}}}
+			"strict_required_status_checks_policy": strict, "required_status_checks": []any{map[string]any{"context": "test"}}}}}
 		for _, r := range rs.Rules {
 			rules = append(rules, map[string]any{"type": r})
 		}
 		if err := c.Send(context.Background(), github.AsOwner, "PUT", c.RepoPath("/rulesets/%d", rs.ID), map[string]any{"rules": rules}, nil); err != nil {
 			t.Fatal(err)
 		}
-	}
-	code, out, _ := e.run(t, "y\ny\n")
-	got := checksRulesets(e.srv)
-	if code != 0 || len(got) != 1 || got[0].Name != github.RulesetNameChecks {
-		t.Errorf("code %d, rulesets %+v\n%s", code, got, out)
 	}
 }

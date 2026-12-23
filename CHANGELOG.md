@@ -33,9 +33,15 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
 - **`agent-loop init` offers to require your gates on GitHub** (#612): when the default branch has no
   required checks and the profile lists `gates`, it offers a separate ruleset, `agent-loop: required
   checks`, with those checks and "Require branches to be up to date before merging". Only repository
-  admins bypass it, so it binds the loop's own merges. `init` creates it once, never
-  changes its list of checks, and makes no offer for a branch that already has required checks. `--yes` accepts the offer, and `--check`
-  counts it as a change to make.
+  admins bypass it, so it binds the loop's own merges. `init` creates it once, never changes its list
+  of checks, and makes no offer for a branch that already has required checks. `--yes` accepts the
+  offer, and `--check` counts it as a change to make.
+- **`project validate` and `init` warn when `gates` and GitHub's required checks differ** (#612):
+  `required_check_not_in_gates` names a check that GitHub requires and the loop doesn't wait for, so
+  merges would be refused. `gate_not_required` names a gate missing from the ruleset `init` made.
+- **`gate_unknown` also covers required gates** (#612): requiring a check no longer hides that it has
+  never reported. A check that ran on one of the 5 most recently updated pull requests now counts as
+  known, so a gate that runs only on pull requests isn't warned about.
 - **The base image names its version** (#514): `ghcr.io/mayusuk/agent-loop-base` carries the label
   `dev.agent-loop.base=<version>`, and an image that extends it inherits the label.
 

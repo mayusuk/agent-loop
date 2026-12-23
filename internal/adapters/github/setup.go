@@ -624,8 +624,9 @@ type GatesOffer struct {
 	// Change creates the ruleset RulesetNameChecks; nil when there is
 	// nothing to offer.
 	Change *SetupChange
-	// Unseen are the gates with no check run or status on the base tip. A
-	// required check that never reports blocks every merge.
+	// Unseen are the gates with no check run or status on the base tip or
+	// its latest pull requests. A required check that never reports blocks
+	// every merge.
 	Unseen []string
 	// Note says why nothing is offered, when a ruleset of that name exists.
 	Note string
@@ -656,7 +657,7 @@ func (s *Setup) RequireGates(ctx context.Context, gates []string) (GatesOffer, e
 	if err := s.c.Get(ctx, AsOwner, s.c.RepoPath("/branches/%s", url.PathEscape(s.base)), nil, &branch); err != nil {
 		return GatesOffer{}, fmt.Errorf("reading branch %q: %w", s.base, err)
 	}
-	unseen, err := s.h.unknownGates(ctx, gates, s.base, branch.Commit.SHA)
+	unseen, _, err := s.h.unseenGates(ctx, gates, s.base, branch.Commit.SHA)
 	if err != nil {
 		return GatesOffer{}, fmt.Errorf("reading the checks reported on branch %q: %w", s.base, err)
 	}

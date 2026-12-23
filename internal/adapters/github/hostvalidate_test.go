@@ -168,6 +168,8 @@ func TestFR4AC7_RequiredApprovals(t *testing.T) {
 func TestFR1AC2_ValidateReadsEveryPageOfChecks(t *testing.T) {
 	p := newStub(t, 100)
 	p.cleanRepo(t)
+	p.srv.RequireNoChecks()
+	p.srv.RequireChecks("build")
 	tip := p.srv.Branch("main")
 	// Check runs list newest first, so the oldest is on the last page.
 	p.srv.AddCheckRun(tip, "build", "completed", "success")
@@ -196,14 +198,15 @@ func TestFR1AC2_ValidateReadsEveryPageOfChecks(t *testing.T) {
 	}
 }
 
-// TestFR1AC2_ValidateWarnsAboutUnknownGates: a profile gate that is
-// neither a required check of the base branch nor a check run or status on
-// its tip is the warning gate_unknown; known gates pass, and no gates means
-// no check (work plan #23 D11).
+// TestFR1AC2_ValidateWarnsAboutUnknownGates: a profile gate with no check
+// run or status on the base tip or a recent pull request is the warning
+// gate_unknown, also when the base branch requires it (work plan #612 D9);
+// known gates pass, and no gates means no check (work plan #23 D11).
 func TestFR1AC2_ValidateWarnsAboutUnknownGates(t *testing.T) {
 	p := newStub(t, 100)
 	p.cleanRepo(t)
 	tip := p.srv.Branch("main")
+	p.srv.RequireNoChecks()
 	p.srv.RequireChecks("required-ci")
 	p.srv.AddCheckRun(tip, "build", "completed", "success")
 	must(t, p.driverCall("POST", "/statuses/"+tip, map[string]any{"state": "success", "context": "ci/status"}))
@@ -211,11 +214,11 @@ func TestFR1AC2_ValidateWarnsAboutUnknownGates(t *testing.T) {
 	prof := goodHostProfile()
 	prof.Gates = []string{"required-ci", "build", "ci/status", "biuld"}
 	ps := p.host.Validate(ctx, prof)
-	if got := problems(t, ps); got != "warning:gate_unknown" {
+	if got := problems(t, ps); got != "warning:gate_unknown warning:gate_unknown" {
 		t.Fatalf("got %q", got)
 	}
-	if !strings.Contains(ps[0].Message, `gate "biuld"`) {
-		t.Errorf("message %q doesn't name the gate", ps[0].Message)
+	if !strings.Contains(ps[0].Message, `gate "required-ci"`) || !strings.Contains(ps[1].Message, `gate "biuld"`) {
+		t.Errorf("messages %q and %q don't name the gates", ps[0].Message, ps[1].Message)
 	}
 
 	prof.Gates = nil
@@ -227,6 +230,144 @@ func TestFR1AC2_ValidateWarnsAboutUnknownGates(t *testing.T) {
 	prof.Gates = []string{"build"}
 	if got := problems(t, p.host.Validate(ctx, prof)); got != "error:gates_unreadable" {
 		t.Errorf("unreadable: got %q", got)
+	}
+}
+
+// requiringRuleset is an active ruleset on main that requires checks, with
+// "up to date" on.
+func requiringRuleset(name string, bypass []githubtest.Bypass, contexts ...string) githubtest.Ruleset {
+	cs := []any{}
+	for _, c := range contexts {
+		cs = append(cs, map[string]any{"context": c})
+	}
+	return githubtest.Ruleset{Name: name, Target: "branch", Include: []string{"refs/heads/main"}, Bypass: bypass,
+		Rules: []string{"required_status_checks"}, Params: map[string]map[string]any{"required_status_checks": {
+			"strict_required_status_checks_policy": true, "required_status_checks": cs}}}
+}
+
+// TestFR1AC2_I612_RequiredGateNeverReported: that the base branch requires
+// a gate doesn't show that it exists, since init copies the names from the
+// profile. It is known only once it has reported, on the base tip or a
+// recent pull request. While nothing at all has reported, as in a new
+// repository, a required gate isn't warned about (work plan #612 D9).
+func TestFR1AC2_I612_RequiredGateNeverReported(t *testing.T) {
+	byRuleset := func(_ *testing.T, p *stubProject) {
+		p.srv.AddRuleset(requiringRuleset(github.RulesetNameChecks, nil, "build", "biuld"))
+	}
+	byClassic := func(_ *testing.T, p *stubProject) {
+		p.srv.RequireClassicChecks("build", "biuld")
+		p.srv.RequireUpToDate(true)
+	}
+	onTip := func(name string) func(*testing.T, *stubProject) {
+		return func(_ *testing.T, p *stubProject) {
+			p.srv.AddCheckRun(p.srv.Branch("main"), name, "completed", "success")
+		}
+	}
+	onPull := func(name string) func(*testing.T, *stubProject) {
+		return func(t *testing.T, p *stubProject) {
+			head, err := p.driver.Push(actorOf(p.owner), "agent/1-x")
+			must(t, err)
+			must(t, p.driverCall("POST", "/pulls", map[string]any{"title": "x", "head": "agent/1-x", "base": "main"}))
+			p.srv.AddCheckRun(string(head), name, "completed", "failure")
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup []func(*testing.T, *stubProject)
+		want  string
+	}{
+		{"Ruleset", []func(*testing.T, *stubProject){byRuleset, onTip("build")}, "warning:gate_unknown"},
+		{"Classic", []func(*testing.T, *stubProject){byClassic, onTip("build")}, "warning:gate_unknown"},
+		{"OthersReportedOnPullOnly", []func(*testing.T, *stubProject){byRuleset, onPull("build")}, "warning:gate_unknown"},
+		{"ReportedOnPull", []func(*testing.T, *stubProject){byRuleset, onTip("build"), onPull("biuld")}, ""},
+		{"NothingReportedYet", []func(*testing.T, *stubProject){byRuleset}, ""},
+		{"NothingReportedYetNotRequired", []func(*testing.T, *stubProject){func(_ *testing.T, p *stubProject) {
+			p.srv.AddRuleset(requiringRuleset("ci", nil, "build"))
+		}}, "warning:gate_unknown"},
+		{"PullsUnreadable", []func(*testing.T, *stubProject){byRuleset, onTip("build"), func(_ *testing.T, p *stubProject) {
+			p.srv.Fail("GET", `/pulls$`, 500, nil, `{"message":"boom"}`, 0)
+		}}, "error:gates_unreadable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStub(t, 100)
+			p.cleanRepo(t)
+			p.srv.RequireNoChecks()
+			for _, f := range tc.setup {
+				f(t, p)
+			}
+			p.recordRulesets(t)
+			prof := goodHostProfile()
+			prof.Gates = []string{"build", "biuld"}
+			ps := p.host.Validate(ctx, prof)
+			if got := problems(t, ps); got != tc.want {
+				t.Fatalf("got %q, want %q: %+v", got, tc.want, ps)
+			}
+			if tc.want == "warning:gate_unknown" && !strings.Contains(ps[0].Message, `gate "biuld"`) {
+				t.Errorf("message %q doesn't name the gate", ps[0].Message)
+			}
+		})
+	}
+}
+
+// TestFR1AC2_I612_GatesDifferFromRequiredChecks: a check that GitHub
+// requires and gates doesn't list is reported whoever requires it, and a
+// gate that isn't required is reported when the ruleset init made requires
+// others (work plan #612 D10).
+func TestFR1AC2_I612_GatesDifferFromRequiredChecks(t *testing.T) {
+	ours := func(contexts ...string) func(*stubProject) {
+		return func(p *stubProject) { p.srv.AddRuleset(requiringRuleset(github.RulesetNameChecks, nil, contexts...)) }
+	}
+	const extra, less = "warning:required_check_not_in_gates", "warning:gate_not_required"
+	for _, tc := range []struct {
+		name  string
+		setup func(*stubProject)
+		gates []string
+		want  string
+		names []string // the check each problem names
+	}{
+		{"Same", ours("test", "build"), []string{"build", "test"}, "", nil},
+		{"Renamed", ours("biuld"), []string{"build"}, extra + " " + less, []string{"biuld", "build"}},
+		{"GateRemoved", ours("build", "test"), []string{"build"}, extra, []string{"test"}},
+		{"GateAdded", ours("build"), []string{"build", "test"}, less, []string{"test"}},
+		{"GateAddedRequiredElsewhere", func(p *stubProject) {
+			ours("build")(p)
+			p.srv.AddRuleset(requiringRuleset("ci", nil, "test"))
+		}, []string{"build", "test"}, "", nil},
+		{"NoGates", ours("build"), nil, "", nil},
+		{"EmptyGates", ours("build"), []string{}, "", nil},
+		{"OwnersRuleset", func(p *stubProject) { p.srv.AddRuleset(requiringRuleset("ci", nil, "lint")) }, []string{"test"}, extra, []string{"lint"}},
+		{"OwnersRulesetRequiresFewer", func(p *stubProject) { p.srv.AddRuleset(requiringRuleset("ci", nil, "test")) }, []string{"build", "test"}, "", nil},
+		{"Classic", func(p *stubProject) {
+			p.srv.RequireClassicChecks("lint")
+			p.srv.RequireUpToDate(true)
+		}, []string{"test"}, extra, []string{"lint"}},
+		// The loop app's merges skip this check, so GitHub doesn't refuse
+		// them for it; the bypass is an error of its own.
+		{"LoopAppBypasses", func(p *stubProject) {
+			p.srv.AddRuleset(requiringRuleset("ci", []githubtest.Bypass{{Type: "Integration", ID: loopApp}}, "lint"))
+		}, []string{"test"}, "error:ruleset_bypasses_base_rules", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newStub(t, 100)
+			p.cleanRepo(t)
+			p.srv.RequireNoChecks()
+			tc.setup(p)
+			for _, g := range []string{"build", "test"} {
+				p.srv.AddCheckRun(p.srv.Branch("main"), g, "completed", "success")
+			}
+			p.recordRulesets(t)
+			prof := goodHostProfile()
+			prof.Gates = tc.gates
+			ps := p.host.Validate(ctx, prof)
+			if got := problems(t, ps); got != tc.want {
+				t.Fatalf("got %q, want %q: %+v", got, tc.want, ps)
+			}
+			for i, n := range tc.names {
+				if !strings.Contains(ps[i].Message, fmt.Sprintf("%q", n)) || ps[i].Hint == "" {
+					t.Errorf("problem %+v doesn't name %s and a fix", ps[i], n)
+				}
+			}
+		})
 	}
 }
 
@@ -366,7 +507,7 @@ func TestFR13AC4_I542_RequiredChecksMissing(t *testing.T) {
 			prof.Gates = tc.gates
 			ps := p.ownerHost(t).Validate(ctx, prof)
 			if got := problems(t, ps); got != tc.want {
-				t.Fatalf("got %q, want %q", got, tc.want)
+				t.Fatalf("got %q, want %q: %+v", got, tc.want, ps)
 			}
 			if len(ps) == 0 {
 				return
