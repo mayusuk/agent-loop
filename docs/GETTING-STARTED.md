@@ -456,7 +456,8 @@ version, so change it in `[stages.implement]` and `[stages.address]` to get the 
 The same check runs before a review when the pull request can have a commit of the coder that never passed it:
 
 - A coder run pushed, and a limit, a pause, a crash or another failure cut it short. If you push on top of that
-  commit, the check covers your commit too. Otherwise your own pushes aren't checked.
+  commit, the check covers your commit too. Otherwise your own pushes aren't checked. If you rebase, squash or
+  amend the coder's commit, the result counts as your own push, so the check doesn't run on it.
 - You released the item, it was claimed again, and no review covers the pull request's latest commit. That
   includes a pull request you opened yourself.
 

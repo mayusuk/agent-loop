@@ -137,13 +137,14 @@ stateDiagram-v2
     %% Picking and implementing
     [*] --> ready : owner adds ready
     ready --> implementing : picked and claimed (FR-2)
+    ready --> verifying : claimed again, project has an environment, no review covers the change's head (FR-3 AC4)
     ready --> closed : closed by hand
     implementing --> implementing : failed, attempts left (FR-18)
     implementing --> checking : done, change opened or adopted
     implementing --> verifying : done, project has an environment (FR-3 AC4), or head moved before an environment fix started
 
     %% Environment check, only in a project with [environment] (FR-3 AC4 to AC7, FR-5 AC9)
-    verifying --> checking : check passes, change opened or replies posted
+    verifying --> checking : check passes, change opened or replies posted, or the head has no unchecked commit of a coder
     verifying --> verifying : branch head moved during the check
     verifying --> implementing : check failed after an implement run, environment fixes left
     verifying --> addressing : check failed after an address run, environment fixes left
@@ -154,6 +155,7 @@ stateDiagram-v2
 
     %% Gates before review (FR-6 AC10, AC11)
     checking --> checking : required gate has no result yet, re-check each interval
+    checking --> verifying : head moved and can have a coder's unchecked commit, project has an environment (FR-3 AC4)
     checking --> in_review : every required gate passes on the head
     checking --> addressing : gate failed, gate fixes left (gate fix, FR-5 AC8)
     checking --> addressing : no gate failed, one has no result, change conflicts with its base (base update, FR-6 AC10)
@@ -162,6 +164,7 @@ stateDiagram-v2
     %% Review rounds
     in_review --> in_review : failed, attempts left
     in_review --> checking : head moved during review (FR-4 AC3)
+    in_review --> verifying : head moved and can have a coder's unchecked commit, project has an environment (FR-3 AC4)
     in_review --> merging : no unresolved finding, only below address_threshold, or only below blocking_threshold with round allowance used up (FR-6 AC2)
     in_review --> addressing : finding at or above address_threshold, round allowance left (FR-6 AC2)
     in_review --> escalated : blocking, round allowance used up, comment lists open manual comments (FR-6 AC3, AC9)
@@ -176,6 +179,7 @@ stateDiagram-v2
     merging --> merging : required gate has no result yet, re-check each interval
     merging --> merged : every merge condition holds (FR-7)
     merging --> checking : head moved after review
+    merging --> verifying : head moved and can have a coder's unchecked commit, project has an environment (FR-3 AC4)
     merging --> addressing : head lacks base tip, or manual review comment not cleared
     merging --> checking : base updated without conflicts (D41)
     merging --> escalated : untrusted commit, base-update limit, gate failed, protection refused, merge failed, time limit
@@ -209,7 +213,7 @@ stateDiagram-v2
     %% Next stage after a wait (FR-10 AC2)
     next_stage --> addressing : resume after a round-limit escalation, review left blocking findings, or findings at or above address_threshold with allowance left
     next_stage --> implementing : no change yet
-    next_stage --> verifying : a coder result waits for its environment check (FR-3 AC7), or a cut-short coder run pushed the unreviewed head (FR-3 AC4)
+    next_stage --> verifying : a coder result waits for its environment check (FR-3 AC7), or the unreviewed head can have a coder's unchecked commit (FR-3 AC4)
     next_stage --> checking : head or manual-comment replies not reviewed yet
     next_stage --> merging : clean review on the current head
     next_stage --> waiting_limit : next stage is an agent stage, daily limit reached (FR-16 AC3)
