@@ -1,0 +1,56 @@
+# Work plan: CI: build the base image on PRs that touch images/base and weekly, so a broken Dockerfile shows up before a release
+
+**Issues:** [#455](https://github.com/mayusuk/agent-loop/issues/455) (feature), [#579](https://github.com/mayusuk/agent-loop/issues/579) (enhancement), [#514](https://github.com/mayusuk/agent-loop/issues/514) (feature)
+**Branch:** `issue/455-ci-build-the-base-image-on-prs-that`
+**Base:** `origin/main @ 4a6a54a` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+A new `base-image-check` workflow builds the base image from scratch, without publishing it, on pull requests that touch `images/base/` and every week (#455). The Claude Code install no longer runs `npm cache clean --force`, so builds stop logging npm's warning (#579). The image carries its release version in the label `dev.agent-loop.base` (#514).
+
+## Context
+
+- TECHNICAL-SPEC T10 (the base image), §15 (`base-image.yml` publishes it after a successful release). Nothing builds `images/base/Dockerfile` on a pull request, so #451 (an upstream pin that vanished) showed up only after the v0.2.0 release.
+- `docs/plans/2026-12-20-per-project-container-environments.md` D2 and T2 fix the label's name and the build argument. The spec text is #513's, so this work doesn't edit `specs/`.
+- The owner approved the `.github/workflows/` changes for #455 and #514 on 2026-12-22.
+- The last publish run (50880653484) took four minutes for both platforms, arm64 under QEMU, so building both on a pull request is affordable.
+- PR #608 moves actions to Node 24 releases. The new workflow uses its SHAs; the pins in `base-image.yml` are left alone.
+
+## Approach
+
+- `.github/workflows/base-image-check.yml`: `pull_request` (paths) and a weekly `schedule`; `contents: read` only, no secret, no registry login; the publish job's build with `pull`, `no-cache` and no push. Separate from `base-image.yml`, so pull request code never runs in a workflow that has `packages: write`.
+- `images/base/Dockerfile`: npm's cache in `/tmp/npm-cache`, removed in the same `RUN`; `ARG AGENT_LOOP_VERSION` and `LABEL dev.agent-loop.base` after the installs, so a new version keeps their cached layers.
+- `.github/workflows/base-image.yml`: pass `AGENT_LOOP_VERSION` as a build argument.
+- `images/images_test.go`: a check for each, with cases that prove the check fails.
+- `docs/RELEASING.md` and `CHANGELOG.md`.
+
+## Steps
+
+- [ ] #579: npm cache out of the layer without `--force`.
+- [ ] #514: the version label and its build argument.
+- [ ] #455: the check workflow.
+
+## Acceptance criteria
+
+- #455: a CI job builds the base image with `--pull --no-cache` for linux/amd64 and linux/arm64, without pushing, on PRs that touch `images/base/**` and weekly.
+- #579: the warning is gone and the image's size is unchanged.
+- #514: a build with `--build-arg AGENT_LOOP_VERSION=0.0.0-test` has the label `dev.agent-loop.base=0.0.0-test`, and an image built `FROM` it inherits it.
+- #514: `base-image.yml` passes the released version.
+- #514: `images/images_test.go` fails if the label or argument is removed.
+
+## Decisions
+
+None.
+
+## Verification
+
+Local builds with Docker (linux/arm64, `--no-cache`) before and after the change; the pull request's own `base-image-check` run for both platforms.
+
+## Risks and open questions
+
+- GitHub notifies only the last editor of the schedule when a scheduled run fails, and disables schedules in a public repository after 60 days without activity.
+
+## Outcome
+
+_In progress._
