@@ -252,12 +252,14 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	defer rw.Flush()
 	log := &lockedWriter{w: rw}
 
-	if err := os.MkdirAll(s.OutDir, 0o700); err != nil {
-		return ports.RunOutcome{}, err
-	}
-	// A result left from an earlier run must never be read as this one's.
-	if err := os.Remove(s.ResultPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return ports.RunOutcome{}, err
+	if !s.Check {
+		if err := os.MkdirAll(s.OutDir, 0o700); err != nil {
+			return ports.RunOutcome{}, err
+		}
+		// A result left from an earlier run must never be read as this one's.
+		if err := os.Remove(s.ResultPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ports.RunOutcome{}, err
+		}
 	}
 	if err := d.requireBase(ctx, s.Image, log); err != nil {
 		fmt.Fprintf(log, "agent-loop: %v\n", err)
@@ -273,7 +275,7 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	if err != nil {
 		return ports.RunOutcome{}, err
 	}
-	if err := prepareTree(ctx, s.Dir.Path); err != nil {
+	if err := prepareTree(ctx, s.Dir.Path, !s.Check); err != nil {
 		return ports.RunOutcome{}, err
 	}
 
@@ -287,6 +289,16 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	if err := d.createHandler(ctx, s, p, cfgEnv, secretEnv); err != nil {
 		return ports.RunOutcome{}, err
 	}
+	if s.Check {
+		out, err := d.start(ctx, s, p, nil, log)
+		if err == nil && !out.TimedOut {
+			out.ExitCode, err = d.checkExit(ctx, p.name)
+		}
+		if err != nil {
+			fmt.Fprintf(log, "agent-loop: %v\n", err)
+		}
+		return out, err
+	}
 	answers := newCredAnswers(context.WithoutCancel(ctx), s.RepoURL, s.Push, red)
 	out, runErr := d.start(ctx, s, p, &answers, log)
 	if err := copyBack(p, s); err != nil && runErr == nil {
@@ -294,6 +306,31 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 	}
 	return out, runErr
 }
+
+// checkExit is the exit code of an environment check's command, read from the
+// container: the attached CLI also fails when the daemon does. An error means
+// that the command didn't run to its end, or not at all.
+func (d *Docker) checkExit(ctx context.Context, name string) (int, error) {
+	out, err := d.dockerBounded(ctx, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)
+	if err != nil {
+		return 0, err
+	}
+	status, code, _ := strings.Cut(out, " ")
+	n, err := strconv.Atoi(code)
+	if err != nil || status != "exited" {
+		return 0, fmt.Errorf("runner: the environment check's container didn't run to its end: %s", out)
+	}
+	if n == 125 {
+		// The entry script's own failure, unless the command had started.
+		if _, err := d.dockerBounded(ctx, "cp", name+":"+checkStarted, "-"); err != nil {
+			return 0, fmt.Errorf("runner: the environment check's command wasn't started: %w", err)
+		}
+	}
+	return n, nil
+}
+
+// checkStarted is the mark that check.sh leaves right before the command.
+const checkStarted = ContainerDir + "/started"
 
 // check validates the spec.
 func (d *Docker) check(s ports.RunSpec) error {
@@ -306,7 +343,11 @@ func (d *Docker) check(s ports.RunSpec) error {
 	if len(s.Command) == 0 {
 		return errors.New("runner: empty command")
 	}
-	for name, p := range map[string]string{"workspace": s.Dir.Path, "input": s.InputPath, "result": s.ResultPath, "out dir": s.OutDir, "log": s.LogPath} {
+	paths := map[string]string{"workspace": s.Dir.Path, "log": s.LogPath}
+	if !s.Check {
+		paths["input"], paths["result"], paths["out dir"] = s.InputPath, s.ResultPath, s.OutDir
+	}
+	for name, p := range paths {
 		if !filepath.IsAbs(p) {
 			return fmt.Errorf("runner: %s path %q is not absolute", name, p)
 		}
@@ -459,6 +500,9 @@ func onlySays(err error, texts ...string) bool {
 func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	name := "al-" + nameRE.ReplaceAllString(s.RunID, "-")
 	p := runPaths{run: s.RunID, name: name, proxy: name + "-egress"}
+	if s.Check {
+		return p, nil // it has no input and no result
+	}
 	dir, err := os.MkdirTemp(d.TempRoot, "al-io-")
 	if err != nil {
 		return p, err
@@ -484,6 +528,15 @@ func (d *Docker) ioDir(s ports.RunSpec) (runPaths, error) {
 	if err := os.WriteFile(p.input, in, 0o400); err != nil {
 		return fail(err)
 	}
+	for _, f := range s.InputFiles {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fail(fmt.Errorf("runner: input: %w", err))
+		}
+		if err := os.WriteFile(filepath.Join(p.ioDir, filepath.Base(f)), b, 0o400); err != nil {
+			return fail(err)
+		}
+	}
 	if err := os.Mkdir(p.out, 0o700); err != nil {
 		return fail(err)
 	}
@@ -497,6 +550,9 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 	vars := map[string]string{}
 	passed := map[string]string{}
 	for _, k := range d.PassEnv {
+		if s.Check {
+			break // the commit's own code gets nothing of the worker's
+		}
 		if err := allowedName(k); err != nil {
 			return nil, nil, fmt.Errorf("runner: PassEnv: %w", err)
 		}
@@ -546,11 +602,13 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 	if !set("HOME") {
 		vars["HOME"] = containerHome
 	}
-	vars["AGENT_LOOP_INPUT"] = p.input
-	vars["AGENT_LOOP_RESULT"] = p.result
-	vars["AGENT_LOOP_OUT"] = p.out
-	vars["AGENT_LOOP_CONTRACT"] = contract.Version
-	vars[SandboxEnv] = SandboxDocker
+	if !s.Check {
+		vars["AGENT_LOOP_INPUT"] = p.input
+		vars["AGENT_LOOP_RESULT"] = p.result
+		vars["AGENT_LOOP_OUT"] = p.out
+		vars["AGENT_LOOP_CONTRACT"] = contract.Version
+		vars[SandboxEnv] = SandboxDocker
+	}
 	vars["TMPDIR"] = containerTmp
 	vars["GIT_TERMINAL_PROMPT"] = "0"
 	for _, k := range ProxyEnv {
@@ -590,8 +648,8 @@ func (d *Docker) env(ctx context.Context, s ports.RunSpec, p runPaths, red *secr
 
 // prepareTree makes the run's clone self-contained, since the cache its
 // objects come from isn't mounted, and points its credential helper at the
-// container's client (D4).
-func prepareTree(ctx context.Context, dir string) error {
+// container's client (D4), or at none.
+func prepareTree(ctx context.Context, dir string, credentials bool) error {
 	gitDir := filepath.Join(dir, ".git")
 	alt := filepath.Join(gitDir, "objects", "info", "alternates")
 	if _, err := os.Stat(alt); err == nil {
@@ -601,6 +659,9 @@ func prepareTree(ctx context.Context, dir string) error {
 		if err := os.Remove(alt); err != nil {
 			return err
 		}
+	}
+	if !credentials {
+		return clearCredentialHelper(ctx, dir)
 	}
 	return setCredentialHelper(ctx, dir, "!node "+ContainerDir+"/credential.js "+containerSock)
 }
@@ -674,25 +735,32 @@ func (d *Docker) createHandler(ctx context.Context, s ports.RunSpec, p runPaths,
 	args := slices.Concat([]string{"create"}, d.commonFlags(s.RunID, p.name), []string{
 		"--network", "none", "--workdir", s.Dir.Path,
 		"--mount", "type=bind,source=" + s.Dir.Path + ",target=" + s.Dir.Path,
-		"--mount", "type=bind,source=" + p.ioDir + ",target=" + p.ioDir,
 	})
+	entry := "entry.sh"
+	if s.Check {
+		entry = "check.sh"
+	} else {
+		args = append(args, "--mount", "type=bind,source="+p.ioDir+",target="+p.ioDir)
+	}
 	for _, kv := range cfgEnv {
 		args = append(args, "--env", kv)
 	}
 	// The image's own ENTRYPOINT never wraps the run's command (D12).
-	args = append(args, "--entrypoint", "sh", s.Image, ContainerDir+"/entry.sh")
+	args = append(args, "--entrypoint", "sh", s.Image, ContainerDir+"/"+entry)
 	args = append(args, s.Command...)
 	if _, err := d.docker(ctx, nil, args...); err != nil {
 		return err
 	}
 	files := map[string]file{
-		"entry.sh":      script("entry.sh"),
-		"credential.js": script("credential.js"),
-		"relay.js":      script("relay.js"),
-		"tunnel.js":     script("tunnel.js"),
-		"gitconfig":     {mode: 0o600},
-		"tmp/":          {mode: 0o700},
-		"home/":         {mode: 0o700},
+		entry:       script(entry),
+		"tunnel.js": script("tunnel.js"),
+		"tmp/":      {mode: 0o700},
+		"home/":     {mode: 0o700},
+	}
+	if !s.Check {
+		files["credential.js"] = script("credential.js")
+		files["relay.js"] = script("relay.js")
+		files["gitconfig"] = file{mode: 0o600}
 	}
 	if len(secretEnv) > 0 {
 		files["env"] = file{data: []byte(strings.Join(secretEnv, "\n") + "\n"), mode: 0o600}
@@ -759,7 +827,7 @@ func (d *Docker) copyIn(ctx context.Context, container string, files map[string]
 }
 
 // start runs the handler's container attached, serves its credential
-// relay and its egress tunnel, and stops the container at the time limit or
+// relay (unless answers is nil) and its egress tunnel, and stops the container at the time limit or
 // when ctx ends (D8).
 func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers *credAnswers, log io.Writer) (ports.RunOutcome, error) {
 	grace := d.KillGrace
@@ -781,11 +849,14 @@ func (d *Docker) start(ctx context.Context, s ports.RunSpec, p runPaths, answers
 
 	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
 	var relayDone sync.WaitGroup
-	relayDone.Add(2)
-	go func() {
-		defer relayDone.Done()
-		d.relay(relayCtx, p.name, answers, log)
-	}()
+	if answers != nil {
+		relayDone.Add(1)
+		go func() {
+			defer relayDone.Done()
+			d.relay(relayCtx, p.name, answers, log)
+		}()
+	}
+	relayDone.Add(1)
 	go func() {
 		defer relayDone.Done()
 		d.tunnel(relayCtx, p, log)

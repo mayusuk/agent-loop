@@ -99,12 +99,28 @@ func fakeDocker(args []string) int {
 		}
 		fmt.Println("0123abcd")
 	case "cp":
+		if args[len(args)-1] == "-" { // out of a container
+			if exists("not-started") {
+				fmt.Fprintln(os.Stderr, "Could not find the file")
+				return 1
+			}
+			return 0
+		}
 		b, _ := io.ReadAll(os.Stdin)
 		container, _, _ := strings.Cut(args[len(args)-1], ":")
 		os.WriteFile(filepath.Join(dir, "cp-"+container+".tar"), b, 0o600)
 	case "inspect":
 		if strings.Contains(strings.Join(args, " "), "IPAddress") {
 			fmt.Println("172.17.0.9")
+			return 0
+		}
+		if strings.Contains(strings.Join(args, " "), "State.Status") {
+			if b, err := os.ReadFile(filepath.Join(dir, "state")); err == nil {
+				fmt.Println(string(b))
+				return 0
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "exited"))
+			fmt.Println("exited " + string(b))
 			return 0
 		}
 		fmt.Println("true")
@@ -148,7 +164,9 @@ func fakeDocker(args []string) int {
 			}
 			return 0
 		}
-		return fakeStart(dir, args[2])
+		code := fakeStart(dir, args[2])
+		os.WriteFile(filepath.Join(dir, "exited"), []byte(strconv.Itoa(code)), 0o600)
+		return code
 	}
 	return 0
 }

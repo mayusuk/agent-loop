@@ -25,6 +25,7 @@ import (
 	"github.com/moby/patternmatcher"
 	"github.com/moby/patternmatcher/ignorefile"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/secrets"
@@ -83,7 +84,12 @@ func (d *Docker) BuildEnvironment(ctx context.Context, b ports.EnvironmentBuild)
 	var failed *dockerBuildError
 	if errors.As(err, &failed) {
 		// docker build's own last lines end the log.
-		return "", &ports.EnvironmentError{Reason: failed.Error()}
+		code := contract.NoExitCode
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			code = exit.ExitCode()
+		}
+		return "", &ports.EnvironmentError{Reason: failed.Error(), ExitCode: code}
 	}
 	fmt.Fprintf(log, "agent-loop: %v\n", err)
 	return "", err
@@ -94,8 +100,10 @@ type dockerBuildError struct{ err error }
 
 func (e *dockerBuildError) Error() string { return "docker build failed: " + e.err.Error() }
 
+func (e *dockerBuildError) Unwrap() error { return e.err }
+
 func envErr(format string, a ...any) error {
-	return &ports.EnvironmentError{Reason: fmt.Sprintf(format, a...)}
+	return &ports.EnvironmentError{Reason: fmt.Sprintf(format, a...), ExitCode: contract.NoExitCode}
 }
 
 func (d *Docker) buildEnvironment(ctx context.Context, b ports.EnvironmentBuild, log io.Writer) (string, error) {
@@ -252,7 +260,7 @@ func readEnvironment(ctx context.Context, tree string, env profile.Environment, 
 	// The paths. The Dockerfile's content is checked below, as it is read.
 	if _, probs := env.CheckTree(tree); len(probs) > 0 && probs[0].Code != profile.CodeEnvironmentBase {
 		_, serr := os.Lstat(filepath.Join(tree, filepath.FromSlash(env.Dockerfile)))
-		return "", "", &ports.EnvironmentError{Reason: probs[0].Message,
+		return "", "", &ports.EnvironmentError{Reason: probs[0].Message, ExitCode: contract.NoExitCode,
 			NoDockerfile: probs[0].Key == "environment.dockerfile" && (errors.Is(serr, fs.ErrNotExist) || errors.Is(serr, syscall.ENOTDIR))}
 	}
 	// A Root keeps every read inside the tree.
