@@ -135,7 +135,8 @@ func TestIssue576_IssueStatusRunsOnlyMainsCode(t *testing.T) {
 // gh issue view finds under that number; a missing pulls or text file fails, as
 // an API error does, and a missing issue gives gh's own message for it. A line
 // "<command> <n>" in fail makes that gh issue command fail for that issue. The
-// text is only given for a query that asks for every field the script reads.
+// text is only given for a query that GitHub would accept and that asks for every
+// field the script reads, and an issue only for the fields its filter needs.
 const fakeGH = `#!/bin/bash
 printf '%s\n' "$*" >>"$FAKE/log"
 if [ "$1" = issue ] && grep -qx "$2 $3" "$FAKE/fail"; then
@@ -145,7 +146,7 @@ fi
 case "$1 $2" in
 "api graphql")
   query=" $(printf '%s' "$*" | tr -s '[:space:]' ' ') "
-  for want in "id=PR_1" "node(id: \$id)" "body" "lastEditedAt" "mergedAt" \
+  for want in "id=PR_1" "query=query(\$id: ID!) {" "node(id: \$id)" "... on PullRequest {" "body" "lastEditedAt" "mergedAt" \
     "closingIssuesReferences(first: 100) { nodes {" "number" "repository { nameWithOwner }"; do
     case "$query" in
     *" $want "*) ;;
@@ -157,6 +158,7 @@ case "$1 $2" in
   n=$(($(cat "$FAKE/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE/n"
   cat "$FAKE/pulls.$n" ;;
 "issue view")
+  [ "$4 $5" = "--json state,url" ] || { echo "fake gh: issue view without state and url: $*" >&2; exit 1; }
   if [ ! -e "$FAKE/issue.$3" ]; then
     echo "GraphQL: Could not resolve to an issue or pull request with the number of $3. (repository.issue)" >&2
     exit 1

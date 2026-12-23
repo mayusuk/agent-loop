@@ -34,7 +34,7 @@ A merge whose issue could not be read, labelled or closed now fails the "Issue s
 
 ## Decisions
 
-None.
+- **D1** [gap] #594 (R8), `wf-issue-status.yml`: a failed `gh issue view` fails the run, except when the number doesn't exist: that one is skipped with a message. It is recognised by gh's text "Could not resolve to an issue or pull request with the number of N". Why: an unknown number in a branch name is not a missed issue, and if gh changes the text the run fails instead of hiding an error.
 
 ## Verification
 
