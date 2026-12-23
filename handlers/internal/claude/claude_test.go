@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mayusuk/agent-loop/handlers/internal/testing/fakeclaude/fakebin"
+	"github.com/mayusuk/agent-loop/handlers/internal/testing/stopwhen"
 )
 
 var fakeBin string
@@ -198,46 +199,6 @@ func childPid(t *testing.T, path string) int {
 	return pid
 }
 
-// stopWhen returns an Options.withDeadline whose deadline passes as soon as
-// ready is true, instead of at a fixed time that a busy machine may reach
-// before claude has even started (#615).
-func stopWhen(ready func() bool) func(context.Context, time.Time) (context.Context, context.CancelFunc) {
-	return func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
-		ctx, cancel := context.WithCancel(parent)
-		go cancelWhen(ctx, cancel, ready)
-		return passedDeadline{ctx, parent}, cancel
-	}
-}
-
-// cancelWhen calls cancel once ready is true, or returns when ctx ends.
-func cancelWhen(ctx context.Context, cancel func(), ready func() bool) {
-	for !ready() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-	cancel()
-}
-
-// passedDeadline ends with DeadlineExceeded, as context.WithDeadline's
-// context does, unless its parent ended first.
-type passedDeadline struct {
-	context.Context
-	parent context.Context
-}
-
-func (c passedDeadline) Err() error {
-	if c.Context.Err() == nil {
-		return nil
-	}
-	if err := c.parent.Err(); err != nil {
-		return err
-	}
-	return context.DeadlineExceeded
-}
-
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -286,7 +247,7 @@ func TestFR18AC4_SleepPastDeadlineStopsGroup(t *testing.T) {
 				Env:          env(append([]string{"FAKECLAUDE_CHILD_PIDFILE=" + pidfile, "FAKECLAUDE_SHELL=: >" + asleep, "FAKECLAUDE_SLEEP=60s"}, tc.script...)...),
 				StopAt:       time.Now().Add(time.Hour),
 				Grace:        500 * time.Millisecond,
-				withDeadline: stopWhen(func() bool { return exists(asleep) }),
+				WithDeadline: stopwhen.Deadline(func() bool { return exists(asleep) }),
 			})
 			if !errors.Is(err, ErrTimeLimit) {
 				t.Fatalf("err = %v, want ErrTimeLimit", err)
@@ -394,7 +355,7 @@ func TestD5_UsageKeptWhenRunTimesOut(t *testing.T) {
 		StopAt:       time.Now().Add(time.Hour),
 		Grace:        500 * time.Millisecond,
 		Stdout:       writerFunc(func(p []byte) (int, error) { printed.Store(true); return len(p), nil }),
-		withDeadline: stopWhen(printed.Load),
+		WithDeadline: stopwhen.Deadline(printed.Load),
 	})
 	if !errors.Is(err, ErrTimeLimit) {
 		t.Fatalf("err = %v, want ErrTimeLimit", err)
@@ -446,10 +407,10 @@ func TestFR18AC4_ExitBeforeStopTimeWhilePipesDrainIsNotTimeLimit(t *testing.T) {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				defer cancel()
-				go cancelWhen(ctx, cancel, exited)
+				go stopwhen.Cancel(ctx, cancel, exited)
 			} else {
 				opts.StopAt = time.Now().Add(time.Hour)
-				opts.withDeadline = stopWhen(exited)
+				opts.WithDeadline = stopwhen.Deadline(exited)
 			}
 			out, err := Run(ctx, opts)
 			if !stopped.Load() {

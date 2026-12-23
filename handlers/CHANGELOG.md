@@ -3,6 +3,32 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## Unreleased
+
+Contract versions: 1.2
+
+### Added
+
+- Project environments, contract 1.2 (#519, INTEGRATION-SPEC §3.6). When the input has `environment`,
+  the run facts of `implement` and `address` name the project's Dockerfile and check command, and say
+  that every tool the change needs must be added to that Dockerfile in the same change. In a docker
+  run they also say that Claude may install what it needs in the container.
+- `implement` and `address` handle the `environment_failed` mode (#519): Claude reads the environment
+  check's log as data, reproduces the failure, fixes the change and commits, and the stage pushes the
+  fix. A run that commits nothing, or an address run that replies, is `failed`. `needs_owner` hands a
+  failure that isn't the change's back to the owner.
+
+### Changed
+
+- `version` reports contract 1.2 only. Declare `contract = "1.2"` on the stages to get environment
+  fixes; stages on `"1.0"` or `"1.1"` keep working as before.
+
+### Fixed
+
+- A result names the worker's contract version when that is lower than the handler's (#519). A worker
+  rejects a result for a later minor than its own, so before this a newer `agent-loop-claude` failed
+  every run under an older agent-loop.
+
 ## 0.5.0
 
 Released with agent-loop 0.5.0 (release plan `docs/plans/2026-12-20-release-0-5-0-safe-upgrades-and-live.md`, #526).

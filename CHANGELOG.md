@@ -26,7 +26,8 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   finishes without the check.
 - **Handler contract 1.2** (#517): the input fields `environment` and `environment_check`, and the mode
   `environment_failed` for implement and address. Only a stage that declares `contract = "1.2"` gets
-  them. `agent-loop-claude` still speaks 1.1, and `agent-loop init` still writes `"1.1"`.
+  them. `agent-loop-claude` speaks 1.2, and `agent-loop init` writes `"1.2"` for its stages (#519). An
+  existing profile keeps its version, and 1.0 and 1.1 still work.
 - **`max_gate_reruns`** (#581): how often the loop runs a never-started CI job again, for each gate on
   a head between owner resumes, 1 to 10, default 2.
 - **`agent-loop init` offers to require your gates on GitHub** (#612): when the default branch has no

@@ -42,8 +42,9 @@ const UnknownRunID = "unknown"
 // lower than contract.Version: the core may add a minor (a new input mode)
 // before the handlers handle it, and a handler must not claim a version it
 // can't serve (INTEGRATION-SPEC §2, work plan #483 D5). 1.1 adds the
-// address stage's gate_failed mode (work plan #487 D5).
-const Version = "1.1"
+// address stage's gate_failed mode (work plan #487 D5), and 1.2 the project
+// environment and the environment_failed mode (INTEGRATION-SPEC §3.6).
+const Version = "1.2"
 
 // Contracts lists the contract versions this release supports (plan D7).
 var Contracts = []string{Version}
@@ -62,6 +63,8 @@ type Run struct {
 	// Args are the subcommand's arguments.
 	Args []string
 
+	// version is the contract_version of the result: see resultVersion.
+	version  string
 	stderr   io.Writer
 	finished bool
 	written  bool
@@ -81,6 +84,7 @@ func Main(stage contract.Stage, args []string, getenv func(string) string, stder
 		Input:      contract.Input{Stage: stage, RunID: UnknownRunID},
 		ResultPath: getenv(EnvResult),
 		Args:       args,
+		version:    resultVersion(getenv(EnvContract)),
 		stderr:     &lockedWriter{w: stderr},
 	}
 	if r.ResultPath == "" {
@@ -166,6 +170,21 @@ func checkContract(v string) (contract.Result, bool) {
 	return contract.Result{}, true
 }
 
+// resultVersion is the contract version a result names: Version, or the
+// worker's own when that is a lower minor, because a core rejects a result
+// written for a minor above its own (INTEGRATION-SPEC §2). No minor so far
+// adds a result field, so the result is the same in each.
+func resultVersion(worker string) string {
+	major, minor, err := contract.ParseVersion(worker)
+	if err != nil || major != contract.Major {
+		return Version
+	}
+	if _, own, err := contract.ParseVersion(Version); err != nil || minor >= own {
+		return Version
+	}
+	return worker
+}
+
 // lenientRunID returns the input's run_id if the input is a JSON object
 // with a string run_id, so that a failed result for an input that fails
 // its checks still names the run.
@@ -220,7 +239,7 @@ func (r *Run) writeFallback(p any) (code int) {
 		}
 	}()
 	res := Failed(fmt.Sprintf("internal error: cannot finish the result: %v", p))
-	res.ContractVersion, res.RunID = Version, r.Input.RunID
+	res.ContractVersion, res.RunID = r.version, r.Input.RunID
 	data, err := json.Marshal(res)
 	if err == nil {
 		err = writeAtomic(r.ResultPath, append(data, '\n'))
@@ -235,7 +254,7 @@ func (r *Run) writeFallback(p any) (code int) {
 }
 
 func (r *Run) finish(res contract.Result) int {
-	res.ContractVersion = Version
+	res.ContractVersion = r.version
 	res.RunID = r.Input.RunID
 	data, err := json.Marshal(res)
 	if err == nil {
@@ -243,7 +262,7 @@ func (r *Run) finish(res contract.Result) int {
 		valid, err = contract.ValidateResult(r.Input, data, r.Out)
 		if err != nil {
 			r.logf("result rejected: %v", err)
-			valid.ContractVersion = Version // the handler's, not the core's
+			valid.ContractVersion = r.version // the handler's, not the core's
 			data, err = json.Marshal(valid)
 			res = valid
 		}
@@ -251,7 +270,7 @@ func (r *Run) finish(res contract.Result) int {
 	if err != nil {
 		r.logf("cannot encode the result: %v", err)
 		res = Failed("internal error: cannot encode the result")
-		res.ContractVersion, res.RunID = Version, r.Input.RunID
+		res.ContractVersion, res.RunID = r.version, r.Input.RunID
 		if data, err = json.Marshal(res); err != nil {
 			r.logf("cannot encode the failed result: %v", err)
 			return ExitNoResult
