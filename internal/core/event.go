@@ -147,8 +147,8 @@ type StageCrashed struct {
 }
 
 // RunMoved: the run's handler didn't start, because the change's head was no
-// longer the one the run was started for when the worker was about to build
-// the project's environment (TECHNICAL-SPEC §8.3).
+// longer the run's commit when the worker made its trust check before it
+// built the project's environment or ran the handler (TECHNICAL-SPEC §8.3).
 type RunMoved struct {
 	At
 	RunID string

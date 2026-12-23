@@ -343,6 +343,106 @@ func TestFR13AC5_OnlyTheCheckedCommitIsBuilt(t *testing.T) {
 	})
 }
 
+// TestFR13AC5_AHandlerRunsOnlyOnTheCheckedCommit: a run that the core asked
+// the trust check for starts only when a report is about its own tree's
+// commit, also outside an environment.
+func TestFR13AC5_AHandlerRunsOnlyOnTheCheckedCommit(t *testing.T) {
+	setup := func(t *testing.T) (*harness, *trustHost, ports.Change, StageRequest) {
+		h := newHarness(t)
+		ch := h.implemented(h.item())
+		host := &trustHost{CodeHost: h.a.Host}
+		h.a.Host = host
+		return h, host, ch, h.req("1", core.RunStage{RunID: "r", Attempt: 1, Stage: contract.StageAddress, Change: string(ch.Ref), Head: string(ch.Head),
+			Trust: &core.TrustCheck{}, Address: &core.AddressSpec{Mode: contract.ModeFindings}})
+	}
+	failed := func(_ *harness, in contract.Input, _ string) string {
+		return resultJSON(in, "failed", map[string]any{"reason": "no"})
+	}
+	t.Run("checked", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		host.reps = []ports.TrustReport{{Head: "before"}, {Head: ch.Head}}
+		if h.run(req, failed); len(h.runs) != 2 || host.asked != 2 {
+			t.Errorf("%d runs, %d checks; want the second report to count", len(h.runs)-1, host.asked)
+		}
+	})
+	t.Run("checked by the workflow", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		req.Checked = string(ch.Head)
+		if h.run(req, failed); len(h.runs) != 2 || host.asked != 0 {
+			t.Errorf("%d runs, %d checks; want no second check", len(h.runs)-1, host.asked)
+		}
+	})
+	t.Run("untrusted", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		req.Checked = string(ch.Head)
+		// The workflow's check saw a trusted head, and this one came after.
+		tip := h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})
+		host.reps = []ports.TrustReport{changedRuleset(tip)}
+		if rep := h.run(req, refuseToReview); rep.Refused == nil || !slices.Equal(rep.Refused.Report.Commits, []string{string(tip)}) {
+			t.Errorf("report = %+v, want refused", rep)
+		}
+		if len(h.runs) != 1 || len(h.sec.live()) != 0 {
+			t.Error("the handler ran, or a token is live")
+		}
+	})
+	t.Run("a crash rerun finds its own push", func(t *testing.T) {
+		// It goes on from there, as before.
+		h, host, ch, req := setup(t)
+		host.reps = []ports.TrustReport{{Head: h.pushFiles(fake.Owner, ch.Branch, map[string]string{"x": "y"})}}
+		if rep := h.run(req, failed); rep.Moved != nil || len(h.runs) != 2 {
+			t.Errorf("report = %+v, %d runs", rep, len(h.runs)-1)
+		}
+	})
+	t.Run("the head moved again", func(t *testing.T) {
+		h, host, ch, req := setup(t)
+		host.reps = []ports.TrustReport{{Head: "h1"}}
+		// After the tree was made at ch.Head.
+		h.a.Host = &pushedBeforeTrust{CodeHost: host, push: func() { h.heads[ch.Branch] = "h1" }}
+		if rep := h.run(req, refuseToReview); rep.Moved == nil || rep.Moved.Head != "h1" || len(h.runs) != 1 {
+			t.Errorf("report = %+v, want moved to h1", rep)
+		}
+	})
+}
+
+// pushedAfterTrust pushes once, right after a trust report was made.
+type pushedAfterTrust struct {
+	ports.CodeHost
+	once sync.Once
+	push func()
+}
+
+func (h *pushedAfterTrust) Trust(ctx context.Context, ref ports.ChangeRef) (ports.TrustReport, error) {
+	r, err := h.CodeHost.Trust(ctx, ref)
+	h.once.Do(h.push)
+	return r, err
+}
+
+// TestFR13AC5_APushAfterTheWorkflowsCheckIsCheckedToo: an outside push lands
+// between the workflow's trust check and the address run's tree. The run is
+// refused before its handler starts, and the item escalates.
+func TestFR13AC5_APushAfterTheWorkflowsCheckIsCheckedToo(t *testing.T) {
+	s := newScenario(t)
+	it := s.newItem("A")
+	s.a.Host = &pushedAfterTrust{CodeHost: s.a.Host, push: func() { s.outsidePush(branchOf(it)) }}
+	s.on(it, contract.StageImplement, s.impl())
+	s.on(it, contract.StageReview, s.rev(review{add: []newF{{score: 4}}}))
+	s.on(it, contract.StageAddress, s.addr(address{push: true, finding: func(string) contract.ReplyKind { return contract.ReplyFixed }}))
+	s.on(it, contract.StageReview, s.rev(review{findings: map[string]contract.FindingStatus{"F1": contract.StatusAddressed}}))
+	s.at(30*time.Minute, func() {
+		if row := s.lastRow(it); row.State != core.StateEscalated || slices.Contains(s.stagesOf(it), contract.StageAddress) {
+			t.Errorf("A is %s after %v, want escalated with no address run", row.State, s.stagesOf(it))
+		}
+		s.must(s.f.SetMarker(fake.Owner, it, ports.MarkerNeedsOwner, false))
+	})
+	s.runProject()
+	if states := s.itemStates(it); states[len(states)-1] != core.StateMerged {
+		t.Fatalf("states %v, want merged after the owner's resume", states)
+	}
+	if _, results := s.rec.stages(); !slices.Contains(results, "untrusted") {
+		t.Errorf("results %v", results)
+	}
+}
+
 // TestFR13AC6_AnOlderItemInAnEnvironment runs an item whose policy has no
 // environment, as one that started before the project had one: its review is
 // refused by the worker, the item escalates from in_review without using an

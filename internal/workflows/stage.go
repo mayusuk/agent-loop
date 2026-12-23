@@ -33,6 +33,9 @@ type StageRequest struct {
 	// (#155 D14, #157 D2). Item, ItemURL, ItemType and Claim are unused.
 	MintID string
 	Run    core.RunStage
+	// Checked is the commit the workflow's trust check was made on, when
+	// Run.Trust asked for one (TECHNICAL-SPEC §8.3).
+	Checked string `json:",omitempty"`
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
@@ -42,7 +45,8 @@ type StageReport struct {
 	Result   *core.StageResult   `json:",omitempty"`
 	TimedOut *core.StageTimedOut `json:",omitempty"`
 	// Refused and Moved end a run before its handler starts: the worker may
-	// not build the project's environment from the run's tree, because its
+	// not build the project's environment from the run's tree or run a
+	// handler on it, because its
 	// commit is untrusted, or because the change's head is another commit
 	// (TECHNICAL-SPEC §8.3).
 	Refused *core.TrustRefused `json:",omitempty"`
@@ -102,6 +106,8 @@ type run struct {
 	// runner enforces.
 	limit    time.Duration
 	deadline time.Time
+	// checked is the commit that last passed a trust check.
+	checked ports.Commit
 }
 
 // key is a record's idempotency key: <workflow id>#<claim>:<parts...>
@@ -180,7 +186,7 @@ func (a *Activities) RunStage(ctx context.Context, req StageRequest) (StageRepor
 }
 
 func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageReport, error) {
-	r := &run{a: a, req: req, stage: req.Run.Stage, branch: itemBranch(a.BranchPrefix, req.Item, req.Run.Branch)}
+	r := &run{a: a, req: req, stage: req.Run.Stage, checked: ports.Commit(req.Checked), branch: itemBranch(a.BranchPrefix, req.Item, req.Run.Branch)}
 	mint := r.stage == contract.StageMint
 	if mint {
 		r.branch = a.BranchPrefix + "plan/" + req.MintID
@@ -277,6 +283,15 @@ func (a *Activities) runStage(ctx context.Context, req StageRequest) (StageRepor
 	if sc.Runner == "docker" && image == "" {
 		var rep *StageReport
 		if image, rep, err = r.environmentImage(ctx, logPath); err != nil {
+			return StageReport{}, err
+		} else if rep != nil {
+			return *rep, nil
+		}
+	}
+	// The workflow's trust check covers the commit it was made on only, and
+	// the tree can be at a later one (FR-13 AC5).
+	if req.Run.Trust != nil && req.Run.Change != "" && r.checked != r.dir.Head {
+		if rep, err := r.refusedTree(ctx, false); err != nil {
 			return StageReport{}, err
 		} else if rep != nil {
 			return *rep, nil

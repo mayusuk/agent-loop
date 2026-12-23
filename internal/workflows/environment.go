@@ -31,7 +31,7 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	}
 	mint := r.stage == contract.StageMint
 	if !mint && r.dir.Head != tip {
-		if rep, err := r.refusedTree(ctx); err != nil || rep != nil {
+		if rep, err := r.refusedTree(ctx, true); err != nil || rep != nil {
 			return "", rep, err
 		}
 	}
@@ -88,13 +88,15 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 	return "", nil, fmt.Errorf("workflows: project environment: %w", err)
 }
 
-// refusedTree says why nothing may be built from the run's tree, or nil when
-// its commit passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The check is
-// made here, after the tree was made, for every build: only a report about
-// the tree's own commit lets it be built, whatever the workflow checked
-// before. An untrusted commit is the owner's to approve, and a head that
+// refusedTree says why the run's tree may not be used, or nil when its commit
+// passed the trust check (TECHNICAL-SPEC §7.2, §8.3). The check is made here,
+// after the tree was made, for every build, and before a handler whose tree
+// isn't at the commit the workflow checked: only a report about the tree's
+// own commit counts. With exact, the tree must also be at the head the run
+// was started for; a handler may go on from a later one that is trusted, as
+// a crash rerun does from its own push. An untrusted commit is the owner's to approve, and a head that
 // moved starts the run again, so neither uses an attempt.
-func (r *run) refusedTree(ctx context.Context) (*StageReport, error) {
+func (r *run) refusedTree(ctx context.Context, exact bool) (*StageReport, error) {
 	a, rs, at := r.a, r.req.Run, core.At{Time: r.a.now()}
 	if rs.Change == "" {
 		// CodeHost.TrustBranch, the check of a branch with no change, comes
@@ -105,7 +107,7 @@ func (r *run) refusedTree(ctx context.Context) (*StageReport, error) {
 	moved := func(head ports.Commit) *StageReport {
 		return &StageReport{Moved: &core.RunMoved{At: at, RunID: rs.RunID, Head: string(head)}}
 	}
-	if rs.Head != "" && string(r.dir.Head) != rs.Head {
+	if exact && rs.Head != "" && string(r.dir.Head) != rs.Head {
 		return moved(r.dir.Head), nil
 	}
 	var rep *StageReport
@@ -133,7 +135,9 @@ func (r *run) refusedTree(ctx context.Context) (*StageReport, error) {
 		if cr := trustReport(tr); cr.Check(rs.Approved).Untrusted {
 			logUntrusted(ctx, rs.Change, tr)
 			rep = &StageReport{Refused: &core.TrustRefused{At: at, RunID: rs.RunID, Report: cr}}
+			return nil
 		}
+		r.checked = r.dir.Head
 		return nil
 	})
 	if err != nil {

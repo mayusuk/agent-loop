@@ -22,6 +22,9 @@ const (
 // causes, and the commits not reachable from the base tip that they make
 // untrusted. A report with no causes is trusted. It applies no approvals.
 type TrustReport struct {
+	// Head is the change's head the check was made on. A report recorded
+	// before this field existed has none.
+	Head    string `json:",omitempty"`
 	Causes  []string
 	Commits []string
 }
