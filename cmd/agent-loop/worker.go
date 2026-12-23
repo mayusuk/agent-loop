@@ -230,7 +230,7 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	opts.OnFatalError = onFatal       // a worker that stops polling stops the heartbeat (work plan #162 D2)
 	opts.DisableWorkflowWorker = true // the server runs the workflows
 	opts.Identity = fmt.Sprintf("%d@%s", os.Getpid(), host)
-	queues := workflows.WorkerQueues(caps, stageCaps(prof))
+	queues := workflows.WorkerQueues(caps, stageCaps(prof), prof.Environment.Set())
 	for _, q := range queues {
 		w := worker.New(c, q, opts)
 		workflows.RegisterActivities(w, acts)

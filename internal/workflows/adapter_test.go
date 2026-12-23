@@ -257,7 +257,7 @@ func TestFR6AC11_GateStatusTexts(t *testing.T) {
 		{core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonBaseUpdateLimit},
 			[]string{"conflicts with its base branch", "merge the base branch into the change before you resume"}},
 	} {
-		got := a.statusText(c.act)
+		got := a.statusText("42", c.act)
 		for _, w := range c.want {
 			if !strings.Contains(got, w) {
 				t.Errorf("%s/%s text lacks %q:\n%s", c.act.Event, c.act.Reason, w, got)

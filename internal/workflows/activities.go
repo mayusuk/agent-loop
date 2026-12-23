@@ -261,12 +261,17 @@ func readOut(outDir, rel string) (string, error) {
 
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// runDir is the run's own directory under RunsDir.
+// runPath is where the run's own directory is, under RunsDir.
+func (a *Activities) runPath(runID string) string {
+	return filepath.Join(a.RunsDir, unsafeName.ReplaceAllString(runID, "_"))
+}
+
+// runDir makes the run's own directory.
 func (a *Activities) runDir(runID string) (string, error) {
 	if a.RunsDir == "" {
 		return "", errors.New("workflows: no runs directory")
 	}
-	d := filepath.Join(a.RunsDir, unsafeName.ReplaceAllString(runID, "_"))
+	d := a.runPath(runID)
 	if err := os.MkdirAll(filepath.Join(d, "out"), 0o700); err != nil {
 		return "", err
 	}

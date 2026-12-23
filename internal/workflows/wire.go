@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -88,9 +89,20 @@ func CapabilityQueue(caps []string) string {
 // WorkerQueues are the queues a worker with caps polls: core, and every
 // stage queue of the profile whose capability set is a subset of caps
 // (TECHNICAL-SPEC §6.4).
-func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string) []string {
+//
+// environment says that the project has one, so its coder stages' environment
+// checks have queues too.
+func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string, environment bool) []string {
 	out := []string{CoreQueue}
-	for _, sc := range stageCaps {
+	sets := slices.Collect(maps.Values(stageCaps))
+	if environment {
+		for _, st := range []contract.Stage{contract.StageImplement, contract.StageAddress} {
+			if sc, ok := stageCaps[st]; ok {
+				sets = append(sets, environmentCheckCaps(sc))
+			}
+		}
+	}
+	for _, sc := range sets {
 		need := sc
 		if len(need) == 0 {
 			need = []string{"agent"}

@@ -367,6 +367,11 @@ func (w *itemWF) do(a core.Action) error {
 	case core.RunStage:
 		dec := w.deciding
 		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.runStage(ctx, a, dec) })
+	case core.CheckEnvironment:
+		dec := w.deciding
+		w.start(a.RunID, func(ctx workflow.Context) (core.Event, string) { return w.checkEnvironment(ctx, a, dec), "" })
+	case core.PostHeld:
+		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.postHeld(ctx, a), "" })
 	case core.UpdateBase:
 		w.start(a.Key, func(ctx workflow.Context) (core.Event, string) { return w.updateBase(ctx, a), "" })
 	case core.CheckMerge:
@@ -552,6 +557,18 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: tr}, ""
 		}
 	}
+	if a.Trust != nil && a.Change == "" {
+		// The branch of an implement run may have commits already
+		// (TECHNICAL-SPEC §8.3). A branch that isn't there has none.
+		var head BranchHeadReport
+		if err := workflow.ExecuteActivity(cctx, acts.TrustedHead, BranchHeadRequest{Item: w.in.Item, Branch: a.Branch}).Get(ctx, &head); err != nil {
+			return nil, ""
+		}
+		if head.Report.Check(a.Trust.Approved).Untrusted {
+			return core.TrustRefused{At: core.At{Time: workflow.Now(ctx)}, RunID: a.RunID, Report: head.Report}, ""
+		}
+		a.Head = head.Head
+	}
 	slots := slotsOn(ctx)
 	adm, ok := w.admitSlots(ctx, a.RunID, a.Stage, true, slots)
 	if !ok {
@@ -564,8 +581,8 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		return adm.event(workflow.Now(ctx)), ""
 	}
 	if a.Status != nil {
-		// A gate fix's gate_fix record, now that the run is admitted
-		// (TECHNICAL-SPEC §8.4 rule 4).
+		// A gate or environment fix's record, now that the run is
+		// admitted (TECHNICAL-SPEC §8.4 rule 4, §8.5 rule 4).
 		w.log(workflow.ExecuteActivity(cctx, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}).Get(ctx, nil))
 	}
 
@@ -575,6 +592,8 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		run.Kind = string(a.Review.Kind)
 	case a.Address != nil:
 		run.Kind = string(a.Address.Mode)
+	case a.EnvironmentCheck != nil:
+		run.Kind = string(contract.ModeEnvironmentFailed)
 	}
 	// The limit counts from the admitted start, so the deadline the core
 	// set when it decided isn't passed on (#12 D17).

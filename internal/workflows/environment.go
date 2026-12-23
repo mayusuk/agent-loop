@@ -13,8 +13,8 @@ import (
 // environmentImage is the image of a docker stage that names none: the
 // project's environment, built if this host doesn't have it (TECHNICAL-SPEC
 // §7.2 "What it is built from"). It builds from the run's fresh tree, or for
-// a mint, and for a commit with no such Dockerfile, from the base branch's
-// tip. A report means the run has ended without its handler; an error is a
+// a mint, for a commit with no such Dockerfile, and for the fix of an
+// environment that didn't build, from the base branch's tip. A report means the run has ended without its handler; an error is a
 // fault of the host, so the run is made again.
 func (r *run) environmentImage(ctx context.Context, logPath string) (string, *StageReport, error) {
 	a := r.a
@@ -29,7 +29,11 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 		}
 	}
 	mint := r.stage == contract.StageMint
-	if !mint && r.dir.Head != tip {
+	// An environment fix can't run in the environment it has to fix: nothing
+	// is built from its tree then.
+	c := r.req.Run.EnvironmentCheck
+	broken := c != nil && c.Step == contract.StepBuild
+	if !mint && !broken && r.dir.Head != tip {
 		if cause, err := r.untrustedTree(ctx); err != nil {
 			return "", nil, err
 		} else if cause != "" {
@@ -64,9 +68,13 @@ func (r *run) environmentImage(ctx context.Context, logPath string) (string, *St
 
 	var image string
 	var err error
-	if mint {
+	switch {
+	case mint:
 		image, err = fromBase("")
-	} else {
+	case broken:
+		image, err = fromBase(fmt.Sprintf("the environment of %s didn't build, so its fix uses the environment of %s at %s",
+			c.Head, a.Repo.BaseBranch, tip))
+	default:
 		image, err = build(r.dir.Path, "")
 		var ee *ports.EnvironmentError
 		if errors.As(err, &ee) && ee.NoDockerfile && r.dir.Head != tip {
@@ -99,12 +107,15 @@ func (r *run) untrustedTree(ctx context.Context) (string, error) {
 	if rs.Trust != nil && rs.Head != "" && string(r.dir.Head) == rs.Head {
 		return "", nil
 	}
+	what := "the change"
+	var tr ports.TrustReport
+	var err error
 	if rs.Change == "" {
-		// CodeHost.TrustBranch, the check of a branch with no change, comes
-		// with the environment check (#518).
-		return fmt.Sprintf("branch %s has commits but no change yet, and agent-loop can't check who pushed them", r.branch), nil
+		what = "branch " + r.branch
+		tr, err = r.a.trustBranch(ctx, r.req.Item, r.branch, r.dir.Head)
+	} else if tr, err = r.a.Host.Trust(ctx, ports.ChangeRef(rs.Change)); err == nil {
+		logUntrusted(ctx, rs.Change, tr)
 	}
-	tr, err := r.a.Host.Trust(ctx, ports.ChangeRef(rs.Change))
 	if err != nil {
 		return "", fmt.Errorf("workflows: trust check: %w", err)
 	}
@@ -113,8 +124,7 @@ func (r *run) untrustedTree(ctx context.Context) (string, error) {
 		approved = rs.Trust.Approved
 	}
 	if trustReport(tr).Check(approved).Untrusted {
-		logUntrusted(ctx, rs.Change, tr)
-		return "the change has untrusted commits", nil
+		return what + " has untrusted commits", nil
 	}
 	return "", nil
 }

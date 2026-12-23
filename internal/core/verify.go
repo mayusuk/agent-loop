@@ -146,8 +146,10 @@ type EnvironmentChecked struct {
 // the result is posted, and Change is an implement run's change.
 type HeldPosted struct {
 	At
-	Key     string
-	Change  string `json:",omitempty"`
+	Key    string
+	Change string `json:",omitempty"`
+	// Head is an adopted change's head when it isn't the held one.
+	Head    string `json:",omitempty"`
 	Moved   string `json:",omitempty"`
 	Lost    bool   `json:",omitempty"`
 	Refused string `json:",omitempty"`
@@ -357,6 +359,9 @@ func (d *decision) heldPosted(e HeldPosted) {
 		d.failed("TECHNICAL-SPEC §8.5 the held result can't be posted: failed")
 	case h.Stage == contract.StageImplement:
 		d.s.Change = &Change{Ref: e.Change, Head: h.Head}
+		if e.Head != "" {
+			d.s.Change.Head = e.Head
+		}
 		d.nextStage(false)
 	default:
 		d.addressPosted(run.Address, h.Address)

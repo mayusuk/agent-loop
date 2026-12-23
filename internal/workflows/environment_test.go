@@ -209,10 +209,18 @@ func TestFR13AC5_NothingIsBuiltFromAnUncheckedCommit(t *testing.T) {
 	h, b, _ := envHarness(t)
 	item := h.item()
 	h.pushFiles(fake.Owner, "agent/"+string(item), map[string]string{"x": "y"}) // commits, but no change
+	branch := &trustHost{CodeHost: h.a.Host, rep: ports.TrustReport{Causes: []ports.TrustCause{ports.TrustRulesetChanged}, Commits: []ports.Commit{h.head("agent/" + string(item))}}}
+	h.a.Host = branch
 	rep := h.run(h.req(item, core.RunStage{Stage: contract.StageImplement}), nil)
-	failedWith(t, h, rep, 0, "has commits but no change yet")
+	failedWith(t, h, rep, 0, "branch agent/"+string(item)+" has untrusted commits")
 	if len(b.asked) != 0 {
 		t.Fatalf("builds = %+v", b.asked)
+	}
+
+	branch.rep = ports.TrustReport{}
+	h.run(h.req(item, core.RunStage{Stage: contract.StageImplement}), implementer("agent/"+string(item)))
+	if len(b.asked) != 1 || branch.asked != 2 {
+		t.Fatalf("%d builds, %d checks of a trusted branch", len(b.asked), branch.asked)
 	}
 
 	ch := h.implemented(h.item())
@@ -259,6 +267,11 @@ type trustHost struct {
 }
 
 func (h *trustHost) Trust(context.Context, ports.ChangeRef) (ports.TrustReport, error) {
+	h.asked++
+	return h.rep, nil
+}
+
+func (h *trustHost) TrustBranch(context.Context, string, ports.Commit, time.Time) (ports.TrustReport, error) {
 	h.asked++
 	return h.rep, nil
 }
