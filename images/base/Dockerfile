@@ -60,8 +60,10 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && npm cache clean --force
+# npm's cache goes in a directory this layer removes: npm cache clean needs
+# --force, which logs a warning on every build (#579).
+RUN npm install -g --cache /tmp/npm-cache "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && rm -rf /tmp/npm-cache
 
 COPY --from=handlers /out/agent-loop-claude /usr/local/bin/agent-loop-claude
 

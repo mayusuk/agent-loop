@@ -27,7 +27,7 @@ A new `base-image-check` workflow builds the base image from scratch, without pu
 
 ## Steps
 
-- [ ] #579: npm cache out of the layer without `--force`.
+- [x] #579: npm cache out of the layer without `--force`.
 - [ ] #514: the version label and its build argument.
 - [ ] #455: the check workflow.
 

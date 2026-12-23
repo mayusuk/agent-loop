@@ -317,6 +317,63 @@ func TestIssue451_GhInstallProblemsFindsTheAptPin(t *testing.T) {
 	}
 }
 
+// npmCacheProblems returns why the Dockerfile's npm installs would warn on
+// every build or leave npm's cache in the image: each must use a cache
+// outside the image's home, removed in the same RUN, since npm cache clean
+// works only with --force (#579).
+func npmCacheProblems(ins []instruction) []string {
+	var bad []string
+	installs := 0
+	for _, in := range finalStage(ins) {
+		if in.op != "RUN" || !strings.Contains(in.args, "npm ") {
+			continue
+		}
+		if strings.Contains(in.args, "--force") {
+			bad = append(bad, "npm runs with --force: "+in.args)
+		}
+		_, after, ok := strings.Cut(in.args, "npm install ")
+		if !ok {
+			continue
+		}
+		installs++
+		if !strings.Contains(after, "--cache /tmp/npm-cache") || !strings.Contains(after, "&& rm -rf /tmp/npm-cache") {
+			bad = append(bad, "npm's cache stays in the layer: "+in.args)
+		}
+	}
+	if installs == 0 {
+		bad = append(bad, "no npm install in the final stage")
+	}
+	return bad
+}
+
+// TestIssue579_NpmCacheStaysOutOfTheImageWithoutForce: the Claude Code
+// install leaves no npm cache in the image and doesn't log npm's --force
+// warning.
+func TestIssue579_NpmCacheStaysOutOfTheImageWithoutForce(t *testing.T) {
+	if bad := npmCacheProblems(parseDockerfile(read(t, dockerfile))); len(bad) > 0 {
+		t.Fatalf("npm install: %q", bad)
+	}
+}
+
+func TestIssue579_NpmCacheProblemsFindsForceAndLeftovers(t *testing.T) {
+	good := "FROM n\nRUN npm install -g --cache /tmp/npm-cache x \\\n && rm -rf /tmp/npm-cache\n"
+	if bad := npmCacheProblems(parseDockerfile(good)); len(bad) != 0 {
+		t.Fatalf("the good install reported: %q", bad)
+	}
+	for name, src := range map[string]string{
+		"cache clean --force":    "FROM n\nRUN npm install -g x && npm cache clean --force\n",
+		"force in its own RUN":   good + "RUN npm cache clean --force\n",
+		"default cache":          "FROM n\nRUN npm install -g x\n",
+		"cache not removed":      "FROM n\nRUN npm install -g --cache /tmp/npm-cache x\n",
+		"removed in a later RUN": "FROM n\nRUN npm install -g --cache /tmp/npm-cache x\nRUN rm -rf /tmp/npm-cache\n",
+		"no install":             "FROM n\n",
+	} {
+		if bad := npmCacheProblems(parseDockerfile(src)); len(bad) == 0 {
+			t.Errorf("%s: not reported", name)
+		}
+	}
+}
+
 // fromDigestProblems returns the FROM instructions whose image isn't pinned
 // by digest (D3).
 func fromDigestProblems(ins []instruction) []string {
