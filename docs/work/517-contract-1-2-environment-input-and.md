@@ -27,9 +27,9 @@ Adds handler contract 1.2 (the `environment` input, the `environment_failed` mod
 
 - [x] Contract 1.2: types, schema, result rules (#517)
 - [x] The worker sends `environment` (#517)
-- [ ] `[environment]` in the profile, and the base rule (#515)
-- [ ] Validate codes and `project check-environment` (#515)
-- [ ] Docs and changelog
+- [x] `[environment]` in the profile, and the base rule (#515)
+- [x] Validate codes and `project check-environment` (#515)
+- [x] Docs and changelog
 
 ## Acceptance criteria
 
@@ -42,10 +42,14 @@ Adds handler contract 1.2 (the `environment` input, the `environment_failed` mod
 - **D2** [gap] INTEGRATION-SPEC §3.6: the input schema also refuses the 1.2 fields in an input whose own `contract_version` is 1.0 or 1.1, an `implement` object on another stage, a non-empty answer list in `environment_failed` mode, and an `exit_code` that isn't above 0 when `step` is `check`. Why: §3.6 rules out each of them.
 - **D3** [gap] TECHNICAL-SPEC §7.2 "Reading the Dockerfile": Docker versions the rule allows read some here-documents differently, so a `FROM` can be text to one and a stage to another. These are refused with `environment_base` on the instruction's line: a space after `<<` (a here-document only since Dockerfile 1.16), a name that isn't a plain word (optionally in quotes), and on the same line a `${...}` form other than the three allowed ones or a JSON list. Why: with `# syntax=docker/dockerfile:1.4`, or on Docker 23, the image could be built on another one than the check found.
 - **D4** [gap] TECHNICAL-SPEC §7.2 "The frontend": every `# syntax=` in the block of `# name=value` lines at the top is checked, also after a name BuildKit doesn't know and when repeated. Why: the BuildKit in Docker 23 goes on past an unknown name and takes the last one, while newer ones stop at the first. For the same reason `# escape=` after another directive such as `# check=` is refused.
-- **D5** [gap] TECHNICAL-SPEC §7.2 "Reading the Dockerfile": a `FROM` with a backslash or backtick left after line continuations, and a chain word with one or with a character that isn't ASCII, are refused. Why: versions read the escape differently there, and no valid image or stage name has one.
+- **D5** [gap] TECHNICAL-SPEC §7.2 "Reading the Dockerfile": in a file with "# escape=`", a `FROM` anywhere that has a backslash or backtick left in it is refused. Why: older versions still take the backslash as the escape character in a `FROM`'s flags, so they could read another stage name.
 - **D6** [gap] TECHNICAL-SPEC §7.2: the Dockerfile is read with BuildKit's parser package (`github.com/moby/buildkit` v0.25.2), a new dependency. Why: a parser of our own would be one more reading that can differ from Docker's. v0.25.2 is the newest that needs no newer Go or gRPC than this module has.
 - **D7** [gap] TECHNICAL-SPEC §11, §13: `environment_missing` is found when the profile is loaded, so a profile with a docker stage, no `image` and no `[environment]` still doesn't load in the server or the worker. `project validate` prints it with its own code instead of `profile`. `check-environment` prints it at `environment`.
 - **D8** [gap] TECHNICAL-SPEC §13: `dockerfile` and `context` are cleaned (`./agent/` is `agent`) before use, and a backslash in one is refused. Why: §3.6 promises handlers paths with no leading `./`.
+- **D9** [gap] TECHNICAL-SPEC §11: the label check on a local pre-built `image` is built here, although #514 hasn't labelled the base image yet. Why: §11 gives it to `project validate`. Until a labelled base image is published, `project validate` fails for a docker stage whose image is local.
+- **D10** [gap] TECHNICAL-SPEC §7.2 "The frontend": a daemon version whose major number can't be read counts as too old. Why: an unknown daemon could read a here-document as instructions.
+- **D11** [open] INTEGRATION-SPEC §3.6: the reason for an address fix that replied ends with "nothing was pushed", and the worker uses the same words. That is wrong when the run did push. The words are kept as specified.
+- **D12** [open] INTEGRATION-SPEC §6.5: `records.schema.json` doesn't have the `environment_fix` event and the `environment_check_failed` reason yet. Neither #515 nor #517 names them, and #518 posts them.
 
 ## Verification
 

@@ -29,6 +29,12 @@ type Policy struct {
 	// gate escalates instead of starting a gate fix (INTEGRATION-SPEC §2,
 	// plan #481 D3).
 	NoGateFixes bool `json:",omitempty"`
+	// Environment: the project has a container environment, and
+	// MaxEnvironmentFixes is its environment.max_fixes (product spec FR-3
+	// AC4, AC6, TECHNICAL-SPEC §8.5). No rule reads them until the
+	// environment check is built (#518).
+	Environment         bool `json:",omitempty"`
+	MaxEnvironmentFixes int  `json:",omitempty"`
 	// Stages holds each stage's limits, keyed by stage (implement, review,
 	// address, merge, mint, materialise; work plan #155 D9).
 	Stages map[contract.Stage]StageLimits

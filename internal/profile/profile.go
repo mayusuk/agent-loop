@@ -64,17 +64,20 @@ const (
 	// DefaultMaxGateFixes is max_gate_fixes (product spec FR-6 AC11).
 	DefaultMaxGateFixes = 2
 	// DefaultMaxGateReruns is max_gate_reruns (TECHNICAL-SPEC §8.4 rule 4a).
-	DefaultMaxGateReruns  = 2
-	DefaultMergeMethod    = "squash"
-	DefaultFollowUpType   = "feature"
-	DefaultDailyAgentRuns = 20
-	DefaultAgentRuns      = 2
-	DefaultSupervisor     = 10 * time.Minute
-	DefaultPoll           = 60 * time.Second
-	DefaultTimeLimit      = 2 * time.Hour
-	DefaultAttempts       = 2
-	DefaultRunner         = RunnerLocal
-	DefaultAdapter        = "github"
+	DefaultMaxGateReruns = 2
+	// DefaultMaxEnvironmentFixes is environment.max_fixes (product spec FR-3
+	// AC6).
+	DefaultMaxEnvironmentFixes = 2
+	DefaultMergeMethod         = "squash"
+	DefaultFollowUpType        = "feature"
+	DefaultDailyAgentRuns      = 20
+	DefaultAgentRuns           = 2
+	DefaultSupervisor          = 10 * time.Minute
+	DefaultPoll                = 60 * time.Second
+	DefaultTimeLimit           = 2 * time.Hour
+	DefaultAttempts            = 2
+	DefaultRunner              = RunnerLocal
+	DefaultAdapter             = "github"
 )
 
 var (
@@ -159,6 +162,10 @@ type Profile struct {
 	// profile names it.
 	Stages map[string]Stage
 
+	// Environment is the project's container environment. It is the zero
+	// value when the profile has no [environment].
+	Environment Environment
+
 	SourceOfTruth []string
 
 	// Markers maps every marker, including a type marker for each type, to
@@ -224,6 +231,21 @@ type Stage struct {
 	// deployment's secrets backend (TECHNICAL-SPEC §7.3, work plan #283 D1).
 	AgentSecrets []string
 }
+
+// Environment is [environment]: the Dockerfile that describes the container
+// the project's agents work in, and the command that checks it
+// (TECHNICAL-SPEC §7.2, §13, product spec D53).
+type Environment struct {
+	// Dockerfile and Context are cleaned paths relative to the repository
+	// root, with / separators. Context is "." for the root.
+	Dockerfile string
+	Context    string
+	Check      []string
+	MaxFixes   int
+}
+
+// Set reports whether the project has an environment.
+func (e Environment) Set() bool { return e.Dockerfile != "" }
 
 // MarkerMapping is a marker's tracker representation: exactly one of Label
 // and Status is set.
@@ -295,6 +317,7 @@ type rawProfile struct {
 	Timezone          *string                 `toml:"timezone"`
 	Intervals         rawIntervals            `toml:"intervals"`
 	Stages            map[string]rawStage     `toml:"stages"`
+	Environment       *rawEnvironment         `toml:"environment"`
 	SourceOfTruth     []string                `toml:"source_of_truth"`
 	Markers           map[string]rawMarker    `toml:"markers"`
 	Identities        rawIdentities           `toml:"identities"`
@@ -337,6 +360,13 @@ type rawStage struct {
 	TimeLimit    *string  `toml:"time_limit"`
 	Attempts     *int     `toml:"attempts"`
 	AgentSecrets []string `toml:"agent_secrets"`
+}
+
+type rawEnvironment struct {
+	Dockerfile string   `toml:"dockerfile"`
+	Context    *string  `toml:"context"`
+	Check      []string `toml:"check"`
+	MaxFixes   *int     `toml:"max_fixes"`
 }
 
 type rawMarker struct {
@@ -457,7 +487,8 @@ func buildProfile(r *rawProfile, dep *Deployment, ps *problems) *Profile {
 	p.Limits = limits(r.Limits, dep, ps)
 	p.TimezoneName, p.Location = timezone(r.Timezone, ps)
 	p.Intervals = intervals(r.Intervals, ps)
-	p.Stages = stages(r.Stages, ps)
+	p.Environment = environment(r.Environment, ps)
+	p.Stages = stages(r.Stages, r.Environment != nil, ps)
 	p.Markers = markers(r.Markers, p.Types, ps)
 	p.Identities = identities(r.Identities, ps)
 
@@ -641,7 +672,7 @@ func duration(s *string, def time.Duration, key string, lo, hi time.Duration, ps
 	return d
 }
 
-func stages(r map[string]rawStage, ps *problems) map[string]Stage {
+func stages(r map[string]rawStage, env bool, ps *problems) map[string]Stage {
 	out := map[string]Stage{}
 	for name, rs := range r {
 		key := "stages." + name
@@ -663,11 +694,14 @@ func stages(r map[string]rawStage, ps *problems) map[string]Stage {
 			if st.Runner == RunnerDocker && !slices.Contains(st.Capabilities, "docker") {
 				st.Capabilities = append(st.Capabilities, "docker") // TECHNICAL-SPEC §7.2
 			}
-			// A docker stage names its image; no other runner uses one
-			// (TECHNICAL-SPEC T10, §13; work plan #163 D5).
+			// A docker stage names its image or uses the project's
+			// environment; no other runner uses an image (TECHNICAL-SPEC
+			// T10, §7.2, §13; work plan #163 D5).
 			switch {
+			case st.Runner == RunnerDocker && rs.Image == nil && !env:
+				ps.addCode(CodeEnvironmentMissing, key+".image", `runner = "docker" needs a container: add [environment] with the project's Dockerfile, or name a pre-built image that extends `+BaseImage)
 			case st.Runner == RunnerDocker && rs.Image == nil:
-				ps.add(key+".image", `is required when runner = "docker": name the project's image, which extends ghcr.io/mayusuk/agent-loop-base`)
+				// It runs in the project's environment.
 			case st.Runner != RunnerDocker && rs.Image != nil:
 				ps.add(key+".image", fmt.Sprintf(`is only used by runner = "docker", not runner = %q: remove it or set runner = "docker"`, st.Runner))
 			case rs.Image != nil:

@@ -262,13 +262,15 @@ var pauseKinds = map[string]apiv1.PauseCommandKind{
 }
 
 func runProject(args []string, stdout, stderr io.Writer) int {
-	const usage = "project validate|pause|resume|reload [--dry-run]|remove [--config <path>] <project>"
+	const usage = "project validate|pause|resume|reload [--dry-run]|remove [--config <path>] <project> | project check-environment [<dir>]"
 	if len(args) == 0 {
 		return usageErr(stderr, usage)
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], stdout, stderr)
+	case "check-environment":
+		return runCheckEnvironment(args[1:], stdout, stderr)
 	case "reload":
 		return runProjectReload(args[1:], stdout, stderr)
 	case "remove":

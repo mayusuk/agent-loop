@@ -273,7 +273,7 @@ func TestFR1AC2_ValidateDockerImageNotLocalIsAWarning(t *testing.T) {
 // §13; work plan #163 D5).
 func TestFR1AC2_ValidateChecksStageImage(t *testing.T) {
 	cases := map[string]struct{ settings, want string }{
-		"docker stage without image":  {"runner = \"docker\"", `stages.review.image: is required when runner = "docker"`},
+		"docker stage without image":  {"runner = \"docker\"", `error   environment_missing: `},
 		"image on the default runner": {"image = \"ghcr.io/acme/widgets:1\"", `stages.review.image: is only used by runner = "docker", not runner = "local"`},
 		"image on local-unsandboxed":  {"runner = \"local-unsandboxed\"\nimage = \"ghcr.io/acme/widgets:1\"", `not runner = "local-unsandboxed"`},
 	}

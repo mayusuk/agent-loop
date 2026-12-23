@@ -66,13 +66,18 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 		}
 		var out []ports.Problem
 		for _, p := range pe.Problems {
-			out = append(out, ports.Problem{Severity: ports.SeverityError, Code: "profile", Message: p.String(),
-				Hint: "fix the value; the profile keys are in TECHNICAL-SPEC §13"})
+			q := ports.Problem{Severity: ports.SeverityError, Code: "profile", Message: p.String(),
+				Hint: "fix the value; the profile keys are in TECHNICAL-SPEC §13"}
+			if p.Code != "" {
+				q.Code = p.Code
+			}
+			out = append(out, q)
 		}
 		return out
 	}
 	p := lp.prof
 	out := checkStages(ctx, p)
+	out = append(out, checkEnvironmentFiles(p)...)
 	out = append(out, checkAgentSecrets(ctx, lp)...)
 	for i, k := range p.Caches {
 		if err := runners.CheckCacheName(k); err != nil {
@@ -103,6 +108,26 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 	out = append(out, checkCapabilities(p, ad.tracker.Capabilities())...)
 	out = append(out, ad.tracker.Validate(ctx, trackerProfile(p))...)
 	out = append(out, ad.host.Validate(ctx, hostProfile(p))...)
+	return out
+}
+
+// checkEnvironmentFiles checks the environment's Dockerfile and context on
+// disk, in the directory that holds the profile, which is the repository's
+// root (TECHNICAL-SPEC §7.2, §11 "Validating the environment").
+func checkEnvironmentFiles(p *profile.Profile) []ports.Problem {
+	if !p.Environment.Set() {
+		return nil
+	}
+	_, probs := p.Environment.CheckTree(filepath.Dir(p.Path))
+	var out []ports.Problem
+	for _, q := range probs {
+		r := ports.Problem{Severity: ports.SeverityError, Code: q.Code, Message: q.Key + ": " + q.Message, Hint: "add it to the repository, or fix the path"}
+		if q.Code == profile.CodeEnvironmentBase {
+			r.Message = fmt.Sprintf("%s: %s:%d: %s", q.Key, p.Environment.Dockerfile, q.Line, q.Message)
+			r.Hint = "build the final stage on a pinned " + profile.BaseImage + " (TECHNICAL-SPEC §7.2)"
+		}
+		out = append(out, r)
+	}
 	return out
 }
 
@@ -171,12 +196,24 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 	}
 	// The daemon is probed at most once per run, and only if a docker
 	// stage needs it (work plan #241 R8).
-	var daemonProbed, daemonUp bool
+	var daemonProbed bool
+	var daemonVersion string
 	dockerUp := func() bool {
 		if !daemonProbed {
-			daemonProbed, daemonUp = true, runners.DockerReachable(ctx, dockerCommand)
+			daemonProbed, daemonVersion = true, runners.DockerVersion(ctx, dockerCommand)
 		}
-		return daemonUp
+		return daemonVersion != ""
+	}
+	// The environment check builds the image whatever runner the stages use
+	// (TECHNICAL-SPEC §11).
+	if p.Environment.Set() {
+		if !dockerUp() {
+			add(ports.SeverityError, "docker_unreachable", "[environment] is built with Docker, and the Docker daemon doesn't answer on this host",
+				"start Docker, or run the project on a host where it is available")
+		} else if !runners.DockerBuildsEnvironments(daemonVersion) {
+			add(ports.SeverityError, "docker_too_old", fmt.Sprintf("environment builds need Docker Engine %d.0 or later; this daemon is %s", runners.MinEnvironmentDocker, daemonVersion),
+				"update Docker on this host")
+		}
 	}
 	for _, name := range agentStages {
 		st, ok := p.Stages[name]
@@ -209,16 +246,22 @@ func checkStages(ctx context.Context, p *profile.Profile) []ports.Problem {
 				"use a sandboxed handler with runner = \"local\"")
 		case profile.RunnerDocker:
 			// Run by DockerRunner on a worker with the docker capability
-			// (#164). The profile load checks the image is named; here
+			// (#164). The profile load checks that there is an image or an
+			// environment; here
 			// the daemon must answer (an error, like a missing host
 			// handler) and the image should be local (a warning: the
 			// first run pulls it).
 			if !dockerUp() {
 				add(ports.SeverityError, "docker_unreachable", key+" runs in docker, and the Docker daemon doesn't answer on this host",
 					"start Docker, or run the stage on a host where it is available")
+			} else if st.Image == "" {
+				// The project's environment, checked once for the project.
 			} else if !runners.DockerImagePresent(ctx, dockerCommand, st.Image) {
 				add(ports.SeverityWarning, "image_not_local", fmt.Sprintf("%s.image %q isn't on this host, so the first run pulls it", key, st.Image),
 					"docker pull "+st.Image)
+			} else if label, err := runners.DockerImageBaseLabel(ctx, dockerCommand, st.Image); err == nil && label == "" {
+				add(ports.SeverityError, profile.CodeEnvironmentBase, fmt.Sprintf("%s.image: image %s doesn't extend the agent-loop base image", key, st.Image),
+					"build it FROM a "+profile.BaseImage+" release that has the label "+runners.BaseLabel)
 			}
 		default:
 			add(ports.SeverityError, "runner_unsupported", fmt.Sprintf("%s.runner = %q isn't available in this release", key, st.Runner),
