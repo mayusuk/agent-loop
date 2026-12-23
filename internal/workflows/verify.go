@@ -67,8 +67,10 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 		return nil
 	}
 	switch {
-	case head.Head == "", w.onHold():
-		return ev(noAnswer) // no branch, or an owner hold came before the check
+	case w.onHold():
+		return ev(core.EnvironmentChecked{Answer: core.EnvironmentNotStarted})
+	case head.Head == "":
+		return ev(noAnswer) // no branch
 	case head.Report.Check(a.Approved).Untrusted:
 		return ev(core.EnvironmentChecked{Answer: core.EnvironmentUntrusted, Head: head.Head, Report: head.Report})
 	case head.Head == a.Passed:

@@ -166,10 +166,14 @@ func (d *decision) resumeProviderWait() bool {
 	if !d.providerWaiting() {
 		return false
 	}
-	d.emit(BypassProviderHold{})
 	d.s.Run = nil // a new attempt count and time limit (FR-10 AC8)
-	if h := d.s.Held; h != nil && h.Fix != nil {
-		h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
+	if h := d.s.Held; h != nil {
+		h.Bypass = true // for the environment fix, after its check
+		if h.Fix != nil {
+			h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
+		}
+	} else {
+		d.emit(BypassProviderHold{})
 	}
 	d.s.ProviderWaited = 0
 	d.nextStage(false)

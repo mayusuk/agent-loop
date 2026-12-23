@@ -45,9 +45,9 @@ In a project with `[environment]`, a coder's result is held until the project's 
 ## Decisions
 
 - **D1** [open] INTEGRATION-SPEC §3.6: the worker's reason for an environment fix that replied ends with "nothing was pushed", which is wrong when the run did push: the worker reads the result after the run. The spec sets these words, so they stay until the owner decides (also #517 D11). Proposal: drop the ending in the worker, and keep it in the starter handler, which checks before it pushes.
-- **D2** [gap] TECHNICAL-SPEC §8.5 "What failed means": the build's error carries `docker build`'s exit code, or -1 when `docker build` didn't fail itself (no Dockerfile, no base label). Why: the fix's input and the comments name it.
+- **D2** [gap] TECHNICAL-SPEC §8.5 "What failed means": the build's error carries `docker build`'s exit code, or -1 when `docker build` didn't fail itself (no Dockerfile, no base label). Why: the fix's input and the comments name it. A `docker build` that a signal killed, such as when the host is out of memory, is a fault of the host: no answer, and the log ends with the reason.
 - **D3** [gap] TECHNICAL-SPEC §8.5: the held text is kept in the coder run's directory as `held.json`, already redacted. Why: the worker that posts it may have restarted and no longer know the run's tokens.
-- **D4** [ambiguity] TECHNICAL-SPEC §8.5 "Holds": while the item is paused or escalated, a failed check starts no fix and no escalation. The result stays held, and the resume checks it again.
+- **D4** [ambiguity] TECHNICAL-SPEC §8.5 "Holds": while the item is paused or escalated, a failed check starts no fix and no escalation. The result stays held, and the resume checks it again. A check that such a hold came before never started: it isn't counted as one that gave no answer, and an abort or a release still checks the result once.
 - **D5** [gap] TECHNICAL-SPEC §8.5: a check that finds no branch gives no answer. A post that finds none is refused, like any post the code host refuses for good.
 - **D6** [gap] TECHNICAL-SPEC §8.5: a held result that is lost or refused is made by an ordinary run of the stage, not by an environment fix.
 - **D7** [gap] TECHNICAL-SPEC §8.5: a fix that a usage limit stopped goes on with its number and gets no second `environment_fix` record. Why: it hasn't been tried, so it mustn't use up `max_fixes` twice.
@@ -57,6 +57,7 @@ In a project with `[environment]`, a coder's result is held until the project's 
 - **D11** [gap] INTEGRATION-SPEC §3.6: if the check's log is gone when the fix starts, the log file says so. Why: the step and the exit code are still known, and a missing file would break the handler.
 - **D12** [gap] TECHNICAL-SPEC §8.5: a held result whose item got another open change meanwhile adopts that change with the change's own head, as an implement run does.
 - **D13** [gap] TECHNICAL-SPEC §8.3: an implement run with no change follows the same rules as #516's D8: its worker checks the tree's commit with `TrustBranch`, an untrusted one escalates, and a moved head starts the run again. This replaces #516's D7. `TrustBranch` gets the commit to check and names it in the report. Why: only that commit is built.
+- **D14** [ambiguity] TECHNICAL-SPEC §6.3: the one-time bypass that an owner's resume of a provider-limit wait gives is "used up by the item's next admission". With a held result that admission is the environment check's, so the project gets the bypass only when the environment fix after it starts, and not at all if the check passes. Why: FR-16 AC5 lets the item's stage start despite the hold, and the check is not an agent stage. The core keeps it with the held result, so no project history changes.
 
 ## Verification
 
@@ -66,3 +67,5 @@ The standard checks, `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=darwin go 
 
 - Built as planned. The acceptance criteria are proved in `internal/workflows/verify_test.go` and `internal/core/verify_test.go`. The replay tests pass with no version guard.
 - The user guide has only what this change made wrong; #520 writes the rest.
+- Review round 1: R2 (the bypass, D14), R6 (a check that never started, D4) and R8 (a killed `docker build`, D2) changed the code. R3, R4, R5 and R7 added tests, and each fails on the fault it is for. R1 was CI still running. Nothing was pushed back.
+- The fault of R2 is also on `main` for a review that a provider limited: its gate check uses up the bypass. That is #637, not this change, since it affects items in flight.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -256,6 +257,66 @@ func TestFR5AC9_HeldRepliesArePostedAfterTheFix(t *testing.T) {
 	}
 }
 
+// TestFR5AC9_APassedHeadIsNotCheckedAgain: an address run that only replies
+// leaves the head that passed, so its replies are posted at once.
+func TestFR5AC9_APassedHeadIsNotCheckedAgain(t *testing.T) {
+	w, item, b := envWF(t)
+	reviews := 0
+	w.handle(contract.StageReview, func(h *harness, in contract.Input, out string) string {
+		if reviews++; reviews == 1 {
+			return reviewer(nil, []newF{{score: 4}})(h, in, out)
+		}
+		st := map[string]contract.FindingStatus{}
+		for _, id := range in.Review.RuleFindings {
+			st[id] = contract.StatusWithdrawn
+		}
+		return reviewer(st, nil)(h, in, out)
+	})
+	w.handle(contract.StageAddress, addresser(contract.ReplyExplained, "", ""))
+	w.runProject()
+	if len(w.checks) != 1 || len(b.asked) != 1 {
+		t.Errorf("%d checks, %d builds, want one of each", len(w.checks), len(b.asked))
+	}
+	if stages, _ := w.rec.stages(); !slices.Equal(stages, []contract.Stage{"implement", "environment_check", "review", "address", "review"}) {
+		t.Errorf("rows %v", stages)
+	}
+	if rs := w.replies(); len(rs) != 1 || rs[0].Head != string(w.head("agent/"+string(item))) {
+		t.Errorf("replies %+v", rs)
+	}
+	w.wantStates(core.StateImplementing, core.StateVerifying, core.StateChecking, core.StateInReview, core.StateAddressing,
+		core.StateVerifying, core.StateChecking, core.StateInReview, core.StateMerging, core.StateMerged)
+}
+
+// goneGit is a remote on which one branch is gone.
+type goneGit struct {
+	GitOps
+	branch string
+}
+
+func (g goneGit) RemoteHead(ctx context.Context, r ports.RepoRef, branch string) (ports.Commit, error) {
+	if branch == g.branch {
+		return "", fmt.Errorf("branch %s: %w", branch, ports.ErrNotFound)
+	}
+	return g.GitOps.RemoteHead(ctx, r, branch)
+}
+
+// TestTECH85_ACheckThatFindsNoBranchGivesNoAnswer (D5).
+func TestTECH85_ACheckThatFindsNoBranchGivesNoAnswer(t *testing.T) {
+	w, item, _ := envWF(t)
+	branch := "agent/" + string(item)
+	pass := w.check
+	w.check = func(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+		w.a.Git = goneGit{w.a.Git, branch} // deleted while the check runs
+		return pass(ctx, s)
+	}
+	w.closedLater(item)
+	w.runProject()
+	esc := eventsOf(statusRecords(t, w.harness, item), contract.EventEscalate)
+	if len(esc) != 1 || esc[0].Reason != contract.ReasonWorkerLost || len(w.checks) != 1 || w.runs(contract.StageImplement) != 1 || w.openChange(item) != nil {
+		t.Errorf("escalations %+v, %d checks, change %v", esc, len(w.checks), w.openChange(item))
+	}
+}
+
 // replyTap keeps the records of the replies posted.
 type replyTap struct {
 	ports.CodeHost
@@ -420,6 +481,108 @@ func TestTECH85_APassUnderAPauseIsPosted(t *testing.T) {
 	}
 }
 
+// ownerAt gives the owner's command on the item at d.
+func (w *wfHarness) ownerAt(d time.Duration, item ports.ItemRef, c core.Command) {
+	w.env.RegisterDelayedCallback(func() {
+		if err := w.env.SignalWorkflowByID("item/p/"+string(item), SignalEvent,
+			MustSignal(core.OwnerCommand{At: core.At{Time: w.env.Now()}, Command: c})); err != nil {
+			w.t.Error(err)
+		}
+	}, d)
+}
+
+// TestFR16AC5_AnOwnerResumeLetsTheEnvironmentFixStart: the resume of a
+// provider wait is for the fix, not for the environment check before it, and
+// for that fix only.
+func TestFR16AC5_AnOwnerResumeLetsTheEnvironmentFixStart(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		codes []int
+		limit int // the fixes that hit the limit
+		want  []contract.Stage
+	}{
+		{"the check fails again", []int{1, 1, 0}, 1, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement", "environment_check"}},
+		{"the fix is limited again", []int{1, 1, 1, 0}, 2, []contract.Stage{"implement", "environment_check", "implement", "environment_check", "implement"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, item, _ := envWF(t, c.codes...)
+			w.cfg.SupervisorInterval = 12 * time.Hour
+			impl := passing("agent/" + string(item))
+			fix := limitedThen(c.limit, 3*time.Hour, "claude:me", impl)
+			w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+				if in.EnvironmentCheck == nil {
+					return impl(h, in, out)
+				}
+				return fix(h, in, out)
+			})
+			w.ownerAt(30*time.Minute, item, core.CommandResume)
+			var early []contract.Stage
+			w.env.RegisterDelayedCallback(func() { early, _ = w.rec.stages() }, time.Hour)
+			w.runProject()
+			if len(early) > len(c.want) {
+				early = early[:len(c.want)] // the review follows a pass
+			}
+			if !slices.Equal(early, c.want) {
+				t.Errorf("runs an hour in: %v, want %v", early, c.want)
+			}
+			if n := len(eventsOf(statusRecords(t, w.harness, item), contract.EventEnvironmentFix)); n != 1 {
+				t.Errorf("%d environment_fix records", n)
+			}
+			if st := w.rec.states(); st[len(st)-1] != core.StateMerged {
+				t.Errorf("states %v", st)
+			}
+		})
+	}
+}
+
+// TestFR3AC7_AHoldBeforeTheCheckStartsIsNoLostWorker: the fourth check waits
+// for admission when the owner holds the item, so it never starts. The result
+// stays held, and an abort still owes it a check.
+func TestFR3AC7_AHoldBeforeTheCheckStartsIsNoLostWorker(t *testing.T) {
+	for name, hold := range map[string]func(*wfHarness, ports.ItemRef){
+		"pause": func(w *wfHarness, item ports.ItemRef) { w.ownerAt(10*time.Minute, item, core.CommandPause) },
+		"escalation": func(w *wfHarness, item ports.ItemRef) {
+			w.env.RegisterDelayedCallback(func() {
+				if err := w.f.SetMarker(fake.Owner, item, ports.MarkerNeedsOwner, true); err != nil {
+					t.Error(err)
+				}
+			}, 10*time.Minute)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, item, _ := envWF(t)
+			pass, n := w.check, 0
+			w.check = func(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+				if n++; n > core.MaxCrashReruns {
+					return pass(ctx, s)
+				}
+				if n == core.MaxCrashReruns {
+					w.env.SignalWorkflow(SignalPause, PauseSignal{Paused: true})
+				}
+				return ports.RunOutcome{}, errors.New("the tunnel didn't start")
+			}
+			hold(w, item)
+			w.signalAt(20*time.Minute, SignalPause, PauseSignal{})
+			w.env.RegisterDelayedCallback(func() {
+				if n != core.MaxCrashReruns {
+					t.Errorf("%d checks under the hold", n)
+				}
+			}, 25*time.Minute)
+			w.ownerAt(30*time.Minute, item, core.CommandAbort)
+			w.closedLater(item)
+			w.runProject()
+			for _, e := range eventsOf(statusRecords(t, w.harness, item), contract.EventEscalate) {
+				if e.Reason == contract.ReasonWorkerLost {
+					t.Errorf("escalated: %+v", e)
+				}
+			}
+			if n != core.MaxCrashReruns+1 || w.openChange(item) == nil {
+				t.Errorf("%d checks, change %v; want one more check, and its pass posted", n, w.openChange(item))
+			}
+		})
+	}
+}
+
 // TestFR13AC5_AnUntrustedBranchIsNeitherBuiltNorRun: a run that pushed and
 // then failed leaves a branch with commits and no change. The next run waits
 // for the trust check of that branch.
@@ -486,6 +649,45 @@ func TestTECH85_PostHeldPostsOnceAndOnlyTheCheckedHead(t *testing.T) {
 	first := post(func(p *core.PostHeld) { p.RunID = run })
 	if again := post(nil); first.Change == "" || again.Change != first.Change {
 		t.Errorf("posted %+v, then %+v", first, again)
+	}
+}
+
+// TestTECH85_AMissingBranchIsReportedAndRefused (D5).
+func TestTECH85_AMissingBranchIsReportedAndRefused(t *testing.T) {
+	h := newHarness(t)
+	item := h.item()
+	req, rep := heldImplement(t, h, item)
+	h.a.Git = goneGit{h.a.Git, "agent/" + string(item)}
+	got, err := h.a.TrustedHead(context.Background(), BranchHeadRequest{Item: string(item), Branch: 1})
+	if err != nil || got.Head != "" || got.Branch != "agent/"+string(item) {
+		t.Errorf("head %+v, %v", got, err)
+	}
+	posted, err := h.a.PostHeld(context.Background(), PostHeldRequest{WorkflowID: req.WorkflowID, Item: req.Item, Claim: 1,
+		Action: core.PostHeld{Key: "k", Stage: contract.StageImplement, RunID: req.Run.RunID, Branch: 1, Head: rep.Result.Implement.Head}})
+	if err != nil || posted.Refused != "the branch is gone" || posted.Change != "" {
+		t.Errorf("posted %+v, %v", posted, err)
+	}
+}
+
+// TestTECH85_AHeldResultAdoptsTheItemsOpenChange (D12): the item got a change
+// on another branch while its result was held.
+func TestTECH85_AHeldResultAdoptsTheItemsOpenChange(t *testing.T) {
+	h := newHarness(t)
+	item := h.item()
+	req, rep := heldImplement(t, h, item)
+	other, err := h.f.Push(fake.Owner, "by-hand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := h.f.OpenChange(fake.Owner, item, "by-hand")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.a.Host = noCommitsHost{h.a.Host} // opening one would be refused
+	got, err := h.a.PostHeld(context.Background(), PostHeldRequest{WorkflowID: req.WorkflowID, Item: req.Item, Claim: 1,
+		Action: core.PostHeld{Key: "k", Stage: contract.StageImplement, RunID: req.Run.RunID, Branch: 1, Head: rep.Result.Implement.Head}})
+	if err != nil || got.Change != string(ref) || got.Head != string(other) || got.Refused != "" {
+		t.Errorf("posted %+v, %v; want change %s at %s", got, err, ref, other)
 	}
 }
 

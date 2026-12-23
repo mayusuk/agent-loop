@@ -35,6 +35,11 @@ type Held struct {
 	// Fix is an environment fix that has its record and stopped at a limit:
 	// the next failed check goes on with it, with no new record.
 	Fix *FixRun `json:",omitempty"`
+	// Bypass: the owner ended a provider-limit wait, so the next environment
+	// fix starts despite the project's hold (FR-16 AC5). The check before it
+	// is no agent stage and must not use that up, so the project hears of it
+	// only when the fix starts.
+	Bypass bool `json:",omitempty"`
 }
 
 func (h *Held) clone() *Held {
@@ -115,13 +120,15 @@ type PostHeld struct {
 type EnvironmentAnswer string
 
 // The answers. EnvironmentNoAnswer is a host fault or a lost worker, which
-// says nothing about the change.
+// says nothing about the change. EnvironmentNotStarted is a check that an
+// owner hold came before.
 const (
-	EnvironmentPassed    EnvironmentAnswer = "passed"
-	EnvironmentFailed    EnvironmentAnswer = "failed"
-	EnvironmentTimedOut  EnvironmentAnswer = "timed_out"
-	EnvironmentNoAnswer  EnvironmentAnswer = "no_answer"
-	EnvironmentUntrusted EnvironmentAnswer = "untrusted"
+	EnvironmentPassed     EnvironmentAnswer = "passed"
+	EnvironmentFailed     EnvironmentAnswer = "failed"
+	EnvironmentTimedOut   EnvironmentAnswer = "timed_out"
+	EnvironmentNoAnswer   EnvironmentAnswer = "no_answer"
+	EnvironmentNotStarted EnvironmentAnswer = "not_started"
+	EnvironmentUntrusted  EnvironmentAnswer = "untrusted"
 )
 
 // EnvironmentChecked is the answer to CheckEnvironment. Head is the checked
@@ -263,6 +270,12 @@ func (d *decision) environmentChecked(e EnvironmentChecked) {
 	case EnvironmentTimedOut:
 		h.Answered = true
 		d.escalate(Escalation{Reason: ReasonTimeLimit, Stage: h.Stage}, "TECHNICAL-SPEC §8.5 the environment check reached its time limit")
+	case EnvironmentNotStarted:
+		// Under the hold this start is dropped and the result stays held
+		// (heldUnder); a hold that ended meanwhile, an abort or a release
+		// gets it.
+		d.checkEnvironment(crashes)
+		d.rule = "TECHNICAL-SPEC §8.5 a hold came before the environment check started: no answer is counted"
 	default:
 		if crashes >= MaxCrashReruns {
 			h.Answered = true
@@ -298,6 +311,10 @@ func (d *decision) environmentFailed(c FailedCheck) {
 		pl.mode = contract.ModeEnvironmentFailed
 	}
 	d.rule = "TECHNICAL-SPEC §8.5 rule 4: the environment check failed: environment fix by the coder (FR-3 AC5)"
+	if h.Bypass {
+		h.Bypass = false
+		d.emit(BypassProviderHold{})
+	}
 	if f := h.Fix; f != nil {
 		h.Fix = nil
 		d.run(pl, f.Attempt, f.Crashes)

@@ -302,6 +302,98 @@ func TestFR16AC1_ChecksWithNoAnswerAreRerunThreeTimes(t *testing.T) {
 	}
 }
 
+// TestFR3AC7_ACheckAHoldCameBeforeCountsNothing: a check that never started is
+// no lost worker, whatever came before it, and the hold leaves the result
+// unanswered.
+func TestFR3AC7_ACheckAHoldCameBeforeCountsNothing(t *testing.T) {
+	fourth := func(t *testing.T) *harness {
+		h := newHarness(t, envPolicy()).start(nil).held("h1")
+		for range MaxCrashReruns {
+			h.env(EnvironmentNoAnswer)
+		}
+		return h
+	}
+	command := func(c Command) func(*harness) {
+		return func(h *harness) { h.do(OwnerCommand{At: h.at(), Command: c}) }
+	}
+	escalate := func(h *harness) { h.owner(MarkerNeedsOwner, true) }
+	release := func(h *harness) { h.do(Assigned{At: h.at(), By: RoleOther}) }
+	for name, hold := range map[string]func(*harness){"pause": command(CommandPause), "escalation": escalate} {
+		for next, end := range map[string]func(*harness){"abort": command(CommandAbort), "release": release} {
+			t.Run(name+" then "+next, func(t *testing.T) {
+				h := fourth(t)
+				hold(h)
+				h.env(EnvironmentNotStarted).noCheck()
+				if e := h.s.Escalation; h.s.Held == nil || h.s.Held.Answered || h.s.Running != "" || e != nil && e.Reason == ReasonWorkerLost {
+					t.Fatalf("state = %+v, held %+v", h.s, h.s.Held)
+				}
+				end(h)
+				if _, ok := action[CheckEnvironment](h); !ok {
+					t.Fatalf("the result is dropped unchecked: %v", h.record().Actions)
+				}
+				h.env(EnvironmentPassed).posted().nothingHeld()
+			})
+		}
+	}
+	// The hold can end before the answer comes: the check then starts, with
+	// the count it had.
+	for name, end := range map[string]func(*harness){"resume": command(CommandResume), "abort": command(CommandAbort)} {
+		t.Run("already ended by "+name, func(t *testing.T) {
+			h := fourth(t)
+			command(CommandPause)(h)
+			end(h)
+			h.env(EnvironmentNotStarted)
+			if _, ok := action[CheckEnvironment](h); !ok || h.s.Held.Check.Crashes != MaxCrashReruns {
+				t.Fatalf("actions %v, held %+v", h.record().Actions, h.s.Held)
+			}
+		})
+	}
+}
+
+// TestFR16AC5_TheBypassIsForTheFix: the project hears of an owner's resume of
+// a provider wait right before the fix asks for admission, and not at all
+// when the check passes.
+func TestFR16AC5_TheBypassIsForTheFix(t *testing.T) {
+	resumed := func(t *testing.T, refused bool) *harness {
+		h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
+		if refused { // by the hold, before its first start
+			h.do(ProviderLimitReached{At: h.at(), RunID: h.runID(), Until: t0.Add(3 * time.Hour)})
+		} else {
+			h.limited(t0.Add(3*time.Hour), "")
+		}
+		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).state(StateVerifying)
+		if _, ok := action[BypassProviderHold](h); ok {
+			t.Fatal("the check would use up the bypass")
+		}
+		return h
+	}
+	for name, refused := range map[string]bool{"limited": false, "refused by the hold": true} {
+		t.Run(name, func(t *testing.T) {
+			h := resumed(t, refused).env(EnvironmentNoAnswer)
+			h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h1", Moved: "h2", Answer: EnvironmentPassed})
+			h.do(OwnerCommand{At: h.at(), Command: CommandPause}).env(EnvironmentFailed)
+			if _, ok := action[BypassProviderHold](h); ok {
+				t.Fatal("bypass with no fix")
+			}
+			h.do(OwnerCommand{At: h.at(), Command: CommandResume}).env(EnvironmentFailed).state(StateImplementing)
+			kinds := h.record().Actions
+			if b := slices.Index(kinds, "bypass_provider_hold"); b < 0 || b > slices.Index(kinds, "run_stage") {
+				t.Fatalf("actions %v, want the bypass before the run", kinds)
+			}
+			// Once only.
+			h.result(contract.OutcomeFailed)
+			if _, ok := action[BypassProviderHold](h); ok || h.s.Held.Bypass {
+				t.Error("a second bypass")
+			}
+		})
+	}
+	h := resumed(t, false).env(EnvironmentPassed)
+	if _, ok := action[BypassProviderHold](h); ok {
+		t.Error("bypass after a pass")
+	}
+	h.posted().nothingHeld()
+}
+
 func TestFR3AC4_ALostOrRefusedResultRunsTheStageAgain(t *testing.T) {
 	h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed).held("h2").env(EnvironmentPassed)
 	h.do(HeldPosted{At: h.at(), Key: h.s.Held.Posting, Lost: true}).nothingHeld().state(StateImplementing)
@@ -452,7 +544,7 @@ func TestFR3AC4_HeldResultsAreNeverStuckOrPostedUnchecked(t *testing.T) {
 					e = res
 				case h != nil && h.Check != nil:
 					e = EnvironmentChecked{At: at, RunID: h.Check.RunID, Head: h.Head, Moved: []string{"", "", "", head}[r.Intn(4)],
-						Answer: []EnvironmentAnswer{EnvironmentPassed, EnvironmentPassed, EnvironmentFailed, EnvironmentFailed, EnvironmentTimedOut, EnvironmentNoAnswer, EnvironmentUntrusted}[r.Intn(7)],
+						Answer: []EnvironmentAnswer{EnvironmentPassed, EnvironmentPassed, EnvironmentFailed, EnvironmentFailed, EnvironmentTimedOut, EnvironmentNoAnswer, EnvironmentUntrusted, EnvironmentNotStarted}[r.Intn(8)],
 						Report: TrustReport{Causes: []string{CauseRulesetChanged}, Commits: []string{h.Head}}}
 				case h != nil && h.Posting != "":
 					e = HeldPosted{At: at, Key: h.Posting, Change: "57", Moved: []string{"", "", "", head}[r.Intn(4)], Lost: r.Intn(6) == 0}
