@@ -309,6 +309,9 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 			}
 			if cmd := strings.Fields(o.line(fmt.Sprintf("Handler for %s (empty: the starter handler agent-loop-claude %s; or type a command): ", st, st))); len(cmd) > 0 {
 				stages[st] = cmd
+				if cmd[0] != "agent-loop-claude" {
+					o.note("%s is declared with contract = %q, the latest: if it was written for an older one, lower it in the profile", cmd[0], starterContract)
+				}
 			}
 		}
 		var gates []string
@@ -800,17 +803,17 @@ func profileText(repo, base string, refs map[ports.Identity]string, owners []pro
 		fmt.Fprintf(&b, "{ login = %q, id = %s }", ow.Login, ow.ID)
 	}
 	b.WriteString("]\n")
-	// The contract the starter handler speaks, so implement and
-	// address take environment_failed runs, and address gate_failed ones
-	// (work plan #489 D1, INTEGRATION-SPEC §12.4).
+	// The latest contract, for a command the owner typed too (#653), so
+	// implement and address take environment_failed runs, and address
+	// gate_failed ones (work plan #489 D1, INTEGRATION-SPEC §12.2 step 6).
 	for _, st := range []string{profile.StageImplement, profile.StageReview, profile.StageAddress} {
 		fmt.Fprintf(&b, "\n[stages.%s]\ncommand  = %s\ncontract = %q\n", st, tomlList(stages[st]), starterContract)
 	}
 	return b.String()
 }
 
-// starterContract is the contract version init declares for the stages it
-// writes, which run the starter handler. It is the version that handler
+// starterContract is the contract version init declares for every stage it
+// writes, whatever its command (#653). It is the version the starter handler
 // reports, which can be lower than the core's (INTEGRATION-SPEC §12.4, work
 // plan #517 D1). handlers/cmd/agent-loop-claude's tests keep the two the same.
 const starterContract = "1.2"
