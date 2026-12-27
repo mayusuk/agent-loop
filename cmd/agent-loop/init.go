@@ -309,8 +309,8 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 			}
 			if cmd := strings.Fields(o.line(fmt.Sprintf("Handler for %s (empty: the starter handler agent-loop-claude %s; or type a command): ", st, st))); len(cmd) > 0 {
 				stages[st] = cmd
-				if cmd[0] != "agent-loop-claude" {
-					o.note("%s is declared with contract = %q, the latest: if it was written for an older one, lower it in the profile", cmd[0], starterContract)
+				if filepath.Base(cmd[0]) != "agent-loop-claude" {
+					o.note("%s: %s is declared with contract = %q, the latest: if it was written for an older one, lower it in the profile", st, cmd[0], starterContract)
 				}
 			}
 		}

@@ -38,7 +38,7 @@ Prepares 0.6.0: the changelogs, `Release`, and the docs that called it "the rele
 ## Decisions
 
 - **D1** [conflict] INTEGRATION-SPEC §12.2 step 6: which contract `init` declares for a command the owner typed (#653). The ruling of 2026-12-23 (leave `contract` out) can't be applied, because the key is required (§13). Owner: 2026-12-27, `init` declares the latest contract. Folded into §12.2 in this change.
-- **D2** [gap] INTEGRATION-SPEC §12.2 step 6: `init` prints one line with the declared version after a typed command, and not for `agent-loop-claude` with other arguments. Why: the ruling of 2026-12-23 also asked `init` to tell the owner about the version, and a handler written for an older contract would otherwise get runs it doesn't know. Folded into §12.2 in this change.
+- **D2** [gap] INTEGRATION-SPEC §12.2 step 6: `init` prints one line with the stage and the declared version after a typed command, and not for `agent-loop-claude`, with a path or not, with other arguments. Why: the ruling of 2026-12-23 also asked `init` to tell the owner about the version, and a handler written for an older contract would otherwise get runs it doesn't know. Folded into §12.2 in this change.
 
 ## Verification
 

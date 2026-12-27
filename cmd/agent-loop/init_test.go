@@ -689,12 +689,12 @@ func TestI2_InitDeclaresTheCurrentContract(t *testing.T) {
 
 // TestFR1AC5_InitDeclaresTheLatestContractForATypedCommand: a stage whose
 // command the owner typed gets the latest contract too, and init says so,
-// except for the starter handler with other arguments (#653,
+// except for the starter handler with a path or other arguments (#653,
 // INTEGRATION-SPEC §12.2 step 6).
 func TestFR1AC5_InitDeclaresTheLatestContractForATypedCommand(t *testing.T) {
 	e := newInitEnv(t)
 	// Three apps, then the handlers of implement, review and address.
-	in := "y\ny\ny\nmy-coder --fast\n\nagent-loop-claude address -- --model opus\n" + strings.Repeat("y\n", 10)
+	in := "y\ny\ny\nmy-coder --fast\n\n/opt/homebrew/bin/agent-loop-claude address -- --model opus\n" + strings.Repeat("y\n", 10)
 	_, out, _ := e.run(t, in)
 	p, err := profile.LoadProfile(filepath.Join(e.repo, ".agent-loop.toml"), profile.DefaultDeployment())
 	if err != nil {
@@ -708,7 +708,7 @@ func TestFR1AC5_InitDeclaresTheLatestContractForATypedCommand(t *testing.T) {
 			t.Errorf("%s declares contract %q, want %q", st, got, contract.Version)
 		}
 	}
-	if want := `my-coder is declared with contract = "` + contract.Version + `"`; !strings.Contains(out, want) {
+	if want := `implement: my-coder is declared with contract = "` + contract.Version + `"`; !strings.Contains(out, want) {
 		t.Errorf("output lacks %q:\n%s", want, out)
 	}
 	if n := strings.Count(out, "is declared with contract"); n != 1 {
