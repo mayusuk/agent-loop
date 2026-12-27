@@ -165,7 +165,9 @@ func (f *buildFixture) clean() {
 	if left, _ := os.ReadDir(f.d.TempRoot); len(left) != 0 {
 		f.t.Errorf("left in the temp root: %v", left)
 	}
-	if f.index("create") >= 0 && f.lastIndex("rm", "--force", "al-r-1-build-egress") < f.lastIndex("start") {
+	// Not after the last start: that call runs on its own and can come after
+	// the removal, when there is no container left to start (#660).
+	if f.lastIndex("rm", "--force", "al-r-1-build-egress") < f.lastIndex("create") {
 		f.t.Error("the build's egress proxy wasn't removed")
 	}
 	f.d.mu.Lock()
@@ -678,6 +680,7 @@ func TestD53_HostFaultsAreNotTheChanges(t *testing.T) {
 		{"no buildx", func(f *buildFixture) { f.set("fail", "buildx") }, "buildx plugin"},
 		{"a proxy that isn't made", func(f *buildFixture) { f.set("fail", "create") }, "docker create"},
 		{"a proxy that doesn't listen", func(f *buildFixture) { f.set("fail", "exec"); f.d.proxyWait = 50 * time.Millisecond }, "the egress proxy didn't start"},
+		{"a proxy that is removed before its start call", func(f *buildFixture) { f.d.proxyWait = time.Nanosecond }, "the egress proxy didn't start"},
 		{"an inspect that fails", func(f *buildFixture) { f.set("fail", "image") }, "docker image"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

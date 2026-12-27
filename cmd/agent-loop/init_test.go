@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -683,5 +684,34 @@ func TestI2_InitDeclaresTheCurrentContract(t *testing.T) {
 		}, nil, map[string]string{})
 	if n := strings.Count(text, "contract = \"1.2\"\n"); n != 3 {
 		t.Fatalf("%d stages declare contract 1.2, want 3:\n%s", n, text)
+	}
+}
+
+// TestFR1AC5_InitDeclaresTheLatestContractForATypedCommand: a stage whose
+// command the owner typed gets the latest contract too, and init says so,
+// except for the starter handler with a path or other arguments (#653,
+// INTEGRATION-SPEC §12.2 step 6).
+func TestFR1AC5_InitDeclaresTheLatestContractForATypedCommand(t *testing.T) {
+	e := newInitEnv(t)
+	// Three apps, then the handlers of implement, review and address.
+	in := "y\ny\ny\nmy-coder --fast\n\n/opt/homebrew/bin/agent-loop-claude address -- --model opus\n" + strings.Repeat("y\n", 10)
+	_, out, _ := e.run(t, in)
+	p, err := profile.LoadProfile(filepath.Join(e.repo, ".agent-loop.toml"), profile.DefaultDeployment())
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := strings.Join(p.Stages[profile.StageImplement].Command, " "); got != "my-coder --fast" {
+		t.Fatalf("implement command %q\n%s", got, out)
+	}
+	for _, st := range []string{profile.StageImplement, profile.StageReview, profile.StageAddress} {
+		if got := p.Stages[st].Contract; got != contract.Version {
+			t.Errorf("%s declares contract %q, want %q", st, got, contract.Version)
+		}
+	}
+	if want := `implement: my-coder is declared with contract = "` + contract.Version + `"`; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	if n := strings.Count(out, "is declared with contract"); n != 1 {
+		t.Errorf("%d contract notes, want 1:\n%s", n, out)
 	}
 }

@@ -19,10 +19,9 @@ command  = ["agent-loop-claude", "review"]
 contract = "1.2"
 ```
 
-Release: **0.5.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
-version 1.1. It ships with agent-loop 0.5.0 and covers every stage: `implement`, `review`, `address`
-and `mint`. This page describes the source in this directory, which will be the next release,
-for contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles below.
+Release: **0.6.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
+version 1.2. It ships with agent-loop 0.6.0 and covers every stage: `implement`, `review`, `address`
+and `mint`. This page is for contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles on this page.
 
 ## Install
 
@@ -39,12 +38,11 @@ Homebrew puts it on your `PATH`. It must be on the `PATH` of the agent-loop work
 agent-loop-claude` installs a newer release. `version` prints:
 
 ```text
-agent-loop-claude 0.5.0
-contract versions: 1.1
+agent-loop-claude 0.6.0
+contract versions: 1.2
 ```
 
-`agent-loop-claude version --json` prints `{"version":"0.5.0","contracts":["1.1"]}`. A build from this
-source prints `1.2`.
+`agent-loop-claude version --json` prints `{"version":"0.6.0","contracts":["1.2"]}`.
 
 To build from source instead, with Go 1.25:
 
@@ -144,7 +142,7 @@ whole change, and an address run returns no replies. A run that commits nothing 
 the failure isn't the change's, Claude returns `needs_owner` with the reason. Like the gate-fix
 instructions, these follow a prompt file or skill too.
 
-From the release after 0.5.0, agent-loop builds the environment from the pushed commit after every
+From 0.6.0, agent-loop builds the environment from the pushed commit after every
 implement and address run that finishes, and runs the check in it. A failure starts an
 `environment_failed` run, up to `max_fixes` times, when the stage declares `contract = "1.2"`.
 
