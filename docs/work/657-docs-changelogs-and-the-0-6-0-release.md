@@ -3,7 +3,7 @@
 **Issue:** [#657](https://github.com/mayusuk/agent-loop/issues/657) (feature), with [#653](https://github.com/mayusuk/agent-loop/issues/653) (bug)
 **Branch:** `issue/657-docs-changelogs-and-the-0-6-0-release`
 **Base:** `origin/main @ d26f022` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -53,4 +53,8 @@ Prepares 0.6.0: the changelogs, `Release`, and the docs that called it "the rele
 
 ## Outcome
 
-_Filled in before shipping._
+- Both steps are done as planned. `init` already declared 1.2 for a typed command, so #653 changed its output, the spec and the guide, and not the profile it writes.
+- `base-image-check` passed on `main` (`d26f022`) on 2026-12-27, its first run there. This change doesn't touch `images/base`.
+- The history recorder passed with this branch's code.
+- #655 has nothing left: its D1 to D3 were folded in #656, and its D4 is D1 here.
+- After the merge: the release gate on the merged commit, the owner's status, the tag, and the 0.6.0 history corpus in its own pull request.
