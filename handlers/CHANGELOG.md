@@ -3,7 +3,11 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
-## Unreleased
+## 0.6.0
+
+Released with agent-loop 0.6.0 (#657). It supports project environments: containers that the
+project's Dockerfile describes. Upgrade through each minor release, with agent-loop (see agent-loop's
+`CHANGELOG.md`).
 
 Contract versions: 1.2
 

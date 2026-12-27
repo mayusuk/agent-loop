@@ -24,7 +24,7 @@ Prepares 0.6.0: the changelogs, `Release`, and the docs that called it "the rele
 ## Steps
 
 - [x] #653: a failing test, the line in `init`, the spec and the guide
-- [ ] The 0.6.0 changelogs, `Release`, and the docs that name the release
+- [x] The 0.6.0 changelogs, `Release`, and the docs that name the release
 
 ## Acceptance criteria
 

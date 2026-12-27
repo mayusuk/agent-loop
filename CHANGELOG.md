@@ -3,7 +3,25 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
-## Unreleased
+## 0.6.0
+
+A project can describe the container its agents work in, its environment, and agent-loop checks each
+change in it before the review (the plan in
+`docs/plans/2026-12-20-per-project-container-environments.md`). CI jobs that never started, changes that
+conflict with their base, and long server stops no longer leave work stuck. It ships with
+`agent-loop-claude` 0.6.0, which speaks handler contract 1.2.
+
+**Upgrade through each minor release** (0.5.x to 0.6.0): upgrades that skip a release aren't supported.
+See "Upgrading" in `docs/GETTING-STARTED.md`. When you upgrade from 0.5.x:
+
+- If a stage names a docker `image`, rebuild it on `ghcr.io/mayusuk/agent-loop-base:0.6.0` before you start
+  the server and the workers. Every run in an image built on an older base is refused.
+- To let the loop rerun CI jobs that never started, set Actions to Read and write on the loop app and accept
+  the update on its installation.
+- To get environment fixes in an existing profile, set `contract = "1.2"` on the implement and address stages.
+
+**Known issue** (#650): if you move only some stages to Docker, a worker without Docker can still take such a
+stage of an item that was already running, and the run fails. Let the items in progress finish first.
 
 ### Added
 
@@ -55,6 +73,9 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   rebuild your image on the base image released with this version, `project reload` is refused too,
   so no setting of that project can be reloaded. The steps are in the guide's §8, "Upgrading from 0.5.0
   with docker stages" (#520).
+- **`agent-loop init` names the contract it declares for a command you type** (#653): it declares the
+  latest, 1.2, for every stage it writes, and now says so for your own handler. Lower it in the profile if the
+  handler was written for an older one.
 - **A docker run refuses an image without that label** (#516): the run fails before the handler starts,
   with `image <ref> doesn't extend the agent-loop base image`. An image that isn't on the host is pulled
   first, as before.
@@ -92,7 +113,6 @@ is the version with a leading `v`. A release's GitHub notes are its section of t
   It is also given, and `init` offers to fix it, when the setting is on only in a rule with no checks.
 - **The `base_update_limit` comment says what to do** (#539): merge the base branch into the change
   before you resume, or the item comes straight back.
-
 - **A change that conflicts with its base no longer gets stuck in `checking`** (#539): GitHub runs no
   `pull_request` workflow on a pull request that conflicts with its base branch, so its required
   checks never reported, and the item waited for the merge stage's time limit and then for you. Now,

@@ -1,6 +1,6 @@
 # Getting started with agent-loop
 
-> This guide is for agent-loop 0.5.0, which runs one GitHub project on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
+> This guide is for agent-loop 0.6.0, which runs one GitHub project on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
 
 agent-loop runs your project's development loop with coding agents. It picks issues labelled `ready`, has one agent implement them, waits for your checks to pass, has another agent review the change, answers the review, and merges once nothing blocks it. When it needs you, it stops and asks.
 
@@ -203,7 +203,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 
 ### Waits that aren't problems
 
-- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"` or later, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from the release after 0.5.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
+- **Waiting for checks.** Before every review the item waits in `checking` until the required checks on its latest commit pass, with no agent running. A failed check goes back to the coder, who reads the failure from the build system (GitHub Actions through `gh`; another build system needs a connector, §7), fixes it and pushes; the review follows once the checks are green. This costs no review round. It needs `stages.address` on `contract = "1.1"` or later, which `agent-loop init` writes from 0.4.0; with `"1.0"` a failed check escalates with `gate_failed` at once. If the pull request conflicts with its base branch, GitHub may run no checks on it, so from 0.6.0 the loop merges the base into the branch first (the coder resolves the conflicts), within `max_base_updates`, and then waits for the checks again.
 - **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
@@ -279,6 +279,8 @@ runner   = "docker"
 image    = "my-agents:1"
 ```
 
+`contract` is the version your handler was written for. If you type your own command in `agent-loop init`, it declares the latest version, `1.2`, and says so. Lower it in the profile if your handler was written for an older one, or it gets runs it doesn't know, such as `environment_failed`.
+
 The command is looked up in the image; [Run stages in a container](#run-stages-in-a-container-v02) has the details. `runner = "local-unsandboxed"` runs it straight on your machine instead, with your full user access: it can read your files, reach any network address and open agent-loop's local API socket. `project validate` warns about that every time.
 
 ### Changing the profile
@@ -308,7 +310,7 @@ Which review findings go back to the coder is a server setting too. While an ite
 By default agents run on your machine, in Claude Code's sandbox. With `runner = "docker"` a stage runs in
 a container instead, with the tools your project needs. You describe that container in one Dockerfile
 in your repository, the project's **environment**. agent-loop builds it, and runs your project's checks
-in it before it shows you a coder's work. This needs the release after 0.5.0.
+in it before it shows you a coder's work. This needs 0.6.0 or later.
 
 #### Set up an environment
 
@@ -328,7 +330,7 @@ what you don't need:
 
 ```dockerfile
 # Use the version that `agent-loop version` prints. It must be later than 0.5.0.
-FROM ghcr.io/mayusuk/agent-loop-base:0.5.0
+FROM ghcr.io/mayusuk/agent-loop-base:0.6.0
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
@@ -450,7 +452,7 @@ needs a worker with Docker. The check itself uses no agent run.
   stops with `worker_lost`. If it reaches the stage's time limit, its build included, the item stops with
   `time_limit`. Neither starts a fix.
 
-`agent-loop init` writes `contract = "1.2"` from the release after 0.5.0. A profile you already have keeps its
+`agent-loop init` writes `contract = "1.2"` from 0.6.0. A profile you already have keeps its
 version, so change it in `[stages.implement]` and `[stages.address]` to get the fixes.
 
 The same check runs before a review when the pull request can have a commit of the coder that never passed it:
@@ -735,7 +737,7 @@ Running a second `server start` moves nothing twice and notifies nothing again.
 
 ### Upgrading from 0.5.0 with docker stages
 
-The release after 0.5.0 refuses an image that isn't built on a labelled agent-loop base image, and the base
+From 0.6.0, agent-loop refuses an image that isn't built on a labelled agent-loop base image, and the base
 images up to 0.5.0 have no label. If a stage names an `image`, do this after step 2 above, before you
 start the server and the workers again:
 
@@ -752,7 +754,7 @@ and `project reload` refuses the profile.
 
 ### Going back to 0.5.0
 
-Going back isn't tested, so do it only if you must. A release after 0.5.0 adds things that 0.5.0
+Going back isn't tested, so do it only if you must. 0.6.0 adds things that 0.5.0
 doesn't accept:
 
 1. Stop the server and every worker.
