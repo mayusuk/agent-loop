@@ -53,6 +53,7 @@ Prepares 0.6.0: the changelogs, `Release`, and the docs that called it "the rele
 
 ## Outcome
 
+- CI on the pull request hit a flaky test, #660, which also runs in `release.yml`. Fixed here: the test's check took a late `docker start` for a proxy that wasn't removed. No product code changed.
 - Both steps are done as planned. `init` already declared 1.2 for a typed command, so #653 changed its output, the spec and the guide, and not the profile it writes.
 - `base-image-check` passed on `main` (`d26f022`) on 2026-12-27, its first run there. This change doesn't touch `images/base`.
 - The history recorder passed with this branch's code.
