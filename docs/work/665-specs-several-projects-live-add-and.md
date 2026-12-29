@@ -53,6 +53,7 @@ Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code
 - **D13** [gap] INTEGRATION-SPEC §9.1 (plan D9): a process reads a project's secrets once each time it loads the project, not once in its life. Why: otherwise a skipped project would be tried again with the bad key kept in memory.
 - **D14** [gap] TECHNICAL-SPEC §14 (plan T8): the live run of §11.3 step 12 is a run of tier 4. Why: it uses real Claude runs, and a minor release needs tier 4 but not tier 3.
 - **D15** [gap] FR-15 AC8 (plan T7): the rules for ambiguous commands and for notifications have their own criterion. Why: plan T7 needs them, and none of D1 to D12 states them.
+- **D16** [gap] TECHNICAL-SPEC §6.4 (plan D9): a running worker opens a new entry once the project's workflow runs, so once a server has loaded the project, and not as soon as it sees the entry. Why: `init` registers the project in step 3 and the owner can change the profile up to step 9. A worker that opened it before would keep the old settings until a restart, against FR-15 AC6 (review R1).
 
 ## Verification
 

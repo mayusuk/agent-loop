@@ -258,7 +258,7 @@ A stage declares the capabilities it requires (default `agent`). `<set>` is the 
 
 **Loading projects (PRODUCT-SPEC FR-15 AC5, AC6, 0.7.0 plan D4, D9).** A worker opens every registered project when it starts, and reads `[projects]` in the deployment config again on every heartbeat (15 s):
 
-- **A new entry** is opened, and its queues are polled.
+- **A new entry** is opened, and its queues are polled, on the first heartbeat that finds its `project/<name>` workflow running, that is once a server has loaded the project. Until then the owner can still be editing the profile: `init` registers the project before it has finished and validated it (INTEGRATION-SPEC §12.2). So the worker never keeps a profile older than the one the server loaded first, and adding a project needs no restart (#665 D16).
 - **An entry that is gone** is closed: the worker stops polling the project's queues, ends its runs and revokes its tokens. The other projects' runs go on.
 - **A project that can't be opened**, because of its profile, secrets or adapters, is skipped. The worker logs the reason and records it with its heartbeat (§10). It tries again on the heartbeat after the project's profile or the deployment config changed on disk, and otherwise every 5 minutes, because trying a bad key every 15 s would call GitHub and the Keychain for nothing. Each try reads the project's secrets again (INTEGRATION-SPEC §9.1).
 - **A deployment config that can't be read** changes nothing that runs, and is logged once until it can be read again.
@@ -701,7 +701,7 @@ The label error on a local pre-built `image` also refuses a `project reload`, as
 **Project reload** (#525, #532, 0.7.0 plan D6):
 
 - The server reads the project's entry in the deployment config again, and the profile at the path the entry has now. This replaces #525 D1 for the project list (owner ruling 2026-12-29: adding a project must not need a restart of the server or a worker). It uses nothing else from the file: the deployment's other settings change on a restart. The live test clock offset stays as the server started with it (#525 D7).
-- *A new or skipped project* is validated as below, and checked for the Keychain trust and for a repository that another project uses. The server then loads it, starts its project workflow or signals the one that runs, and shows it on the board. Its work waits until a worker has loaded it, which takes one heartbeat (§6.4).
+- *A new or skipped project* is validated as below, and checked for the Keychain trust and for a repository that another project uses. The server then loads it, starts its project workflow or signals the one that runs, and shows it on the board. Its work waits until a worker has loaded it, which it does on its next heartbeat (§6.4).
 - *A project whose entry is gone* is dropped from the server and the board. The reload stops no workflow. When some of the project's still run, it says so and names `agent-loop project remove <name>`, which stops them: until then they wait, and the next `server start` refuses to start (§6.1) (#665 D5).
 - *A name that is neither registered nor loaded* is refused, and so is every reload while the deployment config can't be read. A refused reload changes nothing: a running project keeps its config, and a skipped one stays skipped (#665 D6).
 - A reload of one project sends nothing to the others.
