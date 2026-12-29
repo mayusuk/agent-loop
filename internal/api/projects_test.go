@@ -243,3 +243,27 @@ func TestFR15AC6_ProjectsChangeWhileTheServiceServes(t *testing.T) {
 		t.Errorf("reload of the dropped project: %v, want NotFound", err)
 	}
 }
+
+// TestFR15AC6_AReloadThatWaitedSeesTheProjectGone: a reload that waited for
+// another one, in which its project was dropped, is refused as unknown and
+// neither signals the project nor puts it back.
+func TestFR15AC6_AReloadThatWaitedSeesTheProjectGone(t *testing.T) {
+	wf := &projectWorkflows{}
+	rl := &fakeReloader{results: []Reload{{Config: reloadConfig(3, nil)}}}
+	s := withProject(&Service{Workflows: wf}, "b", Project{Config: reloadConfig(2, nil), Reloader: rl})
+	s.reloading.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "b"})
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // let it reach the lock; the answer is the same if it didn't
+	s.RemoveProject("b")
+	s.reloading.Unlock()
+	if err := <-done; status.Code(err) != codes.NotFound {
+		t.Errorf("reload: %v, want NotFound", err)
+	}
+	if _, ok := s.projects.get("b"); ok || rl.calls != 0 || len(wf.sent) != 0 {
+		t.Errorf("b on the server %v, read %d time(s), signals %q; want it gone and untouched", ok, rl.calls, wf.sent)
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +28,8 @@ type startClient struct {
 	started   []string // "<workflow> <workflow type>"
 	project   workflows.ProjectInput
 	running   map[string]workflows.ProjectConfig
+	// failOn is the workflow whose start fails.
+	failOn string
 }
 
 func (c *startClient) run(id string, in workflows.ProjectInput) {
@@ -39,6 +42,9 @@ func (c *startClient) run(id string, in workflows.ProjectInput) {
 }
 
 func (c *startClient) SignalWithStartWorkflow(_ context.Context, id, signal string, arg any, opts client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
+	if id == c.failOn {
+		return nil, errors.New("temporal is down")
+	}
 	c.signalled = append(c.signalled, id+" "+signal+" "+wf.(string))
 	if opts.ID != id || opts.TaskQueue != workflows.CoreQueue {
 		panic("unexpected start options")
@@ -171,5 +177,23 @@ func TestFR12AC5_ServerRestartSendsTheConfigToTheRunningProject(t *testing.T) {
 	}
 	if want := id + " " + workflows.SignalConfig + " ProjectWorkflow"; c.signalled[len(c.signalled)-1] != want {
 		t.Fatalf("signals %v, want the last to be %q", c.signalled, want)
+	}
+}
+
+// TestFR15AC1_AFailedWorkflowStartStopsTheServer: Temporal belongs to no
+// project, so a workflow that can't be started is an error of the server's,
+// which names the project's workflow (TECHNICAL-SPEC §11 "Server start").
+func TestFR15AC1_AFailedWorkflowStartStopsTheServer(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for failOn, want := range map[string]string{
+		workflows.DeploymentID: "temporal is down", "project/b": "starting project/b: temporal is down",
+	} {
+		c := startClient{failOn: failOn}
+		if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 0)); err == nil || err.Error() != want {
+			t.Errorf("%s fails: %v, want %q", failOn, err, want)
+		}
 	}
 }
