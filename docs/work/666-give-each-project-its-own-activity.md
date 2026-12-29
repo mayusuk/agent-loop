@@ -1,0 +1,56 @@
+# Work plan: Give each project its own activity queues
+
+**Issue:** [#666](https://github.com/mayusuk/agent-loop/issues/666) (feature)
+**Branch:** `issue/666-give-each-project-its-own-activity`
+**Base:** `origin/main @ 10c5750` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+Each project's activities run on task queues of its own, `project/<name>/core` and `project/<name>/cap:<set>`, so a host that hasn't loaded a project never takes its work. Workflows stay on `core`. The first 0.7.0 server records which project 0.6.0 ran, and that project's workers also poll the shared queues of 0.6.0, so work queued before the upgrade still runs. A deployment still runs one project.
+
+## Context
+
+- TECHNICAL-SPEC §6.4 (queue names, "The shared queues of 0.6.0", "Queues of items in progress"), §6.3 "Upgrades", §10 (`shared_queues`), §14 "Upgrade test"; PRODUCT-SPEC FR-15 AC4, FR-14, D54; 0.7.0 plan D1 and D2; #665 D1.
+- Task queues are named in `internal/workflows/wire.go` and used in `coreOpts`, `treeOpts`, `stageOptions`, `resolveFindings`, `coreCtx` (`project.go`), `planWF.run` and `checkEnvironment`.
+- `cmd/agent-loop/itemqueues.go` (#639) starts and stops the queues of items in progress on every heartbeat.
+- #667 works on `serverstart.go`, `reload.go` and `internal/api/service.go` at the same time, so this change adds one call to `serverstart.go`.
+- Checked first, before the design was fixed: with the new names, the 0.5.0 and 0.6.0 corpora replay without a version guard (the SDK compares an activity's ID and type). On a dev server, a run that a real 0.6.0 build left on `cap:agent` and a poll it left on `core` are taken by this build after the move.
+
+## Approach
+
+- `internal/workflows/wire.go`: `ProjectQueue(project, queue)` puts a queue name in its project. `WorkerQueues` and `ItemQueues` take the project and return its queues. `SharedQueues` gives the 0.6.0 names beside them. Every activity option names its project's queue; child workflows keep `CoreQueue`.
+- `internal/projection`: the `shared_queues` table, with one row that is written once.
+- `cmd/agent-loop/sharedqueues.go`: `recordSharedQueues` for `server start`, and `sharedQueues`, which looks for the record on each heartbeat of a worker and starts the shared queues when its project owns them. `queueSet` adds the shared queue beside each queue of an item in progress.
+
+## Steps
+
+- [ ] Project queue names, used by every activity, with a test of every activity kind
+- [ ] The upgrade test runs work that 0.6.0 queued, and starts the server before the workers
+- [ ] The `shared_queues` record, written by `server start`
+- [ ] Workers poll the shared queues for the project that owns them
+- [ ] The history recorders poll the project's queues; docs
+
+## Acceptance criteria
+
+- A test schedules every activity kind (project, item, stage, environment check, mint, materialise) and finds each on its project's queue.
+- The 0.5.0 and 0.6.0 corpora in `internal/workflows/testdata/histories/` replay. If they need a `workflow.GetVersion` guard, a history recorded before the change is added and replays too.
+- An activity that 0.6.0 scheduled on `core` or `cap:agent` before the upgrade is run by a 0.7.0 worker for its own project, and never for another.
+- A run waiting on a capability set that the profile no longer has is still picked up (the #639 tests pass on the new names).
+- `TestLiveTemporal_Upgrade` passes from 0.6.0 with a run queued before the upgrade.
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC §14 "Upgrade test": `AGENT_LOOP_UPGRADE_FROM=<version>` names the release that `TestLiveTemporal_Upgrade` upgrades from. Why: N-1 is the changelog's second version, which stays 0.5.0 until the 0.7.0 section is added at the end of the release (T9), and this change has to be proved from 0.6.0 now.
+
+## Verification
+
+`AGENT_LOOP_LIVE=1 AGENT_LOOP_UPGRADE_FROM=0.6.0 go test -run TestLiveTemporal_Upgrade ./internal/workflows/`, the same from 0.5.0 (the default), the other live Temporal tests, and builds for Linux and without cgo. The dev servers are the tests' own, on free ports.
+
+## Risks and open questions
+
+None for the owner.
+
+## Outcome
+
+_Filled in before shipping._
