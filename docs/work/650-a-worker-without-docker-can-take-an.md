@@ -27,7 +27,7 @@ A worker without the capability `docker` that takes a stage run whose profile ru
 
 ## Steps
 
-- [ ] A test with #650's steps that fails because of the bug
+- [x] A test with #650's steps that fails because of the bug
 - [ ] The worker hands the run back and the workflow queues it again with `docker`
 - [ ] The worker command says whether it has `docker`
 - [ ] Histories from before and after the change
