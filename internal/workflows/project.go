@@ -241,6 +241,15 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				}
 				p.providerWait(s)
 			}
+			// A run that asks again gave its slot back first. Read after
+			// the request, that release would take the new slot away.
+			for r.Again {
+				var rel SlotReleased
+				if !released.ReceiveAsync(&rel) {
+					break
+				}
+				p.slotReleased(rel)
+			}
 			p.admit(r)
 		case spent:
 			var s SpendReport
@@ -469,7 +478,7 @@ func (p *projectWF) admit(r AdmitRequest) {
 	if p.refuseHeld(r) {
 		return
 	}
-	if r.Agent && r.Slots && !p.limitReached(workflow.Now(p.ctx)) {
+	if r.Agent && r.Slots && (r.Again || !p.limitReached(workflow.Now(p.ctx))) {
 		p.waitSlot(r)
 		return
 	}
@@ -480,11 +489,15 @@ func (p *projectWF) admit(r AdmitRequest) {
 
 // admitUnit takes an agent stage's daily-limit unit (FR-16 AC3). At the run
 // or spend limit it answers waiting_limit, and the owner is told once a
-// day; a granted request isn't answered here.
+// day; a granted request isn't answered here. A run that asks again has its
+// unit.
 func (p *projectWF) admitUnit(r AdmitRequest) core.Admission {
 	if p.refuseHeld(r) {
 		// A slot waiter granted while a hold began (work plan #178 D9).
 		return core.AdmitWaitingLimit
+	}
+	if r.Again {
+		return core.AdmitGranted
 	}
 	now := workflow.Now(p.ctx)
 	var adm core.Admission

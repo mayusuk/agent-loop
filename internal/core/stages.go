@@ -257,7 +257,7 @@ func (d *decision) stageResult(e StageResult) {
 	case contract.OutcomeFailed:
 		if !e.RetryAt.IsZero() {
 			// Its provider limited the run: no attempt is used (D13).
-			d.providerLimit(e.Scope, e.RetryAt, true)
+			d.providerLimit(e.Scope, e.RetryAt, true, true)
 			return
 		}
 		d.failed("FR-18 AC1 failed")
