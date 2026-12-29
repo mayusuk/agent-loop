@@ -16,13 +16,13 @@ func TestFR14AC2_WorkerAdvertisesDockerOnlyWhenTheDaemonAnswers(t *testing.T) {
 	up := func() bool { return true }
 	down := func() bool { return false }
 	stages := map[contract.Stage][]string{contract.StageImplement: {"agent", "docker"}, contract.StageReview: {"agent"}}
-	dockerQueue := workflows.CapabilityQueue([]string{"agent", "docker"})
+	dockerQueue := workflows.ProjectQueue("p", workflows.CapabilityQueue([]string{"agent", "docker"}))
 
 	caps, err := withDocker([]string{"agent"}, up)
 	if err != nil || !slices.Equal(caps, []string{"agent", "docker"}) {
 		t.Fatalf("with the daemon up: %q, %v", caps, err)
 	}
-	if !slices.Contains(workflows.WorkerQueues(caps, stages, false), dockerQueue) {
+	if !slices.Contains(workflows.WorkerQueues("p", caps, stages, false), dockerQueue) {
 		t.Errorf("a worker with docker doesn't poll %s", dockerQueue)
 	}
 
@@ -30,7 +30,7 @@ func TestFR14AC2_WorkerAdvertisesDockerOnlyWhenTheDaemonAnswers(t *testing.T) {
 	if err != nil || !slices.Equal(caps, []string{"agent"}) {
 		t.Fatalf("with the daemon down: %q, %v", caps, err)
 	}
-	if slices.Contains(workflows.WorkerQueues(caps, stages, false), dockerQueue) {
+	if slices.Contains(workflows.WorkerQueues("p", caps, stages, false), dockerQueue) {
 		t.Errorf("a worker without docker polls %s", dockerQueue)
 	}
 

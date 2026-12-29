@@ -56,8 +56,9 @@ func TestFR10AC3_DeploymentPauseReachesProjects(t *testing.T) {
 	}
 }
 
-// TECHNICAL-SPEC §6.4: queue names are the sorted capability set, and a
-// worker polls core and every stage queue its capabilities cover.
+// TECHNICAL-SPEC §6.4: a queue is named from its project and the sorted
+// capability set, and a worker polls the project's core queue and every stage
+// queue its capabilities cover.
 func TestFR14AC1_TaskQueues(t *testing.T) {
 	if q := CapabilityQueue(nil); q != "cap:agent" {
 		t.Errorf("default queue %q", q)
@@ -66,13 +67,13 @@ func TestFR14AC1_TaskQueues(t *testing.T) {
 		t.Errorf("queue %q", q)
 	}
 	stages := map[contract.Stage][]string{contract.StageImplement: nil, contract.StageReview: {"agent", "gpu"}}
-	if q := WorkerQueues([]string{"agent"}, stages, false); !slices.Equal(q, []string{CoreQueue, "cap:agent"}) {
+	if q := WorkerQueues("p", []string{"agent"}, stages, false); !slices.Equal(q, []string{"project/p/core", "project/p/cap:agent"}) {
 		t.Errorf("agent worker polls %v", q)
 	}
-	if q := WorkerQueues([]string{"gpu", "agent"}, stages, false); !slices.Equal(q, []string{CoreQueue, "cap:agent", "cap:agent+gpu"}) {
+	if q := WorkerQueues("p", []string{"gpu", "agent"}, stages, false); !slices.Equal(q, []string{"project/p/core", "project/p/cap:agent", "project/p/cap:agent+gpu"}) {
 		t.Errorf("gpu worker polls %v", q)
 	}
-	if q := WorkerQueues(nil, stages, false); !slices.Equal(q, []string{CoreQueue}) {
+	if q := WorkerQueues("p", nil, stages, false); !slices.Equal(q, []string{"project/p/core"}) {
 		t.Errorf("worker with no capabilities polls %v", q)
 	}
 }

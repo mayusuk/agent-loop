@@ -8,7 +8,6 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -50,17 +49,7 @@ func TestFR16AC4_RecordLimitRaiseHistory(t *testing.T) {
 	item := w.item()
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, approving())
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 	cfg := w.cfg
 	cfg.DailyRuns = 1
 	cfg.PollInterval = time.Second

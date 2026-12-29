@@ -195,33 +195,48 @@ func prepareComposeStack(t *testing.T, dir string, port int) {
 	}
 }
 
-// liveWorkers starts versioned workers for build on the core queue and the
-// agent capability queue.
+// liveWorkers starts build's server and a worker for a.Project with the
+// agent capability, on the project's own queues.
 func liveWorkers(t *testing.T, c client.Client, a *Activities, build string) func() {
 	t.Helper()
 	return liveWorkersOn(t, c, a, build, CoreQueue, CapabilityQueue(nil))
 }
 
-// liveWorkersOn starts versioned workers for build on the queues; the
-// core queue's also runs the workflows.
+// liveWorkersOn is liveWorkers for the project's queues named.
 func liveWorkersOn(t *testing.T, c client.Client, a *Activities, build string, queues ...string) func() {
 	t.Helper()
-	return liveWorkersWith(t, c, a, build, true, queues...)
+	stopServer := liveServer(t, c, build)
+	var own []string
+	for _, q := range queues {
+		own = append(own, ProjectQueue(a.Project, q))
+	}
+	stopActs := liveActivities(t, c, a, build, own...)
+	return func() { stopActs(); stopServer() }
 }
 
-// liveWorkersWith is liveWorkersOn, with the workflows left out of the
-// core queue's worker unless workflows is set.
-func liveWorkersWith(t *testing.T, c client.Client, a *Activities, build string, workflows bool, queues ...string) func() {
+// liveServer runs the workflows of build on the core queue, as server start
+// does, with no activities.
+func liveServer(t *testing.T, c client.Client, build string) func() {
+	t.Helper()
+	opts := WorkerOptions(build)
+	opts.LocalActivityWorkerOnly = true
+	wk := worker.New(c, CoreQueue, opts)
+	RegisterWorkflows(wk)
+	if err := wk.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return wk.Stop
+}
+
+// liveActivities polls the queues for a's activities with build, as
+// agent-loop worker does.
+func liveActivities(t *testing.T, c client.Client, a *Activities, build string, queues ...string) func() {
 	t.Helper()
 	var ws []worker.Worker
 	for _, q := range queues {
-		opts := WorkerOptions(build)
-		// An activity-only worker polls no workflow tasks of its build.
-		opts.DisableWorkflowWorker = !workflows
+		opts := ServeOnly(WorkerOptions(build), []string{a.Project})
+		opts.DisableWorkflowWorker = true
 		wk := worker.New(c, q, opts)
-		if q == CoreQueue && workflows {
-			RegisterWorkflows(wk)
-		}
 		RegisterActivities(wk, a)
 		if err := wk.Start(); err != nil {
 			t.Fatal(err)

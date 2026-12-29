@@ -134,6 +134,10 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		l.Close()
 		return fail(err)
 	}
+	if err := recordSharedQueues(ctx, c, db, time.Now(), stderr); err != nil {
+		l.Close()
+		return fail(err)
+	}
 
 	buildID := resolvedVersion()
 	opts := workflows.WorkerOptions(buildID)

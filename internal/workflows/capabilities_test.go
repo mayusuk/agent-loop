@@ -17,7 +17,7 @@ import (
 
 // TestFR14AC2_StageRunsOnItsCapabilityQueue: each stage's RunStage is
 // scheduled on the queue of the capabilities it requires, so a stage that
-// needs x runs only where a worker with x polls cap:agent+x, and it starts
+// needs x runs only where a worker with x polls the project's cap:agent+x, and it starts
 // with its first attempt (TECHNICAL-SPEC §6.4). That it can wait there
 // without a timeout is TestFR14AC2_QueuedStageHasNoScheduleTimeout.
 func TestFR14AC2_StageRunsOnItsCapabilityQueue(t *testing.T) {
@@ -45,7 +45,7 @@ func TestFR14AC2_StageRunsOnItsCapabilityQueue(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	want := []run{{"cap:agent", 1}, {"cap:agent+x", 1}}
+	want := []run{{"project/p/cap:agent", 1}, {"project/p/cap:agent+x", 1}}
 	if !slices.Equal(runs, want) {
 		t.Fatalf("RunStage calls %+v, want %+v", runs, want)
 	}
@@ -104,6 +104,7 @@ func TestFR14AC2_StageRunRecordsItsCapabilities(t *testing.T) {
 // start, applies (FR-14 AC2, work plan #162 D3).
 func TestFR14AC2_QueuedStageHasNoScheduleTimeout(t *testing.T) {
 	s := ItemSettings{
+		Project:   "p",
 		Policy:    core.Policy{Stages: map[contract.Stage]core.StageLimits{contract.StageReview: {TimeLimit: 7 * time.Minute}}},
 		StageCaps: map[contract.Stage][]string{contract.StageReview: {"x", "agent"}},
 	}
@@ -112,8 +113,8 @@ func TestFR14AC2_QueuedStageHasNoScheduleTimeout(t *testing.T) {
 		queue string
 		limit time.Duration
 	}{
-		{contract.StageReview, "cap:agent+x", 7 * time.Minute},
-		{contract.StageImplement, "cap:agent", core.DefaultTimeLimit}, // no caps, no limit: the defaults
+		{contract.StageReview, "project/p/cap:agent+x", 7 * time.Minute},
+		{contract.StageImplement, "project/p/cap:agent", core.DefaultTimeLimit}, // no caps, no limit: the defaults
 	} {
 		o := stageOptions(s, tc.stage)
 		if o.TaskQueue != tc.queue {

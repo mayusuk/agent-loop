@@ -113,8 +113,8 @@ func (e nameTakenError) Error() string {
 		e.name, strings.Join(e.holder, ","))
 }
 
-// runWorker runs the project's activities on the core queue and on every
-// stage queue the capabilities cover (TECHNICAL-SPEC §3, §6.4).
+// runWorker runs the project's activities on its core queue and on every
+// stage queue of it that the capabilities cover (TECHNICAL-SPEC §3, §6.4).
 func runWorker(args []string, stdout, stderr io.Writer) int {
 	const usage = "worker --capabilities <list> [--name <name>] [--config <path>]"
 	fl, cfg := newFlags("worker", stderr)
@@ -230,26 +230,32 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	opts.OnFatalError = onFatal       // a worker that stops polling stops the heartbeat (work plan #162 D2)
 	opts.DisableWorkflowWorker = true // the server runs the workflows
 	opts.Identity = fmt.Sprintf("%d@%s", os.Getpid(), host)
-	queues := workflows.WorkerQueues(caps, stageCaps(prof), prof.Environment.Set())
+	queues := workflows.WorkerQueues(name, caps, stageCaps(prof), prof.Environment.Set())
 	var workers []worker.Worker
 	defer func() {
 		for _, w := range slices.Backward(workers) {
 			w.Stop()
 		}
 	}()
-	for _, q := range queues {
+	poll := func(q string) error {
 		w, err := startWorker(c, q, opts, acts)
-		if err != nil {
+		if err == nil {
+			workers = append(workers, w)
+		}
+		return err
+	}
+	for _, q := range queues {
+		if err := poll(q); err != nil {
 			return fail(err)
 		}
-		workers = append(workers, w)
 	}
+	shared := &sharedQueues{project: name, profile: queues, store: db, start: poll, stdout: stdout, stderr: stderr}
 	added := newItemWorkers(opts, func(q string, o worker.Options) (worker.Worker, error) {
 		return startWorker(c, q, o, acts)
 	})
 	defer added.close()
 	items := &queueSet{caps: caps, stages: stageCaps(prof), project: name, runs: db,
-		profile: queues, added: map[string]func(){}, start: added.start, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
+		profile: queues, added: map[string]func(){}, start: added.start, shared: shared.poll, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
 	beat := func() error {
 		if err := heartbeat(ctx, check, db, host, caps, time.Now(), stderr); err != nil {
 			return err

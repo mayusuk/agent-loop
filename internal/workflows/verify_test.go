@@ -995,10 +995,10 @@ func TestINT65_EnvironmentStatusTexts(t *testing.T) {
 
 func TestTECH64_WorkersPollTheEnvironmentChecksQueue(t *testing.T) {
 	stages := map[contract.Stage][]string{contract.StageImplement: nil, contract.StageAddress: {"agent", "gpu"}, contract.StageReview: nil}
-	if q := WorkerQueues([]string{"agent", "docker"}, stages, true); !slices.Equal(q, []string{CoreQueue, "cap:agent", "cap:agent+docker"}) {
+	if q := WorkerQueues("p", []string{"agent", "docker"}, stages, true); !slices.Equal(q, []string{"project/p/core", "project/p/cap:agent", "project/p/cap:agent+docker"}) {
 		t.Errorf("queues %v", q)
 	}
-	if q := WorkerQueues([]string{"agent"}, stages, true); !slices.Equal(q, []string{CoreQueue, "cap:agent"}) {
+	if q := WorkerQueues("p", []string{"agent"}, stages, true); !slices.Equal(q, []string{"project/p/core", "project/p/cap:agent"}) {
 		t.Errorf("a worker without docker polls %v", q)
 	}
 }

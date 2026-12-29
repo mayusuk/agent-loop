@@ -8,7 +8,6 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -42,14 +41,7 @@ func TestT8_RecordSlotHistories(t *testing.T) {
 
 	w := newWF(t)
 	w.a.Now = time.Now
-	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
-	RegisterWorkflows(wk)
-	wk.RegisterWorkflowWithOptions(slotStub, workflow.RegisterOptions{Name: "slotStub"})
-	RegisterActivities(wk, w.a)
-	if err := wk.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer wk.Stop()
+	defer historyWorkers(t, c, w.a)()
 
 	dep, err := c.SignalWithStartWorkflow(ctx, DeploymentID, SignalLimits, LimitsSignal{AgentRuns: 1},
 		client.StartWorkflowOptions{ID: DeploymentID, TaskQueue: CoreQueue}, DeploymentWorkflow, DeploymentState{EventLimit: 5})

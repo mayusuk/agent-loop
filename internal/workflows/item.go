@@ -149,12 +149,15 @@ func (w *itemWF) limitTimer() workflow.Future {
 	return w.limit
 }
 
-func (w *itemWF) coreCtx(ctx workflow.Context) workflow.Context { return coreOpts(ctx) }
+func (w *itemWF) coreCtx(ctx workflow.Context) workflow.Context {
+	return coreOpts(ctx, w.in.Settings.Project)
+}
 
-// coreOpts are the options of an adapter activity on the core queue.
-func coreOpts(ctx workflow.Context) workflow.Context {
+// coreOpts are the options of an adapter activity, on the project's core
+// queue.
+func coreOpts(ctx workflow.Context, project string) workflow.Context {
 	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
+		TaskQueue:           ProjectQueue(project, CoreQueue),
 		StartToCloseTimeout: 5 * time.Minute,
 		// Adapter activities are idempotent, so Temporal retries them
 		// with backoff until they succeed (TECHNICAL-SPEC §6.5).
@@ -657,7 +660,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 // project and records the run's end. ok is false when the run errored or was
 // stopped.
 func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest) (core.Event, StageReport, bool) {
-	cctx := coreOpts(ctx)
+	cctx := coreOpts(ctx, s.Project)
 	// The run is recorded with the capabilities its queue is named from,
 	// the item's own (TECHNICAL-SPEC §6.4, work plan #525 D9). An
 	// activity's input isn't replayed, so this needs no version.
@@ -678,7 +681,7 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 	err := workflow.ExecuteActivity(sctx, acts.RunStage, req).Get(ctx, &rep)
 	end := RunEnd{RunID: a.RunID, LogPath: rep.LogPath}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
-	dctx = coreOpts(dctx)
+	dctx = coreOpts(dctx, s.Project)
 	var e core.Event
 	switch {
 	case ctx.Err() != nil:
@@ -733,7 +736,7 @@ const (
 // review records (owner decision on #100, work plan #100 D2).
 func (w *itemWF) resolveFindings(ctx workflow.Context, req ResolveRequest) {
 	rctx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
+		TaskQueue:           ProjectQueue(w.in.Settings.Project, CoreQueue),
 		StartToCloseTimeout: resolveTimeout,
 		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2,
 			MaximumInterval: time.Minute, MaximumAttempts: resolveAttempts},
@@ -743,11 +746,11 @@ func (w *itemWF) resolveFindings(ctx workflow.Context, req ResolveRequest) {
 	}
 }
 
-// treeOpts are the options of an activity on the core queue that makes a tree
-// of the repository.
-func treeOpts(ctx workflow.Context) workflow.Context {
+// treeOpts are the options of an activity on the project's core queue that
+// makes a tree of the repository.
+func treeOpts(ctx workflow.Context, project string) workflow.Context {
 	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
+		TaskQueue:           ProjectQueue(project, CoreQueue),
 		StartToCloseTimeout: 30 * time.Minute,
 		HeartbeatTimeout:    heartbeatTimeout,
 		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
@@ -761,7 +764,7 @@ func (w *itemWF) updateBase(ctx workflow.Context, a core.UpdateBase) core.Event 
 		return nil
 	}
 	var rep BaseUpdateReport
-	if err := workflow.ExecuteActivity(treeOpts(ctx), acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
+	if err := workflow.ExecuteActivity(treeOpts(ctx, w.in.Settings.Project), acts.UpdateBase, BaseUpdateRequest{Item: w.in.Item, Action: a}).Get(ctx, &rep); err != nil {
 		return nil
 	}
 	return rep.Event()
@@ -825,14 +828,14 @@ func (w *itemWF) merge(ctx workflow.Context, a core.Merge) core.Event {
 	return mr
 }
 
-// stageOptions are RunStage's activity options: the stage's capability
-// queue, its time limit from the start, one attempt, and no
+// stageOptions are RunStage's activity options: the project's queue for the
+// stage's capabilities, its time limit from the start, one attempt, and no
 // schedule-to-start or schedule-to-close timeout, so a stage queued for a
 // capable host waits there without using an attempt or its time limit
 // (FR-14 AC2, TECHNICAL-SPEC §6.4, work plan #162 D3).
 func stageOptions(s ItemSettings, stage contract.Stage) workflow.ActivityOptions {
 	return workflow.ActivityOptions{
-		TaskQueue:           CapabilityQueue(s.StageCaps[stage]),
+		TaskQueue:           ProjectQueue(s.Project, CapabilityQueue(s.StageCaps[stage])),
 		StartToCloseTimeout: stageLimit(s.Policy, stage),
 		HeartbeatTimeout:    heartbeatTimeout,
 		WaitForCancellation: true,

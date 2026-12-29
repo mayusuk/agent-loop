@@ -37,6 +37,9 @@ type queueSet struct {
 	// run in progress goes on after that.
 	added map[string]func()
 	start func(queue string) (stop func(), err error)
+	// shared reports whether the project owns the shared queues of 0.6.0. A
+	// waiting run may then be on the one beside its project's queue.
+	shared func(ctx context.Context) bool
 	// outdated says why the profile on disk isn't the one the worker runs
 	// stages by, or nil. A queue that isn't the profile's may then have a new
 	// item's run, whose stage the worker would run under the old runner, so
@@ -54,7 +57,10 @@ func (s *queueSet) poll(ctx context.Context) {
 	if readErr != nil {
 		fmt.Fprintf(s.stderr, "agent-loop worker: reading the queues of items in progress: %v\n", readErr)
 	}
-	want := slices.DeleteFunc(workflows.ItemQueues(s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.profile, q) })
+	want := slices.DeleteFunc(workflows.ItemQueues(s.project, s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.profile, q) })
+	if s.shared(ctx) {
+		want = append(want, workflows.SharedQueues(s.project, want)...)
+	}
 	if len(want)+len(s.added) == 0 {
 		return
 	}

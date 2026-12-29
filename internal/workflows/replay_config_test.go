@@ -8,7 +8,6 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 )
 
 // configHistories are project runs that take a config signal (TECHNICAL-SPEC
@@ -43,13 +42,7 @@ func TestFR12AC5_RecordConfigSignalHistory(t *testing.T) {
 
 	w := newWF(t)
 	w.a.Now = time.Now
-	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
-	RegisterWorkflows(wk)
-	RegisterActivities(wk, w.a)
-	if err := wk.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer wk.Stop()
+	defer historyWorkers(t, c, w.a)()
 
 	cfg := w.cfg
 	cfg.PollInterval = time.Second

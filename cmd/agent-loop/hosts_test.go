@@ -49,12 +49,12 @@ func TestFR14AC1_ProfileStageCapabilitiesMapToWorkerQueues(t *testing.T) {
 		caps string
 		want []string
 	}{
-		{"agent", []string{"core", "cap:agent"}},
-		{"agent,x", []string{"core", "cap:agent", "cap:agent+x"}},
-		{"x", []string{"core"}},
-		{"x,agent,docker", []string{"core", "cap:agent", "cap:agent+x"}},
+		{"agent", []string{"project/widgets/core", "project/widgets/cap:agent"}},
+		{"agent,x", []string{"project/widgets/core", "project/widgets/cap:agent", "project/widgets/cap:agent+x"}},
+		{"x", []string{"project/widgets/core"}},
+		{"x,agent,docker", []string{"project/widgets/core", "project/widgets/cap:agent", "project/widgets/cap:agent+x"}},
 	} {
-		if got := workflows.WorkerQueues(parseCapabilities(c.caps), caps, false); !reflect.DeepEqual(got, c.want) {
+		if got := workflows.WorkerQueues("widgets", parseCapabilities(c.caps), caps, false); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("worker --capabilities %s polls %v, want %v", c.caps, got, c.want)
 		}
 	}

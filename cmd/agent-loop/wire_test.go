@@ -153,7 +153,7 @@ func TestProjectConfigFromProfile(t *testing.T) {
 		c.PollInterval != 60*time.Second || c.Item.Policy.MaxRounds != 3 || c.Item.Policy.Stages["implement"].Attempts != 2 {
 		t.Fatalf("project config %+v", c)
 	}
-	if q := workflows.WorkerQueues([]string{"agent"}, stageCaps(prof), false); strings.Join(q, ",") != "core,cap:agent" {
+	if q := workflows.WorkerQueues(name, []string{"agent"}, stageCaps(prof), false); strings.Join(q, ",") != "project/widgets/core,project/widgets/cap:agent" {
 		t.Fatalf("queues %v", q)
 	}
 }

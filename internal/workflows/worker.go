@@ -41,7 +41,7 @@ func RegisterWorkflows(r worker.WorkflowRegistry) {
 
 // RegisterActivities registers a's activities, and sets its heartbeat hook
 // to Temporal's activity heartbeat (TECHNICAL-SPEC §6.5, #20 D1). Register
-// it on the core queue and on every capability queue the worker polls.
+// it on every queue the worker polls.
 func RegisterActivities(r worker.ActivityRegistry, a *Activities) {
 	if a.Heartbeat == nil {
 		a.Heartbeat = func(ctx context.Context) {

@@ -87,7 +87,7 @@ func MintWorkflow(ctx workflow.Context, in MintInput) error {
 	defer w.tellProject()
 
 	var id string
-	if err := workflow.ExecuteActivity(coreOpts(ctx), acts.NextMintID).Get(ctx, &id); err != nil {
+	if err := workflow.ExecuteActivity(coreOpts(ctx, in.Settings.Project), acts.NextMintID).Get(ctx, &id); err != nil {
 		return err
 	}
 	// The run ID names this execution, so a reused mint ID gives a new
@@ -159,7 +159,7 @@ func (w *mintWF) decide(e core.Event) {
 }
 
 func (w *mintWF) do(a core.Action) error {
-	ctx := coreOpts(w.ctx)
+	ctx := coreOpts(w.ctx, w.in.Settings.Project)
 	switch a := a.(type) {
 	case core.RunStage:
 		w.next = &a

@@ -242,7 +242,7 @@ func (w *planWF) checkTasks() {
 	}
 	w.events++
 	var all bool
-	if err := workflow.ExecuteActivity(coreOpts(w.ctx), acts.PlanTasks, PlanTasksRequest{Items: w.s.Items}).Get(w.ctx, &all); err != nil {
+	if err := workflow.ExecuteActivity(coreOpts(w.ctx, w.in.Settings.Project), acts.PlanTasks, PlanTasksRequest{Items: w.s.Items}).Get(w.ctx, &all); err != nil {
 		workflow.GetLogger(w.ctx).Error("plan tasks not read", "plan", w.s.PlanKey, "error", err)
 		return
 	}
@@ -311,7 +311,7 @@ func (w *planWF) version(v PlanVersionReport) {
 // read reads the plan's latest version on the base branch.
 func (w *planWF) read() (PlanVersionReport, bool) {
 	var v PlanVersionReport
-	cctx := coreOpts(w.ctx)
+	cctx := coreOpts(w.ctx, w.in.Settings.Project)
 	if err := workflow.ExecuteActivity(cctx, acts.PlanVersion, w.s.PlanKey).Get(w.ctx, &v); err != nil {
 		workflow.GetLogger(w.ctx).Error("plan version not read", "plan", w.s.PlanKey, "error", err)
 		return v, false
@@ -348,7 +348,7 @@ func (w *planWF) decide(e core.Event) {
 			w.view.NextAction = a.Kind()
 		}
 	}
-	planActions(w.ctx, s, actions, w.detail, w.in.WorkflowID)
+	planActions(w.ctx, w.in.Settings.Project, s, actions, w.detail, w.in.WorkflowID)
 	if s.State != before {
 		w.tell()
 	}
@@ -359,8 +359,8 @@ func (w *planWF) decide(e core.Event) {
 // comment on the proposal and the tracking item, and the decision record
 // (#155 D11, work plan #160 D2).
 // Materialise, EndPlan and Wait are the caller's.
-func planActions(ctx workflow.Context, s core.PlanState, actions []core.Action, detail, wf string) {
-	cctx := coreOpts(ctx)
+func planActions(ctx workflow.Context, project string, s core.PlanState, actions []core.Action, detail, wf string) {
+	cctx := coreOpts(ctx, project)
 	for _, a := range actions {
 		var err error
 		switch a := a.(type) {
@@ -420,7 +420,7 @@ func (w *planWF) admit(ctx workflow.Context, runID string) bool {
 }
 
 // run is one materialise run: admission, then the Materialise activity on
-// the core queue. Its time limit counts from the admitted start; a time
+// the project's core queue. Its time limit counts from the admitted start; a time
 // limit is StageTimedOut, and an activity that errors or loses its worker
 // is StageCrashed, rerun with the same attempt (D42, work plan #159 D9).
 func (w *planWF) run(a core.Materialise) core.Event {
@@ -435,7 +435,7 @@ func (w *planWF) run(a core.Materialise) core.Event {
 		w.seen = v.seen()
 	}
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
+		TaskQueue:           ProjectQueue(w.in.Settings.Project, CoreQueue),
 		StartToCloseTimeout: stageLimit(w.in.Settings.Policy, core.StageMaterialise),
 		HeartbeatTimeout:    heartbeatTimeout,
 		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},

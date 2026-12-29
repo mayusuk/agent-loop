@@ -69,7 +69,7 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 	var cc CoderCommitsReport
 	if head.Head != "" && !w.onHold() && len(a.Unchecked) > 0 {
 		req := CoderCommitsRequest{Head: head.Head, Passed: a.Passed, Unchecked: a.Unchecked}
-		if err := workflow.ExecuteActivity(treeOpts(ctx), acts.CoderCommits, req).Get(ctx, &cc); err != nil {
+		if err := workflow.ExecuteActivity(treeOpts(ctx, w.in.Settings.Project), acts.CoderCommits, req).Get(ctx, &cc); err != nil {
 			return nil
 		}
 		// Every answer below says what this one found.
@@ -105,7 +105,7 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 		w.log(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
 	}
 	opts := stageOptions(s, a.Stage)
-	opts.TaskQueue = CapabilityQueue(run.Caps)
+	opts.TaskQueue = ProjectQueue(s.Project, CapabilityQueue(run.Caps))
 	var rep EnvironmentReport
 	err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opts), acts.CheckEnvironment,
 		EnvironmentRequest{RunID: a.RunID, Head: head.Head, Stage: a.Stage}).Get(ctx, &rep)
@@ -126,7 +126,7 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 		end.Result = string(rep.Answer)
 	}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
-	w.log(workflow.ExecuteActivity(coreOpts(dctx), acts.RunFinished, end).Get(dctx, nil))
+	w.log(workflow.ExecuteActivity(w.coreCtx(dctx), acts.RunFinished, end).Get(dctx, nil))
 	if ctx.Err() != nil {
 		return nil
 	}

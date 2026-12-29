@@ -69,14 +69,34 @@ const (
 	// QueryState is every workflow's state query, for the board.
 	QueryState = "state"
 
-	// CoreQueue is the task queue of the workflows and the adapter-only
-	// activities; every worker polls it (TECHNICAL-SPEC §6.4).
+	// CoreQueue is the task queue of every project's workflows, which only
+	// the server polls for workflow tasks. Up to 0.6.0 the adapter-only
+	// activities ran on it too (TECHNICAL-SPEC §6.4).
 	CoreQueue = "core"
 )
 
-// CapabilityQueue is the task queue of a stage that requires caps: "cap:"
-// and the sorted set joined with "+", for example cap:agent (TECHNICAL-SPEC
-// §6.4). No capabilities means the default, agent.
+// ProjectQueue is the project's own task queue for the activities that a
+// deployment with one project, up to 0.6.0, ran on queue: project/<name>/core
+// or project/<name>/cap:<set> (TECHNICAL-SPEC §6.4). Only a worker that has
+// loaded the project polls it, so a host that can't load it never takes its
+// work (FR-15 AC4).
+func ProjectQueue(project, queue string) string { return ProjectID(project) + "/" + queue }
+
+// SharedQueues are the 0.6.0 queues beside the project's own queues, which
+// the project that 0.6.0 ran still has work on (TECHNICAL-SPEC §6.4 "The
+// shared queues of 0.6.0"). 0.8.0 drops them.
+func SharedQueues(project string, queues []string) []string {
+	var out []string
+	for _, q := range queues {
+		out = append(out, strings.TrimPrefix(q, ProjectQueue(project, "")))
+	}
+	return out
+}
+
+// CapabilityQueue names the queue of a stage that requires caps, within its
+// project (ProjectQueue): "cap:" and the sorted set joined with "+", for
+// example cap:agent (TECHNICAL-SPEC §6.4). No capabilities means the
+// default, agent.
 func CapabilityQueue(caps []string) string {
 	if len(caps) == 0 {
 		caps = []string{"agent"}
@@ -86,14 +106,14 @@ func CapabilityQueue(caps []string) string {
 	return "cap:" + strings.Join(slices.Compact(c), "+")
 }
 
-// WorkerQueues are the queues a worker with caps polls: core, and every
-// stage queue of the profile whose capability set is a subset of caps
-// (TECHNICAL-SPEC §6.4).
+// WorkerQueues are the project's queues that a worker with caps polls: its
+// core queue, and every stage queue of the profile whose capability set is a
+// subset of caps (TECHNICAL-SPEC §6.4).
 //
 // environment says that the project has one, so its coder stages' environment
 // checks have queues too.
-func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string, environment bool) []string {
-	out := []string{CoreQueue}
+func WorkerQueues(project string, caps []string, stageCaps map[contract.Stage][]string, environment bool) []string {
+	out := []string{ProjectQueue(project, CoreQueue)}
 	sets := slices.Collect(maps.Values(stageCaps))
 	if environment {
 		for _, st := range []contract.Stage{contract.StageImplement, contract.StageAddress} {
@@ -103,7 +123,7 @@ func WorkerQueues(caps []string, stageCaps map[contract.Stage][]string, environm
 		}
 	}
 	for _, sc := range sets {
-		if q := CapabilityQueue(sc); covers(caps, sc) && !slices.Contains(out, q) {
+		if q := ProjectQueue(project, CapabilityQueue(sc)); covers(caps, sc) && !slices.Contains(out, q) {
 			out = append(out, q)
 		}
 	}
@@ -120,15 +140,15 @@ func covers(caps, set []string) bool {
 	return !slices.ContainsFunc(set, func(c string) bool { return !slices.Contains(caps, c) })
 }
 
-// ItemQueues are the queues that a worker with caps polls besides the
-// profile's: those of the runs that wait with the sets in waiting, which no
+// ItemQueues are the project's queues that a worker with caps polls besides
+// the profile's: those of the runs that wait with the sets in waiting, which no
 // stage of the profile has any more, where caps cover what the run needs
 // (TECHNICAL-SPEC §6.4, #639).
-func ItemQueues(caps []string, stageCaps map[contract.Stage][]string, waiting [][]string) []string {
+func ItemQueues(project string, caps []string, stageCaps map[contract.Stage][]string, waiting [][]string) []string {
 	var out []string
 	for _, set := range waiting {
-		q := CapabilityQueue(set)
-		if !currentQueue(stageCaps, q) && covers(caps, RunNeeds(stageCaps, set)) && !slices.Contains(out, q) {
+		q := ProjectQueue(project, CapabilityQueue(set))
+		if !currentQueue(stageCaps, CapabilityQueue(set)) && covers(caps, RunNeeds(stageCaps, set)) && !slices.Contains(out, q) {
 			out = append(out, q)
 		}
 	}
