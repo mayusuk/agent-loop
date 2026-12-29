@@ -11,7 +11,7 @@ Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code
 
 ## Context
 
-- The plan is `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md` (PR #674, tracking #664). The owner approved D1 to D12 on 2026-12-29, with rulings on the three conflicts (D6, D7, D11). "0.7.0 plan Dn" in the specs means those. "#665 Dn" means the decisions below.
+- The plan is `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md` (PR #674, tracking #664). The owner approved D1 to D12 on 2026-12-29, with rulings on the three conflicts (D6, D7, D11). "0.7.0 plan Dn" in the specs means those. "#665 Dn" means the decisions below: details the plan left open, settled so that T2 to T8 agree on them. Each is already in the spec section it cites.
 - Tasks T2 to T8 name their tests after acceptance criteria, so new behaviour gets new AC IDs. No existing ID changes.
 - Checked in the code: `DeploymentWorkflow` schedules no activity, and the Go SDK's replay compares an activity's ID and type but not its queue, so new queue names need no version guard.
 
@@ -37,8 +37,6 @@ Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code
 - `sh scripts/validate-plans.sh` and the doc tests pass.
 
 ## Decisions
-
-Details the plan left open, settled here so that T2 to T8 agree on them. Each is in the spec section it cites.
 
 - **D1** [gap] TECHNICAL-SPEC §6.4 (plan D2): the server records the owner of the shared 0.6.0 queues right after it has checked for unregistered projects, so before its workflow worker starts. It writes the record once: the one project whose workflow runs, or none. When several run, which only a lost projection can cause, it records none and warns. A worker looks for the record on every heartbeat until there is one. Why: a new 0.7.0 deployment also has a first start, and a worker can start before the server.
 - **D2** [gap] TECHNICAL-SPEC §10 (plan D4): the `hosts` table's new column keeps, per project, when a worker under the name last served it, and when one last couldn't load it and why, as `build_id` does per build. A row with no value serves no project. Why: two workers can share a name, and a 0.6.0 worker takes nothing from the new queues.
