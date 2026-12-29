@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -63,26 +65,18 @@ type Service struct {
 
 	Workflows  Workflows
 	Projection Projection
-	// Projects are the registered project names.
-	Projects []string
-	// StageCaps are each project's stages' required capabilities, from
-	// its profile, for the capable-host wait (FR-14 AC2). A stage that
-	// isn't listed needs the default, agent.
-	StageCaps map[string]map[contract.Stage][]string
 	// BuildID is the server's build (its release version). A workflow
 	// pinned to it never shows the build wait (work plan #529 D1).
 	BuildID string
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
-	// Reloader reads a project's profile again for ProjectReload (#525);
-	// nil refuses reloads. Running is each project's config as the server
-	// last sent it, at start or by a reload, which a reload's server
-	// changes are counted from (work plan #525 D4). A reload replaces it
-	// and the project's StageCaps; once the Service serves, read and
-	// write both only under the reload state's lock.
-	Reloader Reloader
-	Running  map[string]workflows.ProjectConfig
-	reload   reloads
+
+	// projects are the registered projects, loaded or not, changed with
+	// SetProject and RemoveProject.
+	projects projectSet
+	// reloading is held for a whole reload, validation and signal included,
+	// so reloads run one after the other (work plan #525 D6).
+	reloading sync.Mutex
 }
 
 var _ apiv1.AgentLoopServer = (*Service)(nil)
@@ -97,16 +91,17 @@ func (s *Service) now() time.Time {
 // Board lists every claimed item of each project, with the project's and
 // deployment's waits that have no label: a pause and the daily limit
 // (FR-11 AC1), a stage waiting for a capable host, and a workflow waiting
-// for a worker of its build. It also lists the hosts with their
+// for a worker of its build. A project the server couldn't load is listed
+// too, with the error (FR-15 AC5). It also lists the hosts with their
 // capabilities and health (FR-11 AC4).
 func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.BoardReply, error) {
-	projects := slices.Clone(s.Projects)
-	slices.Sort(projects)
-	if req.GetProject() != "" {
-		if err := s.known(req.GetProject()); err != nil {
-			return nil, err
+	projects := s.projects.all()
+	names := slices.Sorted(maps.Keys(projects))
+	if p := req.GetProject(); p != "" {
+		if _, ok := projects[p]; !ok {
+			return nil, unknownProject(p)
 		}
-		projects = []string{req.GetProject()}
+		names = []string{p}
 	}
 	out := &apiv1.BoardReply{}
 	if d, err := s.Workflows.QueryDeployment(ctx); err != nil {
@@ -127,12 +122,13 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 		out.Hosts = append(out.Hosts, &apiv1.BoardHost{Name: h.Name, Capabilities: h.Capabilities, Healthy: h.Healthy(now), LastSeenSecondsAgo: ago})
 	}
 	builds := s.buildWaits(ctx, hosts, now)
-	for _, p := range projects {
-		pb := &apiv1.ProjectBoard{Name: p}
+	for _, p := range names {
+		proj := projects[p]
+		pb := &apiv1.ProjectBoard{Name: p, NotLoaded: proj.NotLoaded}
 		v, err := s.Workflows.QueryProject(ctx, p)
 		if err != nil {
 			pb.Unknown = true
-			pb.Error = notRunning(err, "project "+p)
+			pb.Error = proj.notRunning(err, p)
 		} else {
 			pb.Paused = v.State.Paused
 			pb.DailyLimitReached = v.DailyLimitReached
@@ -147,7 +143,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "board: %v", err)
 				}
-				if caps := s.runCaps(p, contract.StageMint, q.Caps, q.CapsRecorded); q.Queued && !capableHost(hosts, caps, now) {
+				if caps := proj.runCaps(contract.StageMint, q.Caps, q.CapsRecorded); q.Queued && !capableHost(hosts, caps, now) {
 					pb.Plans[0].Reason = CapableHostWait(caps)
 				}
 			}
@@ -173,7 +169,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				// work plan #161 D7).
 				r.WaitReason = workflows.SlotWait
 			} else if r.QueuedStage != "" {
-				if caps := s.runCaps(p, r.QueuedStage, r.QueuedCaps, r.QueuedCapsRecorded); !capableHost(hosts, caps, now) {
+				if caps := proj.runCaps(r.QueuedStage, r.QueuedCaps, r.QueuedCapsRecorded); !capableHost(hosts, caps, now) {
 					r.WaitReason = CapableHostWait(caps)
 				}
 			}
@@ -292,7 +288,12 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 	r, err := s.Workflows.Mint(ctx, req.GetProject())
 	switch {
 	case errors.Is(err, ErrNotRunning), errors.Is(err, ErrStarting):
-		return nil, status.Error(codes.FailedPrecondition, notRunning(err, "project "+req.GetProject()))
+		p, _ := s.projects.get(req.GetProject())
+		msg := p.notRunning(err, req.GetProject())
+		if p.NotLoaded != "" && errors.Is(err, ErrNotRunning) {
+			msg += ", because the server couldn't load it: " + p.NotLoaded
+		}
+		return nil, status.Error(codes.FailedPrecondition, msg)
 	case err != nil:
 		return nil, status.Errorf(codes.Unavailable, "mint: %v", err)
 	case r.Refused != "":
@@ -309,16 +310,16 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 // FR-17 AC9). A plan in any other state, or one with no running workflow,
 // is FAILED_PRECONDITION naming why (work plan #160 D1, D5).
 func (s *Service) PlanAbandon(ctx context.Context, req *apiv1.PlanAbandonRequest) (*apiv1.PlanAbandonReply, error) {
-	project := req.GetProject()
+	project, names := req.GetProject(), s.projects.names()
 	switch {
 	case req.GetPlan() == "":
 		return nil, status.Error(codes.InvalidArgument, "name the plan to abandon")
-	case len(s.Projects) == 0:
+	case len(names) == 0:
 		return nil, status.Error(codes.FailedPrecondition, "no projects are registered, so there is no plan to abandon")
-	case project == "" && len(s.Projects) == 1:
-		project = s.Projects[0]
+	case project == "" && len(names) == 1:
+		project = names[0]
 	case project == "":
-		return nil, status.Errorf(codes.InvalidArgument, "name the plan's project with --project: registered projects are %s", strings.Join(slices.Sorted(slices.Values(s.Projects)), ", "))
+		return nil, status.Errorf(codes.InvalidArgument, "name the plan's project with --project: registered projects are %s", strings.Join(names, ", "))
 	default:
 		if err := s.known(project); err != nil {
 			return nil, err
@@ -368,11 +369,25 @@ func notRunning(err error, what string) string {
 	return err.Error()
 }
 
+// notRunning is notRunning for the project's own workflow. A project the
+// server skipped gets no hint to start the server, which is what skipped it
+// (work plan #667 D2).
+func (p Project) notRunning(err error, name string) string {
+	if p.NotLoaded != "" && errors.Is(err, ErrNotRunning) {
+		return "project " + name + " isn't running"
+	}
+	return notRunning(err, "project "+name)
+}
+
 func (s *Service) known(project string) error {
-	if !slices.Contains(s.Projects, project) {
-		return status.Errorf(codes.NotFound, "project %q isn't registered in the deployment config", project)
+	if _, ok := s.projects.get(project); !ok {
+		return unknownProject(project)
 	}
 	return nil
+}
+
+func unknownProject(name string) error {
+	return status.Errorf(codes.NotFound, "project %q isn't registered in the deployment config", name)
 }
 
 var itemCommands = map[apiv1.ItemCommandKind]core.Command{
@@ -482,8 +497,7 @@ func (s *Service) ItemLog(ctx context.Context, req *apiv1.ItemLogRequest) (*apiv
 			return nil, err
 		}
 	} else {
-		projects = slices.Clone(s.Projects)
-		slices.Sort(projects)
+		projects = s.projects.names()
 	}
 	var (
 		found   string

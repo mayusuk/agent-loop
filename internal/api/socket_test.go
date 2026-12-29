@@ -129,7 +129,7 @@ func TestT13_GatewayNeedsBearerToken(t *testing.T) {
 	}
 	defer db.Close()
 	wf := &stubWorkflows{}
-	srv := httptest.NewServer(Gateway(&Service{Workflows: wf, Projection: db, Projects: []string{"p"}, Now: time.Now}, "s3cret"))
+	srv := httptest.NewServer(Gateway(withProject(&Service{Workflows: wf, Projection: db, Now: time.Now}, "p", Project{}), "s3cret"))
 	defer srv.Close()
 	post := func(path, auth, body string) (int, string) {
 		t.Helper()

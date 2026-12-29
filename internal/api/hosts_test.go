@@ -37,11 +37,8 @@ func hostsService(t *testing.T) (*Service, *projection.DB) {
 			t.Fatal(err)
 		}
 	}
-	s := &Service{
-		Workflows: &stubWorkflows{}, Projection: db, Projects: []string{"p"},
-		StageCaps: map[string]map[contract.Stage][]string{"p": {contract.StageReview: {"x", "agent"}}},
-		Now:       func() time.Time { return hostsNow },
-	}
+	s := &Service{Workflows: &stubWorkflows{}, Projection: db, Now: func() time.Time { return hostsNow }}
+	setCaps(s, "p", contract.StageReview, []string{"x", "agent"})
 	return s, db
 }
 
@@ -174,7 +171,7 @@ func TestFR14AC2_CapableHostWaitText(t *testing.T) {
 func TestFR14AC2_BoardShowsTheMintsCapableHostWait(t *testing.T) {
 	s, db := hostsService(t)
 	ctx := context.Background()
-	s.StageCaps["p"][contract.StageMint] = []string{"agent", "x"}
+	setCaps(s, "p", contract.StageMint, []string{"agent", "x"})
 	s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
 		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1", StageRunID: "m1"},
 	}}}
@@ -218,7 +215,7 @@ func mintBoardService(t *testing.T, caps []string, waiters bool) (*Service, *pro
 	t.Helper()
 	s, db := hostsService(t)
 	if caps != nil {
-		s.StageCaps["p"][contract.StageMint] = caps
+		setCaps(s, "p", contract.StageMint, caps)
 	}
 	st := workflows.ProjectState{Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1", StageRunID: "m1"}}
 	if waiters {
@@ -344,7 +341,7 @@ func TestFR14AC2_HeldMintReusingATerminatedMintsIDShowsNoWait(t *testing.T) {
 // docker too.
 func TestFR14AC2_AnOldSetNeedsDockerOnceAStageUsesIt(t *testing.T) {
 	s, db := hostsService(t)
-	s.StageCaps["p"] = map[contract.Stage][]string{contract.StageReview: {"agent", "docker"}}
+	setCaps(s, "p", contract.StageReview, []string{"agent", "docker"})
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
 	if err := db.StartRun(context.Background(), projection.StageRun{RunID: "r42", Project: "p", Item: "42", Stage: contract.StageReview, Attempt: 1, Started: hostsNow, Caps: []string{"agent"}}); err != nil {
 		t.Fatal(err)

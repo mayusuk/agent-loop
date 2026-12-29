@@ -289,16 +289,12 @@ func TestFR14AC2_BoardJudgesWaitsByTheItemsCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
+	p := loadServer(t, dep, 0)[0]
+	got := p.apiProject(dep).Config.Item.StageCaps
+	if len(got) == 0 || !reflect.DeepEqual(got, p.cfg.Item.StageCaps) {
+		t.Fatalf("board stage caps %v, want %v", got, p.cfg.Item.StageCaps)
 	}
-	cfg := projectConfig(name, prof)
-	got := boardStageCaps(cfg)
-	if len(got) != 1 || !reflect.DeepEqual(got["widgets"], cfg.Item.StageCaps) {
-		t.Fatalf("board stage caps %v, want widgets: %v", got, cfg.Item.StageCaps)
-	}
-	if q := workflows.CapabilityQueue(got["widgets"][contract.StageReview]); q != "cap:agent+x" {
+	if q := workflows.CapabilityQueue(got[contract.StageReview]); q != "cap:agent+x" {
 		t.Fatalf("review on %s, want cap:agent+x", q)
 	}
 }
