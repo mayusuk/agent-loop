@@ -290,7 +290,7 @@ Only the list of projects is read again. A loaded project keeps the profile the 
 - **At most once for each run.** Only workers with `docker` poll the queue it moves to. The item keeps the set it started with (#523 D-b), so a later run of the stage can be handed back too.
 - **Mint runs** are handed back in the same way. An environment check never is, because it always requires `docker` (#665 D11).
 - **Older histories.** The new step is behind `workflow.GetVersion`, so a history recorded before it replays.
-- **Workflows that stay on 0.6.0.** The stage request says that its workflow can take a hand-back. A request that doesn't say so comes from an item, mint or plan that stays on 0.6.0 (§6.3 "Upgrades"), whose code would read the new result as a lost worker. The worker then runs the stage as 0.6.0 does, so the run fails on a host without Docker, and never runs in a weaker sandbox. This is the one exception to FR-14 AC5 (#665 D20).
+- **Runs that 0.6.0 queued, and workflows that stay on 0.6.0.** The stage request says that its workflow can take a hand-back. Two kinds of request don't say so: one that 0.6.0 queued before the upgrade, which keeps the input 0.6.0 gave it also when its workflow moves (§6.3 "Upgrades"), and any from a workflow that stays on 0.6.0, whose code would read the new result as a lost worker. The worker runs such a stage as 0.6.0 does, so the run fails on a host without Docker, and never runs in a weaker sandbox. The next run of a workflow that moved can be handed back. These are the only exceptions to FR-14 AC5 (#665 D20).
 
 This replaces the case the owner accepted on 2026-12-23 (#640 D11), when such a run failed. Owner ruling 2026-12-29.
 
