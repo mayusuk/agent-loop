@@ -153,6 +153,10 @@ func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset tim
 		l.Close()
 		return fail(err)
 	}
+	if err := recordSharedQueues(ctx, c, db, time.Now(), stderr); err != nil {
+		l.Close()
+		return fail(err)
+	}
 
 	buildID := resolvedVersion()
 	opts := workflows.WorkerOptions(buildID)

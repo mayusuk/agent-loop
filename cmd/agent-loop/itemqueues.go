@@ -37,6 +37,9 @@ type queueSet struct {
 	// run in progress goes on after that.
 	added map[string]func()
 	start func(queue string) (stop func(), err error)
+	// shared reports whether the project owns the shared queues of 0.6.0. A
+	// waiting run may then be on the one beside its project's queue.
+	shared func(ctx context.Context) bool
 	// outdated says why the profile on disk isn't the one the worker runs
 	// stages by, or nil. A queue that isn't the profile's may then have a new
 	// item's run, whose stage the worker would run under the old runner, so
@@ -44,6 +47,22 @@ type queueSet struct {
 	outdated       func() error
 	said           string // the last refusal, printed once
 	stdout, stderr io.Writer
+}
+
+// queueStore is what a worker reads in the projection to know its queues.
+type queueStore interface {
+	waitingRuns
+	sharedQueueStore
+}
+
+// newQueueSet is the queue set of a project's worker that already polls
+// profile, the profile's queues. keep polls a queue until the worker stops, for
+// the shared queues of 0.6.0; add polls one until it is stopped.
+func newQueueSet(project string, caps []string, stages map[contract.Stage][]string, profile []string, db queueStore,
+	keep func(queue string) error, add func(queue string) (stop func(), err error), stdout, stderr io.Writer) *queueSet {
+	shared := &sharedQueues{project: project, profile: profile, store: db, start: keep, stdout: stdout, stderr: stderr}
+	return &queueSet{caps: caps, stages: stages, project: project, runs: db, profile: profile, added: map[string]func(){},
+		start: add, shared: shared.poll, outdated: func() error { return nil }, stdout: stdout, stderr: stderr}
 }
 
 // poll starts the queue of every waiting run that this worker covers and
@@ -54,7 +73,10 @@ func (s *queueSet) poll(ctx context.Context) {
 	if readErr != nil {
 		fmt.Fprintf(s.stderr, "agent-loop worker: reading the queues of items in progress: %v\n", readErr)
 	}
-	want := slices.DeleteFunc(workflows.ItemQueues(s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.profile, q) })
+	want := slices.DeleteFunc(workflows.ItemQueues(s.project, s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.profile, q) })
+	if s.shared(ctx) {
+		want = append(want, workflows.SharedQueues(s.project, want)...)
+	}
 	if len(want)+len(s.added) == 0 {
 		return
 	}

@@ -243,9 +243,9 @@ func TestScenario11_2_Step11_CapabilityHosts(t *testing.T) {
 		queues = append(queues, string(req.Run.Stage)+"@"+q)
 		mu.Unlock()
 		switch q {
-		case CapabilityQueue(nil):
+		case ProjectQueue("p", CapabilityQueue(nil)):
 			return onHost("mac", ctx, req)
-		case CapabilityQueue([]string{"x", "agent"}):
+		case ProjectQueue("p", CapabilityQueue([]string{"x", "agent"})):
 			if !h2Up {
 				// Nobody polls this queue: the stage is queued, not run.
 				// The board shows why before h2 comes up.
@@ -278,7 +278,7 @@ func TestScenario11_2_Step11_CapabilityHosts(t *testing.T) {
 	if want := "review/"; waitSeen != want {
 		t.Fatalf("board while h2 was down: %q, want %q (the review queued, no host)", waitSeen, want)
 	}
-	if want := []string{"implement@cap:agent", "review@cap:agent+x"}; !slices.Equal(queues, want) {
+	if want := []string{"implement@project/p/cap:agent", "review@project/p/cap:agent+x"}; !slices.Equal(queues, want) {
 		t.Fatalf("RunStage queues %v, want %v", queues, want)
 	}
 	runs, err := s.db.Runs(ctx, "p", string(a))

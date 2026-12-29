@@ -152,7 +152,7 @@ type projectWF struct {
 
 func (p *projectWF) coreCtx() workflow.Context {
 	return workflow.WithActivityOptions(p.ctx, workflow.ActivityOptions{
-		TaskQueue:           CoreQueue,
+		TaskQueue:           ProjectQueue(p.cfg.Name, CoreQueue),
 		StartToCloseTimeout: 5 * time.Minute,
 		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Minute},
 	})

@@ -53,23 +53,28 @@ func runningWorkflowIDs(ctx context.Context, c temporalWorkflows) ([]string, err
 	}
 }
 
-// strayProjects are the projects with a running project/<name> workflow
-// that the deployment config doesn't register, sorted.
-func strayProjects(ids []string, dep *profile.Deployment) []string {
+// runningProjects are the projects with a project/<name> workflow among the
+// running workflows, sorted.
+func runningProjects(ids []string) []string {
 	var out []string
 	for _, id := range ids {
-		// The same parse project remove uses, so the command named here
-		// finds the workflow (review R4).
-		name, ok := workflows.ProjectOfWorkflow(id)
-		if !ok || id != workflows.ProjectID(name) {
-			continue
-		}
-		if _, reg := dep.Projects[name]; !reg && !slices.Contains(out, name) {
+		// The same parse project remove uses, so the command named for a
+		// stray project finds the workflow (review R4).
+		if name, ok := workflows.ProjectOfWorkflow(id); ok && id == workflows.ProjectID(name) {
 			out = append(out, name)
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
+}
+
+// strayProjects are the running projects that the deployment config doesn't
+// register, sorted.
+func strayProjects(ids []string, dep *profile.Deployment) []string {
+	return slices.DeleteFunc(runningProjects(ids), func(name string) bool {
+		_, registered := dep.Projects[name]
+		return registered
+	})
 }
 
 // checkNoStrayProjects refuses, before the server starts its workflows,

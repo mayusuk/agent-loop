@@ -76,17 +76,7 @@ func TestFR10AC2_RecordResumeHeadHistory(t *testing.T) {
 	// The implement run leaves the gate pending, so the item waits.
 	w.handle(contract.StageImplement, implementer(branch))
 	w.handle(contract.StageReview, approving())
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 	cfg := w.cfg
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second
@@ -204,6 +194,36 @@ var replayIDs = map[string]string{
 // historyIdentity is the client and worker identity in the recorded histories, in
 // place of the default <pid>@<hostname>@ (review R2).
 const historyIdentity = "recorder"
+
+// historyWorkers starts the workers a recorder needs, for the projects p and
+// q: the workflows on the core queue, and a's activities on each project's
+// core queue and on its stage queues named. It returns what stops them.
+func historyWorkers(t *testing.T, c client.Client, a *Activities, stages ...string) func() {
+	t.Helper()
+	var ws []worker.Worker
+	start := func(q string, register func(worker.Worker)) {
+		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
+		register(wk)
+		if err := wk.Start(); err != nil {
+			t.Fatal(err)
+		}
+		ws = append(ws, wk)
+	}
+	start(CoreQueue, func(wk worker.Worker) {
+		RegisterWorkflows(wk)
+		wk.RegisterWorkflowWithOptions(slotStub, workflow.RegisterOptions{Name: "slotStub"})
+	})
+	for _, p := range []string{"p", "q"} {
+		for _, q := range append([]string{CoreQueue}, stages...) {
+			start(ProjectQueue(p, q), func(wk worker.Worker) { RegisterActivities(wk, a) })
+		}
+	}
+	return func() {
+		for _, wk := range ws {
+			wk.Stop()
+		}
+	}
+}
 
 // runsRoot stands in for the recording run's temp RunsDir in the
 // histories' payloads.
@@ -360,17 +380,7 @@ func TestT16_RecordHistories(t *testing.T) {
 	item := w.item()
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, approving())
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 	cfg := w.cfg
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second
@@ -451,13 +461,7 @@ func TestT16_RecordPlanHistories(t *testing.T) {
 
 	w := newMintWF(t)
 	w.a.Now = time.Now
-	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
-	RegisterWorkflows(wk)
-	RegisterActivities(wk, w.a)
-	if err := wk.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer wk.Stop()
+	defer historyWorkers(t, c, w.a)()
 	other := ports.Actor{ID: "777", Login: "someone", Kind: ports.ActorHuman}
 	if err := w.f.AddAdmin(other); err != nil {
 		t.Fatal(err)
@@ -589,13 +593,7 @@ func TestT16_RecordPlanAbandonHistory(t *testing.T) {
 
 	w := newMintWF(t)
 	w.a.Now = time.Now
-	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
-	RegisterWorkflows(wk)
-	RegisterActivities(wk, w.a)
-	if err := wk.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer wk.Stop()
+	defer historyWorkers(t, c, w.a)()
 	other := ports.Actor{ID: "777", Login: "someone", Kind: ports.ActorHuman}
 	if err := w.f.AddAdmin(other); err != nil {
 		t.Fatal(err)
@@ -688,13 +686,7 @@ func TestT16_RecordPlanUnlabelFixHistory(t *testing.T) {
 	w.a.Now = time.Now
 	down := true
 	w.a.Tracker = failTask{WorkTracker: w.a.Tracker, key: "login-ui", on: &down}
-	wk := worker.New(c, CoreQueue, worker.Options{Identity: historyIdentity})
-	RegisterWorkflows(wk)
-	RegisterActivities(wk, w.a)
-	if err := wk.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer wk.Stop()
+	defer historyWorkers(t, c, w.a)()
 	if _, err := w.f.PushFiles(fake.Owner, "plan-003-auth", twoTaskPlan("plans/003-auth", "003-auth")); err != nil {
 		t.Fatal(err)
 	}
@@ -804,17 +796,7 @@ func TestT16_RecordMintHistory(t *testing.T) {
 	w := newMintWF(t)
 	w.a.Now = time.Now
 	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 	cfg := w.cfg
 	cfg.PollInterval = time.Second
 	cfg.SupervisorInterval = time.Hour

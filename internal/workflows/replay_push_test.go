@@ -8,7 +8,6 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -43,17 +42,7 @@ func TestTECH85_RecordCutShortHistory(t *testing.T) {
 	branch := "agent/" + string(item)
 	w.handle(contract.StageReview, findingThenAddressed())
 	w.handle(contract.StageAddress, pushThenLimited(branch))
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil), CapabilityQueue([]string{"agent", "docker"})} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil), CapabilityQueue([]string{"agent", "docker"}))()
 	cfg := w.cfg
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second

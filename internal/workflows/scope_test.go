@@ -78,7 +78,7 @@ func foreignProjectRun(t *testing.T, wf string, served []string, logs io.Writer)
 
 // FR-15 AC3, TECHNICAL-SPEC §6.1 "Project scoping", #477: a ProjectWorkflow
 // left running after its project (mdtoc-e2e) was removed from the
-// deployment schedules Poll on the shared core queue. A worker built for
+// deployment schedules Poll. A worker built for
 // the one registered project (mayusuk-focus) refuses it, non-retryably,
 // and never reads that project's tracker or claims its items with the
 // stale workflow.
@@ -229,7 +229,7 @@ func TestFR15AC3_RecordScopedHistory(t *testing.T) {
 	item := w.item()
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, approving())
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+	for _, q := range []string{CoreQueue, ProjectQueue("p", CoreQueue), ProjectQueue("p", CapabilityQueue(nil))} {
 		wk := worker.New(c, q, ServeOnly(worker.Options{Identity: historyIdentity, Interceptors: ScopeInterceptors()}, []string{"p"}))
 		if q == CoreQueue {
 			RegisterWorkflows(wk)

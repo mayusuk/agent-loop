@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
@@ -167,6 +168,8 @@ type wfHarness struct {
 	mu       sync.Mutex
 	handlers map[contract.Stage]handler
 	ran      map[contract.Stage]int
+	// queues are the task queues each activity type ran on.
+	queues *queueLog
 	// dep is the stand-in DeploymentWorkflow (slots_test.go).
 	dep *fakeDeployment
 }
@@ -176,7 +179,7 @@ func newWF(t *testing.T) *wfHarness { return newWFLogging(t, io.Discard) }
 // newWFLogging is newWF with the workflow and activity log written to logs.
 func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 	h := newHarness(t)
-	w := &wfHarness{harness: h, rec: &recorder{}, notes: &notices{}, handlers: map[contract.Stage]handler{}, ran: map[contract.Stage]int{}}
+	w := &wfHarness{harness: h, rec: &recorder{}, notes: &notices{}, handlers: map[contract.Stage]handler{}, ran: map[contract.Stage]int{}, queues: &queueLog{t: t, on: map[string]map[string]bool{}}}
 	h.a.Projection = w.rec
 	h.a.Notifier = w.notes
 	h.a.Identities = core.Identities{Owners: []string{fake.Owner.ID}, Coder: fake.Coder.ID, Reviewer: fake.Reviewer.ID, Loop: fake.Loop.ID}
@@ -205,7 +208,7 @@ func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 	w.env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: ProjectID("p")})
 	// The worker serves only project p, as cmd/agent-loop's worker does
 	// (TECHNICAL-SPEC §6.1, #477).
-	w.env.SetWorkerOptions(ServeOnly(worker.Options{}, []string{"p"}))
+	w.env.SetWorkerOptions(ServeOnly(worker.Options{Interceptors: []interceptor.WorkerInterceptor{w.queues}}, []string{"p"}))
 	RegisterWorkflows(w.env)
 	RegisterActivities(w.env, h.a)
 	// The fake's clock follows the workflow clock, so records and

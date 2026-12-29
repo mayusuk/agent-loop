@@ -19,15 +19,20 @@ import (
 // while its workers register.
 func setCurrentBuild(t *testing.T, c client.Client, build string) {
 	t.Helper()
+	setCurrentBuildWith(t, c, client.WorkerDeploymentSetCurrentVersionOptions{BuildID: build})
+}
+
+func setCurrentBuildWith(t *testing.T, c client.Client, opts client.WorkerDeploymentSetCurrentVersionOptions) {
+	t.Helper()
 	h := c.WorkerDeploymentClient().GetHandle(DeploymentName)
 	var err error
 	for range 30 {
-		if _, err = h.SetCurrentVersion(context.Background(), client.WorkerDeploymentSetCurrentVersionOptions{BuildID: build}); err == nil {
+		if _, err = h.SetCurrentVersion(context.Background(), opts); err == nil {
 			return
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("setting the current worker version to %s: %v", build, err)
+	t.Fatalf("setting the current worker version to %s: %v", opts.BuildID, err)
 }
 
 // TestLiveTemporal_FR12AC5_MovedItemRunsOnTheNewBuild runs on a real

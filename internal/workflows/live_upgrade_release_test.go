@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,11 +30,12 @@ import (
 // CHANGELOG.md's second version) and runs it, as that release's server
 // would, on a Temporal dev server with worker versioning, while this
 // process runs the activities on the fake adapters (work plan #531 D7).
-// In four projects (D13) the old build stops items in every corpus state
+// In five projects (D13; the fifth, queued, is work plan #666 D7) the old build stops items in every corpus state
 // (implementing, checking, in_review, addressing, merging, paused,
 // blocked, escalated for needs_owner, round_limit and gate_failed,
 // waiting_limit, waiting for a slot, and continuing as new), a mint in
-// progress and a plan in materialise_escalated. Then the old build stops
+// progress and a plan in materialise_escalated, and leaves a run and an
+// adapter activity that no worker has taken on the shared queues. Then the old build stops
 // and this build's workers start and become current, and server start's
 // move (MovePinned with the Temporal mover) moves every pinned workflow.
 // The owner resumes, removes needs-owner, fixes a gate, closes a
@@ -43,9 +45,14 @@ import (
 // and the plan ends. A workflow that gets no workflow task (left on the
 // stopped build) fails the test, naming it; with
 // AGENT_LOOP_UPGRADE_NO_MOVE=1 the move is skipped, to show that.
+// AGENT_LOOP_UPGRADE_FROM names another release to upgrade from (work plan
+// #666 D1).
 func TestLiveTemporal_Upgrade(t *testing.T) {
 	c, addr, ns := liveDevServer(t)
-	prev := previousRelease(t)
+	prev := os.Getenv("AGENT_LOOP_UPGRADE_FROM")
+	if prev == "" {
+		prev = previousRelease(t)
+	}
 	bin := buildPreviousWorker(t, "v"+prev)
 	t.Run("items_and_mint", func(t *testing.T) {
 		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradeItemsAndMint)
@@ -58,6 +65,9 @@ func TestLiveTemporal_Upgrade(t *testing.T) {
 	})
 	t.Run("slots", func(t *testing.T) {
 		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradeSlots)
+	})
+	t.Run("queued", func(t *testing.T) {
+		runUpgrade(t, c, upgradeEnv{bin: bin, addr: addr, ns: ns, prev: prev}, upgradeQueued)
 	})
 }
 
@@ -122,6 +132,10 @@ type upgrade struct {
 	esc                *escalations
 	slots              *slotsCase
 	gates              []*gate
+	queued             *queuedCase
+	// stopOldCore and stopOldStages stop the previous release's worker on
+	// the shared core queue and on cap:agent.
+	stopOldCore, stopOldStages func()
 }
 
 // upgradeCase sets a project up on the old build (before) and, after the
@@ -135,6 +149,7 @@ type upgradeCase struct {
 var upgradeItemsAndMint = upgradeCase{before: itemsAndMintBefore, after: itemsAndMintAfter, mint: true}
 var upgradePlan = upgradeCase{before: planBefore, after: planAfter, mint: true}
 var upgradeEscalations = upgradeCase{before: escalationsBefore, after: escalationsAfter}
+var upgradeQueued = upgradeCase{before: queuedBefore, after: queuedAfter}
 var upgradeSlots = upgradeCase{before: slotsBefore, after: slotsAfter}
 
 // runUpgrade runs one upgrade case.
@@ -164,8 +179,9 @@ func runUpgrade(t *testing.T, c client.Client, env upgradeEnv, uc upgradeCase) {
 	// The previous release: its workflow worker, and this process's
 	// activities for its build.
 	stopOld := startPreviousWorker(t, env, u.oldBuild)
-	stopOldActs := liveWorkersWith(t, c, w.a, u.oldBuild, false, CoreQueue, CapabilityQueue(nil))
-	defer stopOldActs()
+	u.stopOldCore = sync.OnceFunc(liveActivities(t, c, w.a, u.oldBuild, CoreQueue))
+	u.stopOldStages = sync.OnceFunc(liveActivities(t, c, w.a, u.oldBuild, CapabilityQueue(nil)))
+	defer func() { u.stopOldCore(); u.stopOldStages() }()
 	var stopNew func()
 	defer func() {
 		for _, g := range u.gates {
@@ -175,13 +191,20 @@ func runUpgrade(t *testing.T, c client.Client, env upgradeEnv, uc upgradeCase) {
 			stopNew()
 		}
 	}()
-	setCurrentBuild(t, c, u.oldBuild)
+	// The cases share one server, and Temporal keeps a build current while
+	// the next one lacks an active queue of it. The case before this one had
+	// project queues, which a deployment on the previous release never had.
+	setCurrentBuildWith(t, c, client.WorkerDeploymentSetCurrentVersionOptions{BuildID: u.oldBuild, IgnoreMissingTaskQueues: true})
 	uc.before(u)
 
 	// The upgrade: the old build stops; this build starts and becomes
 	// current, and server start moves what the old build left open.
 	stopOld()
-	stopNew = liveWorkers(t, c, w.a, u.newBuild)
+	stopServer := liveServer(t, c, u.newBuild)
+	// A worker of the project that owns the shared queues of 0.6.0.
+	own := []string{ProjectQueue(name, CoreQueue), ProjectQueue(name, CapabilityQueue(nil))}
+	stopActs := liveActivities(t, c, w.a, u.newBuild, append(own, SharedQueues(name, own)...)...)
+	stopNew = func() { stopActs(); stopServer() }
 	setCurrentBuild(t, c, u.newBuild)
 	if os.Getenv("AGENT_LOOP_UPGRADE_NO_MOVE") != "1" {
 		u.move()
@@ -919,4 +942,90 @@ func planAfter(u *upgrade) {
 			u.t.Fatalf("abandon = %+v, %v; %s", reply, err, u.stalled())
 		}
 	}, u.ends(planID))
+}
+
+// The fifth project: work the previous release left on the shared queues.
+// Its worker stops, so a run of the item waits on cap:agent and a poll of
+// the project waits on core, when the server stops too. After the
+// upgrade this build's worker runs both from there, and what the workflows
+// schedule next goes to the project's own queues (TECHNICAL-SPEC §6.4 "The
+// shared queues of 0.6.0", 0.7.0 plan D2).
+type queuedCase struct {
+	item ports.ItemRef
+}
+
+func queuedBefore(u *upgrade) {
+	w := u.w
+	q := &queuedCase{item: w.item()}
+	u.queued = q
+	w.handle(contract.StageImplement, passing("agent/"+string(q.item)))
+	w.handle(contract.StageReview, approving())
+	// The worker on core stops between two polls, since an activity it had
+	// just taken would wait for its time limit, not for a worker.
+	w.cfg.PollInterval = 15 * time.Second
+	u.stopOldStages()
+	u.startProject(nil)
+	id := u.itemID(q.item)
+	u.expectMoved = []string{id}
+	u.until("the implement waits on cap:agent", 2*time.Minute, func() bool {
+		return slices.Equal(u.pendingActivities(id), []string{"RunStage Scheduled"}) && len(u.pendingActivities(u.pid)) == 0
+	})
+	u.stopOldCore()
+	u.until("a poll waits on core", 2*time.Minute, func() bool {
+		return slices.Equal(u.pendingActivities(u.pid), []string{"Poll Scheduled"})
+	})
+	if n := w.runs(contract.StageImplement); n != 0 {
+		u.t.Fatalf("%d implements ran before the upgrade", n)
+	}
+}
+
+// pendingActivities are the workflow's unfinished activities, each with its
+// type and state: Scheduled while it waits for a worker, then Started.
+func (u *upgrade) pendingActivities(id string) []string {
+	d, err := u.c.DescribeWorkflowExecution(u.ctx, id, "")
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var out []string
+	for _, a := range d.GetPendingActivities() {
+		out = append(out, a.GetActivityType().GetName()+" "+a.GetState().String())
+	}
+	return out
+}
+
+func queuedAfter(u *upgrade) {
+	item := u.queued.item
+	u.waits = append(u.waits, u.merges(item), func() {
+		// The implement ran from the queue it waited on, once, and the
+		// review from the project's own.
+		want := []string{CapabilityQueue(nil), ProjectQueue(u.name, CapabilityQueue(nil))}
+		if got := u.queuesOf(u.itemID(item), func(typ string) bool { return typ == "RunStage" }); !slices.Equal(got, want) {
+			u.t.Errorf("the stage runs' queues %v, want %v", got, want)
+		}
+		if n := u.w.runs(contract.StageImplement); n != 1 {
+			u.t.Errorf("%d implements, want one", n)
+		}
+		// The project went on past the poll that waited on core.
+		qs := u.queuesOf(u.pid, func(string) bool { return true })
+		if first, last := qs[0], qs[len(qs)-1]; first != CoreQueue || last != ProjectQueue(u.name, CoreQueue) {
+			u.t.Errorf("the project's activities went from %s to %s, want from %s to its own queue", first, last, CoreQueue)
+		}
+	})
+}
+
+// queuesOf are the task queues of the workflow's activities whose type is
+// wanted, in the order they were scheduled.
+func (u *upgrade) queuesOf(id string, wanted func(typ string) bool) []string {
+	u.t.Helper()
+	h, err := FetchHistory(u.ctx, u.c, id, u.runOf(id))
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range h.Events {
+		if a := e.GetActivityTaskScheduledEventAttributes(); a != nil && wanted(a.GetActivityType().GetName()) {
+			out = append(out, a.GetTaskQueue().GetName())
+		}
+	}
+	return out
 }

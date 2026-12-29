@@ -39,7 +39,7 @@ func TestTECH64_AWorkerStartsTheQueuesOfWaitingRuns(t *testing.T) {
 	var out, errOut strings.Builder
 	q := &queueSet{
 		caps: []string{"agent", "docker", "x"}, stages: stages, project: "p", runs: db,
-		profile: workflows.WorkerQueues([]string{"agent", "docker", "x"}, stages, false), added: map[string]func(){},
+		profile: workflows.WorkerQueues("p", []string{"agent", "docker", "x"}, stages, false), added: map[string]func(){},
 		start: func(q string) (func(), error) {
 			if fail != nil {
 				return nil, fmt.Errorf("queue %s: %w", q, fail)
@@ -47,8 +47,8 @@ func TestTECH64_AWorkerStartsTheQueuesOfWaitingRuns(t *testing.T) {
 			started = append(started, q)
 			return func() { t.Errorf("stopped %s", q) }, nil
 		},
-		outdated: func() error { return outdated },
-		stdout:   &out, stderr: &errOut,
+		outdated: func() error { return outdated }, shared: notShared,
+		stdout: &out, stderr: &errOut,
 	}
 	q.poll(ctx)
 	if len(started) != 0 {
@@ -63,22 +63,22 @@ func TestTECH64_AWorkerStartsTheQueuesOfWaitingRuns(t *testing.T) {
 	outdated = errors.New("restart it")
 	q.poll(ctx)
 	q.poll(ctx)
-	if n := strings.Count(errOut.String(), "not polling cap:agent, which a waiting run uses: restart it"); n != 1 || len(started) != 0 {
+	if n := strings.Count(errOut.String(), "not polling project/p/cap:agent, which a waiting run uses: restart it"); n != 1 || len(started) != 0 {
 		t.Errorf("started %v, said %d times why not; want none and once", started, n)
 	}
 	outdated = nil
 	fail = errors.New("no namespace")
 	q.poll(ctx)
-	if !strings.Contains(errOut.String(), "queue cap:agent: no namespace") || out.Len() != 0 {
+	if !strings.Contains(errOut.String(), "queue project/p/cap:agent: no namespace") || out.Len() != 0 {
 		t.Errorf("stdout %q, stderr %q; want the failed queue", out.String(), errOut.String())
 	}
 	fail = nil
 	q.poll(ctx)
 	q.poll(ctx)
-	if !slices.Equal(started, []string{"cap:agent"}) {
-		t.Errorf("started %v, want cap:agent once", started)
+	if !slices.Equal(started, []string{"project/p/cap:agent"}) {
+		t.Errorf("started %v, want project/p/cap:agent once", started)
 	}
-	if !strings.Contains(out.String(), "also polls cap:agent") {
+	if !strings.Contains(out.String(), "also polls project/p/cap:agent") {
 		t.Errorf("stdout %q doesn't name the queue", out.String())
 	}
 	errOut.Reset()
@@ -101,12 +101,12 @@ func TestTECH64_AWorkerStopsTheQueuesItAdded(t *testing.T) {
 	stages := map[contract.Stage][]string{contract.StageReview: {"agent"}}
 	caps := []string{"agent", "docker"}
 	q := &queueSet{caps: caps, stages: stages, project: "p", runs: &waiting,
-		profile: workflows.WorkerQueues(caps, stages, false), added: map[string]func(){},
+		profile: workflows.WorkerQueues("p", caps, stages, false), added: map[string]func(){},
 		start: func(q string) (func(), error) {
 			log = append(log, "start "+q)
 			return func() { log = append(log, "stop "+q) }, nil
 		},
-		outdated: func() error { return outdated }, stdout: &out, stderr: &errOut}
+		outdated: func() error { return outdated }, shared: notShared, stdout: &out, stderr: &errOut}
 	step := func(what string, want ...string) {
 		t.Helper()
 		log = nil
@@ -116,7 +116,7 @@ func TestTECH64_AWorkerStopsTheQueuesItAdded(t *testing.T) {
 			t.Errorf("%s: %v, want %v", what, log, want)
 		}
 	}
-	const queue = "cap:agent+docker"
+	const queue = "project/p/cap:agent+docker"
 	step("an item's run waits", "start "+queue)
 
 	// The owner moves the stages back to docker and reloads the project: a new
@@ -144,6 +144,9 @@ func TestTECH64_AWorkerStopsTheQueuesItAdded(t *testing.T) {
 	outdated = errors.New("restart it")
 	step("and the profile changed", "stop "+queue)
 }
+
+// notShared is a project that doesn't own the shared queues of 0.6.0.
+func notShared(context.Context) bool { return false }
 
 type waitingSets [][]string
 

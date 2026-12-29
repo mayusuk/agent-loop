@@ -115,6 +115,14 @@ var schema = []string{
 		event       TEXT   NOT NULL,
 		PRIMARY KEY (workflow_id, run_id, from_build, to_build, outcome)
 	)`,
+	// shared_queues has one row, written once: the project that owns the
+	// shared task queues of 0.6.0, or "" for none (TECHNICAL-SPEC §6.4, §10);
+	// added without a version change, like rulesets. 0.8.0 drops it.
+	`CREATE TABLE IF NOT EXISTS shared_queues (
+		id          BIGINT NOT NULL PRIMARY KEY,
+		project     TEXT   NOT NULL,
+		recorded_at BIGINT NOT NULL
+	)`,
 	// plans has one row per mint (work plan #158 D6); added without a
 	// version change, like rulesets.
 	`CREATE TABLE IF NOT EXISTS plans (

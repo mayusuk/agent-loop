@@ -140,7 +140,9 @@ func newCorpusScene(t *testing.T, rec *corpusRec, mint bool) *corpusScene {
 		w = newWF(t)
 	}
 	w.a.Now = time.Now
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
+	// From 0.7.0 the activities run on the project's own queues. They are
+	// named here, so that this file still compiles in 0.4.0's tree.
+	for _, q := range []string{CoreQueue, CapabilityQueue(nil), "project/p/core", "project/p/cap:agent"} {
 		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
 		if q == CoreQueue {
 			RegisterWorkflows(wk)

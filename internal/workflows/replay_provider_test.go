@@ -8,8 +8,6 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
-	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -44,18 +42,7 @@ func TestT15_RecordProviderWaitHistories(t *testing.T) {
 	item := w.item()
 	w.handle(contract.StageImplement, limitedThen(1, time.Second, "claude:me", passing("agent/"+string(item))))
 	w.handle(contract.StageReview, approving())
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-			wk.RegisterWorkflowWithOptions(slotStub, workflow.RegisterOptions{Name: "slotStub"})
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 
 	// The item's history.
 	cfg := w.cfg
@@ -157,17 +144,7 @@ func TestFR16AC5_RecordResumedReviewHistory(t *testing.T) {
 	item := w.item()
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, limitedThen(1, time.Second, "claude:me", approving()))
-	for _, q := range []string{CoreQueue, CapabilityQueue(nil)} {
-		wk := worker.New(c, q, worker.Options{Identity: historyIdentity})
-		if q == CoreQueue {
-			RegisterWorkflows(wk)
-		}
-		RegisterActivities(wk, w.a)
-		if err := wk.Start(); err != nil {
-			t.Fatal(err)
-		}
-		defer wk.Stop()
-	}
+	defer historyWorkers(t, c, w.a, CapabilityQueue(nil))()
 	cfg := w.cfg
 	cfg.PollInterval = time.Second
 	cfg.Item.PollInterval = time.Second
