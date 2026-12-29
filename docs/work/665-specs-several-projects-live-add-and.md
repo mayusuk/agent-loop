@@ -54,6 +54,7 @@ Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code
 - **D14** [gap] TECHNICAL-SPEC §14 (plan T8): the live run of §11.3 step 12 is a run of tier 4. Why: it uses real Claude runs, and a minor release needs tier 4 but not tier 3.
 - **D15** [gap] FR-15 AC8 (plan T7): the rules for ambiguous commands and for notifications have their own criterion. Why: plan T7 needs them, and none of D1 to D12 states them.
 - **D16** [gap] TECHNICAL-SPEC §6.4 (plan D9): a running worker opens a new entry once the project's workflow runs, so once a server has loaded the project, and not as soon as it sees the entry. Why: `init` registers the project in step 3 and the owner can change the profile up to step 9. A worker that opened it before would keep the old settings until a restart, against FR-15 AC6 (review R1).
+- **D17** [gap] FR-15 AC2, TECHNICAL-SPEC §6.3 (plan D1, D4): AC2 now says that the deployment's agent-run slots are the one limit projects share, and that a project no healthy host has loaded holds none for work that no host is running. A run's slot is released before its end is recorded, and a granted run that no host has taken gives its slot back until a host serves the project. Why: with a queue per project those activities can wait without limit, so a broken project would keep slots the others need. Rejected: freeing only the deployment's record of the slots, because the queued runs would then start over the limit of FR-16 AC2 (review R3).
 
 ## Verification
 
