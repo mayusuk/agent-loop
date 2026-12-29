@@ -418,4 +418,8 @@ func TestTECH64_AWorkerSeesThatItsStagesChanged(t *testing.T) {
 			t.Errorf("%s: %v, want changed %v", c.name, err, c.changed)
 		}
 	}
+	write(path, cleanProfile)
+	if err := stagesChanged(cfg, "gadgets", loaded); err == nil || !strings.Contains(err.Error(), "project gadgets isn't registered") {
+		t.Errorf("a project that left the deployment config: %v", err)
+	}
 }

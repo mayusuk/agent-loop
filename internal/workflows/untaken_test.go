@@ -134,6 +134,23 @@ func TestFR15AC2_ARunThatNoWorkerTakesGivesItsSlotBack(t *testing.T) {
 	}
 }
 
+// TECHNICAL-SPEC §6.3 "Waiting for a host": a wait that fails was taken by a
+// worker, so a host is there, and the run asks for its slot again.
+func TestFR15AC2_AFailedWaitForAHostStillShowsOne(t *testing.T) {
+	w, item := oneItem(t)
+	w.env.OnActivity("WaitForHost", mock.Anything).Return(temporal.NewNonRetryableApplicationError("the worker is shutting down", "test", nil)).Once()
+	n := noTakerFor(w, map[string]int{"RunStage": 1}, 0)
+	st := w.runProject()
+	if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
+		t.Errorf("the item is %q, want it merged", got)
+	}
+	if len(n.slotsAtWait) != 0 || w.runs(contract.StageImplement) != 1 || w.dep.requests != 3 {
+		t.Errorf("%d waits passed, implement ran %d times, %d slot requests; want 0, 1 and 3", len(n.slotsAtWait), w.runs(contract.StageImplement), w.dep.requests)
+	}
+	noSlotLeak(t, st)
+	w.dep.idle(t)
+}
+
 // FR-15 AC2: the record of a gate fix is posted between the grant and the run.
 // When no worker takes it, the run gives its slot back too, and the record is
 // posted once.
