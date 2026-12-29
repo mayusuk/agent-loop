@@ -28,6 +28,8 @@ type noTaker struct {
 	// began to wait for a host.
 	slotsAtWait []int
 	requests    []StageRequest
+	// only, when set, says which RunStage activities left counts.
+	only func(StageRequest) bool
 }
 
 func untakenErr() error { return temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START, nil) }
@@ -55,7 +57,7 @@ func noTakerFor(w *wfHarness, left map[string]int, hostAfter time.Duration) *noT
 		n.mu.Lock()
 		n.requests = append(n.requests, req)
 		n.mu.Unlock()
-		if n.skip("RunStage") {
+		if (n.only == nil || n.only(req)) && n.skip("RunStage") {
 			return StageReport{}, untakenErr()
 		}
 		return w.a.RunStage(ctx, req)
@@ -213,7 +215,7 @@ func TestFR16AC5_AHoldThatRefusesTheSecondRequestEndsTheRun(t *testing.T) {
 		w, item := oneItem(t)
 		w.cfg.SupervisorInterval = 5 * time.Hour
 		n := noTakerFor(w, map[string]int{"RunStartedWithDecision": 1}, 20*time.Minute)
-		holdAt(w, 10*time.Minute)
+		holdAt(w, contract.StageImplement, 10*time.Minute)
 		st := w.runProject()
 		if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
 			t.Fatalf("the item is %q, want it merged after the hold", got)
@@ -227,7 +229,7 @@ func TestFR16AC5_AHoldThatRefusesTheSecondRequestEndsTheRun(t *testing.T) {
 	w, item := oneItem(t)
 	w.cfg.SupervisorInterval = 5 * time.Hour
 	n := noTakerFor(w, map[string]int{"RunStage": 1}, 20*time.Minute)
-	holdAt(w, 10*time.Minute)
+	holdAt(w, contract.StageImplement, 10*time.Minute)
 	st := w.runProject()
 	if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
 		t.Fatalf("the item is %q, want it merged after the hold", got)
@@ -249,11 +251,117 @@ func TestFR16AC5_AHoldThatRefusesTheSecondRequestEndsTheRun(t *testing.T) {
 	w.dep.idle(t)
 }
 
-// holdAt starts a provider hold of an hour, as another item's run reports it.
-func holdAt(w *wfHarness, at time.Duration) {
+// TECHNICAL-SPEC §6.3 "Waiting for a host", §8.4, §8.5: a provider hold
+// refuses the second request of a gate or environment fix. Before the fix's
+// record, the refused run posts none and doesn't count; after it, the run that
+// follows the hold is the same fix: no second record and no second count. So
+// one fix is enough for the item either way.
+func TestFR16AC5_AHoldThatRefusesAFixsSecondRequest(t *testing.T) {
+	envFix := func(t *testing.T) (*wfHarness, ports.ItemRef) {
+		w, item, _ := envWF(t, 2, 2) // the check runs again after the hold
+		w.cfg.Item.Policy.MaxEnvironmentFixes = 1
+		return w, item
+	}
+	gateFix := func(t *testing.T) (*wfHarness, ports.ItemRef) {
+		w, item := oneItem(t)
+		w.cfg.Item.Policy.MaxGateFixes = 1
+		branch := "agent/" + string(item)
+		w.handle(contract.StageImplement, failingCI(branch))
+		var got []contract.FailedGate
+		fix := gateFixer(&got, branch)
+		w.handle(contract.StageAddress, func(h *harness, in contract.Input, out string) string {
+			res := fix(h, in, out)
+			if err := h.f.SetGate(h.head(branch), "ci", ports.GatePass); err != nil {
+				h.t.Error(err)
+			}
+			return res
+		})
+		return w, item
+	}
+	isFix := func(req StageRequest) bool {
+		return req.Run.EnvironmentCheck != nil || req.Run.Address != nil && req.Run.Address.Mode == contract.ModeGateFailed
+	}
+	for _, c := range []struct {
+		name, untaken string
+		setup         func(*testing.T) (*wfHarness, ports.ItemRef)
+		stage         contract.Stage
+		event         contract.StatusEvent
+		runs          int // the fix's RunStage activities, the untaken one too
+	}{
+		{"environment fix before its record", "PostStatus", envFix, contract.StageImplement, contract.EventEnvironmentFix, 1},
+		{"environment fix after its record", "RunStage", envFix, contract.StageImplement, contract.EventEnvironmentFix, 2},
+		{"gate fix before its record", "PostStatus", gateFix, contract.StageAddress, contract.EventGateFix, 1},
+		{"gate fix after its record", "RunStage", gateFix, contract.StageAddress, contract.EventGateFix, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, item := c.setup(t)
+			w.cfg.AgentRuns = 1
+			w.cfg.SupervisorInterval = 5 * time.Hour
+			n := noTakerFor(w, map[string]int{c.untaken: 1}, 20*time.Minute)
+			n.only = isFix
+			holdAt(w, c.stage, 10*time.Minute)
+			w.env.RegisterDelayedCallback(func() { _ = w.f.CloseItem(fake.Owner, item, ports.CloseNotDone) }, 4*time.Hour)
+			st := w.runProject()
+			if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
+				t.Errorf("the item is %q, want it merged after its one fix; states %v", got, w.rec.states())
+			}
+			if !slices.Contains(w.rec.states(), core.StateWaitingLimit) {
+				t.Errorf("states %v, want waiting_limit", w.rec.states())
+			}
+			if recs := eventsOf(statusRecords(t, w.harness, item), c.event); len(recs) != 1 || recs[0].Attempt != 1 {
+				t.Errorf("records %+v, want one for fix 1", recs)
+			}
+			var fixes []core.RunStage
+			for _, r := range n.requests {
+				if isFix(r) {
+					fixes = append(fixes, r.Run)
+				}
+			}
+			if len(fixes) != c.runs || fixes[len(fixes)-1].Attempt != 1 || c.runs == 2 && fixes[0].RunID == fixes[1].RunID {
+				t.Errorf("fix runs %+v, want %d, each a run of its own on attempt 1", fixes, c.runs)
+			}
+			noSlotLeak(t, st)
+			w.dep.idle(t)
+		})
+	}
+}
+
+// FR-16 AC5, TECHNICAL-SPEC §6.3: a provider hold refuses a mint's second
+// request. That run ends with provider_limit, and the mint goes on after the
+// hold with a new run on the same attempt.
+func TestFR16AC5_AHoldThatRefusesAMintsSecondRequest(t *testing.T) {
+	w := newMintWF(t)
+	w.cfg.AgentRuns = 1
+	w.cfg.SupervisorInterval = 5 * time.Hour
+	w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+	n := noTakerFor(w, map[string]int{"RunStage": 1}, 20*time.Minute)
+	r := w.mintAt(time.Minute)
+	holdAt(w, contract.StageMint, 10*time.Minute)
+	st := w.runProject()
+	r.want(t, "")
+	runs := w.mintRuns()
+	if len(runs) != 2 || runs[0].ID == runs[1].ID || runs[0].Attempt != 1 || runs[1].Attempt != 1 {
+		t.Errorf("rows %+v, want two runs, both attempt 1", runs)
+	}
+	if _, results := w.rec.stages(); !slices.Equal(results, []string{core.WaitProviderLimit, "done"}) {
+		t.Errorf("results %v, want provider_limit and done", results)
+	}
+	if !slices.Equal(n.slotsAtWait, []int{0}) || w.runs(contract.StageMint) != 1 || len(w.proposals()) != 1 {
+		t.Errorf("slots at each wait %v, %d handler runs, %d proposals", n.slotsAtWait, w.runs(contract.StageMint), len(w.proposals()))
+	}
+	if st.Daily.Runs != 2 {
+		t.Errorf("daily-limit units = %d, want 2: the new run takes one", st.Daily.Runs)
+	}
+	noSlotLeak(t, st)
+	w.dep.idle(t)
+}
+
+// holdAt starts a provider hold of an hour, as another item's run of the
+// stage reports it.
+func holdAt(w *wfHarness, stage contract.Stage, at time.Duration) {
 	w.env.RegisterDelayedCallback(func() {
 		w.env.SignalWorkflow(SignalProviderWait, ProviderWaitSignal{WorkflowID: "fake/other", Item: "other",
-			Stage: contract.StageImplement, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
+			Stage: stage, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
 	}, at)
 }
 
