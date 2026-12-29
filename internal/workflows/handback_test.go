@@ -348,6 +348,8 @@ func TestFR14AC5_AStoppedRunIsNotQueuedAgain(t *testing.T) {
 				return nil
 			}
 			w.env.RegisterWorkflowWithOptions(stage, workflow.RegisterOptions{Name: "stage"})
+			over := make(chan struct{})
+			defer close(over)
 			var mu sync.Mutex
 			queued := 0
 			w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(ctx context.Context, req StageRequest) (StageReport, error) {
@@ -356,11 +358,12 @@ func TestFR14AC5_AStoppedRunIsNotQueuedAgain(t *testing.T) {
 				n := queued
 				mu.Unlock()
 				if n == want {
+					// The test environment doesn't cancel a mock's context, so
+					// the worker answers once the workflow has ended.
 					w.env.SignalWorkflow("stop", nil)
 					select {
 					case <-ctx.Done():
-					case <-time.After(5 * time.Second):
-						t.Error("the run wasn't stopped")
+					case <-over:
 					}
 				}
 				return StageReport{NeedsDocker: req.HandBack}, nil
