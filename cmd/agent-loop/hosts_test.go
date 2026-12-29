@@ -92,8 +92,8 @@ func TestFR14AC1_WorkerName(t *testing.T) {
 }
 
 // TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck: each heartbeat records
-// the worker's name, capabilities, build and time, and keeps the host's
-// last check result (TECHNICAL-SPEC §6.4 "Build wait", §10).
+// the worker's name, capabilities, build, projects and time, and keeps the
+// host's last check result (TECHNICAL-SPEC §6.4 "Build wait", §10).
 func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 	old := version
 	version = "0.5.0"
@@ -103,10 +103,10 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 	if err := db.UpsertHost(ctx, projection.Host{Name: "h2", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Hour), LastCheck: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, testNow); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"p": "", "q": "no key"}, testNow); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "mac", []string{"agent"}, testNow.Add(-time.Second)); err != nil {
+	if err := recordHost(ctx, db, "mac", []string{"agent"}, nil, testNow.Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.Hosts(ctx)
@@ -116,7 +116,8 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 	want := []projection.Host{
 		// h2's earlier row, written with no build, was a worker of unknown
 		// build an hour ago (work plan #529 D9).
-		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", Builds: map[string]time.Time{"0.5.0": testNow}, UnknownBuildSeen: testNow.Add(-time.Hour)},
+		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", Builds: map[string]time.Time{"0.5.0": testNow}, UnknownBuildSeen: testNow.Add(-time.Hour),
+			Projects: map[string]projection.HostProject{"p": {Served: testNow}, "q": {Failed: testNow, Reason: "no key"}}},
 		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second), Builds: map[string]time.Time{"0.5.0": testNow.Add(-time.Second)}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -139,10 +140,10 @@ func TestFR14AC2_BoardShowsHostsAndTheCapableHostWait(t *testing.T) {
 	if err := db.StartRun(ctx, projection.StageRun{RunID: "r1", Project: "widgets", Item: "42", Stage: contract.StageReview, Attempt: 1, Started: testNow.Add(-5 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "mac", []string{"agent"}, testNow.Add(-5*time.Second)); err != nil {
+	if err := recordHost(ctx, db, "mac", []string{"agent"}, projectLoads{"widgets": ""}, testNow.Add(-5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, testNow.Add(-90*time.Second)); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": ""}, testNow.Add(-90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	line := func(out, prefix string) string {
@@ -173,7 +174,7 @@ func TestFR14AC2_BoardShowsHostsAndTheCapableHostWait(t *testing.T) {
 	}
 
 	// h2 returns.
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, testNow); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": ""}, testNow); err != nil {
 		t.Fatal(err)
 	}
 	_, out, _ = cli(t, "board", "--config", cfg, "widgets")
@@ -182,6 +183,41 @@ func TestFR14AC2_BoardShowsHostsAndTheCapableHostWait(t *testing.T) {
 	}
 	if got := line(out, "42"); strings.Contains(got, "capable_host") {
 		t.Errorf("h2 back: item still waits: %q", got)
+	}
+}
+
+// TestFR11AC4_BoardLineOfAProjectThatHostsCantLoad: the project line has the
+// server's error first, then each host's reason, then that no healthy host has
+// loaded the project, and then the other waits (TECHNICAL-SPEC §10). The other
+// project's line has none of them.
+func TestFR11AC4_BoardLineOfAProjectThatHostsCantLoad(t *testing.T) {
+	ctx := context.Background()
+	cfg, wf, db := testServer(t, "p", "q")
+	wf.projects["p"] = workflows.ProjectView{State: workflows.ProjectState{Paused: true}}
+	wf.projects["q"] = workflows.ProjectView{}
+	line := func() []string {
+		t.Helper()
+		_, out, _ := cli(t, "board", "--config", cfg)
+		var got []string
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "Project ") {
+				got = append(got, l)
+			}
+		}
+		return got
+	}
+	want := []string{"Project p: no healthy host has loaded the project; paused", "Project q: no healthy host has loaded the project"}
+	if got := line(); !slices.Equal(got, want) {
+		t.Errorf("no worker runs:\n got %q\nwant %q", got, want)
+	}
+	for _, host := range []string{"mac", "box"} {
+		if err := recordHost(ctx, db, host, []string{"agent"}, projectLoads{"p": "no key on " + host, "q": ""}, testNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = []string{"Project p: not loaded on host box: no key on box; not loaded on host mac: no key on mac; no healthy host has loaded the project; paused", "Project q"}
+	if got := line(); !slices.Equal(got, want) {
+		t.Errorf("two hosts can't load p:\n got %q\nwant %q", got, want)
 	}
 }
 
@@ -205,14 +241,14 @@ func TestFR11AC4_HeartbeatOnlyWhileTemporalAnswers(t *testing.T) {
 	_, _, db := testServer(t, "p")
 	ctx := context.Background()
 	var errOut strings.Builder
-	heartbeat(ctx, func(context.Context) error { return errors.New("unavailable") }, db, "mac", []string{"agent"}, testNow, &errOut)
+	heartbeat(ctx, func(context.Context) error { return errors.New("unavailable") }, db, "mac", []string{"agent"}, nil, testNow, &errOut)
 	if got, err := db.Hosts(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("hosts after a failed check: %+v, %v; want none", got, err)
 	}
 	if !strings.Contains(errOut.String(), "Temporal isn't answering") {
 		t.Fatalf("stderr %q doesn't say why", errOut.String())
 	}
-	heartbeat(ctx, func(context.Context) error { return nil }, db, "mac", []string{"agent"}, testNow, &errOut)
+	heartbeat(ctx, func(context.Context) error { return nil }, db, "mac", []string{"agent"}, nil, testNow, &errOut)
 	got, err := db.Hosts(ctx)
 	if err != nil || len(got) != 1 || !got[0].LastSeen.Equal(testNow) {
 		t.Fatalf("hosts after a passing check: %+v, %v; want mac seen at %v", got, err, testNow)
@@ -256,13 +292,13 @@ func TestFR14AC2_FatalWorkerErrorStopsTheHeartbeat(t *testing.T) {
 func TestFR14AC1_WorkerNameInUseWithOtherCapabilities(t *testing.T) {
 	_, _, db := testServer(t, "p")
 	ctx := context.Background()
-	if err := recordHost(ctx, db, "mac", []string{"agent", "x"}, testNow.Add(-10*time.Second)); err != nil {
+	if err := recordHost(ctx, db, "mac", []string{"agent", "x"}, nil, testNow.Add(-10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "old", []string{"agent", "x"}, testNow.Add(-2*time.Minute)); err != nil {
+	if err := recordHost(ctx, db, "old", []string{"agent", "x"}, nil, testNow.Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	err := claimName(ctx, db, "mac", []string{"agent"}, testNow)
+	err := claimName(ctx, db, "mac", []string{"agent"}, nil, testNow)
 	if err == nil || !strings.Contains(err.Error(), "--name") || !strings.Contains(err.Error(), "agent,x") {
 		t.Fatalf("claimName(mac, agent) = %v, want a refusal naming agent,x and --name", err)
 	}
@@ -274,7 +310,7 @@ func TestFR14AC1_WorkerNameInUseWithOtherCapabilities(t *testing.T) {
 		{"old", []string{"agent"}},      // unhealthy: its worker has stopped
 		{"h2", []string{"agent"}},       // a new host
 	} {
-		if err := claimName(ctx, db, tc.name, tc.caps, testNow); err != nil {
+		if err := claimName(ctx, db, tc.name, tc.caps, nil, testNow); err != nil {
 			t.Errorf("claimName(%s, %v) = %v, want nil", tc.name, tc.caps, err)
 		}
 	}
@@ -306,11 +342,11 @@ func TestFR14AC2_BoardJudgesWaitsByTheItemsCapabilities(t *testing.T) {
 func TestFR14AC1_HeartbeatDoesntTakeAHealthyName(t *testing.T) {
 	_, _, db := testServer(t, "p")
 	ctx := context.Background()
-	if err := claimName(ctx, db, "mac", []string{"agent", "x"}, testNow); err != nil {
+	if err := claimName(ctx, db, "mac", []string{"agent", "x"}, nil, testNow); err != nil {
 		t.Fatal(err)
 	}
 	var errOut strings.Builder
-	beatErr := heartbeat(ctx, func(context.Context) error { return nil }, db, "mac", []string{"agent"}, testNow.Add(15*time.Second), &errOut)
+	beatErr := heartbeat(ctx, func(context.Context) error { return nil }, db, "mac", []string{"agent"}, nil, testNow.Add(15*time.Second), &errOut)
 	got, err := db.Hosts(ctx)
 	if err != nil || len(got) != 1 || !slices.Equal(got[0].Capabilities, []string{"agent", "x"}) || !got[0].LastSeen.Equal(testNow) {
 		t.Fatalf("hosts after a conflicting heartbeat: %+v, %v; want mac [agent x] seen at %v", got, err, testNow)
@@ -330,10 +366,10 @@ func TestFR14AC1_RefusedHeartbeatClaimStopsTheWorker(t *testing.T) {
 	ctx := context.Background()
 	// h1 (agent) claimed the name, then missed its heartbeats for over a
 	// minute; a new worker took the name with agent,x.
-	if err := claimName(ctx, db, "h1", []string{"agent"}, testNow.Add(-2*time.Minute)); err != nil {
+	if err := claimName(ctx, db, "h1", []string{"agent"}, nil, testNow.Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := claimName(ctx, db, "h1", []string{"agent", "x"}, testNow); err != nil {
+	if err := claimName(ctx, db, "h1", []string{"agent", "x"}, nil, testNow); err != nil {
 		t.Fatal(err)
 	}
 	ok := func(context.Context) error { return nil }
@@ -344,7 +380,7 @@ func TestFR14AC1_RefusedHeartbeatClaimStopsTheWorker(t *testing.T) {
 	var errOut strings.Builder
 	beat := func() error {
 		beats++
-		return heartbeat(ctx, ok, db, "h1", []string{"agent"}, testNow.Add(time.Duration(beats)*time.Second), &errOut)
+		return heartbeat(ctx, ok, db, "h1", []string{"agent"}, nil, testNow.Add(time.Duration(beats)*time.Second), &errOut)
 	}
 	if code := heartbeatLoop(ctx, tick, make(chan error), beat, &errOut); code != 1 {
 		t.Fatalf("exit %d after a refused heartbeat claim, want 1", code)
@@ -365,10 +401,10 @@ func TestFR11AC4_PassingHeartbeatFailuresKeepTheWorkerPolling(t *testing.T) {
 	_, _, db := testServer(t, "p")
 	ctx := context.Background()
 	var errOut strings.Builder
-	if err := heartbeat(ctx, func(context.Context) error { return errors.New("unavailable") }, db, "mac", []string{"agent"}, testNow, &errOut); err != nil {
+	if err := heartbeat(ctx, func(context.Context) error { return errors.New("unavailable") }, db, "mac", []string{"agent"}, nil, testNow, &errOut); err != nil {
 		t.Fatalf("heartbeat with Temporal down = %v, want nil (keep polling)", err)
 	}
-	if err := heartbeat(ctx, func(context.Context) error { return nil }, failingHosts{}, "mac", []string{"agent"}, testNow, &errOut); err != nil {
+	if err := heartbeat(ctx, func(context.Context) error { return nil }, failingHosts{}, "mac", []string{"agent"}, nil, testNow, &errOut); err != nil {
 		t.Fatalf("heartbeat with a failed write = %v, want nil (keep polling)", err)
 	}
 	if !strings.Contains(errOut.String(), "disk I/O error") {
@@ -383,7 +419,7 @@ func TestFR11AC4_PassingHeartbeatFailuresKeepTheWorkerPolling(t *testing.T) {
 		if beats++; beats == 2 {
 			cancel()
 		}
-		return heartbeat(ctx2, func(context.Context) error { return nil }, failingHosts{}, "mac", []string{"agent"}, testNow, &errOut)
+		return heartbeat(ctx2, func(context.Context) error { return nil }, failingHosts{}, "mac", []string{"agent"}, nil, testNow, &errOut)
 	}
 	if code := heartbeatLoop(ctx2, tick, make(chan error), beat, &errOut); code != 0 || beats != 2 {
 		t.Fatalf("exit %d after %d beats, want 0 after 2: a failed write doesn't stop the worker", code, beats)

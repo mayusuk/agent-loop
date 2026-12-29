@@ -29,8 +29,8 @@ One worker process serves every registered project: each project gets its own pr
 
 - [x] 1. #683: a reference that doesn't parse isn't quoted.
 - [x] 2. #680: `server start` makes the new build current while a queue of the old one has work and no worker.
-- [ ] 3. Projection: the hosts table records which projects a host serves and why it couldn't load others.
-- [ ] 4. Board: a capable host serves the project, and the project line names the hosts that couldn't load it.
+- [x] 3. Projection: the hosts table records which projects a host serves and why it couldn't load others.
+- [x] 4. Board: a capable host serves the project, and the project line names the hosts that couldn't load it.
 - [ ] 5. Worker: each project opened on its own, tested for isolation first, and the one-project limit removed.
 - [ ] 6. Workflows: the slot of a run ends with `RunStage`, and a run that no worker takes gives it back.
 - [ ] 7. Two projects at once: limits, pauses and slots, and the new history.
@@ -52,6 +52,9 @@ One worker process serves every registered project: each project gets its own pr
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §6.3 "Upgrades": `server start` makes its build current also while a queue of the old build has work and no worker of the new build. Why: with several projects a queue without a worker is normal (FR-15 AC5), and Temporal's refusal would keep every project down (#680). The work waits on its queue and runs once a worker of the new build polls it.
+- **D2** [gap] TECHNICAL-SPEC §10 `hosts`: `projects` holds `served` and `failed`, each in Unix nanoseconds, and the `reason` of the failure for each project. A heartbeat writes only the projects it knows of and keeps the others. An unreadable value counts as empty, is logged once, and the next heartbeat rewrites it. Why: the spec gives the content and not the form; the builds of a host work the same way (#529 D9, #596 D4). #669 can add the settings hash to an entry.
+- **D3** [ambiguity] TECHNICAL-SPEC §10 "A project that isn't loaded": a host's reason shows for a minute after it was recorded, also when a worker under the same name serves the project by then. Why: two workers can share a name, and the record can't tell a second worker from one that was restarted. The project isn't said to have no host in that time.
+- **D4** [gap] TECHNICAL-SPEC §10, §11: the board's reply carries the hosts' reasons as `ProjectBoard.hosts_not_loaded` (host and reason, by host name) and `no_host` when no healthy host serves the project. Why: the spec gives the text of the project line, not the reply.
 
 ## Verification
 

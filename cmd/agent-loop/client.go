@@ -123,6 +123,12 @@ func printBoard(w io.Writer, b *apiv1.BoardReply) {
 			// isn't loaded", FR-15 AC5).
 			waits = append(waits, "not loaded: "+e)
 		}
+		for _, h := range p.GetHostsNotLoaded() {
+			waits = append(waits, "not loaded on host "+h.GetHost()+": "+h.GetReason())
+		}
+		if p.GetNoHost() {
+			waits = append(waits, "no healthy host has loaded the project")
+		}
 		if p.GetUnknown() {
 			waits = append(waits, "state unknown: "+p.GetError())
 		}

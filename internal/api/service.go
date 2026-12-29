@@ -124,7 +124,18 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 	builds := s.buildWaits(ctx, hosts, now)
 	for _, p := range names {
 		proj := projects[p]
-		pb := &apiv1.ProjectBoard{Name: p, NotLoaded: proj.NotLoaded}
+		pb := &apiv1.ProjectBoard{Name: p, NotLoaded: proj.NotLoaded, NoHost: true}
+		for _, h := range hosts {
+			if !h.Healthy(now) {
+				continue
+			}
+			if h.Serves(p, now) {
+				pb.NoHost = false
+			}
+			if reason, failed := h.NotLoaded(p, now); failed {
+				pb.HostsNotLoaded = append(pb.HostsNotLoaded, &apiv1.HostNotLoaded{Host: h.Name, Reason: reason})
+			}
+		}
 		v, err := s.Workflows.QueryProject(ctx, p)
 		if err != nil {
 			pb.Unknown = true
@@ -143,7 +154,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "board: %v", err)
 				}
-				if caps := proj.runCaps(contract.StageMint, q.Caps, q.CapsRecorded); q.Queued && !capableHost(hosts, caps, now) {
+				if caps := proj.runCaps(contract.StageMint, q.Caps, q.CapsRecorded); q.Queued && !capableHost(hosts, p, caps, now) {
 					pb.Plans[0].Reason = CapableHostWait(caps)
 				}
 			}
@@ -169,7 +180,7 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				// work plan #161 D7).
 				r.WaitReason = workflows.SlotWait
 			} else if r.QueuedStage != "" {
-				if caps := proj.runCaps(r.QueuedStage, r.QueuedCaps, r.QueuedCapsRecorded); !capableHost(hosts, caps, now) {
+				if caps := proj.runCaps(r.QueuedStage, r.QueuedCaps, r.QueuedCapsRecorded); !capableHost(hosts, p, caps, now) {
 					r.WaitReason = CapableHostWait(caps)
 				}
 			}
@@ -340,11 +351,12 @@ func (s *Service) PlanAbandon(ctx context.Context, req *apiv1.PlanAbandonRequest
 	return &apiv1.PlanAbandonReply{WorkflowId: workflows.PlanWorkflowID(project, req.GetPlan())}, nil
 }
 
-// capableHost reports whether a healthy host has every capability in caps,
-// so it polls the stage's queue (TECHNICAL-SPEC §6.4, work plan #162 D3).
-func capableHost(hosts []projection.Host, caps []string, now time.Time) bool {
+// capableHost reports whether a healthy host serves the project and has every
+// capability in caps, so it polls the stage's queue (TECHNICAL-SPEC §6.4, work
+// plan #162 D3).
+func capableHost(hosts []projection.Host, project string, caps []string, now time.Time) bool {
 	for _, h := range hosts {
-		if h.Healthy(now) && h.Covers(caps) {
+		if h.Healthy(now) && h.Serves(project, now) && h.Covers(caps) {
 			return true
 		}
 	}
