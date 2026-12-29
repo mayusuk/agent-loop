@@ -31,7 +31,7 @@ A worker without the capability `docker` that takes a stage run whose profile ru
 - [x] The worker hands the run back and the workflow queues it again with `docker`
 - [x] The worker command says whether it has `docker`
 - [x] Histories from before and after the change
-- [ ] The getting-started guide
+- [x] The getting-started guide
 
 ## Acceptance criteria
 
