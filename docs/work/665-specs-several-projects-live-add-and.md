@@ -1,0 +1,69 @@
+# Work plan: Specs: several projects, live add and remove, and the Docker hand-back
+
+**Issue:** [#665](https://github.com/mayusuk/agent-loop/issues/665) (feature)
+**Branch:** `issue/665-specs-several-projects-live-add-and`
+**Base:** `origin/main @ 5d444e5` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code: several projects on one server and one set of workers, projects added and removed while they run, and a run that needs Docker handed back instead of failing (#650). Docs only. It folds every decision of #673.
+
+## Context
+
+- The plan is `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md` (PR #674, tracking #664). The owner approved D1 to D12 on 2026-12-29, with rulings on the three conflicts (D6, D7, D11). "0.7.0 plan Dn" in the specs means those. "#665 Dn" means the decisions below.
+- Tasks T2 to T8 name their tests after acceptance criteria, so new behaviour gets new AC IDs. No existing ID changes.
+- Checked in the code: `DeploymentWorkflow` schedules no activity, and the Go SDK's replay compares an activity's ID and type but not its queue, so new queue names need no version guard.
+
+## Approach
+
+- **PRODUCT-SPEC:** FR-15 AC1 and AC2 reworded, and new AC4 (own queues), AC5 (skipped projects), AC6 (live add and remove), AC7 (one repository per project) and AC8 (commands and notifications name the project). FR-14 AC2 loses the case accepted for #650, and new AC5 is the hand-back. FR-11 AC1 and AC4, FR-1 AC5, §11.3 step 12, §12, and decision D54.
+- **TECHNICAL-SPEC:** §3, §6.1 to §6.5, §7.2 (Keychain trust, sweep), §7.3 (redactor), §10, §11, §12, §13, §14, §15.
+- **INTEGRATION-SPEC:** §9.1 (when secrets are read) and §12.2 (steps 1, 3 and 9).
+- The user docs and code comments that these decisions make untrue describe 0.6.0. T2 to T9 change them.
+
+## Steps
+
+- [ ] PRODUCT-SPEC
+- [ ] TECHNICAL-SPEC
+- [ ] INTEGRATION-SPEC
+- [ ] Search all three for statements the decisions make untrue
+
+## Acceptance criteria
+
+- Every decision D1 to D12 is in the spec section it cites, with a reference to the plan.
+- No spec text still says that a deployment runs one project, that adding or removing a project needs a restart, or that the #650 failure is accepted.
+- New acceptance criteria have IDs that T2 to T8 can name their tests after.
+- `sh scripts/validate-plans.sh` and the doc tests pass.
+
+## Decisions
+
+Details the plan left open, settled here so that T2 to T8 agree on them. Each is in the spec section it cites.
+
+- **D1** [gap] TECHNICAL-SPEC §6.4 (plan D2): the server records the owner of the shared 0.6.0 queues right after it has checked for unregistered projects, so before its workflow worker starts. It writes the record once: the one project whose workflow runs, or none. When several run, which only a lost projection can cause, it records none and warns. A worker looks for the record on every heartbeat until there is one. Why: a new 0.7.0 deployment also has a first start, and a worker can start before the server.
+- **D2** [gap] TECHNICAL-SPEC §10 (plan D4): the `hosts` table's new column keeps, per project, when a worker under the name last served it, and when one last couldn't load it and why, as `build_id` does per build. A row with no value serves no project. Why: two workers can share a name, and a 0.6.0 worker takes nothing from the new queues.
+- **D3** [gap] FR-14 AC2, TECHNICAL-SPEC §6.4: when the hosts with the capabilities don't serve the project, the stage shows the same `capable_host <capabilities>` wait. The project line says which host couldn't load the project and why. Why: a second reason code would say less than that line.
+- **D4** [gap] TECHNICAL-SPEC §10 (plan D4): the board's texts are `not loaded: <error>` and `not loaded on host <host>: <reason>`, after the project's config and among its waits. Only healthy hosts are named. Why: a stopped host's reason may be out of date.
+- **D5** [gap] TECHNICAL-SPEC §11 (plan D6): a reload that drops a project whose workflows still run stops none of them. It says so and names `agent-loop project remove`. Why: a reload must not end work that the owner didn't ask to end, but the next `server start` refuses to start until it is stopped.
+- **D6** [gap] TECHNICAL-SPEC §11 (plan D6): a reload that is refused changes nothing: a loaded project keeps its config and a skipped one stays skipped. A loaded project whose workflow isn't running is still refused (#525 D3). Why: plan D6 changes only new, skipped and removed projects.
+- **D7** [gap] FR-15 AC6: a running server or worker whose last project is removed keeps running and waits for a new one. Why: exit 1 with no project (plan D4) is about the start, and stopping would make the next `init` need a restart.
+- **D8** [gap] TECHNICAL-SPEC §13 (plan D6, D9): when a loaded project's entry names another profile path, `project reload` reads the new one, and a worker keeps its profile until it restarts. Why: that is how a changed worker setting behaves.
+- **D9** [ambiguity] INTEGRATION-SPEC §12.2 (plan D8): `init` asks the owner before it asks the server to load the project, as before every step, and `--yes` accepts. `--check` never calls the server. Read from §12.2's rule that every step asks first.
+- **D10** [gap] INTEGRATION-SPEC §12.2 (plan D10): `init` compares the repository in step 1, before it creates the GitHub Apps. A registered project whose profile can't be read isn't compared, there or anywhere else. Why: T7 asks for the refusal before anything is written, and an unreadable profile names no repository.
+- **D11** [gap] TECHNICAL-SPEC §6.4 (plan D11): a run that is handed back keeps its run ID and its agent-run slot, records no host, and its time limit starts when the next worker takes it. An environment check is never handed back, because it always requires `docker`. Why: no work was done, and the board must show the run as waiting.
+- **D12** [gap] TECHNICAL-SPEC §7.2 (plan D4): a stale Keychain item skips the projects that use it. A stale gateway token still stops the server, and a locked keychain stops the server and the worker. Why: those two aren't one project's.
+- **D13** [gap] INTEGRATION-SPEC §9.1 (plan D9): a process reads a project's secrets once each time it loads the project, not once in its life. Why: otherwise a skipped project would be tried again with the bad key kept in memory.
+- **D14** [gap] TECHNICAL-SPEC §14 (plan T8): the live run of §11.3 step 12 is a run of tier 4. Why: it uses real Claude runs, and a minor release needs tier 4 but not tier 3.
+- **D15** [gap] FR-15 AC8 (plan T7): the rules for ambiguous commands and for notifications have their own criterion. Why: plan T7 needs them, and none of D1 to D12 states them.
+
+## Verification
+
+`wf.py verify --plan`, and a search of the three specs for the statements in the second criterion.
+
+## Risks and open questions
+
+None for the owner. T2 confirms on the recorded histories that new queue names replay.
+
+## Outcome
+
+_Filled in before shipping._
