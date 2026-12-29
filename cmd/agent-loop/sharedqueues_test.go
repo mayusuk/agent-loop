@@ -147,24 +147,39 @@ func TestTECH64_OnlyTheOwnersWorkerPollsTheSharedQueues(t *testing.T) {
 // TestTECH64_TheOwnerPollsTheSharedQueueOfAWaitingRun (#639, 0.7.0 plan D2): a
 // run that 0.6.0 queued for capabilities that no stage has any more waits on
 // the shared queue, so the owner's worker polls that one too, until no run
-// waits.
+// waits. While the profile on disk is another than the worker's, it polls
+// neither (#640 D9, review R4 of #682).
 func TestTECH64_TheOwnerPollsTheSharedQueueOfAWaitingRun(t *testing.T) {
-	waiting := waitingSets{{"agent"}}
+	var waiting waitingSets
 	stages := map[contract.Stage][]string{contract.StageReview: {"agent", "docker"}}
 	caps := []string{"agent", "docker"}
 	var log []string
+	var changed error
 	var out strings.Builder
 	q := &queueSet{caps: caps, stages: stages, project: "p", runs: &waiting, profile: workflows.WorkerQueues("p", caps, stages, false), added: map[string]func(){},
 		start: func(q string) (func(), error) {
 			log = append(log, "start "+q)
 			return func() { log = append(log, "stop "+q) }, nil
 		},
-		shared: func(context.Context) bool { return true }, outdated: func() error { return nil }, stdout: &out, stderr: &out}
-	q.poll(context.Background())
-	q.poll(context.Background())
-	waiting = nil
-	q.poll(context.Background())
-	if want := []string{"start project/p/cap:agent", "start cap:agent", "stop cap:agent", "stop project/p/cap:agent"}; !slices.Equal(log, want) {
-		t.Errorf("%v, want %v", log, want)
+		shared: func(context.Context) bool { return true }, outdated: func() error { return changed }, stdout: &out, stderr: &out}
+	start := []string{"start project/p/cap:agent", "start cap:agent"}
+	stop := []string{"stop cap:agent", "stop project/p/cap:agent"}
+	for _, step := range []struct {
+		name    string
+		waiting waitingSets
+		changed error
+		want    []string // what the first of two polls does; the second does nothing
+	}{
+		{"a run waits", waitingSets{{"agent"}}, nil, start},
+		{"the profile changed", waitingSets{{"agent"}}, errors.New("the stages changed"), stop},
+		{"the profile is the worker's again", waitingSets{{"agent"}}, nil, start},
+		{"no run waits", nil, nil, stop},
+	} {
+		waiting, changed, log = step.waiting, step.changed, nil
+		q.poll(context.Background())
+		q.poll(context.Background())
+		if !slices.Equal(log, step.want) {
+			t.Errorf("%s: %v, want %v", step.name, log, step.want)
+		}
 	}
 }
