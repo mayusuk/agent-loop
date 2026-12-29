@@ -132,7 +132,7 @@ func TestFR15AC1_ServerStartsEveryProjectWithItsOwnConfig(t *testing.T) {
 			t.Errorf("project/%s runs with name %q, item project %q, wip %d; want its own, wip %d", name, got.Name, got.Item.Project, got.Pick.WIP, wip)
 		}
 	}
-	onHost(t, two.db, "widgets", "gadgets")
+	servedByMac(t, two.db, "widgets", "gadgets")
 	code, out, errs := cli(t, "board", "--config", two.cfg)
 	if code != 0 || !strings.Contains(out, "Project gadgets\n") || !strings.Contains(out, "Project widgets\n") || strings.Contains(out, "not loaded") {
 		t.Fatalf("board: exit %d, stderr %q\n%s\nwant both projects, loaded", code, errs, out)
@@ -165,7 +165,7 @@ func TestFR15AC5_ServerSkipsAProjectItCantLoad(t *testing.T) {
 		}
 		probs = append(probs, p)
 	}
-	onHost(t, two.db, "widgets")
+	servedByMac(t, two.db, "widgets")
 	code, out, errs := cli(t, "board", "--config", two.cfg)
 	if want := "Project gadgets: not loaded: " + strings.Join(probs, "; ") + "; no healthy host has loaded the project; state unknown: project gadgets isn't running\n"; code != 0 ||
 		!strings.Contains(out, want) || !strings.Contains(out, "Project widgets\n") {

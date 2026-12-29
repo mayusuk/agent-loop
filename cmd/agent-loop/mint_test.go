@@ -44,7 +44,7 @@ func TestFR9AC1_MintCommandStartsOrSaysWhyNot(t *testing.T) {
 // a mint waiting for the owner, and an open plan proposal.
 func TestFR11AC1_MintBoardShowsPlanningWaits(t *testing.T) {
 	cfg, wf, db := testServer(t, "p", "q")
-	onHost(t, db, "p", "q")
+	servedByMac(t, db, "p", "q")
 	wf.projects["p"] = workflows.ProjectView{State: workflows.ProjectState{
 		Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r1"},
 		Plans:   []core.PlanState{{State: core.StatePlanProposed, MintID: "mint-1", PlanKey: "003-auth", Proposal: "12"}},
