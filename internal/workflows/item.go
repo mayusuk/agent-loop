@@ -628,7 +628,7 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		// admitted (TECHNICAL-SPEC §8.4 rule 4, §8.5 rule 4).
 		w.log(slot.execute(cctx, nil, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}))
 		if slot.refused != nil {
-			return w.refused(ctx, a, checked, slot.refusedAgain(ctx, false)), ""
+			return w.refused(ctx, a, checked, slot.refusedAgain(ctx, core.FixNotPosted)), ""
 		}
 	}
 
@@ -698,7 +698,7 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 		// Nothing ran: no attempt and no crash rerun. The run after the
 		// hold is a new one (TECHNICAL-SPEC §6.3).
 		end.Result = slot.refused.Reason
-		e = slot.refusedAgain(ctx, true)
+		e = slot.refusedAgain(ctx, core.FixPosted)
 	case err != nil:
 		var te *temporal.TimeoutError
 		if errors.As(err, &te) && te.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE {

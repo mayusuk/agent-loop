@@ -45,11 +45,22 @@ type ProviderLimitReached struct {
 	Until time.Time
 	// Pushed is as in DailyLimitReached.
 	Pushed string `json:",omitempty"`
-	// Recorded: the hold refused the run when it asked for its slot again
-	// (TECHNICAL-SPEC §6.3), so the record of the fix it does, if it does
-	// one, is posted already.
-	Recorded bool `json:",omitempty"`
+	// Fix is whether the record of the gate or environment fix that the run
+	// does is posted, for a run refused when it asked again for its slot.
+	// Empty is a refusal of its first request, as in every history before
+	// #668: a gate fix is then counted as it was before (#688).
+	Fix FixRecord `json:",omitempty"`
 }
+
+// FixRecord says whether the record of a refused run's fix is posted. A run
+// asks again for a slot it gave back (TECHNICAL-SPEC §6.3), so a hold can
+// refuse it after its record too.
+type FixRecord string
+
+const (
+	FixNotPosted FixRecord = "not_posted"
+	FixPosted    FixRecord = "posted"
+)
 
 // ProviderLimitEnded: the timer of a provider-limit wait fired. Only one at
 // or after the wait's end ends it.
@@ -151,9 +162,8 @@ func holdEnd(at, retryAt time.Time) time.Time {
 // providerLimit moves the item to waiting_limit until its provider allows
 // runs again. The limited run stays the pending run, so the next stage
 // keeps its attempt (D13, work plan #178 D3). report tells the project.
-// recorded says that the record of an environment fix is posted, so the fix
-// stays counted.
-func (d *decision) providerLimit(scope string, retryAt time.Time, report, recorded bool) {
+// fix is ProviderLimitReached.Fix.
+func (d *decision) providerLimit(scope string, retryAt time.Time, report bool, fix FixRecord) {
 	r := d.s.Run
 	// The project's hold lasts until retry_at, whatever the item's own
 	// budget allows (FR-16 AC5, work plan #178 D15).
@@ -168,7 +178,13 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report, record
 	}
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
-	d.keepFix(recorded)
+	d.keepFix(report || fix == FixPosted) // a run that reported its limit was admitted
+	switch fix {
+	case FixPosted:
+		d.keepGateFix()
+	case FixNotPosted:
+		d.uncountGateFix()
+	}
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
@@ -181,7 +197,7 @@ func (d *decision) providerLimitReached(e ProviderLimitReached) {
 		return
 	}
 	d.seenHead(e.Pushed)
-	d.providerLimit(e.Scope, e.Until, false, e.Recorded)
+	d.providerLimit(e.Scope, e.Until, false, e.Fix)
 	if d.s.State == StateWaitingLimit {
 		d.rule = "D13 the project's provider-limit hold refused the agent stage: wait (work plan #178 D9)"
 	}
@@ -214,6 +230,9 @@ func (d *decision) resumeProviderWait() bool {
 	d.s.Run = nil // a new attempt count and time limit (FR-10 AC8)
 	if h := d.s.Held; h != nil && h.Fix != nil {
 		h.Fix = &FixRun{Attempt: 1} // no resume record, so still the same fix
+	}
+	if f := d.s.GateFixKept; f != nil {
+		f.FixRun = FixRun{Attempt: 1}
 	}
 	d.giveBypass()
 	d.s.ProviderWaited = 0

@@ -123,11 +123,12 @@ func untaken(err error) bool {
 }
 
 // refusedAgain is the core's event for a run whose second request was
-// refused. recorded says that its fix record, if it has one, is posted.
-func (s *runSlot) refusedAgain(ctx workflow.Context, recorded bool) core.Event {
+// refused. fix is whether the record of the fix it does, if it does one, is
+// posted.
+func (s *runSlot) refusedAgain(ctx workflow.Context, fix core.FixRecord) core.Event {
 	e := s.refused.event(workflow.Now(ctx))
 	if pl, ok := e.(core.ProviderLimitReached); ok {
-		pl.Recorded = recorded
+		pl.Fix = fix
 		return pl
 	}
 	return e

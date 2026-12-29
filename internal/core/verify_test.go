@@ -252,10 +252,10 @@ func TestFR3AC6_AFixRefusedByTheDailyLimitIsNotCounted(t *testing.T) {
 // again for the slot it gave back (TECHNICAL-SPEC §6.3). Then its record is
 // posted, so it stays the same fix.
 func TestFR3AC6_AFixRefusedByAProviderHold(t *testing.T) {
-	for _, recorded := range []bool{false, true} {
+	for fix, recorded := range map[FixRecord]bool{"": false, FixNotPosted: false, FixPosted: true} {
 		h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
 		at := h.at()
-		h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Recorded: recorded}).state(StateWaitingLimit)
+		h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: fix}).state(StateWaitingLimit)
 		if want := map[bool]int{false: 0, true: 1}[recorded]; h.s.EnvironmentFixes != want {
 			t.Errorf("recorded %v: %d fixes, want %d", recorded, h.s.EnvironmentFixes, want)
 		}

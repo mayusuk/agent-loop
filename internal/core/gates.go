@@ -228,7 +228,11 @@ func (d *decision) gateFailed(e GatesChecked, failed []string) {
 			"TECHNICAL-SPEC §8.4 rule 2: the failed gate fails on the base tip too")
 		return
 	}
-	if d.p.NoGateFixes || d.s.GateFixes >= d.p.maxGateFixes() {
+	kept := d.s.GateFixKept
+	if kept != nil && kept.Head != e.Head {
+		kept = nil // a fix runs only on the head its gates failed on (#632 D4)
+	}
+	if d.p.NoGateFixes || kept == nil && d.s.GateFixes >= d.p.maxGateFixes() {
 		rule := "TECHNICAL-SPEC §8.4 rule 3: a required gate failed and the gate fixes are used up"
 		if d.p.NoGateFixes {
 			rule = "TECHNICAL-SPEC §8.4 rule 3: a required gate failed and the address stage declares contract 1.0"
@@ -243,14 +247,45 @@ func (d *decision) gateFailed(e GatesChecked, failed []string) {
 				BuildSystem: g.BuildSystem, RunRef: g.RunRef})
 		}
 	}
+	pl := plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates, gatesHead: e.Head}
+	if kept != nil {
+		d.run(pl, kept.Attempt, kept.Crashes)
+		d.rule = "TECHNICAL-SPEC §8.4 rule 4: a required gate still fails after a provider hold: the same gate fix goes on"
+		return
+	}
 	d.s.GateFixes++
-	d.run(plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates, gatesHead: e.Head}, 1, 0)
+	d.run(pl, 1, 0)
 	if r := d.s.Run; r != nil && d.s.State == StateAddressing {
 		// The record is posted when the run is admitted (RunStage.Status).
 		r.GateFix, r.GateFixKey = d.s.GateFixes, d.key("gate_fix")
 		d.actions[len(d.actions)-1] = d.runStageAction(r)
 	}
 	d.rule = "TECHNICAL-SPEC §8.4 rule 4: a required gate failed: gate fix by the coder"
+}
+
+// KeptGateFix is a gate fix that goes on when the gates of Head are read as
+// failed again: with its attempt, no new record and no new count.
+type KeptGateFix struct {
+	FixRun
+	Head string
+}
+
+// keepGateFix keeps a gate fix that a provider hold refused after its record
+// was posted, until another run starts (TECHNICAL-SPEC §6.3, §8.4).
+func (d *decision) keepGateFix() {
+	if r := d.s.Run; r != nil && r.Address != nil && r.Address.Mode == contract.ModeGateFailed {
+		d.s.GateFixKept = &KeptGateFix{FixRun{r.Attempt, r.Crashes}, r.Address.GatesHead}
+	}
+}
+
+// uncountGateFix takes back the count of a gate fix refused before its
+// gate_fix record was posted: it isn't a gate fix yet. The next read of the
+// gates starts it again.
+func (d *decision) uncountGateFix() {
+	if r := d.s.Run; r != nil && r.GateFix > 0 {
+		d.s.GateFixes--
+		r.GateFix, r.GateFixKey = 0, ""
+	}
 }
 
 // gateFixStatus is the gate_fix record a gate fix posts when it is admitted

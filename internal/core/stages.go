@@ -69,6 +69,7 @@ func (d *decision) start(pl plan, attempt, crashes int) {
 // workflow's when it acts on RunStage (work plan D12).
 func (d *decision) run(pl plan, attempt, crashes int) {
 	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check}
+	d.s.GateFixKept = nil
 	switch pl.stage {
 	case contract.StageReview:
 		if d.unchecked() {
@@ -257,7 +258,7 @@ func (d *decision) stageResult(e StageResult) {
 	case contract.OutcomeFailed:
 		if !e.RetryAt.IsZero() {
 			// Its provider limited the run: no attempt is used (D13).
-			d.providerLimit(e.Scope, e.RetryAt, true, true)
+			d.providerLimit(e.Scope, e.RetryAt, true, "")
 			return
 		}
 		d.failed("FR-18 AC1 failed")
@@ -375,12 +376,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	}
 	d.seenHead(e.Pushed)
 	d.returnBypass(r)
-	if r.GateFix > 0 {
-		// Refused before its gate_fix record was posted: it isn't a gate
-		// fix yet. The next read of the gates starts it again.
-		d.s.GateFixes--
-		r.GateFix, r.GateFixKey = 0, ""
-	}
+	d.uncountGateFix()
 	d.keepFix(false)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
