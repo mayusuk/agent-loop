@@ -1,8 +1,8 @@
 # Plan: Release 0.7.0: several projects on one deployment
 
-**Status:** Draft
+**Status:** Issues created
 **Base:** `origin/main @ 5d444e5`
-**Tracking issue:** —
+**Tracking issue:** #664
 
 ## Goal
 
@@ -69,7 +69,7 @@ Sources read: PRODUCT-SPEC FR-11, FR-14, FR-15, FR-16, §11.3, §12; TECHNICAL-S
 
 ## Tasks
 
-### T1: Specs: several projects, live add and remove, and the Docker hand-back
+### T1: Specs: several projects, live add and remove, and the Docker hand-back (#665)
 Docs only. Record D1 to D12. PRODUCT-SPEC: FR-15 (own queues, skipped projects, live add and remove, one repository per project), FR-14 AC2 (remove the case accepted for #650), FR-11 AC1 and AC4 (what the board shows for a project that a server or host couldn't load), §11.3 step 12, §12, and the decision list. TECHNICAL-SPEC: §3, §6.1 "Project scoping", §6.3 "Upgrades", §6.4 (queue names, queues of items in progress, the hosts table, the hand-back), §10, §11 (`board`, `server start`, `worker`, `project reload`, `project remove`), §13, §14 and §15. INTEGRATION-SPEC: §12.2.
 
 **Depends on:** —
@@ -80,7 +80,7 @@ Docs only. Record D1 to D12. PRODUCT-SPEC: FR-15 (own queues, skipped projects, 
 - New acceptance criteria have IDs that T2 to T8 can name their tests after.
 - `sh scripts/validate-plans.sh` and the doc tests pass.
 
-### T2: Give each project its own activity queues
+### T2: Give each project its own activity queues (#666)
 In `internal/workflows`: name the queues in `wire.go` as D1 says and use them wherever an activity is scheduled (`coreOpts` in `item.go`, `coreCtx` in `project.go`, the mint and materialise workflows, `stageOptions`, `verify.go`). `WorkerQueues` and `ItemQueues` return the project's queue names. Workflows and child workflows stay on `CoreQueue`. Implement D2: the projection record, written by `server start` before it starts any workflow, and the worker's polling of the shared queues for that project. The one-project limit stays.
 
 **Depends on:** T1
@@ -92,7 +92,7 @@ In `internal/workflows`: name the queues in `wire.go` as D1 says and use them wh
 - A run waiting on a capability set that the profile no longer has is still picked up (the #639 tests pass on the new names).
 - `TestLiveTemporal_Upgrade` passes from 0.6.0 with a run queued before the upgrade.
 
-### T3: The server loads, starts and shows every project
+### T3: The server loads, starts and shows every project (#667)
 In `cmd/agent-loop/serverstart.go`, `reload.go` and `internal/api/service.go`: replace the single name, profile, config and reloader with one per project. Load each profile separately, so one project's error doesn't stop the others (D4), check the Keychain trust per project, and leave a skipped project's workflow running (D5). `Service` holds its projects behind a lock, so that T6 can change them. The board's project line shows why a project isn't loaded. `project reload` works for every loaded project. `server start` keeps refusing a second project until T4 lifts the limit, so tests call the code below that check.
 
 **Depends on:** T1
@@ -103,7 +103,7 @@ In `cmd/agent-loop/serverstart.go`, `reload.go` and `internal/api/service.go`: r
 - Reloading one project sends nothing to the other.
 - Tests cover a skipped project whose workflow already runs: it isn't stopped or signalled.
 
-### T4: One worker serves every project
+### T4: One worker serves every project (#668)
 In `cmd/agent-loop/worker.go`, `wire.go` and `itemqueues.go`: open each project on its own (profile, secrets, tokens, adapters, activities, queues, `queueSet`), with one projection, redactor, runner set, docker lock and sweep for the process (D3). Each Temporal worker registers one project's activities and serves only that project. A project that fails to open is skipped (D4). Add to the `hosts` table which projects a host serves and why it couldn't load the others, and use it on the board: the capable-host wait counts only hosts that serve the project. Then remove `onlyProject`, so a deployment runs several projects.
 
 **Depends on:** T2, T3
@@ -128,7 +128,7 @@ The fix #650 proposes, with D11. In `internal/workflows` (`stage.go`, `item.go`,
 - A run is handed back at most once: the queue it moves to is polled only by workers with `docker`.
 - The 0.6.0 corpus replays, and a history recorded before the change is added.
 
-### T6: Add and remove projects while the server and workers run
+### T6: Add and remove projects while the server and workers run (#669)
 Implement D6 to D9. Server (`cmd/agent-loop/reload.go`, `internal/api`): `ProjectReload` reads the project's entry in the deployment config again, and starts a new or skipped project or drops one that is gone. Worker (`worker.go`): on each heartbeat, open new projects, try skipped ones again on D9's schedule, and close removed ones (stop polling, end their runs, revoke their tokens). `init` calls the server at its last step. `project remove` calls it after it has edited the config. With no server running, both work as today and say what to do.
 
 **Depends on:** T4
@@ -141,7 +141,7 @@ Implement D6 to D9. Server (`cmd/agent-loop/reload.go`, `internal/api`): `Projec
 - A project that keeps failing to open is tried again on D9's schedule, not on every heartbeat.
 - `project reload --dry-run` on a project that isn't loaded starts nothing and says what it would do.
 
-### T7: Commands with several projects, and one repository per project
+### T7: Commands with several projects, and one repository per project (#670)
 Check every command that takes or infers a project with two registered: `board`, `run --dry-run`, `log`, `item` commands, `mint`, `plan abandon`, `plan validate`, `project validate`, `project check-environment`, `pause`, `resume` and `host check`. An ambiguous call names the projects and the flag to use, and never guesses. Add D10's check to `internal/profile` or `cmd/agent-loop`, and use it in `init`, `project reload`, `server start`, `worker` and the worker's heartbeat. Notifications name their project.
 
 **Depends on:** T6
@@ -151,7 +151,7 @@ Check every command that takes or infers a project with two registered: `board`,
 - Registering a second project on a repository that is already used, as tracker or code host and in any letter case, is refused by `init` and `project reload` before anything is written or started.
 - `server start` and `worker` exit 1 and name both projects when the config has such a pair. A running worker keeps its projects and doesn't open the second.
 
-### T8: Prove §11.3 step 12 against the fakes and live
+### T8: Prove §11.3 step 12 against the fakes and live (#671)
 Add `TestScenario11_3_Step12_...` in `internal/workflows` or `cmd/agent-loop` with the fake adapters, in the style of the §11.1 scenario tests. Add the live step to the release gate (`internal/releasegate`, `scripts/`), on its two existing repositories, `agent-loop-sandbox` and `agent-loop-e2e-project`: start with one project and a run in progress, add the second live, pause it, and take an item of the first to merge. Update `docs/LIVE-SCENARIO.md` and `docs/RELEASING.md`. Any workflow file change needs the owner's approval first.
 
 **Depends on:** T5, T7
@@ -162,7 +162,7 @@ Add `TestScenario11_3_Step12_...` in `internal/workflows` or `cmd/agent-loop` wi
 - The gate's reset cleans both repositories after the step, also when it failed.
 - A gate run that skips the step can't report success for a minor release.
 
-### T9: Docs, changelogs and the 0.7.0 release
+### T9: Docs, changelogs and the 0.7.0 release (#672)
 Update `docs/GETTING-STARTED.md`: the version line, adding a second project (§3), the board and hosts (§5, §6), removing a project, which settings still need a worker restart (§7), and upgrading from 0.6.0, with the 0.6.0 worker for an item that can't be moved (§8). Update "Where it stands today" in `README.md`, and both `docs/assets/loop-*.svg` if the picture changes. Add `## 0.7.0` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, and set `Release` in `handlers/cmd/agent-loop-claude/main.go`. After the release, record the 0.7.0 corpus with `scripts/record-histories.sh`, as #661 did for 0.6.0.
 
 **Depends on:** T8
