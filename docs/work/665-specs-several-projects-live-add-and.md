@@ -3,11 +3,11 @@
 **Issue:** [#665](https://github.com/mayusuk/agent-loop/issues/665) (feature)
 **Branch:** `issue/665-specs-several-projects-live-add-and`
 **Base:** `origin/main @ 5d444e5` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
-Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code: several projects on one server and one set of workers, projects added and removed while they run, and a run that needs Docker handed back instead of failing (#650). Docs only. It folds every decision of #673.
+Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code: several projects on one server and one set of workers, projects added and removed while they run, and a run that needs Docker handed back instead of failing (#650). Docs only. It folds every decision of the plan's spec follow-up. Closes #673.
 
 ## Context
 
@@ -24,10 +24,10 @@ Records the 0.7.0 plan's decisions D1 to D12 in the three specs, before the code
 
 ## Steps
 
-- [ ] PRODUCT-SPEC
-- [ ] TECHNICAL-SPEC
-- [ ] INTEGRATION-SPEC
-- [ ] Search all three for statements the decisions make untrue
+- [x] PRODUCT-SPEC
+- [x] TECHNICAL-SPEC
+- [x] INTEGRATION-SPEC
+- [x] Search all three for statements the decisions make untrue
 
 ## Acceptance criteria
 
@@ -66,4 +66,8 @@ None for the owner. T2 confirms on the recorded histories that new queue names r
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach. Every decision of #673 is in the sections it cites, so this closes #673.
+
+- The search left only history: the v0.1 rows of PRODUCT-SPEC §12 and TECHNICAL-SPEC §15, and §6.4's text on what 0.6.0 did.
+- TECHNICAL-SPEC §15's list of numbered releases had no 0.6.0, so it got a line with 0.7.0's.
+- These still describe 0.6.0 and are for the later tasks. Code: `onlyProject` in `wire.go` (T4), the `CoreQueue` comment in `internal/workflows/wire.go` (T2), the comments in `reload.go` and the last line that `projectremove.go` prints (T6). User docs, for T9: "Where it stands today" in `README.md`, and the guide's notes on `project remove` and on #650.
