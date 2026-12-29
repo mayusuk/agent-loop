@@ -47,6 +47,7 @@ type git struct {
 	commits   map[string]*commit
 	branches  map[string]string // name to tip
 	seq       int
+	nextSHA   string // SetNextSHA
 	statuses  map[string][]status
 	checkRuns map[string][]checkRun
 
@@ -78,9 +79,21 @@ func (s *Server) initGit() {
 func (s *Server) newCommit(parents []string, files map[string]string, author *User) *commit {
 	s.seq++
 	h := sha1.Sum([]byte(fmt.Sprintf("%s/%s commit %d", s.Owner, s.Name, s.seq)))
-	c := &commit{sha: hex.EncodeToString(h[:]), parents: parents, files: files, author: author, at: s.now, seq: s.seq}
+	sha := hex.EncodeToString(h[:])
+	if s.nextSHA != "" {
+		sha, s.nextSHA = s.nextSHA, ""
+	}
+	c := &commit{sha: sha, parents: parents, files: files, author: author, at: s.now, seq: s.seq}
 	s.commits[c.sha] = c
 	return c
+}
+
+// SetNextSHA names the next commit sha, so that a test can give a commit of a
+// real git repository a twin in the stub.
+func (s *Server) SetNextSHA(sha string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextSHA = sha
 }
 
 // SetCommitDate sets a commit's committer date, as a pusher can with git
