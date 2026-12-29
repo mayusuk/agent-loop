@@ -43,6 +43,16 @@ func TestParseRef(t *testing.T) {
 	}
 }
 
+// TECHNICAL-SPEC §10 "A project that isn't loaded", #683: a secret pasted
+// after the prefix, or in place of the reference, isn't quoted.
+func TestTECH10_ParseRefErrorLeavesTheValueOut(t *testing.T) {
+	for _, ref := range []string{"secret://hunter2+x", "secret://hunter2=", "hunter2"} {
+		if _, err := ParseRef(ref); err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "secret reference") {
+			t.Errorf("ParseRef(%q): %v", ref, err)
+		}
+	}
+}
+
 func TestEnvVar(t *testing.T) {
 	for name, want := range map[string]string{
 		"github-app/coder/app_id":     "AGENT_LOOP_SECRET_GITHUB_APP_CODER_APP_ID",

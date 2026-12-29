@@ -25,11 +25,13 @@ const RefScheme = "secret://"
 var refName = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 
 // ParseRef returns the name of a secret reference such as
-// "secret://github-app/coder", which is "github-app/coder".
+// "secret://github-app/coder", which is "github-app/coder". Its error leaves
+// the value out, because an owner can paste a secret where the reference
+// belongs and the error reaches the board (#683). Callers name the key.
 func ParseRef(ref string) (string, error) {
 	name, ok := strings.CutPrefix(ref, RefScheme)
 	if !ok || !refName.MatchString(name) {
-		return "", fmt.Errorf("%q is not a secret reference such as %q", ref, RefScheme+"github-app/coder")
+		return "", fmt.Errorf("the value is not a secret reference such as %q, with only letters, digits, '.', '_', '-' and '/' after %s", RefScheme+"github-app/coder", RefScheme)
 	}
 	return name, nil
 }

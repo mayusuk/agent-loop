@@ -27,8 +27,8 @@ One worker process serves every registered project: each project gets its own pr
 
 ## Steps
 
-- [ ] 1. #683: a reference that doesn't parse isn't quoted.
-- [ ] 2. #680: `server start` makes the new build current while a queue of the old one has work and no worker.
+- [x] 1. #683: a reference that doesn't parse isn't quoted.
+- [x] 2. #680: `server start` makes the new build current while a queue of the old one has work and no worker.
 - [ ] 3. Projection: the hosts table records which projects a host serves and why it couldn't load others.
 - [ ] 4. Board: a capable host serves the project, and the project line names the hosts that couldn't load it.
 - [ ] 5. Worker: each project opened on its own, tested for isolation first, and the one-project limit removed.
@@ -51,7 +51,7 @@ One worker process serves every registered project: each project gets its own pr
 
 ## Decisions
 
-None yet.
+- **D1** [gap] TECHNICAL-SPEC §6.3 "Upgrades": `server start` makes its build current also while a queue of the old build has work and no worker of the new build. Why: with several projects a queue without a worker is normal (FR-15 AC5), and Temporal's refusal would keep every project down (#680). The work waits on its queue and runs once a worker of the new build polls it.
 
 ## Verification
 

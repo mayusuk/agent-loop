@@ -399,6 +399,42 @@ func TestFR15AC5_NotLoadedHoldsNoPastedSecret(t *testing.T) {
 	}
 }
 
+// TestTECH10_ABadReferenceIsNamedByItsKeyOnly (#683): a secret pasted after
+// secret:// passes the profile's schema, and is still not quoted by a worker
+// that opens the identities or by a server that reads the gateway's token.
+func TestTECH10_ABadReferenceIsNamedByItsKeyOnly(t *testing.T) {
+	const pasted = `"secret://hunter2+x"`
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{
+		"a": strings.Replace(cleanProfile, `"secret://github-app/coder"`, pasted, 1)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := loadServer(t, dep, 0)[0]
+	if p.err != nil {
+		t.Fatalf("the profile doesn't load: %v", p.err)
+	}
+	_, err = secrets.NewGitHubApps(nil, p.prof.Identities, nil)
+	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "identities.coder") {
+		t.Errorf("a worker's reason %v, want the key and not the value", err)
+	}
+
+	cfg := writeDeployment(t, map[string]string{"a": cleanProfile})
+	body, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append(body, "[api.gateway]\nenabled = true\ntoken = "+pasted+"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dep, err = profile.LoadDeployment(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := serveProjects(context.Background(), dep, 0, &out, &errOut); code != 1 || strings.Contains(errOut.String(), "hunter2") || !strings.Contains(errOut.String(), "api.gateway.token") {
+		t.Errorf("server start: exit %d, %q, want 1 with the key and not the value", code, errOut.String())
+	}
+}
+
 // TestProjectsLabel: server start's start line names the projects that
 // loaded, and no other (work plan #667 D3).
 func TestProjectsLabel(t *testing.T) {
