@@ -15,8 +15,10 @@ type Project struct {
 	// Config is the config the server last sent the project's workflow, at
 	// start or by a reload. A reload's server changes are counted from it
 	// (work plan #525 D4), and its stage capabilities are the project's
-	// current set for the capable-host wait (FR-14 AC2). It is empty for a
-	// project that isn't loaded.
+	// current set for the capable-host wait (FR-14 AC2). For a project that
+	// isn't loaded it was never sent: it is what its profile says, for that
+	// wait alone, and empty when the profile couldn't be read. A run is then
+	// judged by its recorded set only (work plan #667 D1).
 	Config workflows.ProjectConfig
 	// Reloader reads the project's profile again for ProjectReload (#525);
 	// nil refuses reloads.

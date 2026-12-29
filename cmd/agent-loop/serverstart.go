@@ -109,10 +109,10 @@ func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset tim
 		fmt.Fprintf(stderr, "agent-loop server start: warning: %s\n", w)
 	}
 	projects, err := loadServerProjects(ctx, dep, backend, clockOffset)
+	printSkipped(stderr, projects)
 	if err != nil {
 		return fail(err)
 	}
-	printSkipped(stderr, projects)
 	// The gateway token belongs to no project, so a stale one stops the
 	// server (TECHNICAL-SPEC §7.2 "Unattended commands").
 	if dep.API.Gateway.Enabled {
@@ -201,11 +201,7 @@ func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset tim
 		defer hs.Close()
 		fmt.Fprintf(stdout, "Gateway on http://%s\n", dep.API.Gateway.Address)
 	}
-	noun := "project"
-	if len(loaded) > 1 {
-		noun = "projects"
-	}
-	fmt.Fprintf(stdout, "agent-loop server %s: %s %s, API on %s. Start a worker with agent-loop worker --capabilities agent.\n", buildID, noun, strings.Join(loaded, ", "), dep.API.Socket)
+	fmt.Fprintf(stdout, "agent-loop server %s: %s, API on %s. Start a worker with agent-loop worker --capabilities agent.\n", buildID, projectsLabel(loaded), dep.API.Socket)
 	select {
 	case <-ctx.Done():
 		return 0

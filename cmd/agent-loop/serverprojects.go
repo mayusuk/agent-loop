@@ -17,7 +17,9 @@ import (
 
 // serverProject is one registered project as the server loaded it, or, with
 // err set, why it couldn't: the server skips such a project (PRODUCT-SPEC
-// FR-15 AC5, TECHNICAL-SPEC §11 "Server start").
+// FR-15 AC5, TECHNICAL-SPEC §11 "Server start"). prof and cfg are set
+// whenever the profile could be read, also for a project skipped for its
+// Keychain items.
 type serverProject struct {
 	name string
 	prof *profile.Profile
@@ -31,33 +33,32 @@ type serverProject struct {
 // as a stalled run (work plan #95 D5). The error is errKeychainLocked when
 // the keychain is locked, which is no fault of the project's.
 func loadServerProject(ctx context.Context, dep *profile.Deployment, name string, b secrets.Backend, clockOffset time.Duration) serverProject {
-	p := serverProject{name: name}
 	prof, err := profile.LoadProfile(dep.Projects[name].Profile, dep)
-	if err == nil {
-		err = checkItemTrust(ctx, b, append(identitySecretNames(prof.Identities), agentSecretNames(prof)...))
-	}
 	if err != nil {
-		p.err = err
-		return p
+		return serverProject{name: name, err: err}
 	}
-	p.prof, p.cfg = prof, serverConfig(name, prof, clockOffset)
-	return p
+	return serverProject{name: name, prof: prof, cfg: serverConfig(name, prof, clockOffset),
+		err: checkItemTrust(ctx, b, append(identitySecretNames(prof.Identities), agentSecretNames(prof)...))}
 }
 
 // loadServerProjects loads every registered project, in name order, so that
 // one project's error doesn't stop the others. A locked keychain is the only
 // error: no project's secrets can be checked then, so the server stops
-// (TECHNICAL-SPEC §7.2 "Unattended commands").
+// (TECHNICAL-SPEC §7.2 "Unattended commands"). The projects returned with it
+// are the ones skipped for a problem of their own, which the owner can fix
+// at the same time.
 func loadServerProjects(ctx context.Context, dep *profile.Deployment, b secrets.Backend, clockOffset time.Duration) ([]serverProject, error) {
 	var out []serverProject
+	var locked error
 	for _, name := range dep.ProjectNames() {
 		p := loadServerProject(ctx, dep, name, b, clockOffset)
 		if errors.Is(p.err, errKeychainLocked) {
-			return nil, p.err
+			locked = p.err
+			continue
 		}
 		out = append(out, p)
 	}
-	return out, nil
+	return out, locked
 }
 
 // serverConfig is the config the server sends the project's workflow, at
@@ -78,6 +79,15 @@ func loadedNames(projects []serverProject) []string {
 		}
 	}
 	return out
+}
+
+// projectsLabel names the loaded projects on server start's start line:
+// "project a", or "projects a, b" (work plan #667 D3).
+func projectsLabel(loaded []string) string {
+	if len(loaded) == 1 {
+		return "project " + loaded[0]
+	}
+	return "projects " + strings.Join(loaded, ", ")
 }
 
 // printSkipped prints every problem of each project that didn't load, one a
@@ -113,10 +123,12 @@ func problemLines(err error) []string {
 	return msgs
 }
 
-// apiProject is the project as the API holds it.
+// apiProject is the project as the API holds it. A skipped one keeps its
+// config when its profile could be read, so that the board judges its items'
+// capable-host waits as for any project, and has no reloader.
 func (p serverProject) apiProject(dep *profile.Deployment) api.Project {
 	if p.err != nil {
-		return api.Project{NotLoaded: strings.Join(problemLines(p.err), "; ")}
+		return api.Project{Config: p.cfg, NotLoaded: strings.Join(problemLines(p.err), "; ")}
 	}
 	return api.Project{Config: p.cfg, Reloader: &serverReloader{name: p.name, dep: dep, start: p.prof, clockOffset: p.cfg.ClockOffset}}
 }

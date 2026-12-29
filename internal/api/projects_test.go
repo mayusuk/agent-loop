@@ -129,6 +129,36 @@ func TestFR15AC5_BoardListsAProjectTheServerCouldntLoad(t *testing.T) {
 	}
 }
 
+// TestFR15AC5_SkippedProjectsItemsKeepTheirCapableHostWait: an item queued
+// with agent, whose stage now needs docker too, waits for a docker host on a
+// skipped project's board as on a loaded one's, when the capabilities are
+// known. Without them it is judged by its recorded set alone (TECHNICAL-SPEC
+// §6.4, §10, work plan #667 D1).
+func TestFR15AC5_SkippedProjectsItemsKeepTheirCapableHostWait(t *testing.T) {
+	s, db := hostsService(t)
+	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+	startReview(t, db, "r42", "42", []string{"agent"})
+	startReview(t, db, "r7", "7", []string{"agent", "x"})
+	known := reloadConfig(2, []string{"agent", "docker"})
+	for _, tc := range []struct {
+		name    string
+		p       Project
+		w42, w7 string
+	}{
+		{"loaded", Project{Config: known}, "capable_host agent,docker", "capable_host agent,docker,x"},
+		{"skipped, profile read", Project{Config: known, NotLoaded: "stale items"}, "capable_host agent,docker", "capable_host agent,docker,x"},
+		{"skipped, profile unreadable", Project{NotLoaded: "no such file"}, "", "capable_host agent,x"},
+	} {
+		s.SetProject("p", tc.p)
+		if got := boardRow(t, s, "42").GetWaitReason(); got != tc.w42 {
+			t.Errorf("%s: item 42 waits %q, want %q", tc.name, got, tc.w42)
+		}
+		if got := boardRow(t, s, "7").GetWaitReason(); got != tc.w7 {
+			t.Errorf("%s: item 7 waits %q, want %q", tc.name, got, tc.w7)
+		}
+	}
+}
+
 // TestFR15AC5_MintOfASkippedProjectSaysWhy: a mint of a skipped project
 // whose workflow doesn't run names the server's error (work plan #667 D2).
 func TestFR15AC5_MintOfASkippedProjectSaysWhy(t *testing.T) {

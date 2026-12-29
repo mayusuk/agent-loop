@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/api"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -288,9 +290,124 @@ func TestFR15AC5_StaleKeychainItemsSkipOnlyTheirProject(t *testing.T) {
 	if projects[0].name != "gadgets" || !strings.Contains(why, "github-app/gadgets/coder/private_key") || !strings.Contains(why, "agent-loop sign") {
 		t.Fatalf("%s: %q, want gadgets with its stale item and the fix", projects[0].name, why)
 	}
+	// A check that fails for another reason skips its project too (work plan
+	// #667 D4).
+	s.stale, s.checkErr = nil, map[string]error{"github-app/gadgets/loop/app_id": errors.New("security: exit status 50")}
+	projects = loadServer(t, dep, 0)
+	if got := loadedNames(projects); !slices.Equal(got, []string{"widgets"}) || projects[0].apiProject(dep).NotLoaded != "security: exit status 50" {
+		t.Fatalf("a failed check: loaded %q, gadgets %q; want widgets loaded and gadgets with the error", got, projects[0].apiProject(dep).NotLoaded)
+	}
 	s.locked = true
 	if _, err := loadServerProjects(context.Background(), dep, s, 0); !errors.Is(err, errKeychainLocked) {
 		t.Fatalf("a locked keychain: %v, want errKeychainLocked", err)
+	}
+}
+
+// TestFR15AC5_ServerWarnsOnceOfAnAdHocBuild: server start warns once, not
+// per project, when its build is signed ad hoc, and goes on to load the
+// projects (TECHNICAL-SPEC §7.2 "Unattended commands", work plan #667 D4). A
+// build with a stable signature gets no warning.
+func TestFR15AC5_ServerWarnsOnceOfAnAdHocBuild(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"a": "wip = 99\n" + cleanProfile, "b": "wip = 99\n" + gadgets[len("wip = 4\n"):]}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pre = "agent-loop server start: "
+	for _, tc := range []struct {
+		name string
+		sig  secrets.CodeSignature
+		want []string // the start of each line
+	}{
+		{"ad hoc", adHocSig, []string{pre + "warning: this agent-loop build isn't signed", pre + "project a not loaded: ", pre + "project b not loaded: ", pre + "no registered project"}},
+		{"stable", stableSig, []string{pre + "project a not loaded: ", pre + "project b not loaded: ", pre + "no registered project"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useTrustStore(t, tc.sig)
+			var out, errOut bytes.Buffer
+			code := serveProjects(context.Background(), dep, 0, &out, &errOut)
+			lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+			if code != 1 || len(lines) != len(tc.want) {
+				t.Fatalf("exit %d, stderr\n%s\nwant 1 and lines starting %q", code, errOut.String(), tc.want)
+			}
+			for i, w := range tc.want {
+				if !strings.HasPrefix(lines[i], w) {
+					t.Errorf("line %d is %q, want it to start %q", i+1, lines[i], w)
+				}
+			}
+		})
+	}
+}
+
+// TestFR15AC5_ALockedKeychainStillPrintsTheOtherProblems: a locked keychain
+// stops the server, after it printed the problems of every project whose
+// profile is invalid, before or after the one that met the lock, so the
+// owner can fix all of it at once (TECHNICAL-SPEC §11 "Server start").
+func TestFR15AC5_ALockedKeychainStillPrintsTheOtherProblems(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{
+		"a": "wip = 99\n" + cleanProfile, "b": cleanProfile, "c": "wip = \n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useTrustStore(t, stableSig).locked = true
+	var out, errOut bytes.Buffer
+	code := serveProjects(context.Background(), dep, 0, &out, &errOut)
+	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	const pre = "agent-loop server start: "
+	if code != 1 || len(lines) != 3 || !strings.HasPrefix(lines[0], pre+"project a not loaded: ") ||
+		!strings.HasPrefix(lines[1], pre+"project c not loaded: ") || !strings.HasPrefix(lines[2], pre+"the keychain is locked") {
+		t.Fatalf("exit %d, stderr\n%s\nwant a's and c's problems, then the locked keychain", code, errOut.String())
+	}
+}
+
+// TestFR15AC5_ASkippedProjectKeepsItsKnownCapabilities: a project skipped
+// for its Keychain items has a profile that loads, so the board judges its
+// items' capable-host waits by it, as for a loaded project
+// (TECHNICAL-SPEC §6.4, §10).
+func TestFR15AC5_ASkippedProjectKeepsItsKnownCapabilities(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"widgets": xProfile}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useTrustStore(t, stableSig, "github-app/coder/app_id")
+	p := loadServer(t, dep, 0)[0].apiProject(dep)
+	if p.NotLoaded == "" || p.Reloader != nil {
+		t.Fatalf("project %+v, want it skipped, with no reloader", p)
+	}
+	if got := p.Config.Item.StageCaps[contract.StageReview]; !slices.Contains(got, "x") {
+		t.Errorf("review capabilities %q, want the profile's", got)
+	}
+}
+
+// TestFR15AC5_NotLoadedHoldsNoPastedSecret: a secret pasted in place of its
+// reference isn't in what the server prints or shows on the board
+// (TECHNICAL-SPEC §10 "A project that isn't loaded").
+func TestFR15AC5_NotLoadedHoldsNoPastedSecret(t *testing.T) {
+	for _, coder := range []string{`"hunter2-value"`, `hunter2`} {
+		dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{
+			"a": strings.Replace(cleanProfile, `"secret://github-app/coder"`, coder, 1)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		projects := loadServer(t, dep, 0)
+		var printed bytes.Buffer
+		printSkipped(&printed, projects)
+		for _, got := range []string{printed.String(), projects[0].apiProject(dep).NotLoaded} {
+			if strings.Contains(got, "hunter2") || !strings.Contains(got, "identities.coder") {
+				t.Errorf("coder = %s: %q, want the key and not the value", coder, got)
+			}
+		}
+	}
+}
+
+// TestProjectsLabel: server start's start line names the projects that
+// loaded, and no other (work plan #667 D3).
+func TestProjectsLabel(t *testing.T) {
+	a, b, c := serverProject{name: "a"}, serverProject{name: "b"}, serverProject{name: "c", err: errors.New("broken")}
+	if got := projectsLabel(loadedNames([]serverProject{a, b, c})); got != "projects a, b" {
+		t.Errorf("a and b loaded, c skipped: %q, want %q", got, "projects a, b")
+	}
+	if got := projectsLabel(loadedNames([]serverProject{a, c})); got != "project a" {
+		t.Errorf("a loaded, c skipped: %q, want %q", got, "project a")
 	}
 }
 
