@@ -344,6 +344,10 @@ type ProjectBoard struct {
 	// empty when the workflow couldn't be queried or hasn't recorded them.
 	ConfigHash    string `protobuf:"bytes,12,opt,name=config_hash,json=configHash,proto3" json:"config_hash,omitempty"`
 	ConfigApplied string `protobuf:"bytes,13,opt,name=config_applied,json=configApplied,proto3" json:"config_applied,omitempty"`
+	// not_loaded is why the server couldn't load the project, on one line,
+	// and empty for a loaded one (FR-11 AC1, FR-15 AC5, work plan #667 D1).
+	// The other fields are still filled when its workflow runs.
+	NotLoaded     string `protobuf:"bytes,14,opt,name=not_loaded,json=notLoaded,proto3" json:"not_loaded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -465,6 +469,13 @@ func (x *ProjectBoard) GetConfigHash() string {
 func (x *ProjectBoard) GetConfigApplied() string {
 	if x != nil {
 		return x.ConfigApplied
+	}
+	return ""
+}
+
+func (x *ProjectBoard) GetNotLoaded() string {
+	if x != nil {
+		return x.NotLoaded
 	}
 	return ""
 }
@@ -1548,7 +1559,7 @@ const file_api_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\"\n" +
 	"\fcapabilities\x18\x02 \x03(\tR\fcapabilities\x12\x18\n" +
 	"\ahealthy\x18\x03 \x01(\bR\ahealthy\x121\n" +
-	"\x15last_seen_seconds_ago\x18\x04 \x01(\x03R\x12lastSeenSecondsAgo\"\xbf\x03\n" +
+	"\x15last_seen_seconds_ago\x18\x04 \x01(\x03R\x12lastSeenSecondsAgo\"\xde\x03\n" +
 	"\fProjectBoard\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06paused\x18\x02 \x01(\bR\x06paused\x12.\n" +
@@ -1566,7 +1577,9 @@ const file_api_proto_rawDesc = "" +
 	"\x05plans\x18\v \x03(\v2\x1b.agentloop.api.v1.BoardPlanR\x05plans\x12\x1f\n" +
 	"\vconfig_hash\x18\f \x01(\tR\n" +
 	"configHash\x12%\n" +
-	"\x0econfig_applied\x18\r \x01(\tR\rconfigApplied\"\xaa\x01\n" +
+	"\x0econfig_applied\x18\r \x01(\tR\rconfigApplied\x12\x1d\n" +
+	"\n" +
+	"not_loaded\x18\x0e \x01(\tR\tnotLoaded\"\xaa\x01\n" +
 	"\tBoardPlan\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x17\n" +
 	"\amint_id\x18\x02 \x01(\tR\x06mintId\x12\x19\n" +

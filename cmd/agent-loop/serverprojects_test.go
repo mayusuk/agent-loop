@@ -1,0 +1,312 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mayusuk/agent-loop/internal/api"
+	"github.com/mayusuk/agent-loop/internal/profile"
+	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/workflows"
+)
+
+// server start still refuses a second registered project (#668), so these
+// tests call what runs below that check: serveProjects, up to the first
+// thing it needs Temporal for, and the steps it is made of.
+
+// loadServer loads dep's projects as server start does.
+func loadServer(t *testing.T, dep *profile.Deployment, clockOffset time.Duration) []serverProject {
+	t.Helper()
+	b, err := openBackend(dep.Secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := loadServerProjects(context.Background(), dep, b, clockOffset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projects
+}
+
+// gadgets is a second project's profile: cleanProfile on its own
+// repository, with another WIP.
+var gadgets = "wip = 4\n" + strings.ReplaceAll(cleanProfile, "acme/widgets", "acme/gadgets")
+
+// twoProjects is a deployment with the projects widgets and gadgets, loaded
+// and started as server start does it, over fake workflows.
+type twoProjects struct {
+	*testProject
+	dep      *profile.Deployment
+	projects []serverProject
+	c        *startClient
+	wf       *fakeWorkflows
+	db       *projection.DB
+}
+
+// newTwoProjects loads and starts both projects. running are the configs of
+// the project workflows that already run, by workflow ID.
+func newTwoProjects(t *testing.T, widgetsProfile, gadgetsProfile string, running map[string]workflows.ProjectConfig) *twoProjects {
+	t.Helper()
+	tp := newTestProject(t, widgetsProfile)
+	path := filepath.Join(tp.dir, "gadgets.toml")
+	if err := os.WriteFile(path, []byte(gadgetsProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(tp.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tp.cfg, append(body, "\n[projects.gadgets]\nprofile = \""+path+"\"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dep, err := profile.LoadDeployment(tp.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := &twoProjects{testProject: tp, dep: dep, projects: loadServer(t, dep, 0), c: &startClient{running: running},
+		wf: &fakeWorkflows{projects: map[string]workflows.ProjectView{}}}
+	if err := startServerWorkflows(context.Background(), two.c, dep, two.projects); err != nil {
+		t.Fatal(err)
+	}
+	// A project workflow that runs answers the board's query.
+	for id := range two.c.running {
+		name, _ := workflows.ProjectOfWorkflow(id)
+		two.wf.projects[name] = workflows.ProjectView{}
+	}
+	if two.db, err = projection.Open(context.Background(), dep.Projection.Path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { two.db.Close() })
+	serveAPI(t, tp, serverService(dep, two.projects, two.wf, two.db, ""))
+	return two
+}
+
+// projectSignals are the signals server start sent to project workflows.
+func (two *twoProjects) projectSignals() []string {
+	return slices.DeleteFunc(slices.Clone(two.c.signalled), func(s string) bool { return strings.HasPrefix(s, workflows.DeploymentID+" ") })
+}
+
+// serveAPI serves svc on a socket in a short temp directory and points tp's
+// deployment config at it.
+func serveAPI(t *testing.T, tp *testProject, svc *api.Service) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "al")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "api.sock")
+	l, err := api.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := api.NewServer(svc)
+	go srv.Serve(l)
+	t.Cleanup(srv.Stop)
+	tp.useServer(t, sock)
+}
+
+// TestFR15AC1_ServerStartsEveryProjectWithItsOwnConfig: with two valid
+// profiles, each project workflow is started with its own config, the
+// deployment gets its limits once, and the board lists both projects.
+func TestFR15AC1_ServerStartsEveryProjectWithItsOwnConfig(t *testing.T) {
+	two := newTwoProjects(t, "wip = 2\n"+cleanProfile, gadgets, nil)
+	want := []string{
+		"deployment " + workflows.SignalLimits + " DeploymentWorkflow",
+		"project/gadgets " + workflows.SignalConfig + " ProjectWorkflow",
+		"project/widgets " + workflows.SignalConfig + " ProjectWorkflow",
+	}
+	if !slices.Equal(two.c.signalled, want) {
+		t.Fatalf("signals %q, want %q", two.c.signalled, want)
+	}
+	for name, wip := range map[string]int{"widgets": 2, "gadgets": 4} {
+		if got := two.c.running["project/"+name]; got.Name != name || got.Item.Project != name || got.Pick.WIP != wip {
+			t.Errorf("project/%s runs with name %q, item project %q, wip %d; want its own, wip %d", name, got.Name, got.Item.Project, got.Pick.WIP, wip)
+		}
+	}
+	code, out, errs := cli(t, "board", "--config", two.cfg)
+	if code != 0 || !strings.Contains(out, "Project gadgets\n") || !strings.Contains(out, "Project widgets\n") || strings.Contains(out, "not loaded") {
+		t.Fatalf("board: exit %d, stderr %q\n%s\nwant both projects, loaded", code, errs, out)
+	}
+}
+
+// TestFR15AC5_ServerSkipsAProjectItCantLoad: with one invalid profile, the
+// other project starts and the server goes on answering; every problem of
+// the invalid one is printed, and is on its board line first, before what
+// else it waits on.
+func TestFR15AC5_ServerSkipsAProjectItCantLoad(t *testing.T) {
+	two := newTwoProjects(t, cleanProfile, "wip = 99\nmax_rounds = -1\n"+gadgets[len("wip = 4\n"):], nil)
+	if want := []string{"project/widgets " + workflows.SignalConfig + " ProjectWorkflow"}; !slices.Equal(two.projectSignals(), want) {
+		t.Fatalf("signals %q, want %q", two.projectSignals(), want)
+	}
+	if got := loadedNames(two.projects); !slices.Equal(got, []string{"widgets"}) {
+		t.Fatalf("loaded %q, want widgets", got)
+	}
+	var errOut bytes.Buffer
+	printSkipped(&errOut, two.projects)
+	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], ": max_rounds: ") || !strings.Contains(lines[1], ": wip: ") {
+		t.Fatalf("printed %q, want the max_rounds and wip problems, one a line", lines)
+	}
+	var probs []string
+	for _, l := range lines {
+		p, ok := strings.CutPrefix(l, "agent-loop server start: project gadgets not loaded: ")
+		if !ok {
+			t.Errorf("line %q doesn't name the project", l)
+		}
+		probs = append(probs, p)
+	}
+	code, out, errs := cli(t, "board", "--config", two.cfg)
+	if want := "Project gadgets: not loaded: " + strings.Join(probs, "; ") + "; state unknown: project gadgets isn't running\n"; code != 0 ||
+		!strings.Contains(out, want) || !strings.Contains(out, "Project widgets\n") {
+		t.Fatalf("board: exit %d, stderr %q\n%s\nwant widgets, and %q", code, errs, out, want)
+	}
+	if code, out, errs = cli(t, "project", "reload", "--config", two.cfg, "widgets"); code != 0 {
+		t.Fatalf("reload of the loaded project: exit %d\n%s%s", code, out, errs)
+	}
+}
+
+// TestFR15AC5_ServerLeavesASkippedProjectsWorkflowRunning: a skipped
+// project whose workflow already runs is neither signalled nor stopped (the
+// fake client panics on any other call): it keeps the config it had, and the
+// board still shows its items (plan D5).
+func TestFR15AC5_ServerLeavesASkippedProjectsWorkflowRunning(t *testing.T) {
+	before := workflows.ProjectConfig{Name: "gadgets"}
+	before.Pick.WIP = 3
+	two := newTwoProjects(t, cleanProfile, "wip = 99\n"+cleanProfile, map[string]workflows.ProjectConfig{"project/gadgets": before})
+	if want := []string{"project/widgets " + workflows.SignalConfig + " ProjectWorkflow"}; !slices.Equal(two.projectSignals(), want) {
+		t.Fatalf("signals %q, want only %q", two.projectSignals(), want)
+	}
+	if want := []string{"project/widgets ProjectWorkflow"}; !slices.Equal(two.c.started, want) {
+		t.Fatalf("started %q, want only %q", two.c.started, want)
+	}
+	if got := two.c.running["project/gadgets"].Pick.WIP; got != 3 {
+		t.Fatalf("project/gadgets has wip %d, want the 3 it ran with", got)
+	}
+	onBoard(t, two.db, "gadgets", "42", time.Now(), projection.ItemRow{State: "in_review", NextAction: "review"})
+	code, out, errs := cli(t, "board", "--config", two.cfg, "gadgets")
+	if code != 0 || !strings.Contains(out, "Project gadgets: not loaded: ") || strings.Contains(out, "project gadgets isn't running") || !strings.Contains(out, "42") {
+		t.Fatalf("board: exit %d, stderr %q\n%s\nwant the error and item 42", code, errs, out)
+	}
+}
+
+// TestFR15AC5_ServerExitsWhenNoProjectLoads: with no valid profile, the
+// server prints every problem of every project and exits 1, before it opens
+// anything.
+func TestFR15AC5_ServerExitsWhenNoProjectLoads(t *testing.T) {
+	cfg := writeDeployment(t, map[string]string{"a": "wip = 99\nmax_rounds = -1\n" + cleanProfile, "b": "wip = \n"})
+	dep, err := profile.LoadDeployment(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := serveProjects(context.Background(), dep, 0, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	const pre = "agent-loop server start: "
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], pre+"project a not loaded: ") || !strings.HasPrefix(lines[1], pre+"project a not loaded: ") ||
+		!strings.HasPrefix(lines[2], pre+"project b not loaded: ") || lines[3] != pre+"no registered project could be loaded" {
+		t.Fatalf("stderr\n%s\nwant a's two problems, b's one, and that none loaded", errOut.String())
+	}
+	if _, err := os.Stat(dep.Projection.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the projection was opened: %v", err)
+	}
+
+	// The command itself, with its one project.
+	cfg = writeDeployment(t, map[string]string{"a": "wip = 99\n" + cleanProfile})
+	code, _, errs := cli(t, "server", "start", "--config", cfg)
+	if code != 1 || !strings.Contains(errs, pre+"project a not loaded: ") || !strings.Contains(errs, "no registered project could be loaded") {
+		t.Fatalf("server start: exit %d, stderr %q", code, errs)
+	}
+}
+
+// TestFR15AC5_ServerStartStillRefusesTwoProjects: until the workers serve
+// several projects (#668), server start refuses a second one before it loads
+// any.
+func TestFR15AC5_ServerStartStillRefusesTwoProjects(t *testing.T) {
+	cfg := writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets})
+	code, _, errs := cli(t, "server", "start", "--config", cfg)
+	if code != 1 || !strings.Contains(errs, "projects [a b] are registered") {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+}
+
+// TestFR15AC2_CLIReloadOfOneProjectSendsNothingToTheOther: each project is
+// reloaded from its own profile file, and only its own workflow gets a
+// signal.
+func TestFR15AC2_CLIReloadOfOneProjectSendsNothingToTheOther(t *testing.T) {
+	two := newTwoProjects(t, cleanProfile, gadgets, nil)
+	if err := os.WriteFile(filepath.Join(two.dir, "gadgets.toml"), []byte(strings.Replace(gadgets, "wip = 4", "wip = 5", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		project, out string
+		wip          int
+	}{
+		{"widgets", "Reloaded project/widgets\nNo server setting changed.\n", two.c.running["project/widgets"].Pick.WIP},
+		{"gadgets", "Reloaded project/gadgets\nServer settings applied: wip\n", 5},
+	} {
+		code, out, errs := cli(t, "project", "reload", "--config", two.cfg, tc.project)
+		if code != 0 || out != tc.out {
+			t.Fatalf("reload %s: exit %d, stderr %q, stdout %q, want %q", tc.project, code, errs, out, tc.out)
+		}
+		got := two.wf.take()
+		if len(got) != 1 || got[0].ID != "project/"+tc.project || got[0].Name != workflows.SignalConfig {
+			t.Fatalf("reload %s: signals %+v, want one config signal to its own workflow", tc.project, got)
+		}
+		if c := got[0].Arg.(workflows.ConfigSignal).Config; c.Name != tc.project || c.Pick.WIP != tc.wip {
+			t.Errorf("reload %s sent the config of %s with wip %d, want its own with wip %d", tc.project, c.Name, c.Pick.WIP, tc.wip)
+		}
+	}
+}
+
+// TestFR15AC5_StaleKeychainItemsSkipOnlyTheirProject: on macOS a project
+// whose Keychain items trust another build is skipped with the items and the
+// fix, and the other project loads; a locked keychain, which belongs to no
+// project, stops the server instead (TECHNICAL-SPEC §7.2 "Unattended
+// commands").
+func TestFR15AC5_StaleKeychainItemsSkipOnlyTheirProject(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{
+		"gadgets": strings.ReplaceAll(gadgets, "github-app/", "github-app/gadgets/"), "widgets": cleanProfile}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := useTrustStore(t, stableSig, "github-app/gadgets/coder/private_key")
+	projects := loadServer(t, dep, 0)
+	if got := loadedNames(projects); !slices.Equal(got, []string{"widgets"}) {
+		t.Fatalf("loaded %q, want widgets", got)
+	}
+	why := projects[0].apiProject(dep).NotLoaded
+	if projects[0].name != "gadgets" || !strings.Contains(why, "github-app/gadgets/coder/private_key") || !strings.Contains(why, "agent-loop sign") {
+		t.Fatalf("%s: %q, want gadgets with its stale item and the fix", projects[0].name, why)
+	}
+	s.locked = true
+	if _, err := loadServerProjects(context.Background(), dep, s, 0); !errors.Is(err, errKeychainLocked) {
+		t.Fatalf("a locked keychain: %v, want errKeychainLocked", err)
+	}
+}
+
+// TestProblemLines: each problem is one line, whatever its text has (work
+// plan #667 D3).
+func TestProblemLines(t *testing.T) {
+	err := &profile.Error{Problems: []profile.Problem{
+		{File: "p.toml", Message: "bad TOML:\n  wip = \n      ^"}, {File: "p.toml", Key: "wip", Message: "out of range"},
+	}}
+	if got, want := problemLines(err), []string{"p.toml: bad TOML: wip = ^", "p.toml: wip: out of range"}; !slices.Equal(got, want) {
+		t.Errorf("problems %q, want %q", got, want)
+	}
+	if got := problemLines(errors.New("one\n\ntwo")); !slices.Equal(got, []string{"one two"}) {
+		t.Errorf("another error: %q", got)
+	}
+	if got := problemLines(nil); got != nil {
+		t.Errorf("no error: %q", got)
+	}
+}

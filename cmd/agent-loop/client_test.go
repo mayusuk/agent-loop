@@ -136,7 +136,11 @@ func testServerCaps(t *testing.T, caps map[string]map[contract.Stage][]string, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := api.NewServer(&api.Service{Workflows: wf, Projection: db, Projects: projects, StageCaps: caps, Now: func() time.Time { return testNow }})
+	svc := &api.Service{Workflows: wf, Projection: db, Now: func() time.Time { return testNow }}
+	for _, p := range projects {
+		svc.SetProject(p, api.Project{Config: workflows.ProjectConfig{Item: workflows.ItemSettings{StageCaps: caps[p]}}})
+	}
+	srv := api.NewServer(svc)
 	go srv.Serve(l)
 	t.Cleanup(srv.Stop)
 	cfg := filepath.Join(dir, "deployment.toml")

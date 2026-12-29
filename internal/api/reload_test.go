@@ -30,7 +30,7 @@ type fakeReloader struct {
 	calls   int
 }
 
-func (f *fakeReloader) Reload(context.Context, string) (Reload, error) {
+func (f *fakeReloader) Reload(context.Context) (Reload, error) {
 	f.calls++
 	if f.err != nil {
 		return Reload{}, f.err
@@ -80,7 +80,7 @@ func TestFR12AC5_ReloadSendsTheNewConfig(t *testing.T) {
 			Problems: []Problem{{Code: "no_gates", Message: "gates = []"}}},
 		{Config: next},
 	}}
-	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": start}}
+	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
 	r, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestFR12AC5_ReloadRefusesAnInvalidProfile(t *testing.T) {
 		}},
 		{Config: reloadConfig(3, nil)},
 	}}
-	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": start}}
+	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
 	r, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
@@ -162,13 +162,13 @@ func TestFR12AC5_ReloadErrors(t *testing.T) {
 		{"no reloader", "p", &configWorkflows{}, nil, codes.Unimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{Workflows: tc.wf, Projects: []string{"p"}, Reloader: tc.rl, Running: map[string]workflows.ProjectConfig{"p": start}}
+			s := withProject(&Service{Workflows: tc.wf}, "p", Project{Config: start, Reloader: tc.rl})
 			_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: tc.project})
 			if status.Code(err) != tc.code {
 				t.Fatalf("error %v, want %s", err, tc.code)
 			}
-			if !reflect.DeepEqual(s.Running["p"], start) || len(tc.wf.sent) != 0 {
-				t.Fatalf("running %+v, signals %+v: want both unchanged", s.Running["p"], tc.wf.sent)
+			if !reflect.DeepEqual(heldConfig(s, "p"), start) || len(tc.wf.sent) != 0 {
+				t.Fatalf("running %+v, signals %+v: want both unchanged", heldConfig(s, "p"), tc.wf.sent)
 			}
 		})
 	}
@@ -209,7 +209,7 @@ func TestFR14AC2_BoardJudgesEachItemByItsOwnCapabilities(t *testing.T) {
 		}
 	}
 	s.Workflows = &configWorkflows{}
-	s.Reloader = &fakeReloader{results: []Reload{{Config: reloadConfig(2, []string{"agent"})}}}
+	setReloader(s, "p", &fakeReloader{results: []Reload{{Config: reloadConfig(2, []string{"agent"})}}})
 	if _, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"}); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestFR14AC2_BoardJudgesEachItemByItsOwnCapabilities(t *testing.T) {
 // (TECHNICAL-SPEC §6.4, work plan #525 D9).
 func TestFR14AC2_BoardKeepsAnItemsCapabilitiesAcrossARestart(t *testing.T) {
 	s, db := hostsService(t)
-	s.StageCaps["p"][contract.StageReview] = []string{"agent"} // the restarted server's set
+	setCaps(s, "p", contract.StageReview, []string{"agent"}) // the restarted server's set
 	startReview(t, db, "r42", "42", []string{"x", "agent"})
 	startReview(t, db, "r7", "7", []string{})
 	for it, want := range map[string]string{"42": "capable_host agent,x", "7": "capable_host agent"} {
@@ -283,7 +283,7 @@ type blockingReloader struct {
 	overlap bool
 }
 
-func (b *blockingReloader) Reload(context.Context, string) (Reload, error) {
+func (b *blockingReloader) Reload(context.Context) (Reload, error) {
 	b.mu.Lock()
 	n := b.calls
 	b.calls++
@@ -308,7 +308,7 @@ func TestFR12AC5_ReloadsAreSerialised(t *testing.T) {
 	wf := &configWorkflows{}
 	rl := &blockingReloader{entered: make(chan int, 2), release: make(chan struct{}),
 		configs: []workflows.ProjectConfig{reloadConfig(3, nil), reloadConfig(4, nil)}}
-	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": reloadConfig(2, nil)}}
+	s := withProject(&Service{Workflows: wf}, "p", Project{Config: reloadConfig(2, nil), Reloader: rl})
 	type result struct {
 		rep *apiv1.ProjectReloadReply
 		err error
@@ -343,8 +343,8 @@ func TestFR12AC5_ReloadsAreSerialised(t *testing.T) {
 			t.Errorf("server changes %q, want [wip]", r.rep.GetServerChanges())
 		}
 	}
-	if rl.overlap || len(wf.sent) != 2 || wf.sent[0].Config.Pick.WIP != 3 || wf.sent[1].Config.Pick.WIP != 4 || s.Running["p"].Pick.WIP != 4 {
-		t.Fatalf("overlap %v, signals %+v, running %+v: want A (3) then B (4)", rl.overlap, wf.sent, s.Running["p"])
+	if rl.overlap || len(wf.sent) != 2 || wf.sent[0].Config.Pick.WIP != 3 || wf.sent[1].Config.Pick.WIP != 4 || heldConfig(s, "p").Pick.WIP != 4 {
+		t.Fatalf("overlap %v, signals %+v, running %+v: want A (3) then B (4)", rl.overlap, wf.sent, heldConfig(s, "p"))
 	}
 }
 
@@ -357,7 +357,8 @@ func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
 	startReview(t, db, "r42", "42", nil)
 	rl := &blockingReloader{entered: make(chan int, 1), release: make(chan struct{}),
 		configs: []workflows.ProjectConfig{reloadConfig(2, []string{"agent"})}}
-	s.Workflows, s.Reloader = &configWorkflows{}, rl
+	s.Workflows = &configWorkflows{}
+	setReloader(s, "p", rl)
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
@@ -406,8 +407,8 @@ func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
 // TECHNICAL-SPEC §11: the gateway serves ProjectReload, with the token.
 func TestFR12AC5_GatewayServesProjectReload(t *testing.T) {
 	wf := &configWorkflows{}
-	s := &Service{Workflows: wf, Projects: []string{"p"}, Running: map[string]workflows.ProjectConfig{"p": reloadConfig(2, nil)},
-		Reloader: &fakeReloader{results: []Reload{{Config: reloadConfig(4, nil)}}}}
+	s := withProject(&Service{Workflows: wf}, "p", Project{Config: reloadConfig(2, nil),
+		Reloader: &fakeReloader{results: []Reload{{Config: reloadConfig(4, nil)}}}})
 	srv := httptest.NewServer(Gateway(s, "s3cret"))
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/ProjectReload", strings.NewReader(`{"project":"p"}`))
@@ -435,8 +436,7 @@ func TestFR12AC5_ReloadDryRunSendsNothing(t *testing.T) {
 		{Config: reloadConfig(3, []string{"agent", "x"}), WorkerChanges: []string{"stages.implement.command"}},
 		{Config: reloadConfig(3, nil), Problems: []Problem{{Error: true, Code: "profile", Message: "wip out of range"}}, WorkerChanges: []string{"types"}},
 	}}
-	s := &Service{Workflows: wf, Projects: []string{"p"}, Reloader: rl, Running: map[string]workflows.ProjectConfig{"p": start},
-		StageCaps: map[string]map[contract.Stage][]string{"p": start.Item.StageCaps}}
+	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
 	rep, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p", DryRun: true})
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +453,7 @@ func TestFR12AC5_ReloadDryRunSendsNothing(t *testing.T) {
 	if !rep.GetRefused() || len(rep.GetServerChanges()) != 0 || len(rep.GetWorkerChanges()) != 0 {
 		t.Fatalf("refused dry run reply %v", rep)
 	}
-	if len(wf.sent) != 0 || !reflect.DeepEqual(s.Running["p"], start) || !slices.Equal(s.StageCaps["p"][contract.StageReview], []string{"agent"}) {
-		t.Fatalf("signals %+v, running %+v, caps %v: a dry run changes nothing", wf.sent, s.Running["p"], s.StageCaps["p"])
+	if len(wf.sent) != 0 || !reflect.DeepEqual(heldConfig(s, "p"), start) {
+		t.Fatalf("signals %+v, held %+v: a dry run changes nothing", wf.sent, heldConfig(s, "p"))
 	}
 }

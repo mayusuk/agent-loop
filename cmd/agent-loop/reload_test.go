@@ -31,16 +31,8 @@ func newReloadProject(t *testing.T, prof string) *reloadProject {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, start, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pcfg := projectConfig(name, start)
-	pcfg.ClockOffset = 90 * time.Minute
 	wf := &fakeWorkflows{}
-	svc := &api.Service{Workflows: wf, Projects: []string{name}, StageCaps: boardStageCaps(pcfg),
-		Reloader: &serverReloader{name: name, dep: dep, start: start, clockOffset: pcfg.ClockOffset},
-		Running:  map[string]workflows.ProjectConfig{name: pcfg}}
+	svc := serverService(dep, loadServer(t, dep, 90*time.Minute), wf, nil, "")
 	return &reloadProject{testProject: tp, profile: filepath.Join(tp.dir, "repo", ".agent-loop.toml"), wf: wf, svc: svc}
 }
 
@@ -158,24 +150,11 @@ func TestFR12AC5_WorkerChangesNamesTheKeys(t *testing.T) {
 	}
 }
 
-// serve serves the reload project's API on a socket in a short temp
-// directory and points its deployment config at it.
+// serve serves the reload project's API on a socket and points its
+// deployment config at it.
 func (rp *reloadProject) serve(t *testing.T) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "al")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "api.sock")
-	l, err := api.Listen(sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := api.NewServer(rp.svc)
-	go srv.Serve(l)
-	t.Cleanup(srv.Stop)
-	rp.useServer(t, sock)
+	serveAPI(t, rp.testProject, rp.svc)
 }
 
 // FR-12 AC5, TECHNICAL-SPEC §11, work plan #525 D5: `project reload`
@@ -192,7 +171,7 @@ func TestFR12AC5_CLIProjectReloadPrintsTheChanges(t *testing.T) {
 	code, out, errs = cli(t, "project", "reload", "--config", rp.cfg, "widgets")
 	want := "Reloaded project/widgets\n" +
 		"Server settings applied: max_rounds, wip\n" +
-		"Worker settings changed since the server started (they apply when the workers restart): stages.review.command\n"
+		"Worker settings changed since the server loaded the project (they apply when the workers restart): stages.review.command\n"
 	if code != 0 || out != want {
 		t.Fatalf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errs, out, want)
 	}
@@ -215,7 +194,7 @@ func TestFR12AC5_CLIProjectReloadDryRunSendsNothing(t *testing.T) {
 	rp.edit(t, "wip = 4\nmax_rounds = 5\n"+strings.Replace(cleanProfile, `"review"]`, `"review", "--skill", "r"]`, 1))
 	code, out, errs = cli(t, "project", "reload", "--dry-run", "--config", rp.cfg, "widgets")
 	want := "Server settings a reload would apply: max_rounds, wip\n" +
-		"Worker settings changed since the server started (they apply when the workers restart): stages.review.command\n" +
+		"Worker settings changed since the server loaded the project (they apply when the workers restart): stages.review.command\n" +
 		"Dry run: nothing was sent to widgets.\n"
 	if code != 0 || out != want {
 		t.Fatalf("exit %d, stderr %q, stdout\n%s\nwant\n%s", code, errs, out, want)

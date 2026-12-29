@@ -118,6 +118,11 @@ func printBoard(w io.Writer, b *apiv1.BoardReply) {
 			fmt.Fprintln(w)
 		}
 		var waits []string
+		if e := p.GetNotLoaded(); e != "" {
+			// First among the waits (TECHNICAL-SPEC §10 "A project that
+			// isn't loaded", FR-15 AC5).
+			waits = append(waits, "not loaded: "+e)
+		}
 		if p.GetUnknown() {
 			waits = append(waits, "state unknown: "+p.GetError())
 		}
@@ -335,7 +340,7 @@ func runProjectReload(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, none)
 		}
 		if ch := r.GetWorkerChanges(); len(ch) > 0 {
-			fmt.Fprintf(stdout, "Worker settings changed since the server started (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
+			fmt.Fprintf(stdout, "Worker settings changed since the server loaded the project (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
 		}
 		if *dry {
 			fmt.Fprintf(stdout, "Dry run: nothing was sent to %s.\n", project)

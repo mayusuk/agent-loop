@@ -93,12 +93,8 @@ func TestFR16AC2_ServerStartSendsTheDeploymentLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			name, prof, err := onlyProject(dep)
-			if err != nil {
-				t.Fatal(err)
-			}
 			var c startClient
-			if err := startServerWorkflows(context.Background(), &c, dep, name, projectConfig(name, prof)); err != nil {
+			if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 0)); err != nil {
 				t.Fatal(err)
 			}
 			if len(c.signalled) == 0 || c.signalled[0] != workflows.DeploymentID+" "+workflows.SignalLimits+" DeploymentWorkflow" || c.limits.AgentRuns != tc.want {
@@ -130,17 +126,11 @@ func TestIssue392_TheClockOffsetIsInTheProjectInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
+	if got := loadServer(t, dep, 0)[0].cfg.ClockOffset; got != 0 {
+		t.Fatalf("a profile alone sets a clock offset: %s", got)
 	}
-	pcfg := projectConfig(name, prof)
-	if pcfg.ClockOffset != 0 {
-		t.Fatalf("a profile alone sets a clock offset: %s", pcfg.ClockOffset)
-	}
-	pcfg.ClockOffset = 90 * time.Minute
 	var c startClient
-	if err := startServerWorkflows(context.Background(), &c, dep, name, pcfg); err != nil {
+	if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 90*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if c.project.Config.ClockOffset != 90*time.Minute {
@@ -157,19 +147,17 @@ func TestFR12AC5_ServerRestartSendsTheConfigToTheRunningProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var c startClient
-	first := projectConfig(name, prof)
-	if err := startServerWorkflows(context.Background(), &c, dep, name, first); err != nil {
+	projects := loadServer(t, dep, 0)
+	first := projects[0].cfg
+	if err := startServerWorkflows(context.Background(), &c, dep, projects); err != nil {
 		t.Fatal(err)
 	}
 	second := first
 	second.Pick.WIP = first.Pick.WIP + 1
 	second.Item.Policy.MaxRounds = first.Item.Policy.MaxRounds + 2
-	if err := startServerWorkflows(context.Background(), &c, dep, name, second); err != nil {
+	projects[0].cfg = second
+	if err := startServerWorkflows(context.Background(), &c, dep, projects); err != nil {
 		t.Fatal(err)
 	}
 	id := workflows.ProjectID("widgets")

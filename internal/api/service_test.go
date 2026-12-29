@@ -45,7 +45,7 @@ func TestFR1AC6_BoardCarriesSupervisorState(t *testing.T) {
 			Spend:  workflows.Spend{Day: "2026-11-17", Amount: 3.5},
 		},
 	}}
-	s := &Service{Workflows: wf, Projection: db, Projects: []string{"p"}, Now: time.Now}
+	s := withProject(&Service{Workflows: wf, Projection: db, Now: time.Now}, "p", Project{})
 	b, err := s.Board(context.Background(), &apiv1.BoardRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestFR11AC1_BoardSaysAProjectIsStarting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &Service{Workflows: &startingWorkflows{}, Projection: db, Projects: []string{"p"}, Now: time.Now}
+	s := withProject(&Service{Workflows: &startingWorkflows{}, Projection: db, Now: time.Now}, "p", Project{})
 	b, err := s.Board(context.Background(), &apiv1.BoardRequest{})
 	if err != nil {
 		t.Fatal(err)

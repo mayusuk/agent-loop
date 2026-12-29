@@ -43,8 +43,8 @@ func identitySecretNames(ids profile.Identities) []string {
 }
 
 // agentSecretNames returns the names of the Keychain items the profile's
-// stages read as agent secrets, so a stale one stops the server and the
-// worker at start instead of stalling a run at a password prompt
+// stages read as agent secrets, so a stale one shows up when the server and
+// the worker start instead of stalling a run at a password prompt
 // (TECHNICAL-SPEC §7.2, §7.3). A nil profile has none.
 func agentSecretNames(p *profile.Profile) []string {
 	if p == nil {
@@ -95,28 +95,33 @@ func staleKeychainItems(ctx context.Context, b secrets.Backend, names []string) 
 	return tc.Untrusted(ctx, names)
 }
 
-// staleTrustError describes stale items for server start and worker, which
-// stop rather than wait at a password prompt (work plan #95 D5).
+// staleTrustError describes stale items for server start, which skips the
+// project, and worker, which stops, rather than wait at a password prompt
+// (work plan #95 D5, TECHNICAL-SPEC §7.2 "Unattended commands").
 func staleTrustError(stale []string) error {
 	return fmt.Errorf("the Keychain items trust a different agent-loop build, so reading them would wait for your password: %s (fix: run agent-loop sign, then agent-loop init in the project's repository to re-trust them)", strings.Join(stale, ", "))
 }
 
-// lockedKeychainError describes a locked keychain for server start and
-// worker, which stop rather than wait for macOS to ask for the password
-// that unlocks it (work plan #95 D9).
-func lockedKeychainError() error {
-	return errors.New("the keychain is locked, so reading the secrets would wait for your password (fix: unlock it with security unlock-keychain, or by logging in to the Mac, then start again)")
-}
+// errKeychainLocked is a locked keychain for server start and worker, which
+// stop rather than wait for macOS to ask for the password that unlocks it
+// (work plan #95 D9).
+var errKeychainLocked = errors.New("the keychain is locked, so reading the secrets would wait for your password (fix: unlock it with security unlock-keychain, or by logging in to the Mac, then start again)")
 
-// checkKeychainTrust is the startup check of server start and worker: it
-// warns about an ad-hoc build and fails on items that trust another build.
+// checkKeychainTrust is the startup check of worker: it warns about an
+// ad-hoc build and fails on items that trust another build.
 func checkKeychainTrust(ctx context.Context, b secrets.Backend, names []string, warn func(string)) error {
 	if w := adHocWarning(ctx, b); w != "" {
 		warn(w)
 	}
+	return checkItemTrust(ctx, b, names)
+}
+
+// checkItemTrust fails on named items that trust another build, and with
+// errKeychainLocked when the keychain is locked.
+func checkItemTrust(ctx context.Context, b secrets.Backend, names []string) error {
 	stale, err := staleKeychainItems(ctx, b, names)
 	if errors.Is(err, secrets.ErrKeychainLocked) {
-		return lockedKeychainError()
+		return errKeychainLocked
 	}
 	if err != nil {
 		return err
