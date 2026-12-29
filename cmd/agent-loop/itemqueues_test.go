@@ -396,12 +396,12 @@ func TestTECH64_AWorkerSeesThatItsStagesChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, loaded, err := onlyProject(dep)
+	_, loaded, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.BaseBranch = "main"; stagesChanged(cfg, loaded) != nil {
-		t.Errorf("the same profile: %v", stagesChanged(cfg, loaded))
+	if loaded.BaseBranch = "main"; stagesChanged(cfg, "widgets", loaded) != nil {
+		t.Errorf("the same profile: %v", stagesChanged(cfg, "widgets", loaded))
 	}
 	const review = "[stages.review]\n"
 	for _, c := range []struct {
@@ -414,7 +414,7 @@ func TestTECH64_AWorkerSeesThatItsStagesChanged(t *testing.T) {
 		{"not readable", "[", true},
 	} {
 		write(path, c.text)
-		if err := stagesChanged(cfg, loaded); (err != nil) != c.changed {
+		if err := stagesChanged(cfg, "widgets", loaded); (err != nil) != c.changed {
 			t.Errorf("%s: %v, want changed %v", c.name, err, c.changed)
 		}
 	}

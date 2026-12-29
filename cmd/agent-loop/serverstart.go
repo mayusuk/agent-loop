@@ -62,8 +62,7 @@ func setCurrentVersion(ctx context.Context, c client.Client, buildID string) err
 
 // runServerStart runs the server (TECHNICAL-SPEC §3, §11): the workflows on
 // the core queue, the deployment and project workflows, and the local API.
-// It refuses a second registered project until the workers can serve
-// several (#668); serveProjects, which does the rest, has no such limit.
+// It refuses a deployment with no project, and serveProjects does the rest.
 func runServerStart(args []string, stdout, stderr io.Writer) int {
 	fl, cfg := newFlags("server start", stderr)
 	if fl.Parse(args) != nil || fl.NArg() != 0 {
@@ -77,7 +76,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := checkOneProject(dep); err != nil {
+	if err := checkRegistered(dep); err != nil {
 		return fail(err)
 	}
 	// The live test clock, refused unless AGENT_LOOP_LIVE=1, before the

@@ -95,8 +95,8 @@ func staleKeychainItems(ctx context.Context, b secrets.Backend, names []string) 
 	return tc.Untrusted(ctx, names)
 }
 
-// staleTrustError describes stale items for server start, which skips the
-// project, and worker, which stops, rather than wait at a password prompt
+// staleTrustError describes stale items for server start and worker, which
+// skip the project rather than wait at a password prompt
 // (work plan #95 D5, TECHNICAL-SPEC §7.2 "Unattended commands").
 func staleTrustError(stale []string) error {
 	return fmt.Errorf("the Keychain items trust a different agent-loop build, so reading them would wait for your password: %s (fix: run agent-loop sign, then agent-loop init in the project's repository to re-trust them)", strings.Join(stale, ", "))
@@ -106,15 +106,6 @@ func staleTrustError(stale []string) error {
 // stop rather than wait for macOS to ask for the password that unlocks it
 // (work plan #95 D9).
 var errKeychainLocked = errors.New("the keychain is locked, so reading the secrets would wait for your password (fix: unlock it with security unlock-keychain, or by logging in to the Mac, then start again)")
-
-// checkKeychainTrust is the startup check of worker: it warns about an
-// ad-hoc build and fails on items that trust another build.
-func checkKeychainTrust(ctx context.Context, b secrets.Backend, names []string, warn func(string)) error {
-	if w := adHocWarning(ctx, b); w != "" {
-		warn(w)
-	}
-	return checkItemTrust(ctx, b, names)
-}
 
 // checkItemTrust fails on named items that trust another build, and with
 // errKeychainLocked when the keychain is locked.

@@ -31,7 +31,7 @@ One worker process serves every registered project: each project gets its own pr
 - [x] 2. #680: `server start` makes the new build current while a queue of the old one has work and no worker.
 - [x] 3. Projection: the hosts table records which projects a host serves and why it couldn't load others.
 - [x] 4. Board: a capable host serves the project, and the project line names the hosts that couldn't load it.
-- [ ] 5. Worker: each project opened on its own, tested for isolation first, and the one-project limit removed.
+- [x] 5. Worker: each project opened on its own, tested for isolation first, and the one-project limit removed.
 - [ ] 6. Workflows: the slot of a run ends with `RunStage`, and a run that no worker takes gives it back.
 - [ ] 7. Two projects at once: limits, pauses and slots, and the new history.
 - [ ] 8. Specs (R19) and user docs.
@@ -55,6 +55,9 @@ One worker process serves every registered project: each project gets its own pr
 - **D2** [gap] TECHNICAL-SPEC §10 `hosts`: `projects` holds `served` and `failed`, each in Unix nanoseconds, and the `reason` of the failure for each project. A heartbeat writes only the projects it knows of and keeps the others. An unreadable value counts as empty, is logged once, and the next heartbeat rewrites it. Why: the spec gives the content and not the form; the builds of a host work the same way (#529 D9, #596 D4). #669 can add the settings hash to an entry.
 - **D3** [ambiguity] TECHNICAL-SPEC §10 "A project that isn't loaded": a host's reason shows for a minute after it was recorded, also when a worker under the same name serves the project by then. Why: two workers can share a name, and the record can't tell a second worker from one that was restarted. The project isn't said to have no host in that time.
 - **D4** [gap] TECHNICAL-SPEC §10, §11: the board's reply carries the hosts' reasons as `ProjectBoard.hosts_not_loaded` (host and reason, by host name) and `no_host` when no healthy host serves the project. Why: the spec gives the text of the project line, not the reply.
+- **D5** [gap] TECHNICAL-SPEC §6.4 "Loading projects", §11 `worker`: for a project it skips, the worker prints one line per problem on stderr, `agent-loop worker: project <name> not loaded: <problem>`, and records the problems joined with `; `, with every known token and secret hidden. When none loads it ends with `no registered project could be loaded`, and records nothing on the board, because it never becomes a healthy host. A Temporal worker that can't start or stops with a fatal error still ends the whole process, whichever project it was for. Why: the same words and rules as `server start` (#667 D3), and a queue that isn't polled must turn the host unhealthy (§6.4).
+- **D6** [open] TECHNICAL-SPEC §7.2 "Denied reads", §7.3: a sandboxed run on the local runner can read other projects' trees, clones and run logs under the worker's cache directory, as it can read the owner's other files that aren't on the denied list. No token of another project is there: the logs are redacted and clones hold no credentials. An agent secret's name is one for the deployment, so a profile that names another project's variable gets it. Neither is changed here. Question for the specs: should the denied reads include the other projects' directories?
+- **D7** [gap] 0.7.0 plan "Risks" (pollers): a worker keeps the SDK's default of 2 long polls per queue, with no cap of its own. Why: measured on a dev server, a worker with two projects and four queues held 8 long polls and used about 10 ms of CPU in 20 s.
 
 ## Verification
 

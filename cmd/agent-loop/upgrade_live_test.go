@@ -68,19 +68,7 @@ func TestLiveFR15AC5_UpgradeWithAProjectThatNoWorkerServes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets})
-	sock, err := os.MkdirTemp("", "al")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(sock) })
-	body, err := os.ReadFile(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body = append(body, fmt.Sprintf("[temporal]\naddress = %q\n[api]\nsocket = %q\n", addr, filepath.Join(sock, "api.sock"))...)
-	if err := os.WriteFile(cfg, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	addConfig(t, cfg, fmt.Sprintf("[temporal]\naddress = %q\n[api]\nsocket = %q\n", addr, filepath.Join(shortTemp(t), "api.sock")))
 	dep, err := profile.LoadDeployment(cfg)
 	if err != nil {
 		t.Fatal(err)

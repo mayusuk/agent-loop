@@ -26,7 +26,7 @@ func xStageCaps(t *testing.T) map[contract.Stage][]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, prof, err := onlyProject(dep)
+	_, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

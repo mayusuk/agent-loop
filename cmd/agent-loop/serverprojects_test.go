@@ -19,9 +19,8 @@ import (
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
-// server start still refuses a second registered project (#668), so these
-// tests call what runs below that check: serveProjects, up to the first
-// thing it needs Temporal for, and the steps it is made of.
+// These tests call serveProjects, up to the first thing it needs Temporal
+// for, and the steps it is made of.
 
 // loadServer loads dep's projects as server start does.
 func loadServer(t *testing.T, dep *profile.Deployment, clockOffset time.Duration) []serverProject {
@@ -232,15 +231,40 @@ func TestFR15AC5_ServerExitsWhenNoProjectLoads(t *testing.T) {
 	}
 }
 
-// TestFR15AC5_ServerStartStillRefusesTwoProjects: until the workers serve
-// several projects (#668), server start refuses a second one before it loads
-// any.
-func TestFR15AC5_ServerStartStillRefusesTwoProjects(t *testing.T) {
-	cfg := writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets})
-	code, _, errs := cli(t, "server", "start", "--config", cfg)
-	if code != 1 || !strings.Contains(errs, "projects [a b] are registered") {
-		t.Fatalf("exit %d, stderr %q", code, errs)
+// TestFR15AC1_TwoProjectsAreNotRefused: server start and worker go on past
+// loading two registered projects, up to the Temporal server they need.
+func TestFR15AC1_TwoProjectsAreNotRefused(t *testing.T) {
+	two := newTwoRepos(t, "")
+	addConfig(t, two.cfg, "[temporal]\naddress = \"127.0.0.1:1\"\n[api]\nsocket = \""+filepath.Join(shortTemp(t), "api.sock")+"\"\n")
+	for _, args := range [][]string{{"server", "start", "--config", two.cfg}, {"worker", "--capabilities", "agent", "--config", two.cfg}} {
+		code, _, errs := cli(t, args...)
+		if code != 1 || !strings.Contains(errs, "connecting to Temporal at 127.0.0.1:1") || strings.Contains(errs, "not loaded") || strings.Contains(errs, "registered") {
+			t.Errorf("%v: exit %d, stderr %q, want only that Temporal isn't there", args, code, errs)
+		}
 	}
+}
+
+// addConfig adds text to a deployment config.
+func addConfig(t *testing.T, cfg, text string) {
+	t.Helper()
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append(b, text...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// shortTemp is a temp directory whose path is short enough for a socket.
+func shortTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "al")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
 
 // TestFR15AC2_CLIReloadOfOneProjectSendsNothingToTheOther: each project is

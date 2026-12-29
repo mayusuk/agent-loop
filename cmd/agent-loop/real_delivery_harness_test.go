@@ -21,6 +21,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/releasegate"
+	"github.com/mayusuk/agent-loop/internal/runners"
 )
 
 // The real-delivery harness: delivery's outcome checks and its one-retry
@@ -101,6 +102,11 @@ func fakeClaudeBinary(t *testing.T) string {
 var fakeClaudeDir string
 
 func TestMain(m *testing.M) {
+	// The local runner starts these commands of the running binary, which is
+	// the test's here.
+	if len(os.Args) > 1 && (os.Args[1] == runners.SuperviseCommand || os.Args[1] == runners.CredentialHelperCommand) {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	code := m.Run()
 	if fakeClaudeDir != "" {
 		os.RemoveAll(fakeClaudeDir)

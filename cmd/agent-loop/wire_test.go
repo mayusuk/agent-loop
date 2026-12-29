@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,22 +63,14 @@ func writeDeployment(t *testing.T, profiles map[string]string) string {
 	return cfg
 }
 
-// Work plan D8: v0.1 runs one project.
-func TestOnlyProject(t *testing.T) {
-	dep, err := profile.LoadDeployment(writeDeployment(t, nil))
-	if err != nil {
-		t.Fatal(err)
+// loadOnly loads the one project that dep registers.
+func loadOnly(dep *profile.Deployment) (string, *profile.Profile, error) {
+	names := dep.ProjectNames()
+	if len(names) != 1 {
+		return "", nil, fmt.Errorf("projects %q are registered, want one", names)
 	}
-	if _, _, err := onlyProject(dep); err == nil || !strings.Contains(err.Error(), "agent-loop init") {
-		t.Fatalf("no project: %v", err)
-	}
-	dep, err = profile.LoadDeployment(writeDeployment(t, map[string]string{"a": testProfile, "b": testProfile}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := onlyProject(dep); err == nil || !strings.Contains(err.Error(), "FR-15") {
-		t.Fatalf("two projects: %v", err)
-	}
+	p, err := profile.LoadProfile(dep.Projects[names[0]].Profile, dep)
+	return names[0], p, err
 }
 
 // Work plan D14: the client's coder token can't push.
@@ -128,7 +121,7 @@ func TestFR9AC2_MinterEnabledBySourceOfTruthAndMintStage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name, prof, err := onlyProject(dep)
+		name, prof, err := loadOnly(dep)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +137,7 @@ func TestProjectConfigFromProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +166,7 @@ func TestActivityConfigCarriesTheProfilesCaches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name, prof, err := onlyProject(dep)
+		name, prof, err := loadOnly(dep)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +186,7 @@ func TestFR9AC2_ActivityConfigCarriesTheMintSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

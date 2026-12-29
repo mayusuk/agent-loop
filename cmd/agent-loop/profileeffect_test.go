@@ -194,7 +194,7 @@ func loadEffectProfile(t *testing.T) *profile.Profile {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, p, err := onlyProject(dep)
+	_, p, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}
