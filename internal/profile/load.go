@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -85,7 +87,7 @@ func decodeFile(file string, r fileRules, out any, ps *problems) bool {
 func decodeBytes(data []byte, r fileRules, out any, ps *problems) bool {
 	var generic map[string]any
 	if _, err := toml.Decode(string(data), &generic); err != nil {
-		ps.add("", "invalid TOML: "+err.Error())
+		ps.add("", "invalid TOML: "+tomlMessage(err))
 		return false
 	}
 	before := len(ps.list)
@@ -124,6 +126,24 @@ func decodeBytes(data []byte, r fileRules, out any, ps *problems) bool {
 		return false
 	}
 	return true
+}
+
+// secretKeyRE matches the keys whose value is a secret reference, or the
+// names of variables that hold secrets.
+var secretKeyRE = regexp.MustCompile(`^(identities\.(coder|reviewer|loop)|api\.gateway\.token)$|\.agent_secrets(\[\d+\])?$`)
+
+func secretKey(key string) bool { return secretKeyRE.MatchString(key) }
+
+// tomlMessage is a TOML error's text. The parser quotes the text it couldn't
+// read, which at a secret's key can be the secret itself, pasted without
+// quotes. Problems are shown on the board, so there only the line and the key
+// are named (TECHNICAL-SPEC §10, work plan #667 D6).
+func tomlMessage(err error) string {
+	var pe toml.ParseError
+	if errors.As(err, &pe) && secretKey(pe.LastKey) {
+		return fmt.Sprintf("toml: line %d (last key %q): what follows the key isn't valid TOML, for example text without quotes", pe.Position.Line, pe.LastKey)
+	}
+	return err.Error()
 }
 
 // floatKind says why a float was taken out of the schema's view.
@@ -417,6 +437,10 @@ func leafProblem(key string, ve *jsonschema.ValidationError, ps *problems, overr
 	}
 	switch k := ve.ErrorKind.(type) {
 	case *kind.Pattern:
+		if hint, ok := secretPatternHints[k.Want]; ok {
+			ps.add(key, hint)
+			return
+		}
 		if hint, ok := patternHints[k.Want]; ok {
 			ps.add(key, fmt.Sprintf("%q %s", k.Got, hint))
 			return
@@ -430,9 +454,18 @@ func leafProblem(key string, ve *jsonschema.ValidationError, ps *problems, overr
 	ps.add(key, ve.ErrorKind.LocalizedString(printer))
 }
 
-// patternHints say in words what a schema pattern means.
+// secretPatternHints are the hints for the patterns of a secret's reference
+// and of a secret's variable name. They stand alone: the value is never
+// quoted, because it may be a secret pasted in the wrong place, and problems
+// are shown on the board (TECHNICAL-SPEC §10, work plan #667 D6).
+var secretPatternHints = map[string]string{
+	`^secret://\S+$`:    `must be a secret reference such as "secret://github-app/coder", not the secret itself`,
+	`^[A-Z][A-Z0-9_]*$`: `must be a variable name such as "ANTHROPIC_API_KEY", not the secret itself`,
+}
+
+// patternHints say in words what a schema pattern means. The message quotes
+// the value before the hint.
 var patternHints = map[string]string{
-	`^secret://\S+$`: `is not a secret reference such as "secret://github-app/coder"`,
 	`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`:        `is not a duration such as "10m" or "2h"`,
 	`^[a-z][a-z0-9_-]*$`:                               "must start with a lower-case letter and use only a-z, 0-9, _ and -",
 	`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`:                `is not a repository such as "owner/name"`,

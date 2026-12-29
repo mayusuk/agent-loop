@@ -776,3 +776,45 @@ func TestT7_3_GuideConnectorExampleLoads(t *testing.T) {
 		t.Fatalf("example connector = %+v", c)
 	}
 }
+
+// TECHNICAL-SPEC §10 "A project that isn't loaded", work plan #667 D6: a
+// profile's problems are shown on the board, so a secret pasted where its
+// reference or its variable's name belongs is never quoted, in quotes or
+// not. The key and the fix still are.
+func TestTechSpec10_ProblemsQuoteNoPastedSecret(t *testing.T) {
+	const pasted = "hunter2"
+	for _, tc := range []struct{ name, body, key, want string }{
+		{"identity", "[identities]\ncoder = \"hunter2-value\"", "identities.coder", "secret reference"},
+		{"identity with a space", "[identities]\nloop = \"secret://hunter2 x\"", "identities.loop", "secret reference"},
+		{"identity, no quotes", "[identities]\nreviewer = hunter2", "", `"identities.reviewer"`},
+		{"dotted identity, no quotes", "identities.coder = hunter2", "", `"identities.coder"`},
+		{"stage variable", "[stages.implement]\nagent_secrets = [\"hunter2\"]", "stages.implement.agent_secrets[0]", "variable name"},
+		{"stage variable, no quotes", "[stages.implement]\nagent_secrets = [hunter2]", "", `"stages.implement.agent_secrets"`},
+		{"connector variable", "[connectors.ci]\nagent_secrets = [\"hunter2\"]", "connectors.ci.agent_secrets[0]", "variable name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseProfile(testFile, []byte(tc.body+"\n"), nil)
+			wantProblem(t, err, testFile, tc.key, tc.want)
+			if strings.Contains(err.Error(), pasted) {
+				t.Errorf("the pasted value is quoted:\n%v", err)
+			}
+		})
+	}
+	// Another key's value still is.
+	_, err := parseProfile(testFile, []byte("timezone = Europe\n"), nil)
+	wantProblem(t, err, testFile, "", `"Europe"`)
+}
+
+// secretKey names the keys whose values are secret references or the
+// variables of secrets, and no neighbour of theirs.
+func TestSecretKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"identities.coder": true, "identities.reviewer": true, "identities.loop": true, "api.gateway.token": true,
+		"stages.review.agent_secrets": true, "connectors.ci.agent_secrets[1]": true,
+		"identities.owners": false, "api.gateway.address": false, "secrets.path": false, "": false,
+	} {
+		if got := secretKey(key); got != want {
+			t.Errorf("secretKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
