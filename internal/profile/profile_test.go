@@ -800,6 +800,18 @@ func TestTechSpec10_ProblemsQuoteNoPastedSecret(t *testing.T) {
 			}
 		})
 	}
+	// A key set twice is named as that: the message quotes no value (#679
+	// review R8).
+	for _, body := range []string{
+		"[identities]\ncoder = \"secret://hunter2-a\"\ncoder = \"hunter2-b\"\n",
+		"[identities]\ncoder = \"hunter2\"\n[identities.coder]\n",
+	} {
+		_, err := parseProfile(testFile, []byte(body), nil)
+		wantProblem(t, err, testFile, "", "line 3", "Key 'identities.coder' has already been defined")
+		if strings.Contains(err.Error(), pasted) {
+			t.Errorf("a duplicate key quotes the pasted value:\n%v", err)
+		}
+	}
 	// Another key's value still is.
 	_, err := parseProfile(testFile, []byte("timezone = Europe\n"), nil)
 	wantProblem(t, err, testFile, "", `"Europe"`)

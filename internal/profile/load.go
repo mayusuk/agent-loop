@@ -134,13 +134,18 @@ var secretKeyRE = regexp.MustCompile(`^(identities\.(coder|reviewer|loop)|api\.g
 
 func secretKey(key string) bool { return secretKeyRE.MatchString(key) }
 
+// duplicateKeyRE matches the TOML parser's messages for a key set twice,
+// which quote the key and never its value.
+var duplicateKeyRE = regexp.MustCompile(`^Key '[^']*' (has already been defined|was already created)`)
+
 // tomlMessage is a TOML error's text. The parser quotes the text it couldn't
 // read, which at a secret's key can be the secret itself, pasted without
 // quotes. Problems are shown on the board, so there only the line and the key
-// are named (TECHNICAL-SPEC §10, work plan #667 D6).
+// are named, unless the key is just set twice (TECHNICAL-SPEC §10, work plan
+// #667 D6).
 func tomlMessage(err error) string {
 	var pe toml.ParseError
-	if errors.As(err, &pe) && secretKey(pe.LastKey) {
+	if errors.As(err, &pe) && secretKey(pe.LastKey) && !duplicateKeyRE.MatchString(pe.Message) {
 		return fmt.Sprintf("toml: line %d (last key %q): what follows the key isn't valid TOML, for example text without quotes", pe.Position.Line, pe.LastKey)
 	}
 	return err.Error()
