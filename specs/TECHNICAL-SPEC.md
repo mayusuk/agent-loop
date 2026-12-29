@@ -704,7 +704,7 @@ The label error on a local pre-built `image` also refuses a `project reload`, as
 
 - The server loads each registered project on its own: its profile, and on macOS the Keychain trust of its secrets (§7.2). A project that can't be loaded is skipped. The server prints every problem, shows it on the board (§10) and runs the others.
 - It exits 1 when no project loads, after printing every problem, and when two projects share a repository, naming both (PRODUCT-SPEC FR-15 AC7). The repositories are the `repo` of `[tracker]` and of `[code_host]`, compared without case. A project whose profile can't be read isn't compared (#665 D10). The errors that belong to no project still stop it: the deployment config, Temporal, the projection, the socket, the gateway token, a locked keychain, and running work of an unregistered project (§6.1).
-- It neither stops nor signals a skipped project's running workflow, because stopping it would lose the state of its items. The workflow keeps the last config it was sent, and its activities run on any worker that can load the project, or wait for one.
+- It neither stops nor signals a skipped project's running workflow, because stopping it would lose the state of its items. The workflow keeps the last config it was sent, and its activities run on any worker that can load the project, or wait for one. The server still moves the project's pinned workflows to its own build (§6.3 "Upgrades"), as for any project, because a move neither stops nor signals them.
 
 **Project reload** (#525, #532, 0.7.0 plan D6):
 
