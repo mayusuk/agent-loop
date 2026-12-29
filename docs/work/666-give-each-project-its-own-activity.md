@@ -25,11 +25,10 @@ Each project's activities run on task queues of its own, `project/<name>/core` a
 
 ## Steps
 
-- [ ] Project queue names, used by every activity, with a test of every activity kind
-- [ ] The upgrade test runs work that 0.6.0 queued, and starts the server before the workers
-- [ ] The `shared_queues` record, written by `server start`
-- [ ] Workers poll the shared queues for the project that owns them
-- [ ] The history recorders poll the project's queues; docs
+- [x] The `shared_queues` record in the projection
+- [x] Project queue names, used by every activity, with a test of every activity kind; `server start` writes the record, and the owner's workers poll the shared queues
+- [x] The upgrade test runs work that 0.6.0 queued, and the live tests and history recorders poll the project's queues
+- [x] Outcome, after the live tests
 
 ## Acceptance criteria
 
@@ -42,6 +41,11 @@ Each project's activities run on task queues of its own, `project/<name>/core` a
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §14 "Upgrade test": `AGENT_LOOP_UPGRADE_FROM=<version>` names the release that `TestLiveTemporal_Upgrade` upgrades from. Why: N-1 is the changelog's second version, which stays 0.5.0 until the 0.7.0 section is added at the end of the release (T9), and this change has to be proved from 0.6.0 now.
+- **D2** [gap] TECHNICAL-SPEC §6.4 "The shared queues of 0.6.0": when the running workflows can't be listed, or the record can't be read or written, `server start` exits 1 and leaves no record. Why: once the project workflow of this start runs, a later start could no longer tell a project that 0.6.0 ran from a new one.
+- **D3** [ambiguity] TECHNICAL-SPEC §6.4 "The shared queues of 0.6.0": "the shared `cap:<set>` queue beside each of the project's own" is read as including the queues of items in progress (#639), under the same rules: only while a run waits with that set, and not with an outdated profile. Why: a run that 0.6.0 queued before its stage moved to Docker waits on such a queue.
+- **D4** [gap] TECHNICAL-SPEC §6.4 "The shared queues of 0.6.0": the owner's worker prints `also polls <queue>, for work that agent-loop 0.6.0 queued` once for each queue. The queues in its first line are the project's own. A queue that doesn't start is logged and tried again at the next heartbeat. Why: the worker already says so for the queues of items in progress.
+- **D5** [open] TECHNICAL-SPEC §6.3 "Upgrades": Temporal refuses to make a build current while a queue that the current build uses has waiting work and no worker of the new build polls it. `server start` tries for 30 seconds and then exits 1, so the workers must start within that time. It was so before this change too. But with a queue per project, one project that no worker can load and that has work waiting would stop the next upgrade for every project, against FR-15 AC5. The second case follows from the first and wasn't run. Filed as #680, because `serverstart.go` is being changed in #667.
+- **D6** [open] `docs/GETTING-STARTED.md` §8 (T9): going back from 0.7.0 to 0.6.0 needs its own steps. A 0.6.0 worker doesn't poll the projects' queues, so an activity that 0.7.0 scheduled there waits, and 0.6.0's `server start` meets the refusal of D5.
 
 ## Verification
 
