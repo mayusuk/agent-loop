@@ -244,6 +244,11 @@ func (p teeProjection) SetRunHost(ctx context.Context, id, host string) error {
 	return p.db.SetRunHost(ctx, id, host)
 }
 
+func (p teeProjection) SetRunCaps(ctx context.Context, id string, caps []string) error {
+	p.rec.SetRunCaps(ctx, id, caps)
+	return p.db.SetRunCaps(ctx, id, caps)
+}
+
 func (p teeProjection) FinishRun(ctx context.Context, id string, ended time.Time, result, log string) error {
 	p.rec.FinishRun(ctx, id, ended, result, log)
 	return p.db.FinishRun(ctx, id, ended, result, log)

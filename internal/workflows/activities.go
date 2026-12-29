@@ -147,6 +147,9 @@ type Activities struct {
 	// the run, for the board (FR-11 AC1, work plan #105 D3). Empty
 	// records none.
 	HostName string
+	// NoDocker: this worker doesn't have the capability docker, so RunStage
+	// hands a docker stage's run back (TECHNICAL-SPEC §6.4).
+	NoDocker bool
 	// Redactor masks the run's tokens in posted text. Nil makes one.
 	Redactor *secrets.Redactor
 	// Now is the clock. Nil means time.Now.

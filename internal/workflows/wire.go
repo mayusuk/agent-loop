@@ -118,7 +118,7 @@ func WorkerQueues(project string, caps []string, stageCaps map[contract.Stage][]
 	if environment {
 		for _, st := range []contract.Stage{contract.StageImplement, contract.StageAddress} {
 			if sc, ok := stageCaps[st]; ok {
-				sets = append(sets, environmentCheckCaps(sc))
+				sets = append(sets, withDockerCap(sc))
 			}
 		}
 	}
@@ -166,7 +166,7 @@ func RunNeeds(stageCaps map[contract.Stage][]string, set []string) []string {
 	}
 	for _, sc := range stageCaps {
 		if slices.Contains(sc, dockerCap) {
-			return environmentCheckCaps(set)
+			return withDockerCap(set)
 		}
 	}
 	return set
