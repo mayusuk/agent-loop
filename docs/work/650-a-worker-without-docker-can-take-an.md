@@ -30,7 +30,7 @@ A worker without the capability `docker` that takes a stage run whose profile ru
 - [x] A test with #650's steps that fails because of the bug
 - [x] The worker hands the run back and the workflow queues it again with `docker`
 - [x] The worker command says whether it has `docker`
-- [ ] Histories from before and after the change
+- [x] Histories from before and after the change
 - [ ] The getting-started guide
 
 ## Acceptance criteria
