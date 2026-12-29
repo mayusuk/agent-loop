@@ -931,7 +931,8 @@ type ProjectReloadReply struct {
 	// the project ran with, as profile keys, sorted.
 	ServerChanges []string `protobuf:"bytes,4,rep,name=server_changes,json=serverChanges,proto3" json:"server_changes,omitempty"`
 	// worker_changes are the worker settings that differ from the profile
-	// the server started with; they apply when the workers restart.
+	// the server loaded the project with; they apply when the workers
+	// restart.
 	WorkerChanges []string `protobuf:"bytes,5,rep,name=worker_changes,json=workerChanges,proto3" json:"worker_changes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

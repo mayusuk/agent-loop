@@ -175,7 +175,8 @@ message ProjectReloadReply {
   // the project ran with, as profile keys, sorted.
   repeated string server_changes = 4;
   // worker_changes are the worker settings that differ from the profile
-  // the server started with; they apply when the workers restart.
+  // the server loaded the project with; they apply when the workers
+  // restart.
   repeated string worker_changes = 5;
 }
 
