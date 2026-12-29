@@ -3,7 +3,7 @@
 **Issue:** [#667](https://github.com/mayusuk/agent-loop/issues/667) (feature)
 **Branch:** `issue/667-the-server-loads-starts-and-shows-every`
 **Base:** `origin/main @ 10c5750` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -23,9 +23,9 @@ The server loads every registered project on its own, skips one it can't load, s
 
 ## Steps
 
-- [ ] 1. `internal/api`: the project set behind a lock, one reloader per project, `not_loaded` in the board's reply; the CLI prints it.
-- [ ] 2. `cmd/agent-loop`: load each project on its own, skip a broken one, start the loaded ones, exit 1 when none loads.
-- [ ] 3. `project reload` output and the guide say "since the server loaded the project".
+- [x] 1. `internal/api`: the project set behind a lock, one reloader per project, `not_loaded` in the board's reply; the CLI prints it.
+- [x] 2. `cmd/agent-loop`: load each project on its own, skip a broken one, start the loaded ones, exit 1 when none loads.
+- [x] 3. `project reload` output and the guide say "since the server loaded the project".
 
 ## Acceptance criteria
 
@@ -52,4 +52,9 @@ The server loads every registered project on its own, skips one it can't load, s
 
 ## Outcome
 
-Not done yet.
+- `api.Service` holds its projects in a set behind a lock (`internal/api/projects.go`), each with its config, its reloader and why it isn't loaded. `SetProject` and `RemoveProject` change it while the server serves; `RemoveProject` has no caller yet and is there for #669.
+- `server start` loads each project on its own (`cmd/agent-loop/serverprojects.go`), prints the problems of the ones it skips, starts or signals only the others, and exits 1 when none loads. The board lists a skipped project with its error.
+- `project reload` reads only the project it names. Its worker line now says "since the server loaded the project", as TECHNICAL-SPEC §11 does; the guide's §7 says the same.
+- Deviation: steps 1 and 2 are one commit, because the command doesn't build against the new `api.Service` without step 2.
+- The guide doesn't describe skipped projects yet: with one registered project, a broken one still makes `server start` exit 1. #672 documents running several.
+- Left to their own tasks: the board's host reasons and lifting the limit (#668), loading and dropping projects live (#669), and refusing two projects on one repository (#670). No follow-up issues filed.
