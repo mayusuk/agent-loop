@@ -74,4 +74,5 @@ Done as in Approach. Every decision of #673 is in the sections it cites, so this
 
 - The search left only history: the v0.1 rows of PRODUCT-SPEC §12 and TECHNICAL-SPEC §15, and §6.4's text on what 0.6.0 did.
 - TECHNICAL-SPEC §15's list of numbered releases had no 0.6.0, so it got a line with 0.7.0's.
+- Review round 1 (R1 to R10): all ten led to changes, with D16 to D21 new and D5 and D12 reworded. None was pushed back on. New work for the later tasks: when a worker opens a new project (R1, T6), the slots of a project that no host serves (R3, T4), and the rename of the deployment config (R6, T6).
 - These still describe 0.6.0 and are for the later tasks. Code: `onlyProject` in `wire.go` (T4), the `CoreQueue` comment in `internal/workflows/wire.go` (T2), the comments in `reload.go` and the last line that `projectremove.go` prints (T6). User docs, for T9: "Where it stands today" in `README.md`, and the guide's notes on `project remove` and on #650.
