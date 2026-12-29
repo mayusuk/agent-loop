@@ -465,6 +465,52 @@ func TestFR15AC5_WorkerSkipsAProjectItCantOpen(t *testing.T) {
 	}
 }
 
+// TestFR15AC5_WorkerWithNoProjectItCanOpenEnds: when no project can be opened,
+// the worker says why for each of them and ends, and it never becomes a host.
+func TestFR15AC5_WorkerWithNoProjectItCanOpenEnds(t *testing.T) {
+	two := newTwoRepos(t, "exit 1")
+	for _, name := range twoNames {
+		dropSecret(t, two, "github-app/"+name+"/coder/private_key")
+	}
+	var out, errOut strings.Builder
+	if code := workProjects(context.Background(), two.dep, two.cfg, "mac", []string{"agent"}, &out, &errOut); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	if len(lines) != 3 || lines[2] != "agent-loop worker: no registered project could be loaded" {
+		t.Fatalf("stderr %q, want a line for each project and then that none could be loaded", lines)
+	}
+	for i, name := range twoNames {
+		if !strings.HasPrefix(lines[i], "agent-loop worker: project "+name+" not loaded: ") || !strings.Contains(lines[i], "github-app/"+name+"/coder/private_key") {
+			t.Errorf("line %q, want %s and the key it has none of", lines[i], name)
+		}
+	}
+	two.noHost(t)
+}
+
+// TestFR15AC5_ALockedKeychainEndsTheWorker: a locked keychain is no fault of
+// one project, so the worker ends with what to do and skips none.
+func TestFR15AC5_ALockedKeychainEndsTheWorker(t *testing.T) {
+	two := newTwoRepos(t, "exit 1")
+	useTrustStore(t, stableSig).locked = true
+	var out, errOut strings.Builder
+	if code := workProjects(context.Background(), two.dep, two.cfg, "mac", []string{"agent"}, &out, &errOut); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if got, want := errOut.String(), "agent-loop worker: "+errKeychainLocked.Error()+"\n"; got != want {
+		t.Errorf("stderr %q, want only %q", got, want)
+	}
+	two.noHost(t)
+}
+
+// noHost checks that no worker has claimed a name.
+func (two *twoRepos) noHost(t *testing.T) {
+	t.Helper()
+	if hosts, err := two.db.Hosts(context.Background()); err != nil || len(hosts) != 0 {
+		t.Errorf("hosts %+v, %v; want none", hosts, err)
+	}
+}
+
 func dropSecret(t *testing.T, two *twoRepos, name string) {
 	t.Helper()
 	b, err := os.ReadFile(two.dep.Secrets.Path)
