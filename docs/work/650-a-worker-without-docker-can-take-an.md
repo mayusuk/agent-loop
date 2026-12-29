@@ -3,7 +3,7 @@
 **Issue:** [#650](https://github.com/mayusuk/agent-loop/issues/650) (bug)
 **Branch:** `issue/650-a-worker-without-docker-can-take-an`
 **Base:** `origin/main @ 644cc51` (checked before branching)
-**Status:** In progress
+**Status:** Done
 **Plan:** T5 of `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md`
 
 ## Summary
@@ -59,4 +59,10 @@ The history is recorded on a local Temporal dev server that the test starts and 
 
 ## Outcome
 
-_Not done yet._
+Done as planned. A docker stage's run that a worker without `docker` takes is handed back and queued once more with `docker`, for items and mints.
+
+- **Tests:** `internal/workflows/handback_test.go` has #650's steps, the mint, later runs of the stage, stops, and the rules for when a worker hands back. The board, the projection and the worker command have a test each. The reproduction is the branch's second commit, and its two tests fail there.
+- **Histories:** `item_docker_hand_back_pre_change.json`, recorded with the workflow code of `origin/main @ 644cc51`, and `item_docker_hand_back.json`. The 0.6.0 corpus replays. The version guard is there because the specs ask for it. Older histories would replay without it too, because no older worker returns a hand-back.
+- **Not covered by an automated test:** a workflow that moves from 0.6.0 and is then handed back. `TestFR14AC5_ARunThatIsNotHandedBackReadsNoVersion` covers what it depends on (D1).
+- **No changelog entry:** `## 0.7.0` is T9's (#672), whose criteria list this fix.
+- **The issue was closed by mistake** when the plan's PR #674 merged, because its description says "fixes" next to the issue number. It was reopened to work on it.
