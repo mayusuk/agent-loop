@@ -945,8 +945,8 @@ func planAfter(u *upgrade) {
 }
 
 // The fifth project: work the previous release left on the shared queues.
-// Its worker stops, so a run of the item waits on cap:agent and an activity
-// of the project waits on core, when the server stops too. After the
+// Its worker stops, so a run of the item waits on cap:agent and a poll of
+// the project waits on core, when the server stops too. After the
 // upgrade this build's worker runs both from there, and what the workflows
 // schedule next goes to the project's own queues (TECHNICAL-SPEC §6.4 "The
 // shared queues of 0.6.0", 0.7.0 plan D2).
@@ -960,30 +960,35 @@ func queuedBefore(u *upgrade) {
 	u.queued = q
 	w.handle(contract.StageImplement, passing("agent/"+string(q.item)))
 	w.handle(contract.StageReview, approving())
+	// The worker on core stops between two polls, since an activity it had
+	// just taken would wait for its time limit, not for a worker.
+	w.cfg.PollInterval = 15 * time.Second
 	u.stopOldStages()
 	u.startProject(nil)
 	id := u.itemID(q.item)
 	u.expectMoved = []string{id}
-	u.until("the implement waits on cap:agent", 2*time.Minute, func() bool { return slices.Contains(u.queuedActivities(id), "RunStage") })
+	u.until("the implement waits on cap:agent", 2*time.Minute, func() bool {
+		return slices.Equal(u.pendingActivities(id), []string{"RunStage Scheduled"}) && len(u.pendingActivities(u.pid)) == 0
+	})
 	u.stopOldCore()
-	u.until("an activity of the project waits on core", 2*time.Minute, func() bool { return len(u.queuedActivities(u.pid)) > 0 })
+	u.until("a poll waits on core", 2*time.Minute, func() bool {
+		return slices.Equal(u.pendingActivities(u.pid), []string{"Poll Scheduled"})
+	})
 	if n := w.runs(contract.StageImplement); n != 0 {
 		u.t.Fatalf("%d implements ran before the upgrade", n)
 	}
 }
 
-// queuedActivities are the types of the workflow's activities that wait for a
-// worker.
-func (u *upgrade) queuedActivities(id string) []string {
+// pendingActivities are the workflow's unfinished activities, each with its
+// type and state: Scheduled while it waits for a worker, then Started.
+func (u *upgrade) pendingActivities(id string) []string {
 	d, err := u.c.DescribeWorkflowExecution(u.ctx, id, "")
 	if err != nil {
-		return nil
+		return []string{err.Error()}
 	}
 	var out []string
 	for _, a := range d.GetPendingActivities() {
-		if a.GetState() == enumspb.PENDING_ACTIVITY_STATE_SCHEDULED {
-			out = append(out, a.GetActivityType().GetName())
-		}
+		out = append(out, a.GetActivityType().GetName()+" "+a.GetState().String())
 	}
 	return out
 }
@@ -1000,7 +1005,7 @@ func queuedAfter(u *upgrade) {
 		if n := u.w.runs(contract.StageImplement); n != 1 {
 			u.t.Errorf("%d implements, want one", n)
 		}
-		// The project went on past the activity that waited on core.
+		// The project went on past the poll that waited on core.
 		qs := u.queuesOf(u.pid, func(string) bool { return true })
 		if first, last := qs[0], qs[len(qs)-1]; first != CoreQueue || last != ProjectQueue(u.name, CoreQueue) {
 			u.t.Errorf("the project's activities went from %s to %s, want from %s to its own queue", first, last, CoreQueue)
