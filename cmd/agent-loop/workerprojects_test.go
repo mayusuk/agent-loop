@@ -306,6 +306,29 @@ func TestFR15AC3_TwoProjectsRunAtOnceWithTheirOwnTokensAndSecrets(t *testing.T) 
 	}
 }
 
+// TestFR14AC5_EveryProjectKnowsWhetherItsWorkerHasDocker (#650): the activities
+// of each project have the worker's name, and hand a docker run back only when
+// the worker has no docker.
+func TestFR14AC5_EveryProjectKnowsWhetherItsWorkerHasDocker(t *testing.T) {
+	two := newTwoRepos(t, "")
+	for _, caps := range [][]string{{"agent"}, {"agent", "docker"}} {
+		shared, err := newWorkerShared(two.dep, "mac", caps, two.db, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		projects, err := shared.openAll(context.Background())
+		if err != nil || len(opened(projects)) != 2 {
+			t.Fatalf("opened %+v, %v; want both projects", projects, err)
+		}
+		for _, p := range projects {
+			if p.acts.HostName != "mac" || p.acts.NoDocker != (len(caps) == 1) {
+				t.Errorf("%s with %v: host %q, no docker %v", p.name, caps, p.acts.HostName, p.acts.NoDocker)
+			}
+			p.close(context.Background())
+		}
+	}
+}
+
 // TestFR15AC4_EachProjectsQueuesHaveItsActivitiesOnly: every queue a worker
 // polls is one project's, with that project's activities, and a queue that a
 // waiting run of one project still uses is polled for that project alone

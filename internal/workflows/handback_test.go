@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,8 +13,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -379,6 +382,60 @@ func TestFR14AC5_AStoppedRunIsNotQueuedAgain(t *testing.T) {
 			}
 			if started, results := w.rec.stages(); len(started) != 1 || !slices.Equal(results, []string{"stopped"}) {
 				t.Errorf("starts %v, results %v; want one run, stopped", started, results)
+			}
+		})
+	}
+}
+
+// TestFR16AC1_AHandedBackRunThatIsCutShort (PR #685, round 3, R3): the run gets
+// the stage's full time limit on the worker that keeps it, and a time-out or a
+// lost worker there ends it as it ends any run: one row, and no third try.
+func TestFR16AC1_AHandedBackRunThatIsCutShort(t *testing.T) {
+	const limit = 47 * time.Minute
+	for _, c := range []struct {
+		name   string
+		kind   enumspb.TimeoutType
+		result string
+		event  core.Event
+	}{
+		{"timed out", enumspb.TIMEOUT_TYPE_START_TO_CLOSE, "timed_out", core.StageTimedOut{}},
+		{"lost worker", enumspb.TIMEOUT_TYPE_HEARTBEAT, contract.ReasonWorkerLost, core.StageCrashed{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWF(t)
+			w.env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "item/p/x"})
+			var got core.Event
+			stage := func(ctx workflow.Context) error {
+				run := projection.StageRun{RunID: "r1", Item: "x", Stage: contract.StageImplement, Attempt: 1, Started: workflow.Now(ctx)}
+				req := StageRequest{WorkflowID: "item/p/x", Item: "x", Claim: 1, Run: core.RunStage{RunID: "r1", Stage: contract.StageImplement, Attempt: 1}}
+				s := ItemSettings{Project: "p", Policy: core.Policy{Stages: map[contract.Stage]core.StageLimits{contract.StageImplement: {TimeLimit: limit}}}}
+				e, _, ok := stageRun(ctx, s, run, req, nil, &runSlot{})
+				if got = e; ok {
+					return errors.New("the run was cut short, and stageRun says it ended well")
+				}
+				return nil
+			}
+			w.env.RegisterWorkflowWithOptions(stage, workflow.RegisterOptions{Name: "stage"})
+			var limits []time.Duration
+			w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(ctx context.Context, req StageRequest) (StageReport, error) {
+				limits = append(limits, activity.GetInfo(ctx).StartToCloseTimeout)
+				if req.HandBack {
+					return StageReport{NeedsDocker: true}, nil
+				}
+				return StageReport{}, temporal.NewTimeoutError(c.kind, nil)
+			})
+			w.env.ExecuteWorkflow("stage")
+			if err := w.env.GetWorkflowError(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(limits, []time.Duration{limit, limit}) {
+				t.Errorf("time limits %v, want %s for the run before and after the hand-back", limits, limit)
+			}
+			if reflect.TypeOf(got) != reflect.TypeOf(c.event) {
+				t.Errorf("event %T, want %T", got, c.event)
+			}
+			if started, results := w.rec.stages(); len(started) != 1 || !slices.Equal(results, []string{c.result}) {
+				t.Errorf("starts %v, results %v; want one run, %s", started, results, c.result)
 			}
 		})
 	}
