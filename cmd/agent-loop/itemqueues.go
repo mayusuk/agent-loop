@@ -49,6 +49,22 @@ type queueSet struct {
 	stdout, stderr io.Writer
 }
 
+// queueStore is what a worker reads in the projection to know its queues.
+type queueStore interface {
+	waitingRuns
+	sharedQueueStore
+}
+
+// newQueueSet is the queue set of a project's worker that already polls
+// profile, the profile's queues. keep polls a queue until the worker stops, for
+// the shared queues of 0.6.0; add polls one until it is stopped.
+func newQueueSet(project string, caps []string, stages map[contract.Stage][]string, profile []string, db queueStore,
+	keep func(queue string) error, add func(queue string) (stop func(), err error), stdout, stderr io.Writer) *queueSet {
+	shared := &sharedQueues{project: project, profile: profile, store: db, start: keep, stdout: stdout, stderr: stderr}
+	return &queueSet{caps: caps, stages: stages, project: project, runs: db, profile: profile, added: map[string]func(){},
+		start: add, shared: shared.poll, outdated: func() error { return nil }, stdout: stdout, stderr: stderr}
+}
+
 // poll starts the queue of every waiting run that this worker covers and
 // doesn't poll yet, and stops the added ones no run waits on. A failure is
 // logged and the next heartbeat tries again.

@@ -249,13 +249,12 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
-	shared := &sharedQueues{project: name, profile: queues, store: db, start: poll, stdout: stdout, stderr: stderr}
 	added := newItemWorkers(opts, func(q string, o worker.Options) (worker.Worker, error) {
 		return startWorker(c, q, o, acts)
 	})
 	defer added.close()
-	items := &queueSet{caps: caps, stages: stageCaps(prof), project: name, runs: db,
-		profile: queues, added: map[string]func(){}, start: added.start, shared: shared.poll, outdated: func() error { return stagesChanged(*cfg, prof) }, stdout: stdout, stderr: stderr}
+	items := newQueueSet(name, caps, stageCaps(prof), queues, db, poll, added.start, stdout, stderr)
+	items.outdated = func() error { return stagesChanged(*cfg, prof) }
 	beat := func() error {
 		if err := heartbeat(ctx, check, db, host, caps, time.Now(), stderr); err != nil {
 			return err
