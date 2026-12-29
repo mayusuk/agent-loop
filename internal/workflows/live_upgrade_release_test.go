@@ -30,7 +30,7 @@ import (
 // CHANGELOG.md's second version) and runs it, as that release's server
 // would, on a Temporal dev server with worker versioning, while this
 // process runs the activities on the fake adapters (work plan #531 D7).
-// In five projects (D13) the old build stops items in every corpus state
+// In five projects (D13; the fifth, queued, is work plan #666 D7) the old build stops items in every corpus state
 // (implementing, checking, in_review, addressing, merging, paused,
 // blocked, escalated for needs_owner, round_limit and gate_failed,
 // waiting_limit, waiting for a slot, and continuing as new), a mint in
