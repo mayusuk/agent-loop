@@ -3,7 +3,7 @@
 **Issue:** [#668](https://github.com/mayusuk/agent-loop/issues/668) (feature)
 **Branch:** `issue/668-one-worker-serves-every-project`
 **Base:** `origin/main @ 644cc51` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -73,4 +73,13 @@ One worker process serves every registered project: each project gets its own pr
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. One worker opens every registered project with its own profile, tokens, adapters, trees and activities, and skips a project that it can't open. The one-project limit is gone.
+
+- **Isolation** is tested first, in `cmd/agent-loop/workerprojects_test.go`: two projects run a stage at the same time, each with its own repository, tokens and secrets, and neither one's reach the other's run or log. What stays shared is D6.
+- **Slots** are in `internal/workflows/untaken.go`: a slot goes back as soon as `RunStage` ends, and a run that no worker takes within 5 minutes gives it back and asks again. R19 of #677 is settled in TECHNICAL-SPEC §6.3 and §10 (D10). #677 stays open for R18 (#669).
+- **Bugs closed:** #680 (`server start` while a queue has work and no worker of its build) and #683 (an error quoted a value that is no reference).
+- **Histories:** `item_untaken_run.json` is new. The 0.5.0 and 0.6.0 corpora replay.
+- **Live, on dev servers that the tests start:** the upgrade from 0.6.0, #680's case, one worker with two projects, a project with no key beside one that runs, and a project with no host beside one whose item merges on the deployment's only slot.
+- **Until #669:** a skipped project stays skipped until the worker restarts, and a new project needs a restart of the server and the workers.
+- **With #650 (PR #685):** both change `stageRun` and `worker.go`. The merge replaces its three `workflow.ExecuteActivity` calls in `stageRun` by `slot.execute`, so that both waits of a handed-back run have the limit, and calls its `onHost` for each project's activities.
+- **No changelog entry:** `## 0.7.0` is #672's.
