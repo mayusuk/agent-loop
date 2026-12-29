@@ -35,7 +35,8 @@ type StageRun struct {
 	// board judges its capable-host wait against them (TECHNICAL-SPEC
 	// §6.4, work plan #525 D9). Nil is not recorded, as by a build before
 	// 0.5.0; a stage that needs none records an empty set, so the field
-	// has no omitempty.
+	// has no omitempty. A run handed back for want of Docker gets docker
+	// added (SetRunCaps).
 	Caps []string
 }
 
@@ -133,6 +134,24 @@ func (p *DB) SetRunHost(ctx context.Context, runID, host string) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("projection: run host %s: %w", runID, ports.ErrNotFound)
+	}
+	return nil
+}
+
+// SetRunCaps records the capabilities a started run waits for from now on,
+// after a worker handed it back (TECHNICAL-SPEC §6.4, #650). A run that was
+// never started is ports.ErrNotFound.
+func (p *DB) SetRunCaps(ctx context.Context, runID string, caps []string) error {
+	b, err := json.Marshal(orEmpty(caps))
+	if err != nil {
+		return fmt.Errorf("projection: run capabilities: %w", err)
+	}
+	res, err := p.db.ExecContext(ctx, `UPDATE stage_runs SET caps = ? WHERE run_id = ?`, string(b), runID)
+	if err != nil {
+		return fmt.Errorf("projection: run capabilities: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("projection: run capabilities %s: %w", runID, ports.ErrNotFound)
 	}
 	return nil
 }

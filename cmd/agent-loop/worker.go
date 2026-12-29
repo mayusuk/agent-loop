@@ -52,6 +52,13 @@ func withDocker(caps []string, reachable func() bool) ([]string, error) {
 	return caps, nil
 }
 
+// onHost tells the activities which host they run on, which the board shows on
+// the stage runs it takes, and whether it has no docker: they then hand back a
+// run that needs it (PRODUCT-SPEC FR-14 AC5).
+func onHost(acts *workflows.Activities, host string, caps []string) {
+	acts.HostName, acts.NoDocker = host, !slices.Contains(caps, dockerCapability)
+}
+
 // workerName is the worker's host name: --name, trimmed, or the OS host
 // name when --name isn't given (plan D3). An empty name is an error (work
 // plan #162 D1).
@@ -175,7 +182,7 @@ func workProjects(ctx context.Context, dep *profile.Deployment, config, host str
 		return fail(err)
 	}
 	defer db.Close()
-	shared, err := newWorkerShared(dep, host, db, stderr)
+	shared, err := newWorkerShared(dep, host, caps, db, stderr)
 	if err != nil {
 		return fail(err)
 	}

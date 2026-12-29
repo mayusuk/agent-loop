@@ -176,7 +176,7 @@ func gadgetsCall(auth string) bool {
 // local repositories.
 func (two *twoRepos) openTwo(t *testing.T) (*workerShared, []workerProject) {
 	t.Helper()
-	shared, err := newWorkerShared(two.dep, "mac", two.db, &bytes.Buffer{})
+	shared, err := newWorkerShared(two.dep, "mac", []string{"agent"}, two.db, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}

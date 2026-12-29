@@ -47,6 +47,13 @@ const bypassAtStageVersion = "provider-bypass-at-stage"
 // (TECHNICAL-SPEC §8.5). A workflow asks once, at its start (work plan #640 D6).
 const coderPushReadVersion = "coder-push-read"
 
+// handBackVersion guards the second queueing of a run that a worker without
+// Docker handed back (#650). It is read only when that happens: a version first
+// read in a replay stays the old one for the rest of the workflow run, so a
+// read before every run would keep a workflow that moved from 0.6.0 from ever
+// taking a hand-back (work plan #650 D1).
+const handBackVersion = "docker-hand-back"
+
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
 	DefaultPollInterval       = 60 * time.Second
@@ -665,8 +672,10 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 // the run's start, runs RunStage on the stage's capability queue, maps a
 // time limit to StageTimedOut and a lost heartbeat or a run that couldn't
 // be made to StageCrashed (same attempt, D42), reports the run's cost to the
-// project, gives its slot back and records the run's end. ok is false when
-// the run errored, was stopped or was refused a slot when it asked again.
+// project, gives its slot back and records the run's end. A run that a worker
+// without Docker hands back is queued once more, with docker (§6.4). ok is
+// false when the run errored, was stopped or was refused a slot when it asked
+// again.
 func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest, slot *runSlot) (core.Event, StageReport, bool) {
 	cctx := coreOpts(ctx, s.Project)
 	// The run is recorded with the capabilities its queue is named from,
@@ -684,9 +693,24 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 		logErr(slot.execute(cctx, nil, acts.RunStarted, run))
 	}
 	a := req.Run
-	sctx := workflow.WithActivityOptions(ctx, stageOptions(s, a.Stage))
+	// Temporal doesn't compare an activity's input on replay, so this needs
+	// no version either.
+	req.HandBack = true
+	opts := stageOptions(s, a.Stage)
 	var rep StageReport
-	err := slot.execute(sctx, &rep, acts.RunStage, req)
+	err := slot.execute(workflow.WithActivityOptions(ctx, opts), &rep, acts.RunStage, req)
+	if err == nil && rep.NeedsDocker && workflow.GetVersion(ctx, handBackVersion, workflow.DefaultVersion, 1) >= 1 {
+		// The same run waits for a worker with Docker: no new admission, so
+		// it keeps its agent-run slot and its daily-limit unit, unless no
+		// worker takes it in time (runSlot.execute). It is recorded first,
+		// because workers find the queue there (PRODUCT-SPEC FR-14 AC5, work
+		// plan #650 D2, D4).
+		caps := withDockerCap(run.Caps)
+		logErr(slot.execute(cctx, nil, acts.RunHandedBack, RunCaps{RunID: a.RunID, Caps: caps}))
+		opts.TaskQueue = ProjectQueue(s.Project, CapabilityQueue(caps))
+		req.HandBack, rep = false, StageReport{}
+		err = slot.execute(workflow.WithActivityOptions(ctx, opts), &rep, acts.RunStage, req)
+	}
 	end := RunEnd{RunID: a.RunID, LogPath: rep.LogPath}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
 	dctx = coreOpts(dctx, s.Project)

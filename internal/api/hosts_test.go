@@ -418,3 +418,47 @@ func TestFR14AC2_AnOldSetNeedsDockerOnceAStageUsesIt(t *testing.T) {
 		t.Errorf("wait reason %q with a docker worker, want none", got)
 	}
 }
+
+// TestFR14AC5_BoardNamesDockerForARunHandedBack (#650): only implement moved to
+// Docker, so review still uses the set the older item's run was queued with. A
+// worker without docker took the run and handed it back. From then on the run
+// waits for a host with docker, and the board says so, for an item and a mint.
+func TestFR14AC5_BoardNamesDockerForARunHandedBack(t *testing.T) {
+	const want = "capable_host agent,docker"
+	ctx := context.Background()
+	check := func(t *testing.T, s *Service, db *projection.DB, run projection.StageRun, reason func() string) {
+		t.Helper()
+		setCaps(s, "p", run.Stage, []string{"agent", "docker"})
+		setCaps(s, "p", contract.StageReview, []string{"agent"})
+		upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent"}, LastSeen: hostsNow})
+		run.Project, run.Attempt, run.Started, run.Caps = "p", 1, hostsNow, []string{"agent"}
+		if err := db.StartRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		if got := reason(); got != "" {
+			t.Errorf("mac can take the run: wait reason %q", got)
+		}
+		if err := db.SetRunCaps(ctx, run.RunID, []string{"agent", "docker"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := reason(); got != want {
+			t.Errorf("handed back: wait reason %q, want %q", got, want)
+		}
+		upsertHost(t, db, projection.Host{Name: "linux", Capabilities: []string{"agent", "docker"}, LastSeen: hostsNow})
+		if got := reason(); got != "" {
+			t.Errorf("linux has docker: wait reason %q", got)
+		}
+	}
+	t.Run("item", func(t *testing.T) {
+		s, db := hostsService(t)
+		check(t, s, db, projection.StageRun{RunID: "r42", Item: "42", Stage: contract.StageImplement},
+			func() string { return boardRow(t, s, "42").GetWaitReason() })
+	})
+	t.Run("mint", func(t *testing.T) {
+		s, db, reason := mintBoardService(t, []string{"agent"}, false)
+		s.Workflows = &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
+			Minting: &workflows.RunningMint{WorkflowID: "mint/p", RunID: "r", MintID: "mint-1", StageRunID: "m1"},
+		}}}
+		check(t, s, db, projection.StageRun{RunID: "m1", Item: "mint-1", Stage: contract.StageMint}, reason)
+	})
+}

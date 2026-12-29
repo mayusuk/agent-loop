@@ -25,6 +25,7 @@ type Projection interface {
 	StartRun(ctx context.Context, r projection.StageRun) error
 	StartRunWithDecision(ctx context.Context, d projection.Decision, r projection.StageRun) error
 	SetRunHost(ctx context.Context, runID, host string) error
+	SetRunCaps(ctx context.Context, runID string, caps []string) error
 	FinishRun(ctx context.Context, runID string, ended time.Time, result, logPath string) error
 	RecordRelease(ctx context.Context, r projection.Release) error
 	DailyCount(ctx context.Context, project string, day time.Time, loc *time.Location) (int, error)
@@ -728,6 +729,26 @@ func (a *Activities) RunStartedWithDecision(ctx context.Context, req RunStartReq
 	d := req.Decision
 	return a.Projection.StartRunWithDecision(ctx,
 		projection.NewDecision(a.Project, d.State, d.Policy, d.Record, d.View), req.Run)
+}
+
+// RunCaps are the capabilities that a run handed back waits for.
+type RunCaps struct {
+	RunID string
+	Caps  []string
+}
+
+// RunHandedBack records the capabilities a run is queued again with, so the
+// board names what it waits for and the workers find its queue (TECHNICAL-SPEC
+// §6.4).
+func (a *Activities) RunHandedBack(ctx context.Context, r RunCaps) error {
+	if a.Projection == nil {
+		return nil
+	}
+	err := a.Projection.SetRunCaps(ctx, r.RunID, r.Caps)
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // RunEnd is how a stage run ended.

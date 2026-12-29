@@ -29,7 +29,8 @@ import (
 // hides one project's in another's output.
 type workerShared struct {
 	dep     *profile.Deployment
-	host    string // this worker's name
+	host    string   // this worker's name
+	caps    []string // and its capabilities
 	db      *projection.DB
 	backend secrets.Backend
 	red     *secrets.Redactor
@@ -38,8 +39,8 @@ type workerShared struct {
 	note    ports.Notifier
 }
 
-func newWorkerShared(dep *profile.Deployment, host string, db *projection.DB, stderr io.Writer) (*workerShared, error) {
-	s := &workerShared{dep: dep, host: host, db: db, red: secrets.NewRedactor()}
+func newWorkerShared(dep *profile.Deployment, host string, caps []string, db *projection.DB, stderr io.Writer) (*workerShared, error) {
+	s := &workerShared{dep: dep, host: host, caps: caps, db: db, red: secrets.NewRedactor()}
 	var err error
 	if s.backend, err = openBackend(dep.Secrets); err != nil {
 		return nil, err
@@ -136,7 +137,7 @@ func (s *workerShared) activities(ctx context.Context, p *workerProject, gh *git
 	a := projectActivities(activityConfig(p.name, p.prof, g.Identities, approvals > 0, runsDir), gh, s.db)
 	a.AgentSecrets, a.Environments = s.backend, s.runner
 	a.Workspace, a.Runner, a.Secrets, a.Git, a.Notifier, a.Redactor = git, s.runner, store, git, s.note, s.red
-	a.HostName = s.host // recorded on the stage runs it starts, shown on the board
+	onHost(a, s.host, s.caps)
 	return a, nil
 }
 

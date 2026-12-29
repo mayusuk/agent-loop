@@ -91,6 +91,22 @@ func TestFR14AC1_WorkerName(t *testing.T) {
 	}
 }
 
+// TestFR14AC5_AWorkerKnowsWhetherItHasDocker (#650): the activities of a worker
+// whose capabilities lack docker, given or found, hand back a docker run.
+func TestFR14AC5_AWorkerKnowsWhetherItHasDocker(t *testing.T) {
+	for _, up := range []bool{true, false} {
+		caps, err := withDocker([]string{"agent"}, func() bool { return up })
+		if err != nil {
+			t.Fatal(err)
+		}
+		acts := &workflows.Activities{}
+		onHost(acts, "mac", caps)
+		if acts.HostName != "mac" || acts.NoDocker != !up {
+			t.Errorf("Docker answers %v: host %q, no docker %v", up, acts.HostName, acts.NoDocker)
+		}
+	}
+}
+
 // TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck: each heartbeat records
 // the worker's name, capabilities, build, projects and time, and keeps the
 // host's last check result (TECHNICAL-SPEC §6.4 "Build wait", §10).

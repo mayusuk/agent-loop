@@ -29,10 +29,11 @@ import (
 // dockerCap is the capability of a worker that runs containers.
 const dockerCap = "docker"
 
-// environmentCheckCaps is what the environment check after a coder stage with
-// caps requires: the stage's own capabilities and docker (TECHNICAL-SPEC
-// §6.4).
-func environmentCheckCaps(caps []string) []string {
+// withDockerCap is what a run of a stage with caps requires once it needs
+// Docker: the stage's own capabilities and docker. The environment check after a
+// coder stage does, and so does a run handed back for want of Docker
+// (TECHNICAL-SPEC §6.4).
+func withDockerCap(caps []string) []string {
 	if len(caps) == 0 {
 		caps = []string{"agent"}
 	}
@@ -98,7 +99,7 @@ func (w *itemWF) checkEnvironment(ctx workflow.Context, a core.CheckEnvironment,
 
 	s := w.in.Settings
 	run := projection.StageRun{RunID: a.RunID, Item: w.in.Item, Stage: core.StageEnvironmentCheck, Attempt: a.Attempt,
-		Started: workflow.Now(ctx), Caps: environmentCheckCaps(s.StageCaps[a.Stage])}
+		Started: workflow.Now(ctx), Caps: withDockerCap(s.StageCaps[a.Stage])}
 	if dec != nil {
 		w.log(workflow.ExecuteActivity(cctx, acts.RunStartedWithDecision, RunStartRequest{Run: run, Decision: *dec}).Get(ctx, nil))
 	} else {
