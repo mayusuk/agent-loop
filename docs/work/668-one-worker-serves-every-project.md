@@ -34,7 +34,7 @@ One worker process serves every registered project: each project gets its own pr
 - [x] 5. Worker: each project opened on its own, tested for isolation first, and the one-project limit removed.
 - [x] 6. Workflows: the slot of a run ends with `RunStage`, and a run that no worker takes gives it back.
 - [x] 7. Two projects at once: limits, pauses and slots, and the new history.
-- [ ] 8. Specs (R19) and user docs.
+- [x] 8. Specs (R19) and user docs.
 
 ## Acceptance criteria
 

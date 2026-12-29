@@ -1,6 +1,6 @@
 # Getting started with agent-loop
 
-> This guide is for agent-loop 0.6.0, which runs one GitHub project on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
+> This guide is for agent-loop 0.6.0, which runs your GitHub projects on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
 
 agent-loop runs your project's development loop with coding agents. It picks issues labelled `ready`, has one agent implement them, waits for your checks to pass, has another agent review the change, answers the review, and merges once nothing blocks it. When it needs you, it stops and asks.
 
@@ -14,6 +14,7 @@ This guide takes a GitHub repository to its first merged pull request in about 3
 - [4. See what it would do](#4-see-what-it-would-do)
 - [5. Start the loop](#5-start-the-loop)
   - [Several workers](#several-workers)
+  - [Several projects](#several-projects)
 - [6. When it needs you](#6-when-it-needs-you)
   - [Removing a project](#removing-a-project)
 - [6a. Plan the next milestone](#6a-plan-the-next-milestone-v02)
@@ -178,7 +179,19 @@ Then start one worker with `--capabilities agent` and another with `--capabiliti
 
 An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. When only some stages moved to Docker, a worker without `docker` can still take such an item's moved stage, and that run fails (#650). To avoid it, let items in progress finish before you move a stage, or run only workers with `docker`. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
 
-Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`.
+Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`. A stage that no worker takes within 5 minutes gives its place back, so it doesn't hold up the others while it waits for one.
+
+### Several projects
+
+One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ.
+
+The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why when it starts:
+
+```
+agent-loop worker: project widgets not loaded: <reason>
+```
+
+The board shows the same reason on the project's line, as `not loaded on host <worker>: <reason>`, and `no healthy host has loaded the project` when no worker has it. That project's stages wait and use no retry. Fix the cause and restart the worker. A worker that can load no project stops.
 
 ## 6. When it needs you
 
