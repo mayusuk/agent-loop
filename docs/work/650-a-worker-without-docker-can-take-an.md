@@ -66,3 +66,4 @@ Done as planned. A docker stage's run that a worker without `docker` takes is ha
 - **Not covered by an automated test:** a workflow that moves from 0.6.0 and is then handed back. `TestFR14AC5_ARunThatIsNotHandedBackReadsNoVersion` covers what it depends on (D1).
 - **No changelog entry:** `## 0.7.0` is T9's (#672), whose criteria list this fix.
 - **The issue was closed by mistake** when the plan's PR #674 merged, because its description says "fixes" next to the issue number. It was reopened to work on it.
+- **Review round 1 (#685):** R1 added tests for a set that can't be recorded: the activity returns the error, and the run is queued again only once its set is recorded (D4). R2: the guide's exception names mints too. Nothing was pushed back.
