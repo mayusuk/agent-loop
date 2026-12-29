@@ -383,3 +383,74 @@ func TestFR14AC5_AStoppedRunIsNotQueuedAgain(t *testing.T) {
 		})
 	}
 }
+
+// failingCaps is a Projection whose SetRunCaps answers with errs in turn, and
+// then writes.
+type failingCaps struct {
+	*recorder
+	errs []error
+}
+
+func (p *failingCaps) SetRunCaps(ctx context.Context, id string, caps []string) error {
+	p.mu.Lock()
+	if len(p.errs) > 0 {
+		err := p.errs[0]
+		p.errs = p.errs[1:]
+		p.mu.Unlock()
+		return err
+	}
+	p.mu.Unlock()
+	return p.recorder.SetRunCaps(ctx, id, caps)
+}
+
+// TestFR14AC5_RunHandedBackReportsAFailedRecord (review R1, work plan #650 D4):
+// a run with no row has nothing to record, and any other failure is returned, so
+// that Temporal tries again. A worker with no projection records nothing.
+func TestFR14AC5_RunHandedBackReportsAFailedRecord(t *testing.T) {
+	locked := errors.New("database is locked")
+	for _, c := range []struct {
+		name      string
+		err, want error
+	}{
+		{"recorded", nil, nil},
+		{"no such run", fmt.Errorf("run r1: %w", ports.ErrNotFound), nil},
+		{"another failure", locked, locked},
+	} {
+		rec := &failingCaps{recorder: &recorder{}, errs: []error{c.err}}
+		if c.err == nil {
+			rec.errs = nil
+		}
+		err := (&Activities{Projection: rec}).RunHandedBack(context.Background(), RunCaps{RunID: "r1", Caps: []string{"agent", "docker"}})
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+		if n := len(rec.handedBack()); (n == 1) != (c.err == nil) {
+			t.Errorf("%s: %d records", c.name, n)
+		}
+	}
+	if err := (&Activities{}).RunHandedBack(context.Background(), RunCaps{RunID: "r1"}); err != nil {
+		t.Errorf("no projection: %v", err)
+	}
+}
+
+// TestFR14AC5_ARunIsQueuedAgainOnlyOnceItsSetIsRecorded (review R1, work plan
+// #650 D4): the record fails twice and is tried again, and the worker with
+// docker gets the run only after that.
+func TestFR14AC5_ARunIsQueuedAgainOnlyOnceItsSetIsRecorded(t *testing.T) {
+	w := newWF(t)
+	locked := errors.New("database is locked")
+	w.a.Projection = &failingCaps{recorder: w.rec, errs: []error{locked, locked}}
+	item := w.item()
+	pass, recorded := passing("agent/"+string(item)), -1
+	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		recorded = len(w.rec.handedBack())
+		return pass(h, in, out)
+	})
+	w.handle(contract.StageReview, approving())
+	h := twoHosts(w, contract.StageImplement)
+	w.closeIfOpen(item)
+	w.runProject()
+	if r := h.of(contract.StageImplement); len(r) != 2 || r[1].host != "linux" || recorded != 1 {
+		t.Errorf("implement was taken %+v with %d sets recorded, want linux second, with one", r, recorded)
+	}
+}
