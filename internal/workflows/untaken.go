@@ -66,8 +66,12 @@ func (s *runSlot) release(ctx workflow.Context) {
 // RunStage, with the options ctx has. When no worker takes it within
 // takeLimit, the run gives its slot back, waits for a host on the activity's
 // queue, asks for a slot again and queues the activity again. It returns
-// errRefusedAgain, and sets refused, when that request is refused.
+// errRefusedAgain, and sets refused, when that request is refused, and then
+// runs no later activity of the run.
 func (s *runSlot) execute(ctx workflow.Context, out, activity, arg any) error {
+	if s.refused != nil {
+		return errRefusedAgain
+	}
 	if !s.on {
 		return workflow.ExecuteActivity(ctx, activity, arg).Get(ctx, out)
 	}

@@ -209,13 +209,25 @@ func TestFR10AC3_APauseHoldsTheSecondRequest(t *testing.T) {
 // without an attempt. The run after the hold is a new one with the same
 // attempt, and it takes a daily-limit unit of its own.
 func TestFR16AC5_AHoldThatRefusesTheSecondRequestEndsTheRun(t *testing.T) {
+	t.Run("before its start is recorded", func(t *testing.T) {
+		w, item := oneItem(t)
+		w.cfg.SupervisorInterval = 5 * time.Hour
+		n := noTakerFor(w, map[string]int{"RunStartedWithDecision": 1}, 20*time.Minute)
+		holdAt(w, 10*time.Minute)
+		st := w.runProject()
+		if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
+			t.Fatalf("the item is %q, want it merged after the hold", got)
+		}
+		if stages, _ := w.rec.stages(); len(stages) != 2 || len(n.requests) != 2 {
+			t.Errorf("rows %v and %d runs, want none for the refused run", stages, len(n.requests))
+		}
+		noSlotLeak(t, st)
+		w.dep.idle(t)
+	})
 	w, item := oneItem(t)
 	w.cfg.SupervisorInterval = 5 * time.Hour
 	n := noTakerFor(w, map[string]int{"RunStage": 1}, 20*time.Minute)
-	w.env.RegisterDelayedCallback(func() {
-		w.env.SignalWorkflow(SignalProviderWait, ProviderWaitSignal{WorkflowID: "fake/other", Item: "other",
-			Stage: contract.StageImplement, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
-	}, 10*time.Minute)
+	holdAt(w, 10*time.Minute)
 	st := w.runProject()
 	if got := w.itemState(item).CloseReason; got != ports.CloseCompleted {
 		t.Fatalf("the item is %q, want it merged after the hold", got)
@@ -235,6 +247,14 @@ func TestFR16AC5_AHoldThatRefusesTheSecondRequestEndsTheRun(t *testing.T) {
 	}
 	noSlotLeak(t, st)
 	w.dep.idle(t)
+}
+
+// holdAt starts a provider hold of an hour, as another item's run reports it.
+func holdAt(w *wfHarness, at time.Duration) {
+	w.env.RegisterDelayedCallback(func() {
+		w.env.SignalWorkflow(SignalProviderWait, ProviderWaitSignal{WorkflowID: "fake/other", Item: "other",
+			Stage: contract.StageImplement, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
+	}, at)
 }
 
 // FR-15 AC2: an item that is closed while its run waits for a host, or for a

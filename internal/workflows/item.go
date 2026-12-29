@@ -686,10 +686,7 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 	a := req.Run
 	sctx := workflow.WithActivityOptions(ctx, stageOptions(s, a.Stage))
 	var rep StageReport
-	err := errRefusedAgain
-	if slot.refused == nil {
-		err = slot.execute(sctx, &rep, acts.RunStage, req)
-	}
+	err := slot.execute(sctx, &rep, acts.RunStage, req)
 	end := RunEnd{RunID: a.RunID, LogPath: rep.LogPath}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
 	dctx = coreOpts(dctx, s.Project)
