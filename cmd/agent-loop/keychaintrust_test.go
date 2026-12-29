@@ -24,6 +24,8 @@ type trustStore struct {
 	checked []string
 	// locked makes Untrusted fail as the Keychain does when it is locked.
 	locked bool
+	// checkErr makes Untrusted fail when it is asked about its item.
+	checkErr map[string]error
 }
 
 func (s *trustStore) Untrusted(_ context.Context, names []string) ([]string, error) {
@@ -33,6 +35,9 @@ func (s *trustStore) Untrusted(_ context.Context, names []string) ([]string, err
 	}
 	var out []string
 	for _, n := range names {
+		if err := s.checkErr[n]; err != nil {
+			return nil, err
+		}
 		if s.stale[n] {
 			out = append(out, n)
 		}

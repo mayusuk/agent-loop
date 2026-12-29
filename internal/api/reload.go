@@ -2,26 +2,24 @@ package api
 
 import (
 	"context"
-	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/mayusuk/agent-loop/contract"
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
-// Reloader reads a project's profile again for `project reload` (FR-12 AC5,
-// TECHNICAL-SPEC §11, #525). The server implements it: the API has no
-// profile code.
+// Reloader reads one project's profile again for `project reload` (FR-12
+// AC5, TECHNICAL-SPEC §11, #525). Each loaded project has its own. The
+// server implements it: the API has no profile code.
 type Reloader interface {
-	Reload(ctx context.Context, project string) (Reload, error)
+	Reload(ctx context.Context) (Reload, error)
 }
 
 // Reload is a profile read again: the config the server would send, the
 // validation problems (any error refuses it), and the worker settings that
-// differ from the profile the server started with.
+// differ from the profile the server loaded the project with.
 type Reload struct {
 	Config        workflows.ProjectConfig
 	Problems      []Problem
@@ -34,50 +32,36 @@ type Problem struct {
 	Code, Message, Hint string
 }
 
-// reloads holds the locks for the state reloads change. serial is held
-// for a whole reload, validation and signal included, so reloads run one
-// after the other (work plan #525 D6). mu guards only Running and
-// StageCaps, for the board's read and the reload's swap, so the board
-// never waits on a reload's validation (review R1).
-type reloads struct {
-	serial sync.Mutex
-	mu     sync.RWMutex
-}
-
-// runCaps are the capabilities the board judges a queued run's wait
-// against: those recorded with the run, from its item's own settings, or
-// the project's current set for a run recorded without them, by a build
-// before 0.5.0 (TECHNICAL-SPEC §6.4, work plan #525 D9). A set that no stage
-// has any more needs docker too when a stage uses it (work plan #640 D10).
-func (s *Service) runCaps(project string, st contract.Stage, caps []string, recorded bool) []string {
-	s.reload.mu.RLock()
-	defer s.reload.mu.RUnlock()
-	if recorded {
-		return workflows.RunNeeds(s.StageCaps[project], caps)
-	}
-	return s.StageCaps[project][st]
-}
-
 // ProjectReload reads the project's profile again, validates it and, when
 // it has no errors, sends its server settings to the project's workflow
 // with the config signal (FR-12 AC5, TECHNICAL-SPEC §6.2, §11, #523 D-c).
 // A refusal is in the reply, not an error, so its problems can be printed
 // (work plan #525 D2). The workflow must be running: a reload doesn't start
-// it (D3). A dry run answers the same, counted from the running config,
-// and sends and changes nothing (work plan #532 D6).
+// it (D3). A project the server skipped has no config to compare with or
+// send, so its reload is refused with the reason (work plan #667 D5).
+// Nothing is sent to any other project. A dry run answers the same, counted
+// from the running config, and sends and changes nothing (work plan #532
+// D6).
 func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadRequest) (*apiv1.ProjectReloadReply, error) {
-	p := req.GetProject()
-	if err := s.known(p); err != nil {
+	name := req.GetProject()
+	if err := s.known(name); err != nil {
 		return nil, err
 	}
-	if s.Reloader == nil {
+	s.reloading.Lock()
+	defer s.reloading.Unlock()
+	// Read under the lock, so it is what the reload before this one left.
+	p, ok := s.projects.get(name)
+	switch {
+	case !ok:
+		return nil, unknownProject(name)
+	case p.NotLoaded != "":
+		return nil, status.Errorf(codes.FailedPrecondition, "project %s isn't loaded: %s (fix it, then restart the server)", name, p.NotLoaded)
+	case p.Reloader == nil:
 		return nil, status.Error(codes.Unimplemented, "this server can't reload a project")
 	}
-	s.reload.serial.Lock()
-	defer s.reload.serial.Unlock()
-	r, err := s.Reloader.Reload(ctx, p)
+	r, err := p.Reloader.Reload(ctx)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "reload %s: %v", p, err)
+		return nil, status.Errorf(codes.Internal, "reload %s: %v", name, err)
 	}
 	out := &apiv1.ProjectReloadReply{WorkerChanges: r.WorkerChanges}
 	for _, pr := range r.Problems {
@@ -92,27 +76,16 @@ func (s *Service) ProjectReload(ctx context.Context, req *apiv1.ProjectReloadReq
 		out.WorkerChanges = nil
 		return out, nil
 	}
+	out.ServerChanges = workflows.ConfigChanges(p.Config, r.Config)
 	if req.GetDryRun() {
-		s.reload.mu.RLock()
-		defer s.reload.mu.RUnlock()
-		out.ServerChanges = workflows.ConfigChanges(s.Running[p], r.Config)
 		return out, nil
 	}
-	id := workflows.ProjectID(p)
+	id := workflows.ProjectID(name)
 	if err := s.signal(ctx, id, workflows.SignalConfig, workflows.ConfigSignal{Config: r.Config}); err != nil {
 		return nil, err
 	}
 	out.WorkflowId = id
-	s.reload.mu.Lock()
-	defer s.reload.mu.Unlock()
-	out.ServerChanges = workflows.ConfigChanges(s.Running[p], r.Config)
-	if s.Running == nil {
-		s.Running = map[string]workflows.ProjectConfig{}
-	}
-	s.Running[p] = r.Config
-	if s.StageCaps == nil {
-		s.StageCaps = map[string]map[contract.Stage][]string{}
-	}
-	s.StageCaps[p] = r.Config.Item.StageCaps
+	p.Config = r.Config
+	s.SetProject(name, p)
 	return out, nil
 }

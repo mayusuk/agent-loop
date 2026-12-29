@@ -26,24 +26,33 @@ import (
 	"github.com/mayusuk/agent-loop/internal/workspace"
 )
 
-// onlyProject returns the one registered project. v0.1 runs one project
-// (PRODUCT-SPEC §12; FR-15 is v0.3): the activities of a worker are named
-// by method, so two projects' activities on one core queue would act on
-// each other's repositories (work plan D8).
-func onlyProject(dep *profile.Deployment) (string, *profile.Profile, error) {
-	names := dep.ProjectNames()
-	switch len(names) {
+// checkOneProject refuses a deployment with no project or more than one.
+// v0.1 runs one project (PRODUCT-SPEC §12; FR-15 is v0.3): the activities of
+// a worker are named by method, so two projects' activities on one core
+// queue would act on each other's repositories (work plan D8). The server
+// itself has no such limit (serveProjects).
+func checkOneProject(dep *profile.Deployment) error {
+	switch names := dep.ProjectNames(); len(names) {
 	case 0:
-		return "", nil, errors.New("no project is registered in the deployment config: run agent-loop init in the repository")
+		return errors.New("no project is registered in the deployment config: run agent-loop init in the repository")
 	case 1:
+		return nil
 	default:
-		return "", nil, fmt.Errorf("projects %v are registered, but v0.1 runs one project per deployment (FR-15 is v0.3)", names)
+		return fmt.Errorf("projects %v are registered, but v0.1 runs one project per deployment (FR-15 is v0.3)", names)
 	}
+}
+
+// onlyProject returns the one registered project (checkOneProject).
+func onlyProject(dep *profile.Deployment) (string, *profile.Profile, error) {
+	if err := checkOneProject(dep); err != nil {
+		return "", nil, err
+	}
+	name := dep.ProjectNames()[0]
 	profs, err := dep.LoadProjects()
 	if err != nil {
 		return "", nil, err
 	}
-	return names[0], profs[names[0]], nil
+	return name, profs[name], nil
 }
 
 // githubSetup is what the GitHub adapters need beyond the profile: the API,
@@ -195,13 +204,6 @@ func projectConfig(name string, p *profile.Profile) workflows.ProjectConfig {
 // command (TECHNICAL-SPEC §13, work plan #158 D3).
 func mintEnabled(p *profile.Profile) bool {
 	return len(p.SourceOfTruth) > 0 && len(p.Stages[profile.StageMint].Command) > 0
-}
-
-// boardStageCaps are the stage capabilities the board judges capable-host
-// waits by: the ones the project workflow gives its items, every stage
-// included (work plan #162 D3).
-func boardStageCaps(cfg workflows.ProjectConfig) map[string]map[contract.Stage][]string {
-	return map[string]map[contract.Stage][]string{cfg.Name: cfg.Item.StageCaps}
 }
 
 // stageCaps are each stage's required capabilities, for the worker's queues.

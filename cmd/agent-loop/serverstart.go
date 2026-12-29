@@ -59,8 +59,8 @@ func setCurrentVersion(ctx context.Context, c client.Client, buildID string) err
 
 // runServerStart runs the server (TECHNICAL-SPEC §3, §11): the workflows on
 // the core queue, the deployment and project workflows, and the local API.
-// It loads every registered project, of which v0.1 allows one (work plan
-// D8).
+// It refuses a second registered project until the workers can serve
+// several (#668); serveProjects, which does the rest, has no such limit.
 func runServerStart(args []string, stdout, stderr io.Writer) int {
 	fl, cfg := newFlags("server start", stderr)
 	if fl.Parse(args) != nil || fl.NArg() != 0 {
@@ -74,8 +74,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
+	if err := checkOneProject(dep); err != nil {
 		return fail(err)
 	}
 	// The live test clock, refused unless AGENT_LOOP_LIVE=1, before the
@@ -89,23 +88,43 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := untilSignal()
 	defer stop()
-	// The server checks every item the deployment's processes read, the
-	// workers' included, so a stale one shows up here, not as a stalled
-	// run (work plan #95 D5).
-	names := append(identitySecretNames(prof.Identities), agentSecretNames(prof)...)
-	if dep.API.Gateway.Enabled {
-		if gw, err := secrets.ParseRef(dep.API.Gateway.Token); err == nil {
-			names = append(names, gw)
-		}
+	return serveProjects(ctx, dep, clockOffset, stdout, stderr)
+}
+
+// serveProjects runs the server for every registered project until ctx
+// ends. Each project is loaded on its own: one that can't be is skipped and
+// shown on the board with its error, and the others run (PRODUCT-SPEC FR-15
+// AC5, TECHNICAL-SPEC §11 "Server start"). It returns the exit code, 1 when
+// no project loads.
+func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset time.Duration, stdout, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "agent-loop server start: %v\n", err)
+		return 1
 	}
 	backend, err := openBackend(dep.Secrets)
 	if err != nil {
 		return fail(err)
 	}
-	if err := checkKeychainTrust(ctx, backend, names, func(w string) {
+	if w := adHocWarning(ctx, backend); w != "" {
 		fmt.Fprintf(stderr, "agent-loop server start: warning: %s\n", w)
-	}); err != nil {
+	}
+	projects, err := loadServerProjects(ctx, dep, backend, clockOffset)
+	printSkipped(stderr, projects)
+	if err != nil {
 		return fail(err)
+	}
+	// The gateway token belongs to no project, so a stale one stops the
+	// server (TECHNICAL-SPEC §7.2 "Unattended commands").
+	if dep.API.Gateway.Enabled {
+		if gw, err := secrets.ParseRef(dep.API.Gateway.Token); err == nil {
+			if err := checkItemTrust(ctx, backend, []string{gw}); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	loaded := loadedNames(projects)
+	if len(loaded) == 0 {
+		return fail(errors.New("no registered project could be loaded"))
 	}
 	db, err := projection.Open(ctx, dep.Projection.Path)
 	if err != nil {
@@ -162,16 +181,12 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		l.Close()
 		return fail(err)
 	}
-	pcfg := projectConfig(name, prof)
-	pcfg.ClockOffset = clockOffset
-	if err := startServerWorkflows(ctx, c, dep, name, pcfg); err != nil {
+	if err := startServerWorkflows(ctx, c, dep, projects); err != nil {
 		l.Close()
 		return fail(err)
 	}
 
-	svc := &api.Service{Workflows: api.TemporalWorkflows{Client: c}, Projection: db, Projects: []string{name}, StageCaps: boardStageCaps(pcfg), BuildID: buildID,
-		Reloader: &serverReloader{name: name, dep: dep, start: prof, clockOffset: clockOffset},
-		Running:  map[string]workflows.ProjectConfig{name: pcfg}}
+	svc := serverService(dep, projects, api.TemporalWorkflows{Client: c}, db, buildID)
 	g := api.NewServer(svc)
 	errs := make(chan error, 2)
 	go func() { errs <- g.Serve(l) }()
@@ -186,7 +201,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 		defer hs.Close()
 		fmt.Fprintf(stdout, "Gateway on http://%s\n", dep.API.Gateway.Address)
 	}
-	fmt.Fprintf(stdout, "agent-loop server %s: project %s, API on %s. Start a worker with agent-loop worker --capabilities agent.\n", buildID, name, dep.API.Socket)
+	fmt.Fprintf(stdout, "agent-loop server %s: %s, API on %s. Start a worker with agent-loop worker --capabilities agent.\n", buildID, projectsLabel(loaded), dep.API.Socket)
 	select {
 	case <-ctx.Done():
 		return 0
@@ -198,13 +213,15 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// startServerWorkflows starts the deployment and project workflows, or
-// signals the running ones. Each gets its settings as a signal with its
-// start, which also reaches a workflow that is already running: the
-// deployment its [limits] agent_runs (work plan #161 D4), the project the
-// profile's server settings as a config signal (TECHNICAL-SPEC §6.2
-// "Profile changes", #523 D-a).
-func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Deployment, name string, pcfg workflows.ProjectConfig) error {
+// startServerWorkflows starts the deployment workflow and the workflow of
+// each project that loaded, or signals the running ones. Each gets its
+// settings as a signal with its start, which also reaches a workflow that is
+// already running: the deployment its [limits] agent_runs (work plan #161
+// D4), the project the profile's server settings as a config signal
+// (TECHNICAL-SPEC §6.2 "Profile changes", #523 D-a). A skipped project's
+// workflow is left as it is, because stopping it would lose the state of its
+// items (§11 "Server start").
+func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Deployment, projects []serverProject) error {
 	_, err := c.SignalWithStartWorkflow(ctx, workflows.DeploymentID, workflows.SignalLimits,
 		workflows.LimitsSignal{AgentRuns: dep.Limits.AgentRuns},
 		client.StartWorkflowOptions{ID: workflows.DeploymentID, TaskQueue: workflows.CoreQueue},
@@ -212,11 +229,19 @@ func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Dep
 	if err != nil {
 		return err
 	}
-	_, err = c.SignalWithStartWorkflow(ctx, workflows.ProjectID(name), workflows.SignalConfig,
-		workflows.ConfigSignal{Config: pcfg},
-		client.StartWorkflowOptions{ID: workflows.ProjectID(name), TaskQueue: workflows.CoreQueue},
-		"ProjectWorkflow", workflows.ProjectInput{Config: pcfg})
-	return err
+	for _, p := range projects {
+		if p.err != nil {
+			continue
+		}
+		id := workflows.ProjectID(p.name)
+		if _, err := c.SignalWithStartWorkflow(ctx, id, workflows.SignalConfig,
+			workflows.ConfigSignal{Config: p.cfg},
+			client.StartWorkflowOptions{ID: id, TaskQueue: workflows.CoreQueue},
+			"ProjectWorkflow", workflows.ProjectInput{Config: p.cfg}); err != nil {
+			return fmt.Errorf("starting %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // readSecret reads the secret a reference names from the deployment's

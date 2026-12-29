@@ -86,6 +86,10 @@ message ProjectBoard {
   // empty when the workflow couldn't be queried or hasn't recorded them.
   string config_hash = 12;
   string config_applied = 13;
+  // not_loaded is why the server couldn't load the project, on one line,
+  // and empty for a loaded one (FR-11 AC1, FR-15 AC5, work plan #667 D1).
+  // The other fields are still filled when its workflow runs.
+  string not_loaded = 14;
 }
 
 // BoardPlan is one planning wait on the board (work plan #158 D8).
@@ -171,7 +175,8 @@ message ProjectReloadReply {
   // the project ran with, as profile keys, sorted.
   repeated string server_changes = 4;
   // worker_changes are the worker settings that differ from the profile
-  // the server started with; they apply when the workers restart.
+  // the server loaded the project with; they apply when the workers
+  // restart.
   repeated string worker_changes = 5;
 }
 

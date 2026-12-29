@@ -25,7 +25,7 @@ func TestFR11AC1_BoardCarriesTheRunningConfig(t *testing.T) {
 	wf := &viewWorkflows{view: workflows.ProjectView{State: workflows.ProjectState{
 		ConfigHash: "0123456789ab", ConfigApplied: time.Date(2026, 12, 20, 11, 30, 0, 0, berlin),
 	}}}
-	s := &Service{Workflows: wf, Projection: db, Projects: []string{"p"}, Now: time.Now}
+	s := withProject(&Service{Workflows: wf, Projection: db, Now: time.Now}, "p", Project{})
 	board := func() *apiv1.ProjectBoard {
 		t.Helper()
 		b, err := s.Board(context.Background(), &apiv1.BoardRequest{})

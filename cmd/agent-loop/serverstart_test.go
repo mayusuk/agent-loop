@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -27,6 +28,8 @@ type startClient struct {
 	started   []string // "<workflow> <workflow type>"
 	project   workflows.ProjectInput
 	running   map[string]workflows.ProjectConfig
+	// failOn is the workflow whose start fails.
+	failOn string
 }
 
 func (c *startClient) run(id string, in workflows.ProjectInput) {
@@ -39,6 +42,9 @@ func (c *startClient) run(id string, in workflows.ProjectInput) {
 }
 
 func (c *startClient) SignalWithStartWorkflow(_ context.Context, id, signal string, arg any, opts client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
+	if id == c.failOn {
+		return nil, errors.New("temporal is down")
+	}
 	c.signalled = append(c.signalled, id+" "+signal+" "+wf.(string))
 	if opts.ID != id || opts.TaskQueue != workflows.CoreQueue {
 		panic("unexpected start options")
@@ -93,12 +99,8 @@ func TestFR16AC2_ServerStartSendsTheDeploymentLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			name, prof, err := onlyProject(dep)
-			if err != nil {
-				t.Fatal(err)
-			}
 			var c startClient
-			if err := startServerWorkflows(context.Background(), &c, dep, name, projectConfig(name, prof)); err != nil {
+			if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 0)); err != nil {
 				t.Fatal(err)
 			}
 			if len(c.signalled) == 0 || c.signalled[0] != workflows.DeploymentID+" "+workflows.SignalLimits+" DeploymentWorkflow" || c.limits.AgentRuns != tc.want {
@@ -130,17 +132,11 @@ func TestIssue392_TheClockOffsetIsInTheProjectInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
+	if got := loadServer(t, dep, 0)[0].cfg.ClockOffset; got != 0 {
+		t.Fatalf("a profile alone sets a clock offset: %s", got)
 	}
-	pcfg := projectConfig(name, prof)
-	if pcfg.ClockOffset != 0 {
-		t.Fatalf("a profile alone sets a clock offset: %s", pcfg.ClockOffset)
-	}
-	pcfg.ClockOffset = 90 * time.Minute
 	var c startClient
-	if err := startServerWorkflows(context.Background(), &c, dep, name, pcfg); err != nil {
+	if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 90*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if c.project.Config.ClockOffset != 90*time.Minute {
@@ -157,19 +153,17 @@ func TestFR12AC5_ServerRestartSendsTheConfigToTheRunningProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var c startClient
-	first := projectConfig(name, prof)
-	if err := startServerWorkflows(context.Background(), &c, dep, name, first); err != nil {
+	projects := loadServer(t, dep, 0)
+	first := projects[0].cfg
+	if err := startServerWorkflows(context.Background(), &c, dep, projects); err != nil {
 		t.Fatal(err)
 	}
 	second := first
 	second.Pick.WIP = first.Pick.WIP + 1
 	second.Item.Policy.MaxRounds = first.Item.Policy.MaxRounds + 2
-	if err := startServerWorkflows(context.Background(), &c, dep, name, second); err != nil {
+	projects[0].cfg = second
+	if err := startServerWorkflows(context.Background(), &c, dep, projects); err != nil {
 		t.Fatal(err)
 	}
 	id := workflows.ProjectID("widgets")
@@ -183,5 +177,23 @@ func TestFR12AC5_ServerRestartSendsTheConfigToTheRunningProject(t *testing.T) {
 	}
 	if want := id + " " + workflows.SignalConfig + " ProjectWorkflow"; c.signalled[len(c.signalled)-1] != want {
 		t.Fatalf("signals %v, want the last to be %q", c.signalled, want)
+	}
+}
+
+// TestFR15AC1_AFailedWorkflowStartStopsTheServer: Temporal belongs to no
+// project, so a workflow that can't be started is an error of the server's,
+// which names the project's workflow (TECHNICAL-SPEC §11 "Server start").
+func TestFR15AC1_AFailedWorkflowStartStopsTheServer(t *testing.T) {
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for failOn, want := range map[string]string{
+		workflows.DeploymentID: "temporal is down", "project/b": "starting project/b: temporal is down",
+	} {
+		c := startClient{failOn: failOn}
+		if err := startServerWorkflows(context.Background(), &c, dep, loadServer(t, dep, 0)); err == nil || err.Error() != want {
+			t.Errorf("%s fails: %v, want %q", failOn, err, want)
+		}
 	}
 }
