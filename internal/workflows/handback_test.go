@@ -2,7 +2,9 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -11,11 +13,14 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/projection"
 )
 
 // noDockerRunner is the runner of a host without Docker: a docker stage's
@@ -41,13 +46,14 @@ type hosts struct {
 type taken struct {
 	host, queue string
 	req         StageRequest
+	slotsFreed  int // agent-run slots given back until then
 }
 
 // withoutDocker is a's worker on a host named name that has no Docker.
 func withoutDocker(a *Activities, name string) *Activities {
 	return &Activities{Config: a.Config, Tracker: a.Tracker, Host: a.Host, Workspace: a.Workspace,
 		Runner: noDockerRunner{a.Runner}, Environments: a.Environments, Secrets: a.Secrets, Git: a.Git, Notifier: a.Notifier,
-		CoderRuns: a.CoderRuns, Projection: a.Projection, HostName: name, Now: a.Now, RetryDelay: a.RetryDelay}
+		CoderRuns: a.CoderRuns, Projection: a.Projection, HostName: name, NoDocker: true, Now: a.Now, RetryDelay: a.RetryDelay}
 }
 
 // twoHosts moves stage to the docker runner in the workers' profile, as an
@@ -65,8 +71,14 @@ func twoHosts(w *wfHarness, stage contract.Stage) *hosts {
 		if strings.Contains(q, dockerCap) {
 			on = h.linux
 		}
+		x := taken{host: on.HostName, queue: q, req: req}
+		if w.dep != nil {
+			w.dep.mu.Lock()
+			x.slotsFreed = len(w.dep.released)
+			w.dep.mu.Unlock()
+		}
 		h.mu.Lock()
-		h.took = append(h.took, taken{on.HostName, q, req})
+		h.took = append(h.took, x)
 		h.mu.Unlock()
 		return on.RunStage(ctx, req)
 	})
@@ -78,6 +90,13 @@ func (h *hosts) of(st contract.Stage) []taken {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(h.took), func(x taken) bool { return x.req.Run.Stage != st })
+}
+
+// handedBack are the capabilities recorded for runs that were handed back.
+func (r *recorder) handedBack() []RunCaps {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.caps)
 }
 
 // closeIfOpen closes the item an hour on when it is still open, so that a
@@ -114,6 +133,19 @@ func TestFR14AC5_AWorkerWithoutDockerHandsTheRunBack(t *testing.T) {
 	}
 	if a, b := runs[0].req.Run, runs[1].req.Run; a.RunID != b.RunID || a.Attempt != 1 || b.Attempt != 1 {
 		t.Errorf("run %s attempt %d, then run %s attempt %d; want the same run", a.RunID, a.Attempt, b.RunID, b.Attempt)
+	}
+	if !runs[0].req.HandBack || runs[1].req.HandBack {
+		t.Errorf("the requests allow a hand-back: %v, then %v; want only the first", runs[0].req.HandBack, runs[1].req.HandBack)
+	}
+	if runs[1].slotsFreed != 0 {
+		t.Errorf("%d agent-run slots were given back before the run ended, want none", runs[1].slotsFreed)
+	}
+	if got := w.rec.handedBack(); len(got) != 1 || got[0].RunID != runs[0].req.Run.RunID || !slices.Equal(got[0].Caps, []string{"agent", "docker"}) {
+		t.Errorf("recorded %+v, want the run with agent and docker", got)
+	}
+	// mac never shows as the host of the run it handed back.
+	if got := w.rec.hosts[0]; got != [2]string{runs[0].req.Run.RunID, "linux"} {
+		t.Errorf("the first host recorded is %v, want linux on the implement run", got)
 	}
 	started, results := w.rec.stages()
 	if !slices.Equal(started, []contract.Stage{contract.StageImplement, contract.StageReview}) || !slices.Equal(results, []string{"done", "done"}) {
@@ -154,4 +186,197 @@ func TestFR14AC5_AMintRunIsHandedBack(t *testing.T) {
 		t.Errorf("plans %+v, daily runs %d; want one proposed and one unit", st.Plans, st.Daily.Runs)
 	}
 	noSlotLeak(t, st)
+}
+
+// TestFR14AC5_EachRunOfTheStageCanBeHandedBack (#650): the item keeps the set
+// it started with, so the stage's next run waits on the old queue again and is
+// handed back again. The set gets docker beside its other capabilities.
+func TestFR14AC5_EachRunOfTheStageCanBeHandedBack(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	pass, n := passing("agent/"+string(item)), 0
+	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
+		if n++; n == 1 {
+			return failing()(h, in, out)
+		}
+		return pass(h, in, out)
+	})
+	w.handle(contract.StageReview, approving())
+	w.cfg.Item.StageCaps = map[contract.Stage][]string{contract.StageImplement: {"x", "agent"}}
+	h := twoHosts(w, contract.StageImplement)
+	w.closeIfOpen(item)
+	st := w.runProject()
+
+	var got []string
+	for _, r := range h.of(contract.StageImplement) {
+		got = append(got, fmt.Sprintf("%d %s %s", r.req.Run.Attempt, r.host, r.queue))
+	}
+	if want := []string{
+		"1 mac project/p/cap:agent+x", "1 linux project/p/cap:agent+docker+x",
+		"2 mac project/p/cap:agent+x", "2 linux project/p/cap:agent+docker+x",
+	}; !slices.Equal(got, want) {
+		t.Errorf("implement was taken\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if _, results := w.rec.stages(); !slices.Equal(results, []string{"failed", "done", "done"}) || st.Daily.Runs != 3 {
+		t.Errorf("results %v and %d daily runs, want one failed attempt and 3 runs", results, st.Daily.Runs)
+	}
+}
+
+// TestFR14AC5_ARunThatIsNotHandedBackReadsNoVersion (#650, work plan D1): a
+// version that is first read in a replay stays the old one for the rest of the
+// workflow run. So a workflow that moved from 0.6.0 can take a hand-back only
+// while its earlier runs didn't read the version. Its requests allow one all the
+// same.
+func TestFR14AC5_ARunThatIsNotHandedBackReadsNoVersion(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	w.handle(contract.StageImplement, passing("agent/"+string(item)))
+	w.handle(contract.StageReview, approving())
+	reads := 0
+	w.env.OnGetVersion(handBackVersion, workflow.DefaultVersion, workflow.Version(1)).Return(
+		func(string, workflow.Version, workflow.Version) workflow.Version { reads++; return 1 }).Maybe()
+	h := twoHosts(w, contract.StageAddress) // which this item doesn't reach
+	w.runProject()
+	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview} {
+		if r := h.of(st); len(r) != 1 || r[0].host != "mac" || !r[0].req.HandBack {
+			t.Errorf("%s was taken %+v, want once by mac, with a hand-back allowed", st, r)
+		}
+	}
+	if reads != 0 {
+		t.Errorf("the version was read %d times, want none", reads)
+	}
+}
+
+// TestFR14AC5_OnlyADockerRunOnAHostWithoutDockerIsHandedBack: the worker hands
+// back only a run whose stage uses docker in its profile, when it has no
+// docker and the request allows it. It starts nothing then. A request that
+// 0.6.0 queued, whose input says nothing, fails as it did there: it reaches the
+// docker runner and never a weaker one (TECHNICAL-SPEC §6.4, #675 D20).
+func TestFR14AC5_OnlyADockerRunOnAHostWithoutDockerIsHandedBack(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		runner             string
+		noDocker, handBack bool
+		want               string // "handed back", or the runner that got the run
+	}{
+		{"docker stage, no docker", "docker", true, true, "handed back"},
+		{"docker stage, docker", "docker", false, true, "docker"},
+		{"local stage, no docker", "local", true, true, "local"},
+		{"default runner, no docker", "", true, true, ""},
+		{"unsandboxed stage, no docker", "local-unsandboxed", true, true, "local-unsandboxed"},
+		{"queued by 0.6.0", "docker", true, false, "docker"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			rec := &recorder{}
+			h.a.Projection, h.a.HostName, h.a.NoDocker = rec, "mac", c.noDocker
+			h.a.Stages[contract.StageImplement] = StageConfig{Command: []string{"x"}, Runner: c.runner, Image: "i", TimeLimit: time.Hour}
+			var ran []string
+			h.a.Runner = runnerFunc(func(_ context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+				ran = append(ran, s.Runner)
+				return ports.RunOutcome{}, errors.New("can't start")
+			})
+			req := h.req(h.item(), core.RunStage{Stage: contract.StageImplement})
+			req.HandBack = c.handBack
+			rep, err := h.a.RunStage(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.want == "handed back" {
+				if !rep.NeedsDocker || rep.Event() != nil || rep.LogPath != "" {
+					t.Errorf("report %+v, want only a hand-back", rep)
+				}
+				if len(ran) != 0 || len(rec.hosts) != 0 || len(h.sec.issued) != 0 || len(h.coder) != 0 {
+					t.Errorf("runs %v, hosts %v, %d tokens, coder runs %v; want nothing started", ran, rec.hosts, len(h.sec.issued), h.coder)
+				}
+				return
+			}
+			if rep.NeedsDocker || rep.Result == nil || rep.Result.Outcome != contract.OutcomeFailed || !slices.Equal(ran, []string{c.want}) {
+				t.Errorf("report %+v from runners %q, want a failed run of %q", rep, ran, c.want)
+			}
+		})
+	}
+}
+
+// TestFR14AC5_ARequestFrom060AllowsNoHandBack: a request in the form 0.6.0
+// queued it doesn't allow a hand-back, and the workflow's own does.
+func TestFR14AC5_ARequestFrom060AllowsNoHandBack(t *testing.T) {
+	old, err := json.Marshal(StageRequest{WorkflowID: "item/p/1", Item: "1", Claim: 1})
+	if err != nil || strings.Contains(string(old), "HandBack") {
+		t.Fatalf("a request without the flag names it: %s, %v", old, err)
+	}
+	var req StageRequest
+	if err := json.Unmarshal([]byte(`{"WorkflowID":"item/p/1","Item":"1","Claim":1,"Run":{"RunID":"r","Stage":"implement","Attempt":1}}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.HandBack {
+		t.Error("a 0.6.0 request allows a hand-back")
+	}
+}
+
+type runnerFunc func(context.Context, ports.RunSpec) (ports.RunOutcome, error)
+
+func (f runnerFunc) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+	return f(ctx, s)
+}
+
+// TestFR14AC5_AStoppedRunIsNotQueuedAgain (#650): a stop ends a run that was
+// handed back, whether it comes with the hand-back or while the run waits for a
+// host with Docker. The run is recorded as stopped once.
+func TestFR14AC5_AStoppedRunIsNotQueuedAgain(t *testing.T) {
+	for name, want := range map[string]int{"with the hand-back": 1, "while it waits": 2} {
+		t.Run(name, func(t *testing.T) {
+			w := newWF(t)
+			w.env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "item/p/x"})
+			stage := func(ctx workflow.Context) error {
+				tctx, cancel := workflow.WithCancel(ctx)
+				done, ended := false, false
+				workflow.Go(tctx, func(ctx workflow.Context) {
+					run := projection.StageRun{RunID: "r1", Item: "x", Stage: contract.StageImplement, Attempt: 1, Started: workflow.Now(ctx)}
+					req := StageRequest{WorkflowID: "item/p/x", Item: "x", Claim: 1, Run: core.RunStage{RunID: "r1", Stage: contract.StageImplement, Attempt: 1}}
+					e, _, ok := stageRun(ctx, ItemSettings{Project: "p"}, run, req, nil)
+					done, ended = true, ok || e != nil
+				})
+				workflow.GetSignalChannel(ctx, "stop").Receive(ctx, nil)
+				cancel()
+				if err := workflow.Await(ctx, func() bool { return done }); err != nil {
+					return err
+				}
+				if ended {
+					return errors.New("the stopped run reported an outcome")
+				}
+				return nil
+			}
+			w.env.RegisterWorkflowWithOptions(stage, workflow.RegisterOptions{Name: "stage"})
+			var mu sync.Mutex
+			queued := 0
+			w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(ctx context.Context, req StageRequest) (StageReport, error) {
+				mu.Lock()
+				queued++
+				n := queued
+				mu.Unlock()
+				if n == want {
+					w.env.SignalWorkflow("stop", nil)
+					select {
+					case <-ctx.Done():
+					case <-time.After(5 * time.Second):
+						t.Error("the run wasn't stopped")
+					}
+				}
+				return StageReport{NeedsDocker: req.HandBack}, nil
+			})
+			w.env.ExecuteWorkflow("stage")
+			if err := w.env.GetWorkflowError(); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if queued != want {
+				t.Errorf("the run was queued %d times, want %d", queued, want)
+			}
+			if started, results := w.rec.stages(); len(started) != 1 || !slices.Equal(results, []string{"stopped"}) {
+				t.Errorf("starts %v, results %v; want one run, stopped", started, results)
+			}
+		})
+	}
 }

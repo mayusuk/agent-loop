@@ -33,6 +33,7 @@ type recorder struct {
 	starts    []projection.StageRun
 	ends      []RunEnd
 	hosts     [][2]string
+	caps      []RunCaps // of the runs handed back
 	releases  []projection.Release
 	joint     map[string]projection.Decision // run ID -> the decision its start came with
 	daily     int
@@ -86,6 +87,13 @@ func (r *recorder) SetRunHost(_ context.Context, id, host string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hosts = append(r.hosts, [2]string{id, host})
+	return nil
+}
+
+func (r *recorder) SetRunCaps(_ context.Context, id string, caps []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.caps = append(r.caps, RunCaps{RunID: id, Caps: caps})
 	return nil
 }
 

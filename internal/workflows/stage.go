@@ -36,12 +36,22 @@ type StageRequest struct {
 	// Checked is the commit the workflow's trust check was made on, when
 	// Run.Trust asked for one (TECHNICAL-SPEC §8.3).
 	Checked string `json:",omitempty"`
+	// HandBack: the workflow queues the run again when the worker hands it
+	// back for want of Docker (TECHNICAL-SPEC §6.4). A request that 0.6.0
+	// queued doesn't say so, nor does one of a workflow that stays on 0.6.0,
+	// whose code would read a hand-back as a lost worker.
+	HandBack bool `json:",omitempty"`
 }
 
 // StageReport is how a stage run ended, as the event for core.Decide:
 // a result (FR-18), a stop at the time limit (FR-18 AC4), or a run that
 // didn't start its handler (Refused, Moved).
 type StageReport struct {
+	// NeedsDocker hands the run back: it needs Docker and this worker has
+	// none, so nothing was started. It isn't an end of the run, so it has no
+	// event. Only a request with HandBack gets it (PRODUCT-SPEC FR-14 AC5).
+	NeedsDocker bool `json:",omitempty"`
+
 	Result   *core.StageResult   `json:",omitempty"`
 	TimedOut *core.StageTimedOut `json:",omitempty"`
 	// Refused and Moved end a run before its handler starts: the worker may
@@ -165,8 +175,14 @@ func oneLine(s string) string {
 // change adopts it and runs no handler (FR-3 AC3), and so does a mint whose
 // plan branch has a proposal (#157 D7). An error means the run
 // could not be made or finished (the workflow treats it as a crash); every
-// handler outcome, including an invalid result, is a StageReport.
+// handler outcome, including an invalid result, is a StageReport. A worker
+// without Docker hands a docker stage's run back instead.
 func (a *Activities) RunStage(ctx context.Context, req StageRequest) (StageReport, error) {
+	// Before anything else, so that the run has no host while it waits for
+	// one with Docker (PRODUCT-SPEC FR-14 AC5, #650).
+	if req.HandBack && a.NoDocker && a.Stages[req.Run.Stage].Runner == "docker" {
+		return StageReport{NeedsDocker: true}, nil
+	}
 	// The host only shows on the board, so failing to record it doesn't
 	// fail the run (work plan #105 D3).
 	if a.Projection != nil && a.HostName != "" && req.Run.RunID != "" {
