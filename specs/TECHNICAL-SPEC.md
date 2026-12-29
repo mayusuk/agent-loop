@@ -286,7 +286,7 @@ Only the list of projects is read again. A loaded project keeps the profile the 
 
 **The Docker hand-back (PRODUCT-SPEC FR-14 AC5, #650, 0.7.0 plan D11).** Before it starts anything for a stage run, a worker checks the runner its profile gives the stage. When that is `docker` and the worker doesn't have the capability `docker`, it returns a result that hands the run back. The workflow then queues the same run again, with `docker` added to its capabilities:
 
-- **What it costs.** Nothing ran, so it isn't an attempt, a crash rerun or a failed run (§6.5). The workflow doesn't ask for admission again, so the run takes no second daily-limit unit, and it keeps its agent-run slot and its run ID.
+- **What it costs.** Nothing ran, so it isn't an attempt, a crash rerun or a failed run (§6.5). The workflow doesn't ask for admission again, so the run takes no second daily-limit unit, and it keeps its agent-run slot and its run ID. Its 5 minutes to be taken (§6.3) start again on the new queue.
 - **What is recorded.** `stage_runs.caps` gets the new set, and the run has no host until a worker that keeps it takes it. So with no healthy Docker host the board shows `capable_host agent,docker`. The stage's time limit starts when that worker takes the run (#665 D11).
 - **At most once for each run.** Only workers with `docker` poll the queue it moves to. The item keeps the set it started with (#523 D-b), so a later run of the stage can be handed back too.
 - **Mint runs** are handed back in the same way. An environment check never is, because it always requires `docker` (#665 D11).
