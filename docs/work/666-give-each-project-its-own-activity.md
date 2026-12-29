@@ -3,7 +3,7 @@
 **Issue:** [#666](https://github.com/mayusuk/agent-loop/issues/666) (feature)
 **Branch:** `issue/666-give-each-project-its-own-activity`
 **Base:** `origin/main @ 10c5750` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -53,4 +53,12 @@ None for the owner.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned, with no `workflow.GetVersion` guard: both corpora replay with the new queue names.
+
+- Every test that runs the workflows now also checks that each activity is on a queue of its workflow's project (`queueLog`). `TestFR15AC4_EveryActivityRunsOnItsProjectsQueue` names the queue of each kind.
+- `TestLiveTemporal_Upgrade` has a fifth project, `queued`: a run that waits on `cap:agent` and a poll that waits on `core` when 0.6.0 stops. Both run after the upgrade, once, and the next activities go to the project's own queues. It passes from 0.6.0 and from 0.5.0. With a worker that doesn't poll the shared queues it fails, because Temporal refuses to make the new build current (D5).
+- The other live Temporal tests pass, and the corpus recorder records every state on the new queues (into a scratch folder; the 0.7.0 corpus is T9's).
+- `cmd/agent-loop/wire.go` keeps the limit of one project (T4 removes it).
+- User docs: nothing in them names the queues, and the owner's upgrade steps don't change. The 0.7.0 upgrade notes and the changelogs are T9's.
+
+Filed: #680 (D5).
