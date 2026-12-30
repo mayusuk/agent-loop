@@ -511,3 +511,68 @@ func TestFR15AC6_ReplaceFileIsOneStep(t *testing.T) {
 		}
 	}
 }
+
+// TestFR15AC6_ReplaceFileCreatesTheTargetOfALink (review R7 of #693): a config
+// that links, here through two links, to a file that doesn't exist yet stays a
+// link, and the file is created.
+func TestFR15AC6_ReplaceFileCreatesTheTargetOfALink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "dot"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link, target := filepath.Join(dir, "deployment.toml"), filepath.Join(dir, "dot", "real.toml")
+	for from, to := range map[string]string{link: filepath.Join("dot", "next.toml"), filepath.Join(dir, "dot", "next.toml"): "real.toml"} {
+		if err := os.Symlink(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := replaceFile(link, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if to, err := os.Readlink(link); err != nil || to != filepath.Join("dot", "next.toml") {
+		t.Errorf("the link names %q, %v", to, err)
+	}
+	if fi, err := os.Lstat(target); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the target is %v, %v; want a new file of mode 0600", fi, err)
+	}
+	plain := filepath.Join(dir, "plain.toml")
+	if err := replaceFile(plain, []byte("x")); err != nil {
+		t.Errorf("a new file with no link: %v", err)
+	}
+	circle := filepath.Join(dir, "circle.toml")
+	if err := os.Symlink("circle.toml", circle); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(circle, []byte("x")); err == nil {
+		t.Error("a link to itself was replaced")
+	}
+	if err := replaceFile(filepath.Join(dir, "none", "deployment.toml"), []byte("x")); err == nil {
+		t.Error("a file in a missing directory was written")
+	}
+}
+
+// TestFR15AC6_ASocketThatCantBeProbedIsAFailedServer (#665 D21, review R8 of
+// #693): nobody can tell whether a server runs, so init and project remove
+// count it as one that didn't answer, not as no server.
+func TestFR15AC6_ASocketThatCantBeProbedIsAFailedServer(t *testing.T) {
+	file := filepath.Join(shortTemp(t), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(file, "api.sock")
+
+	rp := newReloadProject(t, cleanProfile)
+	rp.addGadgets(t, gadgets)
+	rp.useServer(t, sock)
+	code, out, errs := rp.removeWith(t)
+	if code != 1 || !strings.Contains(errs, "the server didn't drop gadgets: ") || !strings.Contains(errs, "run agent-loop project reload gadgets") || !strings.Contains(out, "Removed [projects.gadgets]") {
+		t.Errorf("project remove: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+
+	e := newInitEnv(t)
+	addConfig(t, e.cfg, "[api]\nsocket = \""+sock+"\"\n")
+	code, out, _ = e.run(t, "", "--yes")
+	if code != 1 || !strings.Contains(out, "error: the running server didn't load widgets: ") || !strings.Contains(out, "to load it later: agent-loop project reload widgets") || !strings.Contains(out, "1 step(s) failed") {
+		t.Errorf("init: exit %d\n%s", code, out)
+	}
+}

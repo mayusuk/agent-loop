@@ -15,9 +15,8 @@ import (
 // half-written config", #665 D19). A link stays, and the file it names is
 // replaced. A file that doesn't exist is created for the owner only.
 func replaceFile(path string, text []byte) error {
-	if target, err := filepath.EvalSymlinks(path); err == nil {
-		path = target
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	path, err := linkTarget(path)
+	if err != nil {
 		return err
 	}
 	mode := fs.FileMode(0o600)
@@ -35,6 +34,29 @@ func replaceFile(path string, text []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// linkTarget is the file that path names, through any links, also when that
+// file doesn't exist yet.
+func linkTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return target, err
+	}
+	// Links that go in a circle ended above, with another error.
+	for {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		link, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // not a link: the file to create
+		}
+		if path = link; !filepath.IsAbs(link) {
+			path = filepath.Join(dir, link)
+		}
+	}
 }
 
 // loadText loads text as the deployment config at cfg would load. It loads it
