@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -36,11 +40,14 @@ type liveTwo struct {
 }
 
 // newLiveTwo starts the worker's part with the projects that the deployment
-// config registers now.
-func newLiveTwo(t *testing.T, two *twoRepos) *liveTwo {
+// config registers now. The meantime functions run after they are opened.
+func newLiveTwo(t *testing.T, two *twoRepos, meantime ...func()) *liveTwo {
 	t.Helper()
 	two.dep = loadDep(t, two.cfg)
 	shared, projects := two.openTwo(t)
+	for _, f := range meantime {
+		f()
+	}
 	l := &liveTwo{twoRepos: two, out: &output{}, errOut: &output{}, clock: testNow, workers: map[string][]*countedWorker{}, runs: map[string]bool{}}
 	l.liveProjects = newLiveProjects(shared, projects, l.out, l.errOut)
 	for _, p := range l.projects {
@@ -424,6 +431,150 @@ func TestFR15AC6_TokensThatCantBeRevokedAreTriedAgain(t *testing.T) {
 		if n := two.tokens("gadgets"); len(l.revoking) != 0 || (n == 0) == expired {
 			t.Errorf("expired %v: %d tokens left, still trying %d", expired, n, len(l.revoking))
 		}
+	}
+}
+
+// hang puts an API in front of two's, which takes the project's calls and, while
+// on, never answers them. Projects that are opened from now on use it.
+func (two *twoRepos) hang(t *testing.T, project string) (on *atomic.Bool) {
+	t.Helper()
+	on = &atomic.Bool{}
+	next := two.github(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if on.Load() && (gadgetsCall(r.Header.Get("Authorization")) == (project == "gadgets")) {
+			_, _ = io.Copy(io.Discard, r.Body) // or the server misses that the caller is gone
+			<-r.Context().Done()
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	old := githubAPI
+	githubAPI = srv.URL
+	t.Cleanup(func() { githubAPI = old })
+	return on
+}
+
+// TestFR15AC6_AProjectThatDoesntAnswerIsGivenUp (#669 D5): GitHub never answers
+// for the new project gadgets. It is skipped with that reason after the limit,
+// and widgets, which is new too, is loaded in the same step.
+func TestFR15AC6_AProjectThatDoesntAnswerIsGivenUp(t *testing.T) {
+	two := newTwoRepos(t, "")
+	hang := two.hang(t, "gadgets")
+	l := newLiveTwo(t, two)
+	for _, name := range twoNames {
+		two.register(t, name, false)
+	}
+	l.step(context.Background())
+	l.want(t, "with none", nil)
+	if l.openLimit != time.Minute {
+		t.Errorf("the limit is %v, want a minute", l.openLimit)
+	}
+	for _, name := range twoNames {
+		two.register(t, name, true)
+		l.runs[name] = true
+	}
+	hang.Store(true)
+	l.openLimit = 2 * time.Second
+	start := time.Now()
+	l.step(context.Background())
+	// The HTTP client gives each call up after 30 seconds, with a like reason.
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the step took %v, want gadgets given up after 2s", d)
+	}
+	l.want(t, "with a GitHub that doesn't answer for gadgets", []string{"widgets"}, "gadgets")
+	if r := l.loaded()["gadgets"].reason; !strings.Contains(r, "deadline exceeded") {
+		t.Errorf("reason %q, want the time limit", r)
+	}
+}
+
+// TestFR15AC6_RevocationsHoldUpNothing (review R3 of #693): GitHub never answers
+// while gadgets is removed. A step gives its revocations up after their one
+// limit, a stopping worker ends the step at once, and end gives them up after the
+// limit too.
+func TestFR15AC6_RevocationsHoldUpNothing(t *testing.T) {
+	two := newTwoRepos(t, "")
+	hang := two.hang(t, "gadgets")
+	l := newLiveTwo(t, two)
+	if n := two.tokens("gadgets"); n < 2 {
+		t.Fatalf("gadgets has %d tokens, want some that each could take the limit", n)
+	}
+	two.register(t, "gadgets", false)
+	hang.Store(true)
+	// Without the limit, each token waits for the HTTP client's 30 seconds.
+	took := func(what string, limit time.Duration, f func()) {
+		t.Helper()
+		start := time.Now()
+		f()
+		if d := time.Since(start); d > limit {
+			t.Errorf("%s took %v, want at most %v", what, d, limit)
+		}
+	}
+	l.revokeLimit = 2 * time.Second
+	took("a step", 20*time.Second, func() { l.step(context.Background()) })
+	l.want(t, "removed", []string{"widgets"})
+	if len(l.revoking) != 1 || strings.Count(l.errOut.String(), "revoking project gadgets's tokens: ") != 1 {
+		t.Errorf("revoking %d, stderr %q; want gadgets tried again later", len(l.revoking), l.errOut)
+	}
+
+	l.revokeLimit = time.Minute
+	wake := l.follow(context.Background())
+	wake()
+	time.Sleep(200 * time.Millisecond) // the step is in its revocations
+	took("stopping", 10*time.Second, l.stopServing)
+	if len(l.polling()) != 0 || len(l.revoking) != 1 {
+		t.Errorf("polls %q, revoking %d; want the runs ended and the tokens left to end", l.polling(), len(l.revoking))
+	}
+	l.revokeLimit = 2 * time.Second
+	took("end", 20*time.Second, func() { l.end(context.Background()) })
+	if n := two.tokens("widgets"); n != 0 {
+		t.Errorf("%d tokens of widgets weren't revoked", n)
+	}
+	hang.Store(false)
+	l.end(context.Background())
+	if n := two.tokens("gadgets"); n != 0 || len(l.revoking) != 0 {
+		t.Errorf("%d tokens of gadgets left, still trying %d", n, len(l.revoking))
+	}
+}
+
+// TestFR15AC6_AProfileFixedDuringTheStartIsTriedAtOnce (review R4 of #693): the
+// fix comes after gadgets was tried and before the worker has opened the rest.
+func TestFR15AC6_AProfileFixedDuringTheStartIsTriedAtOnce(t *testing.T) {
+	two := newTwoRepos(t, "")
+	editProfile(t, two, "gadgets", func(s string) string { return "wip = 99\n" + s })
+	l := newLiveTwo(t, two, func() {
+		editProfile(t, two, "gadgets", func(s string) string { return strings.Replace(s, "wip = 99\n", "", 1) })
+	})
+	l.want(t, "at the start", []string{"widgets"}, "gadgets")
+	l.step(context.Background())
+	l.want(t, "on the first heartbeat", twoNames)
+}
+
+// TestFR15AC6_AStoppedWorkersSettingsAreGone (TECHNICAL-SPEC §6.4 "Older
+// settings", #669 D1): a host isn't named after its worker was restarted as
+// told.
+func TestFR15AC6_AStoppedWorkersSettingsAreGone(t *testing.T) {
+	two := newTwoRepos(t, "")
+	l := newLiveTwo(t, two)
+	ctx := context.Background()
+	if err := claimName(ctx, two.db, "mac", []string{"agent"}, l.loaded(), testNow); err != nil {
+		t.Fatal(err)
+	}
+	mac := func() projection.Host {
+		t.Helper()
+		hosts, err := two.db.Hosts(ctx)
+		if err != nil || len(hosts) != 1 {
+			t.Fatalf("hosts %+v, %v", hosts, err)
+		}
+		return hosts[0]
+	}
+	if h := mac(); !h.OlderSettings("widgets", "new", testNow) {
+		t.Fatalf("host %+v, want its settings recorded", h)
+	}
+	l.stopServing()
+	l.end(ctx)
+	if h := mac(); h.OlderSettings("widgets", "new", testNow) || len(h.Projects["widgets"].Workers) != 0 {
+		t.Errorf("host %+v, want nothing of the stopped worker's settings", h)
 	}
 }
 

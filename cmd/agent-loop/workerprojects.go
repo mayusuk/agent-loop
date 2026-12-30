@@ -71,6 +71,7 @@ type workerProject struct {
 	name     string
 	prof     *profile.Profile
 	settings string // the projection.SettingsHash of prof as it was read
+	files    string // the projectFiles it was opened with, taken before that
 	acts     *workflows.Activities
 	tokens   *secrets.Run
 	err      error
@@ -78,12 +79,13 @@ type workerProject struct {
 
 // open opens one project with the profile at path. The error is
 // errKeychainLocked when the keychain is locked, which is no fault of the
-// project's.
+// project's. The tokens that a failed one has taken are the caller's to
+// revoke.
 func (s *workerShared) open(ctx context.Context, name, path string) workerProject {
-	p := workerProject{name: name}
-	if p.err = s.fill(ctx, &p, path); p.err != nil {
-		_ = p.close(ctx)
-	}
+	// An edit made from here on isn't in what is opened, so it must show as a
+	// change (TECHNICAL-SPEC §6.4).
+	p := workerProject{name: name, files: projectFiles(s.dep.Path, path)}
+	p.err = s.fill(ctx, &p, path)
 	return p
 }
 
@@ -144,25 +146,31 @@ func (s *workerShared) activities(ctx context.Context, p *workerProject, gh *git
 	return a, nil
 }
 
-// close revokes the project's tokens. After an error it can be called again
-// for those that are left.
+// close revokes the project's tokens, until ctx ends. After an error it can be
+// called again for those that are left.
 func (p workerProject) close(ctx context.Context) error {
 	if p.tokens == nil {
 		return nil
 	}
-	return p.tokens.Close(context.WithoutCancel(ctx))
+	return p.tokens.Close(ctx)
 }
 
 // openAll opens every registered project, in name order, so that one
 // project's error doesn't stop the others. A locked keychain is the only
 // error: no project's secrets can be read then (TECHNICAL-SPEC §7.2
 // "Unattended commands"). The projects returned with it are the ones it
-// already opened or skipped.
+// already opened or skipped. It gives back the tokens of those it skipped, as
+// far as it can within revokeLimit each.
 func (s *workerShared) openAll(ctx context.Context) ([]workerProject, error) {
 	var out []workerProject
 	var locked error
 	for _, name := range s.dep.ProjectNames() {
 		p := s.open(ctx, name, s.dep.Projects[name].Profile)
+		if p.err != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeLimit)
+			_ = p.close(rctx)
+			cancel()
+		}
 		if errors.Is(p.err, errKeychainLocked) {
 			locked = p.err
 			continue

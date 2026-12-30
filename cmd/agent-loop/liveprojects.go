@@ -24,6 +24,10 @@ const (
 	// openLimit bounds one try while the worker runs, so that a project whose
 	// host doesn't answer holds up the others for no longer.
 	openLimit = time.Minute
+	// revokeLimit bounds each round of revocations, for all projects together,
+	// so that a GitHub that doesn't answer holds up neither the other projects
+	// nor the worker's end (review R3 of #693).
+	revokeLimit = 20 * time.Second
 	// revokeFor is how long a worker tries to revoke a closed project's tokens:
 	// they expire after an hour.
 	revokeFor = time.Hour
@@ -48,6 +52,8 @@ type liveProjects struct {
 	// reread is how long an entry must be gone before its project is closed,
 	// since an editor can empty the file before it writes it (#665 D19).
 	reread time.Duration
+	// openLimit and revokeLimit are the constants; tests shorten them.
+	openLimit, revokeLimit time.Duration
 
 	projects map[string]*liveProject
 	revoking []revocation
@@ -65,28 +71,26 @@ type liveProjects struct {
 type liveProject struct {
 	workerProject
 	served *servedProject
-	// tried is when a skipped project was last tried, and files what it was
-	// tried with.
-	tried time.Time
-	files string
+	tried  time.Time // when a skipped project was last tried
 }
 
-// revocation is a closed project with tokens that couldn't be revoked yet.
+// revocation is a closed project, or one that didn't open, whose tokens are to
+// be revoked.
 type revocation struct {
 	project workerProject
 	until   time.Time
+	said    bool // that it failed
 }
 
 // newLiveProjects are the projects as the worker opened them at its start.
 func newLiveProjects(s *workerShared, opened []workerProject, stdout, stderr io.Writer) *liveProjects {
-	l := &liveProjects{shared: s, now: time.Now, reread: time.Second, projects: map[string]*liveProject{}, said: map[string]string{},
+	l := &liveProjects{shared: s, now: time.Now, reread: time.Second, openLimit: openLimit, revokeLimit: revokeLimit, projects: map[string]*liveProject{}, said: map[string]string{},
 		stop: func() {}, stdout: stdout, stderr: stderr, loads: s.loads(opened)}
 	for _, p := range opened {
 		lp := &liveProject{workerProject: p}
 		if p.err != nil {
-			// The files may have changed since, so the first heartbeat tries it
-			// again only if they differ from now on.
-			lp.tried, lp.files = l.now(), projectFiles(s.dep.Path, s.dep.Projects[p.name].Profile)
+			lp.tried = l.now()
+			l.giveBack(p)                                     // what openAll couldn't revoke
 			l.said[p.name] = strings.Join(s.skipped(p), "\n") // the start prints them
 		}
 		l.projects[p.name] = lp
@@ -153,19 +157,19 @@ func (l *liveProjects) step(ctx context.Context) {
 			s.items.poll(ctx)
 		}
 	}
-	l.revoke(ctx)
 	entries, ok := l.entries(ctx)
-	if !ok {
-		return
-	}
-	for _, name := range slices.Sorted(maps.Keys(l.projects)) {
-		if _, registered := entries[name]; !registered {
-			l.close(ctx, name)
+	if ok {
+		for _, name := range slices.Sorted(maps.Keys(l.projects)) {
+			if _, registered := entries[name]; !registered {
+				l.close(name)
+			}
 		}
 	}
+	l.revoke(ctx)
+	old := len(l.revoking)
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		p, path := l.projects[name], entries[name].Profile
 		switch {
@@ -174,6 +178,9 @@ func (l *liveProjects) step(ctx context.Context) {
 		case p != nil && p.err != nil && l.due(p, path):
 			l.open(ctx, name, path)
 		}
+	}
+	if len(l.revoking) > old {
+		l.revoke(ctx) // of projects that didn't open
 	}
 }
 
@@ -226,19 +233,20 @@ func (l *liveProjects) due(p *liveProject, path string) bool {
 
 // open opens a new or skipped project and polls its queues, or skips it.
 func (l *liveProjects) open(ctx context.Context, name, path string) {
-	files, tried := projectFiles(l.shared.dep.Path, path), l.now()
-	octx, cancel := context.WithTimeout(ctx, openLimit)
+	tried := l.now()
+	octx, cancel := context.WithTimeout(ctx, l.openLimit)
 	defer cancel()
-	p := &liveProject{workerProject: l.shared.open(octx, name, path), tried: tried, files: files}
+	p := &liveProject{workerProject: l.shared.open(octx, name, path), tried: tried}
 	if ctx.Err() != nil {
 		// The worker is stopping, so a failure says nothing of the project.
-		l.revokeOf(ctx, p.workerProject)
+		l.giveBack(p.workerProject)
 		return
 	}
 	if p.err == nil {
-		if p.served, p.err = l.serve(p.workerProject); p.err != nil {
-			l.revokeOf(ctx, p.workerProject)
-		}
+		p.served, p.err = l.serve(p.workerProject)
+	}
+	if p.err != nil {
+		l.giveBack(p.workerProject)
 	}
 	l.projects[name] = p
 	l.record(name, l.shared.load(p.workerProject))
@@ -251,9 +259,9 @@ func (l *liveProjects) open(ctx context.Context, name, path string) {
 	p.served.items.poll(ctx)
 }
 
-// close ends the worker's part in a project whose entry is gone: its polling,
-// its runs and its tokens.
-func (l *liveProjects) close(ctx context.Context, name string) {
+// close ends the worker's part in a project whose entry is gone: its polling
+// and its runs, and, with the next revoke, its tokens.
+func (l *liveProjects) close(name string) {
 	p := l.projects[name]
 	delete(l.projects, name)
 	delete(l.said, name)
@@ -261,23 +269,41 @@ func (l *liveProjects) close(ctx context.Context, name string) {
 	if p.served != nil {
 		p.served.stop()
 	}
-	l.revokeOf(ctx, p.workerProject)
+	l.giveBack(p.workerProject)
 	fmt.Fprintf(l.stdout, "agent-loop worker: closed project %s: it isn't in the deployment config any more\n", name)
 }
 
-// revokeOf revokes the project's tokens. Those it can't revoke are tried again
-// on the next heartbeats, until they expire.
-func (l *liveProjects) revokeOf(ctx context.Context, p workerProject) {
-	if err := p.close(ctx); err != nil {
+// giveBack has the next revoke revoke the project's tokens.
+func (l *liveProjects) giveBack(p workerProject) {
+	if p.tokens != nil {
 		l.revoking = append(l.revoking, revocation{project: p, until: l.now().Add(revokeFor)})
-		fmt.Fprintf(l.stderr, "agent-loop worker: revoking project %s's tokens: %s\n", p.name, l.shared.red.Redact(err.Error()))
 	}
 }
 
+// revoke revokes the tokens that were given back, of all projects at the same
+// time, until ctx ends or revokeLimit is over. Those it can't revoke are tried
+// again on the next heartbeats and when the worker ends, until they expire.
 func (l *liveProjects) revoke(ctx context.Context) {
-	l.revoking = slices.DeleteFunc(l.revoking, func(r revocation) bool {
-		return r.project.close(ctx) == nil || !l.now().Before(r.until)
-	})
+	rctx, cancel := context.WithTimeout(ctx, l.revokeLimit)
+	defer cancel()
+	errs := make([]error, len(l.revoking))
+	var wg sync.WaitGroup
+	for i, r := range l.revoking {
+		wg.Go(func() { errs[i] = r.project.close(rctx) })
+	}
+	wg.Wait()
+	var left []revocation
+	for i, r := range l.revoking {
+		if errs[i] == nil || !l.now().Before(r.until) {
+			continue
+		}
+		if !r.said && ctx.Err() == nil {
+			r.said = true
+			fmt.Fprintf(l.stderr, "agent-loop worker: revoking project %s's tokens: %s\n", r.project.name, l.shared.red.Redact(strings.Join(problemLines(errs[i]), "; ")))
+		}
+		left = append(left, r)
+	}
+	l.revoking = left
 }
 
 func (l *liveProjects) record(name string, load projectLoad) {
@@ -320,19 +346,18 @@ func (l *liveProjects) stopServing() {
 	stopAll(served)
 }
 
-// end revokes every project's tokens after that, and takes the worker's
-// settings out of the hosts table: one that starts under the same name may have
-// newer ones.
+// end takes the worker's settings out of the hosts table, since one that starts
+// under the same name may have newer ones, and revokes every project's tokens.
 func (l *liveProjects) end(ctx context.Context) {
-	for _, p := range l.projects {
-		_ = p.workerProject.close(ctx)
-	}
-	l.revoke(ctx)
 	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := l.shared.db.LeaveHost(bg, l.shared.host, workerID, l.now()); err != nil {
 		fmt.Fprintf(l.stderr, "agent-loop worker: %v\n", err)
 	}
+	for _, p := range l.projects {
+		l.giveBack(p.workerProject)
+	}
+	l.revoke(context.WithoutCancel(ctx))
 }
 
 // projectFiles identifies the contents of the files that a project is opened
