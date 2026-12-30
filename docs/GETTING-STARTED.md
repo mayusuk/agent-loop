@@ -86,7 +86,7 @@ agent-loop keeps the GitHub Apps' keys in your macOS Keychain. Each item lets on
 - **The first time**, `agent-loop sign` creates the certificate in your login keychain. It's self-signed and stays on your Mac. macOS may ask once whether `codesign` may use its key: click **Always Allow**.
 - **After every build or upgrade**, run `agent-loop sign` again, including after `brew upgrade` (Homebrew reminds you; it can't sign for you, because its install steps can't reach your login keychain). An unsigned build still runs, but `agent-loop init`, `server start` and `worker` warn about it, and once your keys are stored, `server start` and `worker` stop on an unsigned upgrade and tell you to run `agent-loop sign`.
 - **If items trust a different build** (for example, keys stored before you first signed, or a build you forgot to sign), `server start` and `worker` stop and name the items, rather than wait for a prompt. `agent-loop init --check` reports them too. Run `agent-loop sign`, then `agent-loop init` in your project. It asks once, then macOS asks once for each item: enter your login password and click **Allow**. After that, init rewrites the items for the new build, and you won't be asked again.
-- **If your keychain is locked** (for example, after a restart with no one logged in), `server start` and `worker` stop with "the keychain is locked". Unlock it with `security unlock-keychain` or by logging in, then start them again. `agent-loop init` lets macOS ask you to unlock it.
+- **If your keychain is locked** (for example, after a restart with no one logged in), `server start` and `worker` stop with "the keychain is locked". Unlock it with `security unlock-keychain` or by logging in, then start them again. While they run, a locked keychain only keeps a new or skipped project from loading: the workers try again within 5 minutes, and `agent-loop project reload <project>` has the server try again. `agent-loop init` lets macOS ask you to unlock it.
 
 If you'd rather not use the Keychain, set `backend = "envfile"` under `[secrets]` in the deployment config. The keys then go into `~/.config/agent-loop/secrets.env`, which is also the default on Linux.
 
@@ -183,15 +183,23 @@ Two limits keep many workers from running too much at once: `limits.agent_runs` 
 
 ### Several projects
 
-One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ.
+One server and one worker can run several projects. Run `agent-loop init` in the other repository too. When the server is running, `init` ends by asking to have it load the project, and the workers load it within 15 seconds after that. Nothing needs a restart, and the other projects' runs go on. If you say no, or the server can't load the project, `init` prints the command that loads it later:
 
-The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why when it starts:
+```bash
+agent-loop project reload <project>
+```
+
+Use the same command after you add a `[projects.<project>]` entry to `deployment.toml` by hand.
+
+Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ.
+
+The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why:
 
 ```
 agent-loop worker: project widgets not loaded: <reason>
 ```
 
-The board shows the same reason on the project's line, as `not loaded on host <worker>: <reason>`, and `no healthy host has loaded the project` when no worker has it. That project's stages wait and use no retry. Fix the cause and restart the worker. A worker that can load no project stops.
+The board shows the same reason on the project's line, as `not loaded on host <worker>: <reason>`, and `no healthy host has loaded the project` when no worker has it. That project's stages wait and use no retry. Fix the cause. Then run `agent-loop project reload <project>` if the server skipped the project too. The workers try a skipped project again by themselves: at once when its profile or `deployment.toml` changes, and otherwise every 5 minutes. When you start a server or worker that can load no project, it stops. One that loses its last project while it runs waits for a new one.
 
 ## 6. When it needs you
 
@@ -230,9 +238,11 @@ To stop running a project, remove it with agent-loop rather than by editing `dep
 agent-loop project remove <project>
 ```
 
-It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again adopts them. Then restart `agent-loop server start` and every worker. `--yes` skips the question.
+It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again adopts them. Then it has the running server drop the project, and the workers close it within 15 seconds: they stop polling for it and revoke its GitHub tokens. Nothing needs a restart, and the other projects' runs go on. `--yes` skips the question.
 
-If you already removed the project from `deployment.toml` by hand, `server start` refuses to start while its workflows run and names the command to run, `agent-loop project remove <project>`, which then only stops them. A worker never runs another project's work: it refuses it and logs `Refused another project's activity`.
+If the server answers but can't drop the project, the command says so and exits 1. Run `agent-loop project reload <project>` to try that part again.
+
+If you already removed the project from `deployment.toml` by hand, the workers close it within 15 seconds and end its runs. `agent-loop project reload <project>` drops it from the running server and lists the workflows that still run. `server start` refuses to start while its workflows run and names the command to run, `agent-loop project remove <project>`, which then only stops them. A worker never runs another project's work: it refuses it and logs `Refused another project's activity`.
 
 ## 6a. Plan the next milestone (v0.2)
 
@@ -298,7 +308,7 @@ The command is looked up in the image; [Run stages in a container](#run-stages-i
 
 ### Changing the profile
 
-The server and the workers read `.agent-loop.toml` when they start; nothing watches the file. After you edit it:
+The server and the workers read `.agent-loop.toml` when they load the project, usually when they start; nothing watches the file of a project that runs. After you edit it:
 
 - **Server settings** (WIP, priority, rounds, limits, intervals, time zone, each stage's time limit, attempts and capabilities, whether there is a mint stage, whether the address stage's `contract` allows gate fixes, whether the implement and address stages' `contract` allows environment fixes, whether the project has an `[environment]`, and its `max_fixes`) apply with a server restart, or without one:
 
@@ -312,7 +322,7 @@ The server and the workers read `.agent-loop.toml` when they start; nothing watc
 
   `agent-loop board` shows the config each project runs with on its project line, as `config <hash> applied <time>`: the hash changes when a restart or reload applies different settings, and the time is when it did.
 
-- **Worker settings** (a stage's `command`, `contract`, runner or image, the environment's `dockerfile`, `context` and `check`, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server loaded the project, so you know a restart is due.
+- **Worker settings** (a stage's `command`, `contract`, runner or image, the environment's `dockerfile`, `context` and `check`, markers, gates, egress, caches, identities, merge method and the others in `specs/TECHNICAL-SPEC.md` §13, "Takes effect" `worker`) apply when you restart the workers. `project reload` lists the ones that changed since the server loaded the project, so you know a restart is due. It also names each worker that runs the project with older settings, until you restart it: `The worker on <worker> runs <project> with older settings: restart it.`
 
 An item, mint or plan that is already running keeps the settings it started with until it ends; new ones get the new settings. For example, an item in its third review round keeps `max_rounds = 3` after you raise it to 5.
 

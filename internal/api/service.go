@@ -68,6 +68,8 @@ type Service struct {
 	// BuildID is the server's build (its release version). A workflow
 	// pinned to it never shows the build wait (work plan #529 D1).
 	BuildID string
+	// Reloader reads a project again for ProjectReload; nil refuses reloads.
+	Reloader Reloader
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 

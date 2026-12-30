@@ -20,9 +20,10 @@ type Project struct {
 	// wait alone, and empty when the profile couldn't be read. A run is then
 	// judged by its recorded set only (work plan #667 D1).
 	Config workflows.ProjectConfig
-	// Reloader reads the project's profile again for ProjectReload (#525);
-	// nil refuses reloads.
-	Reloader Reloader
+	// WorkerSettings are the worker settings, by key, of the profile the
+	// server loaded the project with. A reload's worker changes are counted
+	// from them (TECHNICAL-SPEC §11), so a reload keeps them.
+	WorkerSettings map[string]string
 	// NotLoaded is why the server couldn't load the project, on one line,
 	// and empty for a loaded one. The server skips such a project: it
 	// neither starts, signals nor stops its workflow, which may still run
@@ -71,7 +72,7 @@ func (s *Service) SetProject(name string, p Project) {
 
 // RemoveProject drops the project name, if it is registered. It is safe
 // while the Service serves, and stops no workflow. A reload of the project
-// that is still going would put it back, so a caller holds off reloads.
+// that is still going would put it back, so a caller holds reloading.
 func (s *Service) RemoveProject(name string) {
 	s.projects.mu.Lock()
 	defer s.projects.mu.Unlock()

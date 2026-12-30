@@ -566,7 +566,7 @@ func (two *twoRepos) workerEnds(t *testing.T) string {
 	t.Helper()
 	two.dep.Notifiers = []string{notify.ChannelTracker}
 	var out, errOut strings.Builder
-	if code := workProjects(context.Background(), two.dep, two.cfg, "mac", []string{"agent"}, &out, &errOut); code != 1 {
+	if code := workProjects(context.Background(), two.dep, "mac", []string{"agent"}, &out, &errOut); code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
 	return errOut.String()

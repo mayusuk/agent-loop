@@ -269,3 +269,40 @@ func TestI174D1_LongestAcceptedSocketPathListensAndDials(t *testing.T) {
 	}
 	closer.Close()
 }
+
+// TestFR15AC6_ListeningTellsNoServerFromAnError (review R8 of #693): init and
+// project remove go on without a server only when there is none.
+func TestFR15AC6_ListeningTellsNoServerFromAnError(t *testing.T) {
+	dir := shortDir(t)
+	sock := filepath.Join(dir, "api.sock")
+	want := func(what, path string, up, fails bool) {
+		t.Helper()
+		if got, err := Listening(path); got != up || (err != nil) != fails {
+			t.Errorf("%s: %v, %v; want %v, error %v", what, got, err, up, fails)
+		}
+	}
+	want("no socket", sock, false, false)
+	want("no directory", filepath.Join(dir, "none", "api.sock"), false, false)
+	want("a path too long for a socket", socketPathOfLen(t, sunPathLimit()+1), false, false)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want("a server", sock, true, false)
+	l.SetUnlinkOnClose(false)
+	l.Close()
+	want("the socket of a server that has gone", sock, false, false)
+
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want("a file in place of the directory", filepath.Join(file, "api.sock"), false, true)
+	if os.Geteuid() != 0 { // root searches any directory
+		closed := filepath.Join(dir, "closed")
+		if err := os.Mkdir(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		want("a directory that can't be searched", filepath.Join(closed, "api.sock"), false, true)
+	}
+}

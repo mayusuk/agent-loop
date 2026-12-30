@@ -74,15 +74,41 @@ func withClientTimeout(cfgPath string, stderr io.Writer, name string, timeout ti
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err := fn(ctx, c); err != nil {
-		msg := err.Error()
-		if st, ok := status.FromError(err); ok {
-			msg = st.Message()
-		}
-		fmt.Fprintf(stderr, "agent-loop %s: %s\n", name, msg)
+		fmt.Fprintf(stderr, "agent-loop %s: %s\n", name, rpcMessage(err))
 		return 1
 	}
 	return 0
 }
+
+// rpcMessage is err without gRPC's prefix.
+func rpcMessage(err error) string {
+	if st, ok := status.FromError(err); ok {
+		return st.Message()
+	}
+	return err.Error()
+}
+
+// tellServer has the server on the socket read the project again, as project
+// reload does: init and project remove end with it (TECHNICAL-SPEC §11). With
+// no server there, answered is false and there is no error.
+func tellServer(ctx context.Context, socket, project string) (r *apiv1.ProjectReloadReply, answered bool, err error) {
+	if answered, err = serverListens(socket); err != nil || !answered {
+		return nil, answered, err
+	}
+	c, closer, err := api.Dial(socket)
+	if err != nil {
+		return nil, true, err
+	}
+	defer closer.Close()
+	ctx, cancel := context.WithTimeout(ctx, reloadTimeout)
+	defer cancel()
+	r, err = c.ProjectReload(ctx, &apiv1.ProjectReloadRequest{Project: project})
+	return r, true, err
+}
+
+// serverListens is api.Listening; TestMain keeps the tests from the owner's
+// own server with it.
+var serverListens = api.Listening
 
 func usageErr(stderr io.Writer, usage string) int {
 	fmt.Fprintf(stderr, "usage: agent-loop %s\n", usage)
@@ -302,9 +328,9 @@ func runProject(args []string, stdout, stderr io.Writer) int {
 	})
 }
 
-// runProjectReload is `agent-loop project reload <project>` (FR-12 AC5,
-// TECHNICAL-SPEC §11, #525): the server reads the profile again, validates
-// it and applies its server settings. A profile with errors is refused: the
+// runProjectReload is `agent-loop project reload <project>` (FR-12 AC5, FR-15
+// AC6, TECHNICAL-SPEC §11): the server reads the project's entry and profile
+// again, and loads, reloads or drops it. A profile with errors is refused: the
 // problems are printed as project validate prints them, and it exits 1
 // (work plan #525 D2, D5).
 func runProjectReload(args []string, stdout, stderr io.Writer) int {
@@ -319,40 +345,66 @@ func runProjectReload(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
-		var probs []ports.Problem
-		for _, p := range r.GetProblems() {
-			probs = append(probs, ports.Problem{Severity: ports.Severity(p.GetSeverity()), Code: p.GetCode(), Message: p.GetMessage(), Hint: p.GetHint()})
-		}
-		if r.GetRefused() {
-			printProblems(stdout, project, probs)
-			if *dry {
-				return fmt.Errorf("%s's profile has errors; a reload would be refused", project)
-			}
-			return fmt.Errorf("%s's profile has errors; the running config is unchanged", project)
-		}
-		if len(probs) > 0 {
-			printProblems(stdout, project, probs)
-		}
-		applied, none := "Server settings applied: %s\n", "No server setting changed."
-		if *dry {
-			// The same lists, as a preview (work plan #532 D6).
-			applied, none = "Server settings a reload would apply: %s\n", "No server setting would change."
+		return printReload(stdout, project, r, *dry)
+	})
+}
+
+// printReload prints what a reload, or a dry run of one, did (TECHNICAL-SPEC
+// §11 "Project reload"). A refused one is an error.
+func printReload(stdout io.Writer, project string, r *apiv1.ProjectReloadReply, dry bool) error {
+	if r.GetDropped() {
+		if dry {
+			fmt.Fprintf(stdout, "%s isn't in the deployment config any more: a reload would drop it.\n", project)
 		} else {
-			fmt.Fprintf(stdout, "Reloaded %s\n", r.GetWorkflowId())
+			fmt.Fprintf(stdout, "Dropped %s: it isn't in the deployment config any more.\n", project)
 		}
-		if ch := r.GetServerChanges(); len(ch) > 0 {
-			fmt.Fprintf(stdout, applied, strings.Join(ch, ", "))
-		} else {
-			fmt.Fprintln(stdout, none)
+		if ids := r.GetRunning(); len(ids) > 0 {
+			fmt.Fprintf(stdout, "A reload stops no workflow, and these still run: %s\n", strings.Join(ids, ", "))
+			fmt.Fprintf(stdout, "Stop them with agent-loop project remove %s: until then they wait, and server start refuses to start.\n", project)
 		}
-		if ch := r.GetWorkerChanges(); len(ch) > 0 {
-			fmt.Fprintf(stdout, "Worker settings changed since the server loaded the project (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
-		}
-		if *dry {
+		if dry {
 			fmt.Fprintf(stdout, "Dry run: nothing was sent to %s.\n", project)
 		}
 		return nil
-	})
+	}
+	var probs []ports.Problem
+	for _, p := range r.GetProblems() {
+		probs = append(probs, ports.Problem{Severity: ports.Severity(p.GetSeverity()), Code: p.GetCode(), Message: p.GetMessage(), Hint: p.GetHint()})
+	}
+	if len(probs) > 0 {
+		printProblems(stdout, project, probs)
+	}
+	if r.GetRefused() {
+		if dry {
+			return fmt.Errorf("%s's profile has errors; a reload would be refused", project)
+		}
+		return fmt.Errorf("%s's profile has errors; the running config is unchanged", project)
+	}
+	switch ch := strings.Join(r.GetServerChanges(), ", "); {
+	case r.GetLoaded() && dry:
+		fmt.Fprintf(stdout, "The server doesn't run %s: a reload would load and start it.\n", project)
+	case r.GetLoaded():
+		fmt.Fprintf(stdout, "Loaded %s and started %s. Running workers load it on their next heartbeat, within 15 seconds.\n", project, r.GetWorkflowId())
+	case dry && ch != "":
+		// The same lists, as a preview (work plan #532 D6).
+		fmt.Fprintf(stdout, "Server settings a reload would apply: %s\n", ch)
+	case dry:
+		fmt.Fprintln(stdout, "No server setting would change.")
+	case ch != "":
+		fmt.Fprintf(stdout, "Reloaded %s\nServer settings applied: %s\n", r.GetWorkflowId(), ch)
+	default:
+		fmt.Fprintf(stdout, "Reloaded %s\nNo server setting changed.\n", r.GetWorkflowId())
+	}
+	if ch := r.GetWorkerChanges(); len(ch) > 0 {
+		fmt.Fprintf(stdout, "Worker settings changed since the server loaded the project (they apply when the workers restart): %s\n", strings.Join(ch, ", "))
+	}
+	for _, h := range r.GetOlderHosts() {
+		fmt.Fprintf(stdout, "The worker on %s runs %s with older settings: restart it.\n", h, project)
+	}
+	if dry {
+		fmt.Fprintf(stdout, "Dry run: nothing was sent to %s.\n", project)
+	}
+	return nil
 }
 
 func runDeploymentCommand(name string) func(args []string, stdout, stderr io.Writer) int {

@@ -162,7 +162,7 @@ func servedByMac(t *testing.T, db *projection.DB, projects ...string) {
 	t.Helper()
 	loads := projectLoads{}
 	for _, p := range projects {
-		loads[p] = ""
+		loads[p] = projectLoad{}
 	}
 	// Now is healthy on a board that reads testNow too, which is earlier.
 	if err := recordHost(context.Background(), db, "mac", []string{"agent"}, loads, time.Now()); err != nil {

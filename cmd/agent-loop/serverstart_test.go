@@ -9,6 +9,7 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -30,6 +31,20 @@ type startClient struct {
 	running   map[string]workflows.ProjectConfig
 	// failOn is the workflow whose start fails.
 	failOn string
+	// fakeTemporal lists and stops workflows.
+	fakeTemporal
+}
+
+func (c *startClient) ListWorkflow(ctx context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	return c.fakeTemporal.ListWorkflow(ctx, req)
+}
+
+func (c *startClient) TerminateWorkflow(ctx context.Context, id, run, reason string, details ...any) error {
+	return c.fakeTemporal.TerminateWorkflow(ctx, id, run, reason, details...)
+}
+
+func (c *startClient) SignalWorkflow(ctx context.Context, id, run, name string, arg any) error {
+	return c.fakeTemporal.SignalWorkflow(ctx, id, run, name, arg)
 }
 
 func (c *startClient) run(id string, in workflows.ProjectInput) {

@@ -85,7 +85,7 @@ func newTwoProjects(t *testing.T, widgetsProfile, gadgetsProfile string, running
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { two.db.Close() })
-	serveAPI(t, tp, serverService(dep, two.projects, two.wf, two.db, ""))
+	serveAPI(t, tp, serverService(two.projects, reloaderFor(t, dep, two.c, 0), two.wf, two.db, ""))
 	return two
 }
 
@@ -312,7 +312,7 @@ func TestFR15AC5_StaleKeychainItemsSkipOnlyTheirProject(t *testing.T) {
 	if got := loadedNames(projects); !slices.Equal(got, []string{"widgets"}) {
 		t.Fatalf("loaded %q, want widgets", got)
 	}
-	why := projects[0].apiProject(dep).NotLoaded
+	why := projects[0].apiProject().NotLoaded
 	if projects[0].name != "gadgets" || !strings.Contains(why, "github-app/gadgets/coder/private_key") || !strings.Contains(why, "agent-loop sign") {
 		t.Fatalf("%s: %q, want gadgets with its stale item and the fix", projects[0].name, why)
 	}
@@ -320,8 +320,8 @@ func TestFR15AC5_StaleKeychainItemsSkipOnlyTheirProject(t *testing.T) {
 	// #667 D4).
 	s.stale, s.checkErr = nil, map[string]error{"github-app/gadgets/loop/app_id": errors.New("security: exit status 50")}
 	projects = loadServer(t, dep, 0)
-	if got := loadedNames(projects); !slices.Equal(got, []string{"widgets"}) || projects[0].apiProject(dep).NotLoaded != "security: exit status 50" {
-		t.Fatalf("a failed check: loaded %q, gadgets %q; want widgets loaded and gadgets with the error", got, projects[0].apiProject(dep).NotLoaded)
+	if got := loadedNames(projects); !slices.Equal(got, []string{"widgets"}) || projects[0].apiProject().NotLoaded != "security: exit status 50" {
+		t.Fatalf("a failed check: loaded %q, gadgets %q; want widgets loaded and gadgets with the error", got, projects[0].apiProject().NotLoaded)
 	}
 	s.locked = true
 	if _, err := loadServerProjects(context.Background(), dep, s, 0); !errors.Is(err, errKeychainLocked) {
@@ -395,9 +395,9 @@ func TestFR15AC5_ASkippedProjectKeepsItsKnownCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	useTrustStore(t, stableSig, "github-app/coder/app_id")
-	p := loadServer(t, dep, 0)[0].apiProject(dep)
-	if p.NotLoaded == "" || p.Reloader != nil {
-		t.Fatalf("project %+v, want it skipped, with no reloader", p)
+	p := loadServer(t, dep, 0)[0].apiProject()
+	if p.NotLoaded == "" {
+		t.Fatalf("project %+v, want it skipped", p)
 	}
 	if got := p.Config.Item.StageCaps[contract.StageReview]; !slices.Contains(got, "x") {
 		t.Errorf("review capabilities %q, want the profile's", got)
@@ -417,7 +417,7 @@ func TestFR15AC5_NotLoadedHoldsNoPastedSecret(t *testing.T) {
 		projects := loadServer(t, dep, 0)
 		var printed bytes.Buffer
 		printSkipped(&printed, projects)
-		for _, got := range []string{printed.String(), projects[0].apiProject(dep).NotLoaded} {
+		for _, got := range []string{printed.String(), projects[0].apiProject().NotLoaded} {
 			if strings.Contains(got, "hunter2") || !strings.Contains(got, "identities.coder") {
 				t.Errorf("coder = %s: %q, want the key and not the value", coder, got)
 			}
