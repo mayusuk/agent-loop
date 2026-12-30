@@ -30,6 +30,7 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
 	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/notify"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
@@ -495,11 +496,8 @@ func TestFR15AC5_WorkerWithNoProjectItCanOpenEnds(t *testing.T) {
 	for _, name := range twoNames {
 		dropSecret(t, two, "github-app/"+name+"/coder/private_key")
 	}
-	var out, errOut strings.Builder
-	if code := workProjects(context.Background(), two.dep, two.cfg, "mac", []string{"agent"}, &out, &errOut); code != 1 {
-		t.Errorf("exit code %d, want 1", code)
-	}
-	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	stderr := two.workerEnds(t)
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
 	if len(lines) != 3 || lines[2] != "agent-loop worker: no registered project could be loaded" {
 		t.Fatalf("stderr %q, want a line for each project and then that none could be loaded", lines)
 	}
@@ -516,14 +514,24 @@ func TestFR15AC5_WorkerWithNoProjectItCanOpenEnds(t *testing.T) {
 func TestFR15AC5_ALockedKeychainEndsTheWorker(t *testing.T) {
 	two := newTwoRepos(t, "exit 1")
 	useTrustStore(t, stableSig).locked = true
+	stderr := two.workerEnds(t)
+	if want := "agent-loop worker: " + errKeychainLocked.Error() + "\n"; stderr != want {
+		t.Errorf("stderr %q, want only %q", stderr, want)
+	}
+	two.noHost(t)
+}
+
+// workerEnds runs a worker that can't start, checks that it exits with 1, and
+// returns all it printed on stderr. The deployment has no desktop channel, since
+// off macOS the worker prints a notice for one.
+func (two *twoRepos) workerEnds(t *testing.T) string {
+	t.Helper()
+	two.dep.Notifiers = []string{notify.ChannelTracker}
 	var out, errOut strings.Builder
 	if code := workProjects(context.Background(), two.dep, two.cfg, "mac", []string{"agent"}, &out, &errOut); code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
-	if got, want := errOut.String(), "agent-loop worker: "+errKeychainLocked.Error()+"\n"; got != want {
-		t.Errorf("stderr %q, want only %q", got, want)
-	}
-	two.noHost(t)
+	return errOut.String()
 }
 
 // noHost checks that no worker has claimed a name.
