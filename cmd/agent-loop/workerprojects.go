@@ -45,7 +45,11 @@ func newWorkerShared(dep *profile.Deployment, host string, caps []string, db *pr
 	if s.backend, err = openBackend(dep.Secrets); err != nil {
 		return nil, err
 	}
-	local, err := runners.NewLocal(dep, s.red)
+	area, err := workspace.DefaultRoot() // as activities' workspace.New("")
+	if err != nil {
+		return nil, err
+	}
+	local, err := runners.NewLocal(dep, area, s.red)
 	if err != nil {
 		return nil, err
 	}

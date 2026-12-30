@@ -1165,7 +1165,7 @@ func TestRunLogIsRedacted(t *testing.T) {
 
 func TestNewLocalDeniesTheDeploymentsPaths(t *testing.T) {
 	dep := &profile.Deployment{Projection: profile.Projection{Path: "/data/al/p.db"}, API: profile.API{Socket: "/run/al/api.sock"}}
-	l, err := NewLocal(dep, nil)
+	l, err := NewLocal(dep, "/data/al/workspaces", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

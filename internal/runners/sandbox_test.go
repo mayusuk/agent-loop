@@ -24,15 +24,19 @@ func goldenPaths() SandboxPaths {
 		Secrets:    profile.Secrets{Backend: profile.SecretsEnvFile, Path: home + "/.config/agent-loop/secrets.env"},
 	}
 	run := "/private/var/folders/xy/T/al-run-1"
+	area := home + "/Library/Caches/agent-loop/workspaces"
+	results := area + "/results/item_web_42_1_implement_1_a"
 	egress := append(slices.Clone(profile.DefaultEgress), profile.CodeHostEgress["github"]...)
 	egress = append(egress, "example.org", "localhost") // a profile addition, and loopback, which stays denied
 	return SandboxPaths{
-		Worktree:   home + "/Library/Caches/agent-loop/workspaces/runs/agent-42-abc",
-		OutDir:     run + "/out",
-		ResultPath: run + "/result.json",
+		Worktree:   area + "/runs/agent-42-abc",
+		OutDir:     results + "/out",
+		ResultPath: results + "/result.json",
 		TempDir:    run + "/tmp",
 		Socket:     run + "/git.sock",
 		DenyRead:   DeniedReads(dep, home),
+		WorkArea:   area,
+		Reads:      []string{results + "/input.json", area + "/repos/github.com-acme-web-0123.git"},
 		Egress:     egress,
 	}
 }
@@ -72,7 +76,7 @@ func TestSandboxSettingsMeetTechnicalSpec72(t *testing.T) {
 		Sandbox struct {
 			Enabled, FailIfUnavailable, AllowUnsandboxedCommands bool
 			ExcludedCommands                                     []string
-			Filesystem                                           struct{ AllowWrite, DenyRead []string }
+			Filesystem                                           struct{ AllowWrite, DenyRead, AllowRead []string }
 			Network                                              struct {
 				AllowedDomains, DeniedDomains, AllowUnixSockets, AllowMachLookup []string
 				AllowAllUnixSockets, AllowLocalBinding                           bool
@@ -112,6 +116,21 @@ func TestSandboxSettingsMeetTechnicalSpec72(t *testing.T) {
 		// Only a permission rule needs "//" for an absolute path.
 		if !slices.Contains(s.Permissions.Deny, "Read(/"+path+"/**)") {
 			t.Errorf("the Read tool may read %s", path)
+		}
+	}
+
+	// The work area is denied, and only the run's own paths in it are open.
+	// No permission rule names it: a deny rule would also stop the file tools
+	// in the run's own tree.
+	if !slices.Contains(sb.Filesystem.DenyRead, p.WorkArea) {
+		t.Errorf("denyRead lacks the work area %s", p.WorkArea)
+	}
+	if want := append([]string{p.Worktree, p.OutDir, p.ResultPath}, p.Reads...); !slices.Equal(sb.Filesystem.AllowRead, want) {
+		t.Errorf("allowRead = %q, want %q", sb.Filesystem.AllowRead, want)
+	}
+	for _, rule := range s.Permissions.Deny {
+		if strings.Contains(rule, p.WorkArea) {
+			t.Errorf("permission rule %s covers the run's own tree", rule)
 		}
 	}
 
@@ -195,5 +214,47 @@ func TestWrapped(t *testing.T) {
 	}
 	if Wrapped(nil) {
 		t.Error("an empty command is wrapped")
+	}
+}
+
+// TestSandboxSettingsRefuseToOpenTheWorkArea (#689): a read or write path that
+// holds the work area would open every project's part of it, so there are no
+// settings, and a path with a similar name isn't taken for one inside it.
+func TestSandboxSettingsRefuseToOpenTheWorkArea(t *testing.T) {
+	for name, change := range map[string]func(*SandboxPaths){
+		"the area itself":    func(p *SandboxPaths) { p.Reads = []string{p.WorkArea} },
+		"its parent":         func(p *SandboxPaths) { p.Reads = []string{filepath.Dir(p.WorkArea)} },
+		"the tree above it":  func(p *SandboxPaths) { p.Worktree = "/" },
+		"a relative read":    func(p *SandboxPaths) { p.Reads = []string{"runs/a"} },
+		"a relative area":    func(p *SandboxPaths) { p.WorkArea = "workspaces" },
+		"dots that lead out": func(p *SandboxPaths) { p.Reads = []string{p.WorkArea + "/runs/.."} },
+	} {
+		p := goldenPaths()
+		change(&p)
+		if b, err := Settings(p); err == nil {
+			t.Errorf("%s: accepted: %s", name, b)
+		}
+	}
+
+	p := goldenPaths()
+	beside := p.WorkArea + "-old/input.json"
+	p.Reads = []string{beside, p.WorkArea + "/..hidden", p.Worktree}
+	got, err := ownReads(p.WorkArea, p.Reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{p.WorkArea + "/..hidden", p.Worktree}; !slices.Equal(got, want) {
+		t.Errorf("own reads = %q, want %q", got, want)
+	}
+
+	// With no work area, nothing is opened.
+	p = goldenPaths()
+	p.WorkArea = ""
+	b, err := Settings(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"allowRead": []`) {
+		t.Errorf("settings without a work area: %s", b)
 	}
 }

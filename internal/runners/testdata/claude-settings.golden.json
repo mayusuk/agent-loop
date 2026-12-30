@@ -8,8 +8,8 @@
     "filesystem": {
       "allowWrite": [
         "/Users/owner/Library/Caches/agent-loop/workspaces/runs/agent-42-abc",
-        "/private/var/folders/xy/T/al-run-1/out",
-        "/private/var/folders/xy/T/al-run-1/result.json",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/out",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/result.json",
         "/private/var/folders/xy/T/al-run-1/tmp"
       ],
       "denyRead": [
@@ -28,7 +28,15 @@
         "/Users/owner/.kube",
         "/Users/owner/.git-credentials",
         "/Users/owner/.config/git/credentials",
-        "/Users/owner/Library/Keychains"
+        "/Users/owner/Library/Keychains",
+        "/Users/owner/Library/Caches/agent-loop/workspaces"
+      ],
+      "allowRead": [
+        "/Users/owner/Library/Caches/agent-loop/workspaces/runs/agent-42-abc",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/out",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/result.json",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/input.json",
+        "/Users/owner/Library/Caches/agent-loop/workspaces/repos/github.com-acme-web-0123.git"
       ]
     },
     "network": {
@@ -69,7 +77,7 @@
   "permissions": {
     "disableBypassPermissionsMode": "disable",
     "additionalDirectories": [
-      "/private/var/folders/xy/T/al-run-1/out",
+      "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/out",
       "/private/var/folders/xy/T/al-run-1/tmp"
     ],
     "allow": [

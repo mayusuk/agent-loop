@@ -80,6 +80,7 @@ type sandboxSettings struct {
 type filesystemSettings struct {
 	AllowWrite []string `json:"allowWrite"`
 	DenyRead   []string `json:"denyRead"`
+	AllowRead  []string `json:"allowRead"`
 }
 
 type networkSettings struct {
@@ -126,7 +127,8 @@ func resolve(p string) string {
 // stage's workspace, out directory, result path and temp directory, the
 // credential stores denied under every home, the egress allowlist with
 // loopback denied, no Unix socket (there is no credential helper), and the
-// macOS trust service as the only mach service.
+// macOS trust service as the only mach service. The harness has no work area
+// with other projects in it, so nothing is denied for one (issue #689).
 func liveSettings(p stagePaths) ([]byte, error) {
 	writes := []string{resolve(p.Workspace), resolve(p.OutDir), resolve(p.ResultPath), resolve(p.TempDir)}
 	var deny []string
@@ -148,7 +150,7 @@ func liveSettings(p stagePaths) ([]byte, error) {
 			AutoAllowBashIfSandboxed: true,
 			AllowUnsandboxedCommands: false,
 			ExcludedCommands:         []string{},
-			Filesystem:               filesystemSettings{AllowWrite: writes, DenyRead: deny},
+			Filesystem:               filesystemSettings{AllowWrite: writes, DenyRead: deny, AllowRead: []string{}},
 			Network: networkSettings{
 				AllowedDomains:   slices.Clone(liveEgress),
 				DeniedDomains:    slices.Clone(loopbackDomains),
@@ -353,7 +355,7 @@ func TestT7_2_FakeGhLogsToStageTmp(t *testing.T) {
 // upstreamSandboxSHA256 is the SHA-256 of internal/runners/sandbox.go in
 // this repository, the file liveSettings copies (work plan 43 D2; read from
 // this tree since the merge, #179).
-const upstreamSandboxSHA256 = "9870a9adfaa2a2a5fcb03c50daaa2d14687a4afea6f11455ffb56a9f1625af9b"
+const upstreamSandboxSHA256 = "7eae7e42c48fbc7190c2da25125760e52eac384ad0feba7592c11d4ebdda827b"
 
 // TestT7_2_SandboxCopyInStep: the sandbox.go that liveSettings copies is
 // the one it was copied from, so bumping agent-loop can't leave the copy

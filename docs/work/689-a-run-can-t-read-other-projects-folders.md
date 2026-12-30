@@ -32,11 +32,12 @@ What the real sandbox does (Claude Code 2.1.358 on macOS; `@anthropic-ai/sandbox
 - `SandboxPaths` gets `WorkArea` and `Reads`. `Settings` adds the work area to `denyRead` and writes `allowRead`: the run's writable paths and `Reads` that are in the work area. A path that holds the work area is an error.
 - `Local` gets `WorkArea`, which `NewLocal` requires. `writeSettings` passes the run's input files, and the clone that the tree's `objects/info/alternates` names, read before the handler starts.
 - The worker passes `workspace.DefaultRoot()`, the root that every project's workspace uses. Nothing else changes in `cmd/agent-loop`.
+- agent-loop runs no check of a project itself in the sandbox: a project's checks run as commands of the agent, under the run's settings, and the environment check runs in Docker. So the settings are the one place for the rule.
 - No layout per project: the sandbox can express the rule, so nothing has to move, and work areas from 0.6.0 are covered.
 
 ## Steps
 
-- [ ] The settings and the runner, with their tests, the golden file and the handlers' copy
+- [x] The settings and the runner, with their tests, the golden file and the handlers' copy
 - [ ] The live test with the real sandbox
 - [ ] TECHNICAL-SPEC and the guide
 
