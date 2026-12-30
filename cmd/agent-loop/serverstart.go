@@ -192,7 +192,8 @@ func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset tim
 		return fail(err)
 	}
 
-	svc := serverService(dep, projects, api.TemporalWorkflows{Client: c}, db, buildID)
+	reloader := &serverReloader{dep: dep, backend: backend, c: c, clockOffset: clockOffset}
+	svc := serverService(projects, reloader, api.TemporalWorkflows{Client: c}, db, buildID)
 	g := api.NewServer(svc)
 	errs := make(chan error, 2)
 	go func() { errs <- g.Serve(l) }()
@@ -224,10 +225,10 @@ func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset tim
 // settings as a signal with its start, which also reaches a workflow that is
 // already running: the deployment its [limits] agent_runs (work plan #161
 // D4), the project the profile's server settings as a config signal
-// (TECHNICAL-SPEC §6.2 "Profile changes", #523 D-a). A skipped project's
-// workflow is left as it is, because stopping it would lose the state of its
-// items (§11 "Server start").
-func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Deployment, projects []serverProject) error {
+// (startProject). A skipped project's workflow is left as it is, because
+// stopping it would lose the state of its items (TECHNICAL-SPEC §11 "Server
+// start").
+func startServerWorkflows(ctx context.Context, c projectStarter, dep *profile.Deployment, projects []serverProject) error {
 	_, err := c.SignalWithStartWorkflow(ctx, workflows.DeploymentID, workflows.SignalLimits,
 		workflows.LimitsSignal{AgentRuns: dep.Limits.AgentRuns},
 		client.StartWorkflowOptions{ID: workflows.DeploymentID, TaskQueue: workflows.CoreQueue},
@@ -239,12 +240,8 @@ func startServerWorkflows(ctx context.Context, c client.Client, dep *profile.Dep
 		if p.err != nil {
 			continue
 		}
-		id := workflows.ProjectID(p.name)
-		if _, err := c.SignalWithStartWorkflow(ctx, id, workflows.SignalConfig,
-			workflows.ConfigSignal{Config: p.cfg},
-			client.StartWorkflowOptions{ID: id, TaskQueue: workflows.CoreQueue},
-			"ProjectWorkflow", workflows.ProjectInput{Config: p.cfg}); err != nil {
-			return fmt.Errorf("starting %s: %w", id, err)
+		if err := startProject(ctx, c, p.cfg); err != nil {
+			return fmt.Errorf("starting %s: %w", workflows.ProjectID(p.name), err)
 		}
 	}
 	return nil

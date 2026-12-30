@@ -54,9 +54,11 @@ type AgentLoopClient interface {
 	// PlanAbandon abandons a plan in materialise_escalated, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(ctx context.Context, in *PlanAbandonRequest, opts ...grpc.CallOption) (*PlanAbandonReply, error)
-	// ProjectReload reads the project's profile again, validates it and sends
-	// the server settings to the project's workflow (FR-12 AC5, TECHNICAL-SPEC
-	// §11, #525). A profile with errors is refused in the reply.
+	// ProjectReload reads the project's entry in the deployment config and its
+	// profile again. It loads and starts a project that is new or was skipped,
+	// drops one whose entry is gone, and sends the server settings of one that
+	// is loaded to its workflow (FR-12 AC5, FR-15 AC6, TECHNICAL-SPEC §11). A
+	// profile with errors is refused in the reply.
 	ProjectReload(ctx context.Context, in *ProjectReloadRequest, opts ...grpc.CallOption) (*ProjectReloadReply, error)
 }
 
@@ -169,9 +171,11 @@ type AgentLoopServer interface {
 	// PlanAbandon abandons a plan in materialise_escalated, or fails with
 	// FAILED_PRECONDITION saying why it can't (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(context.Context, *PlanAbandonRequest) (*PlanAbandonReply, error)
-	// ProjectReload reads the project's profile again, validates it and sends
-	// the server settings to the project's workflow (FR-12 AC5, TECHNICAL-SPEC
-	// §11, #525). A profile with errors is refused in the reply.
+	// ProjectReload reads the project's entry in the deployment config and its
+	// profile again. It loads and starts a project that is new or was skipped,
+	// drops one whose entry is gone, and sends the server settings of one that
+	// is loaded to its workflow (FR-12 AC5, FR-15 AC6, TECHNICAL-SPEC §11). A
+	// profile with errors is refused in the reply.
 	ProjectReload(context.Context, *ProjectReloadRequest) (*ProjectReloadReply, error)
 	mustEmbedUnimplementedAgentLoopServer()
 }

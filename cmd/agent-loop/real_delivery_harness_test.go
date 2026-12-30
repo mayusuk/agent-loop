@@ -17,6 +17,7 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
+	"github.com/mayusuk/agent-loop/internal/api"
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
@@ -106,6 +107,16 @@ func TestMain(m *testing.M) {
 	// the test's here.
 	if len(os.Args) > 1 && (os.Args[1] == runners.SuperviseCommand || os.Args[1] == runners.CredentialHelperCommand) {
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	// init and project remove call the server on the deployment's socket. A test
+	// that kept the default socket would reach the one the owner runs.
+	home, _ := os.UserHomeDir()
+	owners := filepath.Join(home, ".config", "agent-loop", "api.sock")
+	serverListens = func(path string) (bool, error) {
+		if path == owners {
+			panic("a test would call the owner's own server on " + path)
+		}
+		return api.Listening(path)
 	}
 	code := m.Run()
 	if fakeClaudeDir != "" {

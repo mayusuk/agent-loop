@@ -12,6 +12,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/api"
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/profile"
+	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -21,7 +22,19 @@ type reloadProject struct {
 	*testProject
 	profile string
 	wf      *fakeWorkflows
+	c       *startClient // starts project workflows
+	db      *projection.DB
 	svc     *api.Service
+}
+
+// reloaderFor is the reloader of a server that started with dep.
+func reloaderFor(t *testing.T, dep *profile.Deployment, c projectStarter, clockOffset time.Duration) *serverReloader {
+	t.Helper()
+	b, err := openBackend(dep.Secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &serverReloader{dep: dep, backend: b, c: c, clockOffset: clockOffset}
 }
 
 func newReloadProject(t *testing.T, prof string) *reloadProject {
@@ -32,8 +45,14 @@ func newReloadProject(t *testing.T, prof string) *reloadProject {
 		t.Fatal(err)
 	}
 	wf := &fakeWorkflows{}
-	svc := serverService(dep, loadServer(t, dep, 90*time.Minute), wf, nil, "")
-	return &reloadProject{testProject: tp, profile: filepath.Join(tp.dir, "repo", ".agent-loop.toml"), wf: wf, svc: svc}
+	db, err := projection.Open(context.Background(), dep.Projection.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	c := &startClient{}
+	svc := serverService(loadServer(t, dep, 90*time.Minute), reloaderFor(t, dep, c, 90*time.Minute), wf, db, "")
+	return &reloadProject{testProject: tp, profile: filepath.Join(tp.dir, "repo", ".agent-loop.toml"), wf: wf, c: c, db: db, svc: svc}
 }
 
 func (rp *reloadProject) edit(t *testing.T, prof string) {
@@ -122,13 +141,13 @@ func TestFR12AC5_ReloadReportsWorkerChanges(t *testing.T) {
 	}
 }
 
-// TECHNICAL-SPEC §11, work plan #525 D4: workerChanges names each worker
+// TECHNICAL-SPEC §11, work plan #525 D4: the worker changes name each worker
 // and both key that differs, with the stage's or connector's name; a stage
 // or connector only one side has counts; server keys and unchanged
 // profiles name nothing.
 func TestFR12AC5_WorkerChangesNamesTheKeys(t *testing.T) {
 	a := loadEffectProfile(t)
-	if got := workerChanges(a, loadEffectProfile(t)); len(got) != 0 {
+	if got := api.ChangedSettings(workerSettings(a), workerSettings(loadEffectProfile(t))); len(got) != 0 {
 		t.Fatalf("an unchanged profile names %v", got)
 	}
 	b := loadEffectProfile(t)
@@ -145,7 +164,7 @@ func TestFR12AC5_WorkerChangesNamesTheKeys(t *testing.T) {
 	delete(b.Stages, "mint")
 	want := []string{"connectors.buildkite.hint", "connectors.circle.build_systems", "identities", "merge_method",
 		"stages.mint.command", "stages.mint.contract", "stages.mint.runner", "stages.review.agent_secrets"}
-	if got := workerChanges(a, b); !slices.Equal(got, want) {
+	if got := api.ChangedSettings(workerSettings(a), workerSettings(b)); !slices.Equal(got, want) {
 		t.Fatalf("worker changes\n got %v\nwant %v", got, want)
 	}
 }

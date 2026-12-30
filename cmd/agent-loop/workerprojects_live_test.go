@@ -51,7 +51,7 @@ func (two *twoRepos) start(t *testing.T) (serverOut, workerOut *output) {
 	codes := make(chan string, 2)
 	go func() { codes <- fmt.Sprintf("server %d", serveProjects(ctx, dep, 0, serverOut, serverOut)) }()
 	go func() {
-		codes <- fmt.Sprintf("worker %d", workProjects(ctx, dep, two.cfg, "mac", []string{"agent"}, workerOut, workerOut))
+		codes <- fmt.Sprintf("worker %d", workProjects(ctx, dep, "mac", []string{"agent"}, workerOut, workerOut))
 	}()
 	t.Cleanup(func() {
 		cancel()

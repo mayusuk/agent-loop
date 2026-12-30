@@ -120,6 +120,7 @@ type removeEnv struct {
 
 func newRemoveEnv(t *testing.T, running ...string) *removeEnv {
 	t.Helper()
+	t.Setenv("HOME", shortTemp(t)) // the default API socket is there
 	cfg := writeDeployment(t, map[string]string{"mdtoc-e2e": testProfile})
 	b, err := os.ReadFile(cfg)
 	if err != nil {
@@ -167,7 +168,7 @@ func TestFR15AC3_ProjectRemoveStopsWorkflowsAndUnregisters(t *testing.T) {
 		t.Errorf("deployment signals %+v", e.f.signals)
 	}
 	for _, want := range []string{"stop project/mdtoc-e2e", "stop item/mdtoc-e2e/3", "remove [projects.mdtoc-e2e]", "tracker and repository aren't changed", "Remove it? [y/N]",
-		"Stopped project/mdtoc-e2e", "Removed [projects.mdtoc-e2e]", "Restart agent-loop server and every worker"} {
+		"Stopped project/mdtoc-e2e", "Removed [projects.mdtoc-e2e]", "No server answers on ", "The next agent-loop server start won't load mdtoc-e2e."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output doesn't say %q:\n%s", want, out)
 		}

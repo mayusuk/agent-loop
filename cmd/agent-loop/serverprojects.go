@@ -38,7 +38,7 @@ func loadServerProject(ctx context.Context, dep *profile.Deployment, name string
 		return serverProject{name: name, err: err}
 	}
 	return serverProject{name: name, prof: prof, cfg: serverConfig(name, prof, clockOffset),
-		err: checkItemTrust(ctx, b, append(identitySecretNames(prof.Identities), agentSecretNames(prof)...))}
+		err: checkItemTrust(ctx, b, projectSecretNames(prof))}
 }
 
 // loadServerProjects loads every registered project, in name order, so that
@@ -125,20 +125,20 @@ func problemLines(err error) []string {
 
 // apiProject is the project as the API holds it. A skipped one keeps its
 // config when its profile could be read, so that the board judges its items'
-// capable-host waits as for any project, and has no reloader.
-func (p serverProject) apiProject(dep *profile.Deployment) api.Project {
+// capable-host waits as for any project.
+func (p serverProject) apiProject() api.Project {
 	if p.err != nil {
 		return api.Project{Config: p.cfg, NotLoaded: strings.Join(problemLines(p.err), "; ")}
 	}
-	return api.Project{Config: p.cfg, Reloader: &serverReloader{name: p.name, dep: dep, start: p.prof, clockOffset: p.cfg.ClockOffset}}
+	return api.Project{Config: p.cfg, WorkerSettings: workerSettings(p.prof)}
 }
 
 // serverService is the API service with every registered project on it, also
 // the ones that didn't load.
-func serverService(dep *profile.Deployment, projects []serverProject, wf api.Workflows, db api.Projection, buildID string) *api.Service {
-	svc := &api.Service{Workflows: wf, Projection: db, BuildID: buildID}
+func serverService(projects []serverProject, r api.Reloader, wf api.Workflows, db api.Projection, buildID string) *api.Service {
+	svc := &api.Service{Workflows: wf, Projection: db, Reloader: r, BuildID: buildID}
 	for _, p := range projects {
-		svc.SetProject(p.name, p.apiProject(dep))
+		svc.SetProject(p.name, p.apiProject())
 	}
 	return svc
 }

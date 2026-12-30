@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
+	"github.com/mayusuk/agent-loop/internal/projection"
 )
 
 // profileLeaves are the leaf field paths of a type: a struct's fields, and
@@ -283,6 +284,30 @@ func TestFR12AC5_ServerFieldsAreInTheProjectConfig(t *testing.T) {
 			if changed {
 				t.Errorf("%s is %q, but changing it changes the project config", f, e.class)
 			}
+		}
+	}
+}
+
+// TestFR15AC6_WorkerSettingsHashFollowsTheWorkerSettings (TECHNICAL-SPEC §6.4
+// "Older settings", #665 D22): changing a worker or both field changes the hash
+// that a worker records, changing any other field doesn't, and the same file
+// gives the same hash every time.
+func TestFR15AC6_WorkerSettingsHashFollowsTheWorkerSettings(t *testing.T) {
+	hash := func(p *profile.Profile) string { return projection.SettingsHash(workerSettings(p)) }
+	base := hash(loadEffectProfile(t))
+	for range 20 {
+		if got := hash(loadEffectProfile(t)); got != base {
+			t.Fatalf("the same profile hashes to %s and %s", base, got)
+		}
+	}
+	for f, e := range profileEffects {
+		p := loadEffectProfile(t)
+		if !mutateField(t, reflect.ValueOf(p).Elem(), strings.Split(f, ".")) {
+			t.Errorf("%s: the test profile has no value to change", f)
+			continue
+		}
+		if changed, want := hash(p) != base, e.class == effWorker || e.class == effBoth; changed != want {
+			t.Errorf("%s is %q: hash changed %v, want %v", f, e.class, changed, want)
 		}
 	}
 }
