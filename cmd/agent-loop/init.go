@@ -490,7 +490,7 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 
 	// 9. Next steps.
 	o.step(9, "Next steps")
-	running := code == 0 && !o.check && o.loadLive(ctx, dep.API.Socket, name)
+	running := !o.check && o.loadLive(ctx, dep.API.Socket, name, code == 0)
 	switch {
 	case o.check && o.drift > 0:
 		o.note("%d change(s) to make: run agent-loop init to make them", o.drift)
@@ -513,8 +513,9 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 // loadLive is the first part of step 9: with a server running, it asks it to
 // load the project, as project reload does, so nothing needs a restart
 // (INTEGRATION-SPEC §12.2, 0.7.0 plan D8). It returns whether a server runs. A
-// server that refuses or fails is a failed step (#665 D21).
-func (o *initOptions) loadLive(ctx context.Context, socket, name string) bool {
+// server that refuses or fails is a failed step (#665 D21). A project that
+// isn't valid is left for its owner to load once it is.
+func (o *initOptions) loadLive(ctx context.Context, socket, name string, valid bool) bool {
 	later := func() { o.note("to load it later: agent-loop project reload %s", name) }
 	failed := func(err error) bool {
 		o.errs++
@@ -526,6 +527,10 @@ func (o *initOptions) loadLive(ctx context.Context, socket, name string) bool {
 		return failed(err)
 	} else if !up {
 		return false
+	}
+	if !valid {
+		o.note("fix the problems above, then have the running server load it: agent-loop project reload %s", name)
+		return true
 	}
 	if !o.confirm("Load it?", []string{fmt.Sprintf("have the running server load project %s, with no restart", name)}) {
 		later()
