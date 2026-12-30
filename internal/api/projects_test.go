@@ -320,6 +320,37 @@ func TestFR15AC6_ReloadNamesHostsWithOlderSettings(t *testing.T) {
 	}
 }
 
+// badHosts is a projection whose hosts can't be read.
+type badHosts struct{ Projection }
+
+func (badHosts) Hosts(context.Context) ([]projection.Host, error) {
+	return nil, errors.New("disk full")
+}
+
+// TestFR15AC6_AReloadThatCantBeDoneChangesNothing: no reloader, and hosts that
+// can't be read.
+func TestFR15AC6_AReloadThatCantBeDoneChangesNothing(t *testing.T) {
+	rl := &fakeReloader{results: []Reload{{Config: reloadConfig(3, nil)}}}
+	for _, tc := range []struct {
+		name string
+		s    *Service
+		want codes.Code
+	}{
+		{"no reloader", &Service{}, codes.Unimplemented},
+		{"the hosts can't be read", &Service{Reloader: rl, Projection: badHosts{}}, codes.Internal},
+	} {
+		wf := &projectWorkflows{}
+		tc.s.Workflows = wf
+		s := withProject(tc.s, "a", Project{Config: reloadConfig(2, nil)})
+		if _, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "a"}); status.Code(err) != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+		if len(wf.sent) != 0 || heldConfig(s, "a").Pick.WIP != 2 {
+			t.Errorf("%s: signals %q, held %+v; want nothing changed", tc.name, wf.sent, heldConfig(s, "a"))
+		}
+	}
+}
+
 // TestFR15AC6_ProjectsChangeWhileTheServiceServes: projects are added,
 // replaced and dropped while boards are read (run with -race), and a
 // dropped one is unknown afterwards.

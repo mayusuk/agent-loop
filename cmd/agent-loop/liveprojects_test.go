@@ -488,6 +488,48 @@ func TestFR15AC6_AProjectThatDoesntAnswerIsGivenUp(t *testing.T) {
 	}
 }
 
+// TestFR15AC6_AStopDuringAnOpenSkipsNothing: a worker that stops while a new
+// project opens ends the open at once, and doesn't record or print that the
+// project couldn't be loaded.
+func TestFR15AC6_AStopDuringAnOpenSkipsNothing(t *testing.T) {
+	two := newTwoRepos(t, "")
+	hang := two.hang(t, "gadgets")
+	two.register(t, "gadgets", false)
+	l := newLiveTwo(t, two)
+	two.register(t, "gadgets", true)
+	hang.Store(true)
+	asked := make(chan struct{}, 1)
+	l.running = func(context.Context, string) (bool, error) { asked <- struct{}{}; return true, nil }
+	wake := l.follow(context.Background())
+	wake()
+	<-asked
+	time.Sleep(200 * time.Millisecond) // it is opening gadgets
+	start := time.Now()
+	l.stopServing()
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("stopping took %v", d)
+	}
+	if _, ok := l.loaded()["gadgets"]; ok || l.errOut.String() != "" {
+		t.Errorf("records %+v, stderr %q; want nothing of gadgets", l.loaded(), l.errOut)
+	}
+}
+
+// TestFR15AC6_AProjectWhoseQueuesCantBePolledIsSkipped: it opened, so its tokens
+// are given back.
+func TestFR15AC6_AProjectWhoseQueuesCantBePolledIsSkipped(t *testing.T) {
+	two := newTwoRepos(t, "")
+	two.register(t, "gadgets", false)
+	l := newLiveTwo(t, two)
+	two.register(t, "gadgets", true)
+	l.runs["gadgets"] = true
+	l.serve = func(workerProject) (*servedProject, error) { return nil, errors.New("no namespace") }
+	l.step(context.Background())
+	l.want(t, "with no queue", []string{"widgets"}, "gadgets")
+	if n := two.tokens("gadgets"); n != 0 || !strings.Contains(l.errOut.String(), "project gadgets not loaded: no namespace\n") {
+		t.Errorf("%d tokens of gadgets, stderr %q", n, l.errOut)
+	}
+}
+
 // TestFR15AC6_RevocationsHoldUpNothing (review R3 of #693): GitHub never answers
 // while gadgets is removed. A step gives its revocations up after their one
 // limit, a stopping worker ends the step at once, and end gives them up after the
