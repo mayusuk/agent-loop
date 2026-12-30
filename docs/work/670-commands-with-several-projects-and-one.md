@@ -3,7 +3,7 @@
 **Issue:** [#670](https://github.com/mayusuk/agent-loop/issues/670) (feature)
 **Branch:** `issue/670-commands-with-several-projects-and-one`
 **Base:** `origin/main @ 832491f` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -66,4 +66,9 @@ None for the owner. No workflow code changes, so the histories of 0.5.0 and 0.6.
 
 ## Outcome
 
-_Filled in before shipping._
+- All steps and acceptance criteria are done, as in Approach. No workflow code changed, so the histories of 0.5.0 and 0.6.0 replay as before.
+- Both paths that #692 D8 left open are closed: a reload refuses a second project on a repository, and a running worker skips it. The specs had no text of D8 to update; TECHNICAL-SPEC §6.4 and §11 and INTEGRATION-SPEC §12.2 step 1 now have the details of D1 to D6.
+- R9 of #693 has its test, `TestFR15AC6_InitSaysThatTheServerDroppedTheProject`. The code needed no change.
+- Notifications needed no change either: a test now holds every kind to its project's name.
+- Live, on Temporal dev servers of the tests' own: a second project on the repository of a running one was refused by the server and logged by the worker while a stage of the first ran, and `init` added it with no restart once it had a repository of its own.
+- `CHANGELOG.md` has no section for 0.7.0 yet: the release task of the plan writes it.

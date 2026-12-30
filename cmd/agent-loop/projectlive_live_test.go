@@ -66,28 +66,15 @@ func (two *twoRepos) lookAt(t *testing.T, serverOut, workerOut *output) func() s
 	}
 }
 
-// TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns: the server and a
-// worker run with widgets alone, and a stage of widgets is in progress. init adds
-// gadgets, whose item is claimed and whose stage starts with no restart, and
-// project remove takes it away again while its stage runs: the handler ends, the
-// tokens are revoked and the board drops it. The stage of widgets is one run
-// from its start to its result.
-func TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns(t *testing.T) {
-	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
-		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
-	}
-	two := newTwoRepos(t, waits)
-	two.ready(t)
-	two.register(t, "gadgets", false)
+// initGadgets adds the project gadgets, which isn't registered, with init while
+// the server runs. init finds the project's profile and keys, and makes the
+// labels and rulesets.
+func (two *twoRepos) initGadgets(t *testing.T) {
+	t.Helper()
 	for i, id := range []ports.Identity{ports.IdentityCoder, ports.IdentityReviewer, ports.IdentityLoop} {
 		app := int64(10 + i) // as newTwoRepos numbers them, with exactly the permissions they need
 		two.stubs["gadgets"].AddApp(app, "gadgets-"+string(id), 9000+app, github.WantPermissions(id))
 	}
-	serverOut, workerOut := two.start(t)
-	state := two.lookAt(t, serverOut, workerOut)
-	eventually(t, "widgets' stage runs", 2*time.Minute, func() bool { return two.starts("widgets") == 1 }, state)
-
-	// init finds gadgets' profile and keys, and makes the labels and rulesets.
 	bin, repo := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "agent-loop-claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -116,12 +103,32 @@ func TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Loaded gadgets and started project/gadgets.") {
 		t.Fatalf("init: exit %d\n%s\n%s", code, out, errs)
 	}
+}
+
+// TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns: the server and a
+// worker run with widgets alone, and a stage of widgets is in progress. init adds
+// gadgets, whose item is claimed and whose stage starts with no restart, and
+// project remove takes it away again while its stage runs: the handler ends, the
+// tokens are revoked and the board drops it. The stage of widgets is one run
+// from its start to its result.
+func TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
+		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
+	}
+	two := newTwoRepos(t, waits)
+	two.ready(t)
+	two.register(t, "gadgets", false)
+	serverOut, workerOut := two.start(t)
+	state := two.lookAt(t, serverOut, workerOut)
+	eventually(t, "widgets' stage runs", 2*time.Minute, func() bool { return two.starts("widgets") == 1 }, state)
+
+	two.initGadgets(t)
 	eventually(t, "gadgets' stage runs", 2*time.Minute, func() bool { return two.starts("gadgets") == 1 }, state)
 	if two.starts("widgets") != 1 || !two.alive(t, "widgets") {
 		t.Fatalf("widgets' stage was interrupted\n%s", state())
 	}
 
-	code, out, errs = cli(t, "project", "remove", "--config", two.cfg, "--yes", "gadgets")
+	code, out, errs := cli(t, "project", "remove", "--config", two.cfg, "--yes", "gadgets")
 	if code != 0 || !strings.Contains(out, "The server dropped gadgets.") {
 		t.Fatalf("project remove: exit %d\n%s\n%s", code, out, errs)
 	}
@@ -178,7 +185,7 @@ func TestLiveFR15AC6_AnEntryDeletedByHandEndsItsRun(t *testing.T) {
 // TestLiveFR15AC7_ASecondProjectOnARepositoryIsRefusedWhileTheOtherRuns: gadgets
 // is added by hand on the repository of widgets, whose stage is in progress. The
 // server refuses to load it, the worker logs the clash, and widgets' stage goes
-// on. With a repository of its own gadgets is loaded, with no restart.
+// on. With a repository of its own init adds gadgets, with no restart.
 func TestLiveFR15AC7_ASecondProjectOnARepositoryIsRefusedWhileTheOtherRuns(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
 		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
@@ -211,9 +218,8 @@ func TestLiveFR15AC7_ASecondProjectOnARepositoryIsRefusedWhileTheOtherRuns(t *te
 	}
 
 	editProfile(t, two, "gadgets", func(string) string { return own })
-	if code, out, errs := cli(t, "project", "reload", "--config", two.cfg, "gadgets"); code != 0 || !strings.Contains(out, "Loaded gadgets") {
-		t.Fatalf("project reload with its own repository: exit %d\n%s\n%s", code, out, errs)
-	}
+	two.register(t, "gadgets", false)
+	two.initGadgets(t)
 	eventually(t, "gadgets' stage runs", 2*time.Minute, func() bool { return two.starts("gadgets") == 1 }, state)
 	if two.starts("widgets") != 1 || !two.alive(t, "widgets") {
 		t.Errorf("widgets' stage was interrupted\n%s", state())
