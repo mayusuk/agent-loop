@@ -36,7 +36,7 @@ Two projects can't share a repository any more: `init` and `project reload` refu
 - [x] 3. Ambiguous commands name the projects and how to choose one, with the table test. Notifications: a test for every kind.
 - [x] 4. The `init` test left from #693 (R9).
 - [x] 5. Live test: a clash while the server and a worker run.
-- [ ] 6. Specs and user docs.
+- [x] 6. Specs and user docs.
 
 ## Acceptance criteria
 
