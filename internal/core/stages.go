@@ -69,7 +69,7 @@ func (d *decision) start(pl plan, attempt, crashes int) {
 // workflow's when it acts on RunStage (work plan D12).
 func (d *decision) run(pl plan, attempt, crashes int) {
 	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check}
-	d.s.GateFixKept = nil
+	d.s.GateFixKept = d.s.GateFixKept.next(pl, attempt, crashes)
 	switch pl.stage {
 	case contract.StageReview:
 		if d.unchecked() {

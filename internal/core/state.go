@@ -122,7 +122,7 @@ type ItemState struct {
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
 	GateFixes int `json:",omitempty"`
 	// GateFixKept is a gate fix that a provider hold refused after its
-	// record was posted (keepGateFix).
+	// record was posted (keepGateFix), also while it goes on.
 	GateFixKept *KeptGateFix `json:",omitempty"`
 	// EnvironmentFixes counts the environment fixes since the item's last
 	// resume, for both coder stages (FR-3 AC6, TECHNICAL-SPEC §8.5).

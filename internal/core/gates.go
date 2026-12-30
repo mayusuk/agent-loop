@@ -270,8 +270,19 @@ type KeptGateFix struct {
 	Head string
 }
 
+// next is the kept fix once an agent run of pl starts. A run of that same fix
+// keeps it, a retry and a crash rerun included: a limit can refuse that run
+// too, and its record is posted already. Any other run ends it.
+func (k *KeptGateFix) next(pl plan, attempt, crashes int) *KeptGateFix {
+	if k == nil || pl.mode != contract.ModeGateFailed || pl.gatesHead != k.Head {
+		return nil
+	}
+	return &KeptGateFix{FixRun{attempt, crashes}, k.Head}
+}
+
 // keepGateFix keeps a gate fix that a provider hold refused after its record
-// was posted, until another run starts (TECHNICAL-SPEC §6.3, §8.4).
+// was posted (TECHNICAL-SPEC §6.3, §8.4). It stays kept until a run that isn't
+// this fix starts (KeptGateFix.next).
 func (d *decision) keepGateFix() {
 	if r := d.s.Run; r != nil && r.Address != nil && r.Address.Mode == contract.ModeGateFailed {
 		d.s.GateFixKept = &KeptGateFix{FixRun{r.Attempt, r.Crashes}, r.Address.GatesHead}

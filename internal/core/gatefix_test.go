@@ -276,6 +276,58 @@ func TestFR6AC11_AGateFixRefusedByAProviderHold(t *testing.T) {
 			t.Errorf("after the hold %+v, %d fixes", rs, h.s.GateFixes)
 		}
 	})
+	// The run that goes on asks for a slot and a daily-limit unit of its own,
+	// so it, a retry and a crash rerun of it can be refused too.
+	again := map[string]func(h *harness){
+		"the daily limit": func(h *harness) {
+			h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).state(StateWaitingLimit)
+			h.do(DayBoundary{At: h.at()}).checking(contract.KindRound)
+		},
+		"a hold on its first request": func(h *harness) {
+			at := h.at()
+			h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour)}).state(StateWaitingLimit)
+			ended(h)
+		},
+		"a hold on its second request": func(h *harness) {
+			at := h.at()
+			h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: FixPosted}).state(StateWaitingLimit)
+			ended(h)
+		},
+		"its provider's limit": func(h *harness) {
+			at := h.at()
+			h.do(StageResult{At: at, RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeFailed, RetryAt: at.Time.Add(time.Hour), Scope: "claude:me"}).state(StateWaitingLimit)
+			ended(h)
+		},
+	}
+	for by, refuse := range again {
+		for _, c := range []struct {
+			name    string
+			before  func(h *harness)
+			attempt int
+			crashes int
+		}{
+			{"the run that goes on", func(*harness) {}, 1, 0},
+			{"its retry", func(h *harness) { h.addressedWith(&AddressOutcome{Head: "h1"}) }, 2, 0},
+			{"its crash rerun", func(h *harness) { h.do(StageCrashed{At: h.at(), RunID: h.runID()}) }, 1, 1},
+		} {
+			t.Run(c.name+" refused by "+by, func(t *testing.T) {
+				h := refused(t, Policy{MaxGateFixes: 1}, FixPosted)
+				ended(h)
+				h.gates("h1", fail("test"))
+				c.before(h)
+				for range 2 {
+					refuse(h)
+					h.gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+					if rs := h.runStage(); rs.Status != nil || h.s.GateFixes != 1 {
+						t.Fatalf("after the wait: status %+v, %d fixes; want the same fix", rs.Status, h.s.GateFixes)
+					}
+					if by == "the daily limit" && (h.s.Run.Attempt != c.attempt || h.s.Run.Crashes != c.crashes) {
+						t.Errorf("attempt %d, crashes %d; want %d and %d", h.s.Run.Attempt, h.s.Run.Crashes, c.attempt, c.crashes)
+					}
+				}
+			})
+		}
+	}
 	t.Run("the owner ends the wait", func(t *testing.T) {
 		h := refused(t, Policy{MaxGateFixes: 1}, FixPosted)
 		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).checking(contract.KindRound)
