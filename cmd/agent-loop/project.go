@@ -64,7 +64,11 @@ func projectFlags(name string, args []string, stderr io.Writer, extra func(*flag
 		return "", "", false
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintf(stderr, "agent-loop %s: name one project\n", name)
+		hint := ""
+		if fs.NArg() == 0 {
+			hint = registeredHint(cfg)
+		}
+		fmt.Fprintf(stderr, "agent-loop %s: name one project%s\n", name, hint)
 		return "", "", false
 	}
 	return cfg, fs.Arg(0), true

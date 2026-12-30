@@ -33,7 +33,7 @@ Two projects can't share a repository any more: `init` and `project reload` refu
 
 - [x] 1. The check, and its use in `server start`, `worker`, `project reload`, `project validate` and `init`.
 - [x] 2. A running worker doesn't open the second project, and logs the clash.
-- [ ] 3. Ambiguous commands name the projects and how to choose one, with the table test. Notifications: a test for every kind.
+- [x] 3. Ambiguous commands name the projects and how to choose one, with the table test. Notifications: a test for every kind.
 - [x] 4. The `init` test left from #693 (R9).
 - [x] 5. Live test: a clash while the server and a worker run.
 - [ ] 6. Specs and user docs.
