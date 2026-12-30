@@ -3,6 +3,7 @@ package core
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mayusuk/agent-loop/contract"
 )
@@ -225,6 +226,144 @@ func TestFR16AC3_DailyLimitIsCheckedBeforeEachGateFix(t *testing.T) {
 	h.do(DayBoundary{At: h.at()}).checking(contract.KindRound)
 	h.gates("h1", fail("test"))
 	h.gateFix(1, "test")
+}
+
+// TestFR6AC11_AGateFixRefusedByAProviderHold: a gate fix that a provider hold
+// refuses before its record is posted isn't counted, and starts again with the
+// same number. One refused after it is the same fix: it goes on where it was,
+// with no new record and no new count, also at max_gate_fixes (TECHNICAL-SPEC
+// §6.3, §8.4).
+func TestFR6AC11_AGateFixRefusedByAProviderHold(t *testing.T) {
+	refused := func(t *testing.T, p Policy, fix FixRecord) *harness {
+		t.Helper()
+		h := newHarness(t, p).manual().start(nil).implemented("h1")
+		h.gates("h1", fail("test"))
+		h.gateFix(1, "test")
+		at := h.at()
+		h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: fix}).state(StateWaitingLimit)
+		return h
+	}
+	ended := func(h *harness) {
+		h.do(ProviderLimitEnded{At{Time: h.at().Time.Add(2 * time.Hour)}}).checking(contract.KindRound)
+	}
+	for _, max := range []int{0, 1} {
+		h := refused(t, Policy{MaxGateFixes: max}, FixNotPosted)
+		if h.s.GateFixes != 0 {
+			t.Errorf("not posted: %d fixes, want 0", h.s.GateFixes)
+		}
+		ended(h)
+		h.gates("h1", fail("test"))
+		h.gateFix(1, "test")
+
+		h = refused(t, Policy{MaxGateFixes: max}, FixPosted)
+		ended(h)
+		h.gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+		if rs := h.runStage(); rs.Status != nil || rs.Attempt != 1 || h.s.GateFixes != 1 || len(rs.Address.FailedGates) != 1 || rs.Address.GatesHead != "h1" {
+			t.Errorf("posted: the fix after the hold = %+v, status %+v, %d fixes", rs, rs.Status, h.s.GateFixes)
+		}
+	}
+
+	t.Run("a retry keeps its attempt", func(t *testing.T) {
+		h := newHarness(t, Policy{}).manual().start(nil).implemented("h1")
+		h.gates("h1", fail("test"))
+		h.gateFix(1, "test")
+		h.addressedWith(&AddressOutcome{Head: "h1"}) // failed: attempt 2
+		at := h.at()
+		h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: FixPosted})
+		ended(h)
+		h.gates("h1", fail("test"))
+		if rs := h.runStage(); rs.Attempt != 2 || rs.Status != nil || h.s.GateFixes != 1 {
+			t.Errorf("after the hold %+v, %d fixes", rs, h.s.GateFixes)
+		}
+	})
+	// The run that goes on asks for a slot and a daily-limit unit of its own,
+	// so it, a retry and a crash rerun of it can be refused too.
+	again := map[string]func(h *harness){
+		"the daily limit": func(h *harness) {
+			h.do(DailyLimitReached{At: h.at(), RunID: h.runID()}).state(StateWaitingLimit)
+			h.do(DayBoundary{At: h.at()}).checking(contract.KindRound)
+		},
+		"a hold on its first request": func(h *harness) {
+			at := h.at()
+			h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour)}).state(StateWaitingLimit)
+			ended(h)
+		},
+		"a hold on its second request": func(h *harness) {
+			at := h.at()
+			h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: FixPosted}).state(StateWaitingLimit)
+			ended(h)
+		},
+		"its provider's limit": func(h *harness) {
+			at := h.at()
+			h.do(StageResult{At: at, RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeFailed, RetryAt: at.Time.Add(time.Hour), Scope: "claude:me"}).state(StateWaitingLimit)
+			ended(h)
+		},
+	}
+	for by, refuse := range again {
+		for _, c := range []struct {
+			name    string
+			before  func(h *harness)
+			attempt int
+			crashes int
+		}{
+			{"the run that goes on", func(*harness) {}, 1, 0},
+			{"its retry", func(h *harness) { h.addressedWith(&AddressOutcome{Head: "h1"}) }, 2, 0},
+			{"its crash rerun", func(h *harness) { h.do(StageCrashed{At: h.at(), RunID: h.runID()}) }, 1, 1},
+		} {
+			t.Run(c.name+" refused by "+by, func(t *testing.T) {
+				h := refused(t, Policy{MaxGateFixes: 1}, FixPosted)
+				ended(h)
+				h.gates("h1", fail("test"))
+				c.before(h)
+				for range 2 {
+					refuse(h)
+					h.gates("h1", fail("test")).addressMode(contract.ModeGateFailed)
+					if rs := h.runStage(); rs.Status != nil || h.s.GateFixes != 1 {
+						t.Fatalf("after the wait: status %+v, %d fixes; want the same fix", rs.Status, h.s.GateFixes)
+					}
+					if by == "the daily limit" && (h.s.Run.Attempt != c.attempt || h.s.Run.Crashes != c.crashes) {
+						t.Errorf("attempt %d, crashes %d; want %d and %d", h.s.Run.Attempt, h.s.Run.Crashes, c.attempt, c.crashes)
+					}
+				}
+			})
+		}
+	}
+	t.Run("the owner ends the wait", func(t *testing.T) {
+		h := refused(t, Policy{MaxGateFixes: 1}, FixPosted)
+		h.do(OwnerCommand{At: h.at(), Command: CommandResume}).checking(contract.KindRound)
+		h.gates("h1", fail("test"))
+		if rs := h.runStage(); rs.Attempt != 1 || rs.Status != nil || h.s.GateFixes != 1 {
+			t.Errorf("after the resume %+v, %d fixes", rs, h.s.GateFixes)
+		}
+	})
+	t.Run("the gates of a new head start a new fix", func(t *testing.T) {
+		h := refused(t, Policy{}, FixPosted)
+		h.do(HeadMoved{At: h.at(), Commit: "h2"})
+		h.do(ProviderLimitEnded{At{Time: h.at().Time.Add(2 * time.Hour)}})
+		h.gates("h2", fail("test"))
+		h.gateFix(2, "test")
+	})
+	t.Run("passing gates end it", func(t *testing.T) {
+		h := refused(t, Policy{}, FixPosted)
+		ended(h)
+		h.gates("h1", pass("test")).state(StateInReview)
+		if h.s.GateFixKept != nil {
+			t.Error("the fix is kept after its gates passed")
+		}
+	})
+	t.Run("a resume that starts the count again", func(t *testing.T) {
+		h := refused(t, Policy{}, FixPosted)
+		h.do(OwnerCommand{At: h.at(), Command: CommandPause})
+		h.do(OwnerCommand{At: h.at(), Command: CommandResume})
+		if h.s.GateFixes != 0 || h.s.GateFixKept != nil {
+			t.Errorf("%d fixes, kept %+v", h.s.GateFixes, h.s.GateFixKept)
+		}
+	})
+	// A history from before the field: decided as it was then.
+	h := refused(t, Policy{}, "")
+	ended(h)
+	h.gates("h1", fail("test"))
+	h.gateFix(2, "test")
 }
 
 // TestFR13AC5_ApprovedTrustCheckKeepsTheGateFixRecord: a gate fix that the

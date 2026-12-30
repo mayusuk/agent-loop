@@ -71,7 +71,7 @@ func newQueueSet(project string, caps []string, stages map[contract.Stage][]stri
 func (s *queueSet) poll(ctx context.Context) {
 	waiting, readErr := s.runs.WaitingCaps(ctx, s.project)
 	if readErr != nil {
-		fmt.Fprintf(s.stderr, "agent-loop worker: reading the queues of items in progress: %v\n", readErr)
+		fmt.Fprintf(s.stderr, "agent-loop worker: reading the queues of project %s's items in progress: %v\n", s.project, readErr)
 	}
 	want := slices.DeleteFunc(workflows.ItemQueues(s.project, s.caps, s.stages, waiting), func(q string) bool { return slices.Contains(s.profile, q) })
 	if s.shared(ctx) {
@@ -203,12 +203,16 @@ func (i *itemWorkers) close() {
 
 // stagesChanged reports whether the project's profile on disk gives a stage
 // another runner or other capabilities than the loaded one, or can't be read.
-func stagesChanged(config string, loaded *profile.Profile) error {
+func stagesChanged(config, project string, loaded *profile.Profile) error {
 	dep, err := loadDeployment(config)
 	if err != nil {
 		return err
 	}
-	_, now, err := onlyProject(dep)
+	entry, ok := dep.Projects[project]
+	if !ok {
+		return fmt.Errorf("project %s isn't registered in the deployment config any more", project)
+	}
+	now, err := profile.LoadProfile(entry.Profile, dep)
 	if err != nil {
 		return err
 	}

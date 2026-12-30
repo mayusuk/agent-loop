@@ -250,7 +250,7 @@ func newLiveMode(t *testing.T, step9, caps bool) *live {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

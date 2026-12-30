@@ -97,7 +97,8 @@ var schema = []string{
 		last_seen    BIGINT NOT NULL,
 		last_check   TEXT   NOT NULL,
 		build_id     TEXT   NOT NULL DEFAULT '{}',
-		unknown_build_seen BIGINT NOT NULL DEFAULT 0
+		unknown_build_seen BIGINT NOT NULL DEFAULT 0,
+		projects     TEXT   NOT NULL DEFAULT '{}'
 	)`,
 	// workflow_moves holds each move of a pinned workflow to server
 	// start's build, and each refused move, once, so each is a decision
@@ -145,6 +146,8 @@ type DB struct {
 	db *sql.DB
 	// badBuilds is the last unreadable hosts.build_id logged for each host.
 	badBuilds sync.Map
+	// badProjects is the same for hosts.projects.
+	badProjects sync.Map
 }
 
 // Open opens or creates the projection database at path, creating its
@@ -201,7 +204,7 @@ func (p *DB) migrate(ctx context.Context) error {
 			return fmt.Errorf("projection: schema: %w", err)
 		}
 	}
-	if err := addHostsBuildColumns(ctx, tx); err != nil {
+	if err := addHostsColumns(ctx, tx); err != nil {
 		return err
 	}
 	if err := addColumn(ctx, tx, "stage_runs", "caps", "TEXT"); err != nil {
@@ -221,14 +224,15 @@ func (p *DB) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// addHostsBuildColumns adds hosts.build_id and hosts.unknown_build_seen to
-// a database written before 0.5.0, whose hosts table lacks them. The
-// columns are additive, so the schema version stays 1 and an older build
-// still opens and writes the database (work plan #529 D3).
-func addHostsBuildColumns(ctx context.Context, tx *sql.Tx) error {
+// addHostsColumns adds hosts.build_id and hosts.unknown_build_seen to a
+// database written before 0.5.0, and hosts.projects to one written before
+// 0.7.0. The columns are additive, so the schema version stays 1 and an older
+// build still opens and writes the database (work plan #529 D3).
+func addHostsColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, c := range []struct{ name, def string }{
 		{"build_id", `TEXT NOT NULL DEFAULT '{}'`},
 		{"unknown_build_seen", `BIGINT NOT NULL DEFAULT 0`},
+		{"projects", `TEXT NOT NULL DEFAULT '{}'`},
 	} {
 		if err := addColumn(ctx, tx, "hosts", c.name, c.def); err != nil {
 			return err

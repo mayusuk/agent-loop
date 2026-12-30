@@ -19,9 +19,8 @@ import (
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
-// server start still refuses a second registered project (#668), so these
-// tests call what runs below that check: serveProjects, up to the first
-// thing it needs Temporal for, and the steps it is made of.
+// These tests call serveProjects, up to the first thing it needs Temporal
+// for, and the steps it is made of.
 
 // loadServer loads dep's projects as server start does.
 func loadServer(t *testing.T, dep *profile.Deployment, clockOffset time.Duration) []serverProject {
@@ -133,6 +132,7 @@ func TestFR15AC1_ServerStartsEveryProjectWithItsOwnConfig(t *testing.T) {
 			t.Errorf("project/%s runs with name %q, item project %q, wip %d; want its own, wip %d", name, got.Name, got.Item.Project, got.Pick.WIP, wip)
 		}
 	}
+	servedByMac(t, two.db, "widgets", "gadgets")
 	code, out, errs := cli(t, "board", "--config", two.cfg)
 	if code != 0 || !strings.Contains(out, "Project gadgets\n") || !strings.Contains(out, "Project widgets\n") || strings.Contains(out, "not loaded") {
 		t.Fatalf("board: exit %d, stderr %q\n%s\nwant both projects, loaded", code, errs, out)
@@ -165,8 +165,9 @@ func TestFR15AC5_ServerSkipsAProjectItCantLoad(t *testing.T) {
 		}
 		probs = append(probs, p)
 	}
+	servedByMac(t, two.db, "widgets")
 	code, out, errs := cli(t, "board", "--config", two.cfg)
-	if want := "Project gadgets: not loaded: " + strings.Join(probs, "; ") + "; state unknown: project gadgets isn't running\n"; code != 0 ||
+	if want := "Project gadgets: not loaded: " + strings.Join(probs, "; ") + "; no healthy host has loaded the project; state unknown: project gadgets isn't running\n"; code != 0 ||
 		!strings.Contains(out, want) || !strings.Contains(out, "Project widgets\n") {
 		t.Fatalf("board: exit %d, stderr %q\n%s\nwant widgets, and %q", code, errs, out, want)
 	}
@@ -230,15 +231,40 @@ func TestFR15AC5_ServerExitsWhenNoProjectLoads(t *testing.T) {
 	}
 }
 
-// TestFR15AC5_ServerStartStillRefusesTwoProjects: until the workers serve
-// several projects (#668), server start refuses a second one before it loads
-// any.
-func TestFR15AC5_ServerStartStillRefusesTwoProjects(t *testing.T) {
-	cfg := writeDeployment(t, map[string]string{"a": cleanProfile, "b": gadgets})
-	code, _, errs := cli(t, "server", "start", "--config", cfg)
-	if code != 1 || !strings.Contains(errs, "projects [a b] are registered") {
-		t.Fatalf("exit %d, stderr %q", code, errs)
+// TestFR15AC1_TwoProjectsAreNotRefused: server start and worker go on past
+// loading two registered projects, up to the Temporal server they need.
+func TestFR15AC1_TwoProjectsAreNotRefused(t *testing.T) {
+	two := newTwoRepos(t, "")
+	addConfig(t, two.cfg, "[temporal]\naddress = \"127.0.0.1:1\"\n[api]\nsocket = \""+filepath.Join(shortTemp(t), "api.sock")+"\"\n")
+	for _, args := range [][]string{{"server", "start", "--config", two.cfg}, {"worker", "--capabilities", "agent", "--config", two.cfg}} {
+		code, _, errs := cli(t, args...)
+		if code != 1 || !strings.Contains(errs, "connecting to Temporal at 127.0.0.1:1") || strings.Contains(errs, "not loaded") || strings.Contains(errs, "registered") {
+			t.Errorf("%v: exit %d, stderr %q, want only that Temporal isn't there", args, code, errs)
+		}
 	}
+}
+
+// addConfig adds text to a deployment config.
+func addConfig(t *testing.T, cfg, text string) {
+	t.Helper()
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append(b, text...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// shortTemp is a temp directory whose path is short enough for a socket.
+func shortTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "al")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }
 
 // TestFR15AC2_CLIReloadOfOneProjectSendsNothingToTheOther: each project is
@@ -396,6 +422,42 @@ func TestFR15AC5_NotLoadedHoldsNoPastedSecret(t *testing.T) {
 				t.Errorf("coder = %s: %q, want the key and not the value", coder, got)
 			}
 		}
+	}
+}
+
+// TestTECH10_ABadReferenceIsNamedByItsKeyOnly (#683): a secret pasted after
+// secret:// passes the profile's schema, and is still not quoted by a worker
+// that opens the identities or by a server that reads the gateway's token.
+func TestTECH10_ABadReferenceIsNamedByItsKeyOnly(t *testing.T) {
+	const pasted = `"secret://hunter2+x"`
+	dep, err := profile.LoadDeployment(writeDeployment(t, map[string]string{
+		"a": strings.Replace(cleanProfile, `"secret://github-app/coder"`, pasted, 1)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := loadServer(t, dep, 0)[0]
+	if p.err != nil {
+		t.Fatalf("the profile doesn't load: %v", p.err)
+	}
+	_, err = secrets.NewGitHubApps(nil, p.prof.Identities, nil)
+	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "identities.coder") {
+		t.Errorf("a worker's reason %v, want the key and not the value", err)
+	}
+
+	cfg := writeDeployment(t, map[string]string{"a": cleanProfile})
+	body, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, append(body, "[api.gateway]\nenabled = true\ntoken = "+pasted+"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dep, err = profile.LoadDeployment(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := serveProjects(context.Background(), dep, 0, &out, &errOut); code != 1 || strings.Contains(errOut.String(), "hunter2") || !strings.Contains(errOut.String(), "api.gateway.token") {
+		t.Errorf("server start: exit %d, %q, want 1 with the key and not the value", code, errOut.String())
 	}
 }
 

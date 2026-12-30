@@ -123,7 +123,7 @@ image    = "my-agents:1"
 - Three GitHub Apps, for the coder, the reviewer and the loop itself, keep the roles apart. Their keys stay in the macOS Keychain, or in an env file on Linux; agents only get short-lived tokens.
 - Nothing needs to reach your machine from outside. The loop polls GitHub.
 
-**Where it stands today:** GitHub only, one project per deployment, with the server and all its workers on one machine. Several projects and remote workers are planned.
+**Where it stands today:** GitHub only, with the server and all its workers on one machine. One deployment can run several projects. Remote workers are planned.
 
 ## Find your way around
 

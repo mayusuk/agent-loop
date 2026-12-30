@@ -11,6 +11,7 @@ import (
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/interceptor"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -19,12 +20,56 @@ import (
 
 // queueLog is a worker interceptor that records the task queue of every
 // activity, by type. One that isn't on a queue of its workflow's project
-// fails the test, in every test that runs the workflows (FR-15 AC4).
+// fails the test, in every test that runs the workflows (FR-15 AC4). It also
+// records how long each scheduled activity may wait for a worker.
 type queueLog struct {
 	interceptor.WorkerInterceptorBase
 	t  *testing.T
 	mu sync.Mutex
 	on map[string]map[string]bool
+	// waits holds the schedule-to-start timeouts of the scheduled activities by
+	// type and queue, then PostStatus by its event and a run's start by its
+	// stage.
+	waits map[string][]time.Duration
+}
+
+func (l *queueLog) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
+	i := &waitLogInbound{log: l}
+	i.Next = next
+	return i
+}
+
+type waitLogInbound struct {
+	interceptor.WorkflowInboundInterceptorBase
+	log *queueLog
+}
+
+func (i *waitLogInbound) Init(out interceptor.WorkflowOutboundInterceptor) error {
+	o := &waitLogOutbound{log: i.log}
+	o.Next = out
+	return i.Next.Init(o)
+}
+
+type waitLogOutbound struct {
+	interceptor.WorkflowOutboundInterceptorBase
+	log *queueLog
+}
+
+func (o *waitLogOutbound) ExecuteActivity(ctx workflow.Context, typ string, args ...any) workflow.Future {
+	opts := workflow.GetActivityOptions(ctx)
+	key := typ + " " + opts.TaskQueue
+	for _, a := range args {
+		switch a := a.(type) {
+		case StatusRequest:
+			key += " " + string(a.Action.Event)
+		case RunStartRequest:
+			key += " " + string(a.Run.Stage)
+		}
+	}
+	o.log.mu.Lock()
+	o.log.waits[key] = append(o.log.waits[key], opts.ScheduleToStartTimeout)
+	o.log.mu.Unlock()
+	return o.Next.ExecuteActivity(ctx, typ, args...)
 }
 
 func (l *queueLog) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {

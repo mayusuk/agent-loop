@@ -40,12 +40,15 @@ func untilSignal() (context.Context, context.CancelFunc) {
 // setCurrentVersion makes this build the worker deployment's current
 // version (TECHNICAL-SPEC §6.3), so new workflows run on it. The version
 // exists once this process's worker has polled, so it is retried for a
-// while.
+// while. A queue of the last version with work and no worker of this build
+// doesn't stop it: it belongs to a project that no worker can load, or to a
+// host that isn't up yet, and its work waits for a worker of this build
+// (#680).
 func setCurrentVersion(ctx context.Context, c client.Client, buildID string) error {
 	h := c.WorkerDeploymentClient().GetHandle(workflows.DeploymentName)
 	var err error
 	for range 30 {
-		if _, err = h.SetCurrentVersion(ctx, client.WorkerDeploymentSetCurrentVersionOptions{BuildID: buildID}); err == nil {
+		if _, err = h.SetCurrentVersion(ctx, client.WorkerDeploymentSetCurrentVersionOptions{BuildID: buildID, IgnoreMissingTaskQueues: true}); err == nil {
 			return nil
 		}
 		select {
@@ -59,8 +62,7 @@ func setCurrentVersion(ctx context.Context, c client.Client, buildID string) err
 
 // runServerStart runs the server (TECHNICAL-SPEC §3, §11): the workflows on
 // the core queue, the deployment and project workflows, and the local API.
-// It refuses a second registered project until the workers can serve
-// several (#668); serveProjects, which does the rest, has no such limit.
+// It refuses a deployment with no project, and serveProjects does the rest.
 func runServerStart(args []string, stdout, stderr io.Writer) int {
 	fl, cfg := newFlags("server start", stderr)
 	if fl.Parse(args) != nil || fl.NArg() != 0 {
@@ -74,7 +76,7 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := checkOneProject(dep); err != nil {
+	if err := checkRegistered(dep); err != nil {
 		return fail(err)
 	}
 	// The live test clock, refused unless AGENT_LOOP_LIVE=1, before the

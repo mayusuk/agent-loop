@@ -118,7 +118,7 @@ func coderPushCauses(t *testing.T, open adaptersFunc) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

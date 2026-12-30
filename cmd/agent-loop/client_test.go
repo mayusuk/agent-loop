@@ -157,6 +157,19 @@ func cli(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
+// servedByMac records a healthy host mac that serves the projects.
+func servedByMac(t *testing.T, db *projection.DB, projects ...string) {
+	t.Helper()
+	loads := projectLoads{}
+	for _, p := range projects {
+		loads[p] = ""
+	}
+	// Now is healthy on a board that reads testNow too, which is earlier.
+	if err := recordHost(context.Background(), db, "mac", []string{"agent"}, loads, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func onBoard(t *testing.T, db *projection.DB, project, item string, at time.Time, row projection.ItemRow) {
 	t.Helper()
 	row.Project, row.Item = project, item
@@ -249,6 +262,7 @@ func TestFR6AC10_BoardShowsChecking(t *testing.T) {
 // a paused deployment or project and the daily limit.
 func TestFR11AC1_BoardShowsColumnsAndUnlabelledWaits(t *testing.T) {
 	cfg, wf, db := testServer(t, "p", "q", "r")
+	servedByMac(t, db, "p", "q", "r")
 	wf.deployment = &workflows.DeploymentState{Paused: true}
 	wf.projects["p"] = workflows.ProjectView{State: workflows.ProjectState{Paused: true}}
 	wf.projects["q"] = workflows.ProjectView{DailyLimitReached: true}
@@ -283,7 +297,8 @@ func TestFR11AC1_BoardShowsColumnsAndUnlabelledWaits(t *testing.T) {
 // project runs with and when it was applied, before its waits; a project
 // whose workflow recorded none shows no config (work plan #532 D5).
 func TestFR11AC1_BoardShowsTheRunningConfig(t *testing.T) {
-	cfg, wf, _ := testServer(t, "p", "q")
+	cfg, wf, db := testServer(t, "p", "q")
+	servedByMac(t, db, "p", "q")
 	wf.projects["p"] = workflows.ProjectView{DailyLimitReached: true, State: workflows.ProjectState{
 		ConfigHash: "0123456789ab", ConfigApplied: time.Date(2026, 12, 20, 10, 30, 0, 0, time.UTC),
 	}}

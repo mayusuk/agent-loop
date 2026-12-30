@@ -42,6 +42,7 @@ var histories = []string{
 	itemRunStartHistory, mintRunIDHistory, itemResumeHeadHistory, itemResumePreHeadHistory,
 	cutShortHistories[0], cutShortHistories[1], handBackHistories[0], handBackHistories[1],
 	scopedItemHistory, configHistories[0], configHistories[1], limitRaiseHistories[0], limitRaiseHistories[1],
+	untakenRunHistory,
 }
 
 // itemResumeHeadHistory is an item that is paused, pushed to by the owner

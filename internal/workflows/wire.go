@@ -317,6 +317,10 @@ type AdmitRequest struct {
 	// refuse this request (work plan #178 D7). The item sets it; for an item
 	// on older code, which signals the bypass, the project does.
 	Bypass bool `json:",omitempty"`
+	// Again: the run was granted before and gave its slot back, because no
+	// worker took it. It has its daily-limit unit, so it takes no other and
+	// the daily limit doesn't refuse it (TECHNICAL-SPEC §6.3).
+	Again bool `json:",omitempty"`
 }
 
 // AdmitWaitSlot is the project's answer to a stage that waits for an

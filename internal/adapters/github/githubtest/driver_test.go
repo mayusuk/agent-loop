@@ -310,3 +310,21 @@ func TestC13_Issue383_MergeRetriesBaseBranchWasModified(t *testing.T) {
 		t.Fatalf("got %v, want the answer after the retries (the stub has no pull request 5)", err)
 	}
 }
+
+// SetNextSHA names one commit, the next one, and the branch then points at it.
+func TestSetNextSHANamesOneCommit(t *testing.T) {
+	srv := githubtest.New("acme", "widgets")
+	defer srv.Close()
+	owner := srv.AddUser(1, "owner", "User")
+	as := ports.Actor{ID: "1", Login: "owner"}
+	d := &githubtest.Driver{BaseURL: srv.URL, Repo: "acme/widgets", Owner: as, Tokens: map[string]string{"1": owner.Token}}
+	sha := strings.Repeat("ab", 20)
+	srv.SetNextSHA(sha)
+	first, err := d.PushFiles(as, "main", map[string]string{"a.txt": "1"})
+	if err != nil || string(first) != sha || srv.Branch("main") != sha {
+		t.Fatalf("commit %s, %v; main at %s, want %s", first, err, srv.Branch("main"), sha)
+	}
+	if next, err := d.PushFiles(as, "main", map[string]string{"a.txt": "2"}); err != nil || string(next) == sha || srv.Branch("main") != string(next) {
+		t.Errorf("the commit after it is %s, %v; want a name of its own", next, err)
+	}
+}

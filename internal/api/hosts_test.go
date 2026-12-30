@@ -42,8 +42,12 @@ func hostsService(t *testing.T) (*Service, *projection.DB) {
 	return s, db
 }
 
+// upsertHost records h, serving p unless it says which projects it serves.
 func upsertHost(t *testing.T, db *projection.DB, h projection.Host) {
 	t.Helper()
+	if h.Projects == nil {
+		h.Projects = map[string]projection.HostProject{"p": {Served: h.LastSeen}}
+	}
 	if err := db.UpsertHost(context.Background(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +149,66 @@ func TestFR14AC2_BoardNamesTheCapabilityAStageWaitsFor(t *testing.T) {
 	if r := boardRow(t, s, "42"); r.GetWaitReason() != "" || r.GetHost() != "h2" {
 		t.Errorf("running on h2: wait %q, host %q", r.GetWaitReason(), r.GetHost())
 	}
+}
+
+// TestFR14AC2_ACapableHostServesTheProject: a healthy host with the
+// capabilities that hasn't loaded the project isn't one the stage or the mint
+// can run on, so the wait shows (TECHNICAL-SPEC §6.4, 0.7.0 plan D4). It goes
+// once a host with them serves the project.
+func TestFR14AC2_ACapableHostServesTheProject(t *testing.T) {
+	s, db := hostsService(t)
+	startReview(t, db, "r42", "42", []string{"agent", "x"})
+	for _, c := range []struct {
+		name     string
+		projects map[string]projection.HostProject
+		want     string
+	}{
+		{"it serves only another project", map[string]projection.HostProject{"q": {Served: hostsNow}}, "capable_host agent,x"},
+		{"it couldn't load the project", map[string]projection.HostProject{"q": {Served: hostsNow}, "p": {Failed: hostsNow, Reason: "no key"}}, "capable_host agent,x"},
+		{"it records no projects, like a 0.6.0 worker", map[string]projection.HostProject{}, "capable_host agent,x"},
+		{"it served the project two minutes ago", map[string]projection.HostProject{"p": {Served: hostsNow.Add(-2 * time.Minute)}}, "capable_host agent,x"},
+		{"it serves the project", map[string]projection.HostProject{"p": {Served: hostsNow}}, ""},
+	} {
+		upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent", "x"}, LastSeen: hostsNow, Projects: c.projects})
+		if got := boardRow(t, s, "42").GetWaitReason(); got != c.want {
+			t.Errorf("%s: wait %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestFR11AC4_BoardNamesTheHostsThatCouldntLoadAProject: each healthy host
+// whose worker couldn't load the project is named with its reason, and the
+// board says when no healthy host serves it (FR-15 AC5, TECHNICAL-SPEC §10).
+func TestFR11AC4_BoardNamesTheHostsThatCouldntLoadAProject(t *testing.T) {
+	s, db := hostsService(t)
+	setCaps(s, "q", contract.StageReview, nil)
+	check := func(when, project string, noHost bool, want ...string) {
+		t.Helper()
+		b, err := s.Board(context.Background(), &apiv1.BoardRequest{Project: project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pb := b.GetProjects()[0]
+		var got []string
+		for _, h := range pb.GetHostsNotLoaded() {
+			got = append(got, h.GetHost()+": "+h.GetReason())
+		}
+		if pb.GetNoHost() != noHost || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %s has no host %v and not loaded %q, want %v and %q", when, project, pb.GetNoHost(), got, noHost, want)
+		}
+	}
+	check("no worker runs", "p", true)
+	failed := func(reason string, at time.Time) projection.HostProject {
+		return projection.HostProject{Failed: at, Reason: reason}
+	}
+	upsertHost(t, db, projection.Host{Name: "mac", LastSeen: hostsNow, Projects: map[string]projection.HostProject{"p": failed("no key", hostsNow), "q": {Served: hostsNow}}})
+	upsertHost(t, db, projection.Host{Name: "box", LastSeen: hostsNow, Projects: map[string]projection.HostProject{"p": failed("bad profile", hostsNow)}})
+	upsertHost(t, db, projection.Host{Name: "gone", LastSeen: hostsNow.Add(-2 * time.Minute), Projects: map[string]projection.HostProject{"p": failed("old", hostsNow)}})
+	upsertHost(t, db, projection.Host{Name: "fixed", LastSeen: hostsNow, Projects: map[string]projection.HostProject{"p": failed("old", hostsNow.Add(-2*time.Minute))}})
+	check("two hosts can't load p", "p", true, "box: bad profile", "mac: no key")
+	check("mac serves q", "q", false)
+	upsertHost(t, db, projection.Host{Name: "fixed", LastSeen: hostsNow, Projects: map[string]projection.HostProject{"p": {Served: hostsNow}}})
+	check("one host serves p", "p", false, "box: bad profile", "mac: no key")
 }
 
 // TestFR14AC2_CapableHostWaitText: the wait names the sorted capability

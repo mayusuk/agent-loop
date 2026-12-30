@@ -121,6 +121,9 @@ type ItemState struct {
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
 	GateFixes int `json:",omitempty"`
+	// GateFixKept is a gate fix that a provider hold refused after its
+	// record was posted, until any run starts (stopGateFix).
+	GateFixKept *KeptGateFix `json:",omitempty"`
 	// EnvironmentFixes counts the environment fixes since the item's last
 	// resume, for both coder stages (FR-3 AC6, TECHNICAL-SPEC §8.5).
 	EnvironmentFixes int `json:",omitempty"`
@@ -242,6 +245,10 @@ type Run struct {
 	// run is admitted (TECHNICAL-SPEC §8.4 rule 4).
 	GateFix    int    `json:",omitempty"`
 	GateFixKey string `json:",omitempty"`
+	// GateFixGoesOn: the run is of a gate fix that went on after a hold, so
+	// its record is posted and the fix is counted already. Its retries and
+	// crash reruns have it too.
+	GateFixGoesOn bool `json:",omitempty"`
 	// EnvironmentCheck is the failed check an environment fix answers: its
 	// run is in environment_failed mode. EnvironmentFix and
 	// EnvironmentFixKey are as GateFix and GateFixKey (TECHNICAL-SPEC §8.5
@@ -465,6 +472,10 @@ func (s ItemState) Clone() ItemState {
 	if s.Run != nil {
 		r := s.Run.clone()
 		c.Run = &r
+	}
+	if s.GateFixKept != nil {
+		f := *s.GateFixKept
+		c.GateFixKept = &f
 	}
 	c.Held = s.Held.clone()
 	c.Unchecked = slices.Clone(s.Unchecked)

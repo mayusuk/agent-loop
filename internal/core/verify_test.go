@@ -248,6 +248,24 @@ func TestFR3AC6_AFixRefusedByTheDailyLimitIsNotCounted(t *testing.T) {
 	}
 }
 
+// A provider hold can refuse a run before its first start, or when it asks
+// again for the slot it gave back (TECHNICAL-SPEC §6.3). Then its record is
+// posted, so it stays the same fix.
+func TestFR3AC6_AFixRefusedByAProviderHold(t *testing.T) {
+	for fix, recorded := range map[FixRecord]bool{"": false, FixNotPosted: false, FixPosted: true} {
+		h := newHarness(t, envPolicy()).start(nil).held("h1").env(EnvironmentFailed)
+		at := h.at()
+		h.do(ProviderLimitReached{At: at, RunID: h.runID(), Until: at.Time.Add(time.Hour), Fix: fix}).state(StateWaitingLimit)
+		if want := map[bool]int{false: 0, true: 1}[recorded]; h.s.EnvironmentFixes != want {
+			t.Errorf("recorded %v: %d fixes, want %d", recorded, h.s.EnvironmentFixes, want)
+		}
+		h.do(ProviderLimitEnded{At{Time: at.Time.Add(2 * time.Hour)}}).env(EnvironmentFailed)
+		if a := h.runStage(); (a.Status == nil) != recorded || a.Attempt != 1 || h.s.EnvironmentFixes != 1 {
+			t.Errorf("recorded %v: the fix after the hold = %+v, %d fixes", recorded, a, h.s.EnvironmentFixes)
+		}
+	}
+}
+
 func TestFR3AC4_AMovedHeadIsCheckedAgain(t *testing.T) {
 	h := newHarness(t, envPolicy()).start(nil).held("h1")
 	h.do(EnvironmentChecked{At: h.at(), RunID: h.s.Held.Check.RunID, Head: "h1", Moved: "h2", Answer: EnvironmentPassed}).state(StateVerifying)

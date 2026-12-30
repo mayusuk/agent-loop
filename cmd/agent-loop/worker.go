@@ -14,10 +14,9 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
-	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/runners"
-	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -87,8 +86,12 @@ type hostStore interface {
 	ClaimHost(ctx context.Context, h projection.Host, now time.Time) (bool, projection.Host, error)
 }
 
-// recordHost records the worker's name, capabilities, build and heartbeat
-// at now, keeping the host's last check (FR-11 AC4, FR-14 AC1). The build
+// projectLoads is the projects of a worker: why it couldn't load each, or ""
+// for one it serves.
+type projectLoads map[string]string
+
+// recordHost records the worker's name, capabilities, build, projects and
+// heartbeat at now, keeping the host's last check (FR-11 AC4, FR-14 AC1). The build
 // is this binary's release version, for the board's build wait
 // (TECHNICAL-SPEC §6.4). It refuses,
 // writing nothing, when a healthy host already uses the name with other
@@ -97,8 +100,16 @@ type hostStore interface {
 // capability sets (work plan #162 D7). The check and the write are one
 // conditional write, so two workers that start at the same moment can't
 // both pass it.
-func recordHost(ctx context.Context, db hostStore, name string, caps []string, now time.Time) error {
-	ok, holder, err := db.ClaimHost(ctx, projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now}, now)
+func recordHost(ctx context.Context, db hostStore, name string, caps []string, loads projectLoads, now time.Time) error {
+	h := projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now, Projects: map[string]projection.HostProject{}}
+	for project, reason := range loads {
+		if reason == "" {
+			h.Projects[project] = projection.HostProject{Served: now}
+		} else {
+			h.Projects[project] = projection.HostProject{Failed: now, Reason: reason}
+		}
+	}
+	ok, holder, err := db.ClaimHost(ctx, h, now)
 	if err != nil {
 		return err
 	}
@@ -120,8 +131,10 @@ func (e nameTakenError) Error() string {
 		e.name, strings.Join(e.holder, ","))
 }
 
-// runWorker runs the project's activities on its core queue and on every
-// stage queue of it that the capabilities cover (TECHNICAL-SPEC §3, §6.4).
+// runWorker runs the activities of every registered project that it can open
+// (PRODUCT-SPEC FR-15 AC5, TECHNICAL-SPEC §3, §6.4): each project's on that
+// project's core queue and on every stage queue of it that the capabilities
+// cover.
 func runWorker(args []string, stdout, stderr io.Writer) int {
 	const usage = "worker --capabilities <list> [--name <name>] [--config <path>]"
 	fl, cfg := newFlags("worker", stderr)
@@ -146,8 +159,7 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	name, prof, err := onlyProject(dep)
-	if err != nil {
+	if err := checkRegistered(dep); err != nil {
 		return fail(err)
 	}
 	ctx, stop := untilSignal()
@@ -155,43 +167,43 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if caps, err = withDocker(caps, func() bool { return runners.DockerReachable(ctx, nil) }); err != nil {
 		return fail(err)
 	}
+	return workProjects(ctx, dep, *cfg, host, caps, stdout, stderr)
+}
+
+// workProjects is the worker, once its name and capabilities are known, until
+// ctx ends. It returns the exit code, 1 when no project could be opened.
+func workProjects(ctx context.Context, dep *profile.Deployment, config, host string, caps []string, stdout, stderr io.Writer) int {
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "agent-loop worker: %v\n", err)
+		return 1
+	}
 	db, err := projection.Open(ctx, dep.Projection.Path)
 	if err != nil {
 		return fail(err)
 	}
 	defer db.Close()
-
-	backend, err := openBackend(dep.Secrets)
+	shared, err := newWorkerShared(dep, host, caps, db, stderr)
 	if err != nil {
 		return fail(err)
 	}
-	if err := checkKeychainTrust(ctx, backend, append(identitySecretNames(prof.Identities), agentSecretNames(prof)...), func(w string) {
+	if w := adHocWarning(ctx, shared.backend); w != "" {
 		fmt.Fprintf(stderr, "agent-loop worker: warning: %s\n", w)
-	}); err != nil {
-		return fail(err)
 	}
-	red := secrets.NewRedactor()
-	store, err := secrets.NewGitHubApps(backend, prof.Identities, red)
+	projects, err := shared.openAll(ctx)
+	defer func() {
+		for _, p := range projects {
+			p.close(ctx)
+		}
+	}()
+	shared.printSkipped(stderr, projects)
 	if err != nil {
 		return fail(err)
 	}
-	setup, tokens, err := resolveGitHub(ctx, store, prof.CodeHost.Repo, prof.BaseBranch)
-	defer tokens.Close(context.WithoutCancel(ctx))
-	if err != nil {
-		return fail(err)
+	usable := opened(projects)
+	if len(usable) == 0 {
+		return fail(errors.New("no registered project could be loaded"))
 	}
-	// An empty base_branch is the repository's default branch; from here
-	// the host, the workspace and the handler input all see the one value.
-	prof.BaseBranch = setup.BaseBranch
-	gh, err := newGitHubAdapters(name, prof, db, setup)
-	if err != nil {
-		return fail(err)
-	}
-	acts, err := newActivities(ctx, dep, name, prof, db, gh, setup, store, red, host)
-	if err != nil {
-		return fail(err)
-	}
-	onHost(acts, host, caps)
+	loads := shared.loads(projects)
 
 	c, err := dialTemporal(dep)
 	if err != nil {
@@ -210,67 +222,55 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	}
 	// A docker worker takes its instance lock now and refuses to start
 	// without it, so no run ever makes a container without the instance
-	// label (work plan #207 D7).
-	if slices.Contains(caps, dockerCapability) {
-		if d, ok := dockerRunner(acts.Runner); ok {
-			if err := d.Open(); err != nil {
-				return fail(err)
-			}
-			defer d.Close()
+	// label (work plan #207 D7). The lock and the sweep cover every project.
+	docker := slices.Contains(caps, dockerCapability)
+	if docker {
+		if err := shared.docker.Open(); err != nil {
+			return fail(err)
 		}
+		defer shared.docker.Close()
 	}
-	if err := claimName(ctx, db, host, caps, time.Now()); err != nil {
+	if err := claimName(ctx, db, host, caps, loads, time.Now()); err != nil {
 		return fail(err)
 	}
-	if slices.Contains(caps, dockerCapability) {
+	if docker {
 		// Containers a crashed run of this worker left go, now and every
 		// SweepInterval (NFR-7 AC1, work plan #207 D2).
-		if d, ok := dockerRunner(acts.Runner); ok {
-			go d.SweepEvery(ctx, runners.SweepInterval, func(m string) { fmt.Fprintf(stderr, "agent-loop worker: %s\n", m) })
-		}
+		go shared.docker.SweepEvery(ctx, runners.SweepInterval, func(m string) { fmt.Fprintf(stderr, "agent-loop worker: %s\n", m) })
 	}
 	onFatal, fatal := fatalSink()
-	// The worker refuses activities of any project but its own, so a
-	// workflow of a removed project never runs with this project's
-	// adapters (TECHNICAL-SPEC §6.1 "Project scoping", #477).
-	opts := workflows.ServeOnly(workflows.WorkerOptions(resolvedVersion()), []string{name})
+	opts := workflows.WorkerOptions(resolvedVersion())
 	opts.OnFatalError = onFatal       // a worker that stops polling stops the heartbeat (work plan #162 D2)
 	opts.DisableWorkflowWorker = true // the server runs the workflows
 	opts.Identity = fmt.Sprintf("%d@%s", os.Getpid(), host)
-	queues := workflows.WorkerQueues(name, caps, stageCaps(prof), prof.Environment.Set())
-	var workers []worker.Worker
-	defer func() {
-		for _, w := range slices.Backward(workers) {
-			w.Stop()
-		}
-	}()
-	poll := func(q string) error {
-		w, err := startWorker(c, q, opts, acts)
-		if err == nil {
-			workers = append(workers, w)
-		}
-		return err
+	begin := func(q string, o worker.Options, a *workflows.Activities) (worker.Worker, error) {
+		return startWorker(c, q, o, a)
 	}
-	for _, q := range queues {
-		if err := poll(q); err != nil {
+	var served []*servedProject
+	defer func() { stopAll(served) }()
+	var names, queues []string
+	for _, p := range usable {
+		s, err := p.serve(config, caps, opts, begin, db, stdout, stderr)
+		if err != nil {
 			return fail(err)
 		}
+		served = append(served, s)
+		names, queues = append(names, p.name), append(queues, s.queues...)
 	}
-	added := newItemWorkers(opts, func(q string, o worker.Options) (worker.Worker, error) {
-		return startWorker(c, q, o, acts)
-	})
-	defer added.close()
-	items := newQueueSet(name, caps, stageCaps(prof), queues, db, poll, added.start, stdout, stderr)
-	items.outdated = func() error { return stagesChanged(*cfg, prof) }
+	pollItems := func() {
+		for _, s := range served {
+			s.items.poll(ctx)
+		}
+	}
 	beat := func() error {
-		if err := heartbeat(ctx, check, db, host, caps, time.Now(), stderr); err != nil {
+		if err := heartbeat(ctx, check, db, host, caps, loads, time.Now(), stderr); err != nil {
 			return err
 		}
-		items.poll(ctx)
+		pollItems()
 		return nil
 	}
-	fmt.Fprintf(stdout, "agent-loop worker %s: project %s, capabilities %s, queues %s\n", host, name, strings.Join(caps, ","), strings.Join(queues, ", "))
-	items.poll(ctx)
+	fmt.Fprintf(stdout, "agent-loop worker %s: %s, capabilities %s, queues %s\n", host, projectsLabel(names), strings.Join(caps, ","), strings.Join(queues, ", "))
+	pollItems()
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
 	return heartbeatLoop(ctx, tick.C, fatal, beat, stderr)
@@ -279,8 +279,8 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 // claimName claims the worker's name before its queues start: it is the
 // first heartbeat, and it fails when the name is in use with other
 // capabilities (work plan #162 D7).
-func claimName(ctx context.Context, db hostStore, name string, caps []string, now time.Time) error {
-	return recordHost(ctx, db, name, caps, now)
+func claimName(ctx context.Context, db hostStore, name string, caps []string, loads projectLoads, now time.Time) error {
+	return recordHost(ctx, db, name, caps, loads, now)
 }
 
 // fatalSink is a Temporal worker's OnFatalError and the channel that
@@ -300,14 +300,14 @@ func fatalSink() (func(error), <-chan error) {
 // only when another healthy worker has taken the name with other
 // capabilities, which ends the worker (work plan #197 D1); other failures
 // can pass, so they are logged and the worker goes on.
-func heartbeat(ctx context.Context, check func(context.Context) error, db hostStore, host string, caps []string, now time.Time, stderr io.Writer) error {
+func heartbeat(ctx context.Context, check func(context.Context) error, db hostStore, host string, caps []string, loads projectLoads, now time.Time, stderr io.Writer) error {
 	hctx, cancel := context.WithTimeout(ctx, heartbeatInterval)
 	defer cancel()
 	if err := check(hctx); err != nil {
 		fmt.Fprintf(stderr, "agent-loop worker: Temporal isn't answering, so the host isn't marked seen: %v\n", err)
 		return nil
 	}
-	err := recordHost(ctx, db, host, caps, now)
+	err := recordHost(ctx, db, host, caps, loads, now)
 	var taken nameTakenError
 	if errors.As(err, &taken) {
 		return err
@@ -339,14 +339,4 @@ func heartbeatLoop(ctx context.Context, tick <-chan time.Time, fatal <-chan erro
 			}
 		}
 	}
-}
-
-// dockerRunner is the docker runner of a worker's runner, if it has one.
-func dockerRunner(r ports.Runner) (*runners.Docker, bool) {
-	b, ok := r.(runners.ByRunner)
-	if !ok {
-		return nil, false
-	}
-	d, ok := b.Docker.(*runners.Docker)
-	return d, ok
 }

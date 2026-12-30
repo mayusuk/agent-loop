@@ -89,7 +89,7 @@ func newLiveMint(t *testing.T) *liveMint {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

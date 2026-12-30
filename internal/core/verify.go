@@ -577,9 +577,10 @@ func (d *decision) fixMoved(head string) {
 }
 
 // newFixCount starts the count of environment fixes again, on every owner
-// resume that posts a record (TECHNICAL-SPEC §8.5).
+// resume that posts a record (TECHNICAL-SPEC §8.5), and drops a gate fix that
+// was to go on, since its count starts again too.
 func (d *decision) newFixCount() {
-	d.s.EnvironmentFixes = 0
+	d.s.EnvironmentFixes, d.s.GateFixKept = 0, nil
 	if d.s.Held != nil {
 		d.s.Held.Fix = nil
 	}

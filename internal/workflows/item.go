@@ -616,11 +616,15 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 		a.Head, checked = head.Head, head.Report.Head
 	}
 	slots := slotsOn(ctx)
-	adm, ok := w.admitSlots(ctx, AdmitRequest{RunID: a.RunID, Agent: true, Slots: slots, Stage: a.Stage, Bypass: a.Bypass})
+	ask := AdmitRequest{RunID: a.RunID, Agent: true, Slots: slots, Stage: a.Stage, Bypass: a.Bypass}
+	slot := &runSlot{project: w.in.Settings.Project, workflowID: w.in.WorkflowID, runID: a.RunID, on: slots, held: true,
+		ask: func(ctx workflow.Context) (AdmissionReply, bool) {
+			ask.Again = true
+			return w.admitSlots(ctx, ask)
+		}}
+	adm, ok := w.admitSlots(ctx, ask)
 	if !ok {
-		if slots {
-			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
-		}
+		slot.release(ctx)
 		return nil, ""
 	}
 	if adm.Admission == core.AdmitWaitingLimit {
@@ -629,7 +633,10 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	if a.Status != nil {
 		// A gate or environment fix's record, now that the run is
 		// admitted (TECHNICAL-SPEC §8.4 rule 4, §8.5 rule 4).
-		w.log(workflow.ExecuteActivity(cctx, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}).Get(ctx, nil))
+		w.log(slot.execute(cctx, nil, acts.PostStatus, StatusRequest{Item: w.in.Item, Claim: w.in.Claim, Action: *a.Status}))
+		if slot.refused != nil {
+			return w.refused(ctx, a, checked, slot.refusedAgain(ctx, core.FixNotPosted)), ""
+		}
 	}
 
 	run := projection.StageRun{RunID: a.RunID, Item: w.in.Item, Stage: a.Stage, Attempt: a.Attempt, Started: workflow.Now(ctx)}
@@ -646,9 +653,10 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 	rs := a
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, Item: w.in.Item, ItemURL: w.in.ItemURL, ItemType: w.in.ItemType, Claim: w.in.Claim, Run: rs, Checked: checked}
-	e, rep, ok := stageRun(ctx, w.in.Settings, run, req, dec)
-	if slots {
-		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
+	e, rep, ok := stageRun(ctx, w.in.Settings, run, req, dec, slot)
+	slot.release(ctx)
+	if slot.refused != nil {
+		return w.refused(ctx, a, checked, e), ""
 	}
 	// The resolves come after the run's end is recorded, so their retries
 	// don't count as run time. They still come before the core's next
@@ -664,10 +672,11 @@ func (w *itemWF) runStage(ctx workflow.Context, a core.RunStage, dec *DecisionRe
 // the run's start, runs RunStage on the stage's capability queue, maps a
 // time limit to StageTimedOut and a lost heartbeat or a run that couldn't
 // be made to StageCrashed (same attempt, D42), reports the run's cost to the
-// project and records the run's end. A run that a worker without Docker hands
-// back is queued once more, with docker (§6.4). ok is false when the run errored
-// or was stopped.
-func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest) (core.Event, StageReport, bool) {
+// project, gives its slot back and records the run's end. A run that a worker
+// without Docker hands back is queued once more, with docker (§6.4). ok is
+// false when the run errored, was stopped or was refused a slot when it asked
+// again.
+func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req StageRequest, dec *DecisionRequest, slot *runSlot) (core.Event, StageReport, bool) {
 	cctx := coreOpts(ctx, s.Project)
 	// The run is recorded with the capabilities its queue is named from,
 	// the item's own (TECHNICAL-SPEC §6.4, work plan #525 D9). An
@@ -679,9 +688,9 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 		}
 	}
 	if dec != nil && workflow.GetVersion(ctx, runStartWithDecisionVersion, workflow.DefaultVersion, 1) >= 1 {
-		logErr(workflow.ExecuteActivity(cctx, acts.RunStartedWithDecision, RunStartRequest{Run: run, Decision: *dec}).Get(ctx, nil))
+		logErr(slot.execute(cctx, nil, acts.RunStartedWithDecision, RunStartRequest{Run: run, Decision: *dec}))
 	} else {
-		logErr(workflow.ExecuteActivity(cctx, acts.RunStarted, run).Get(ctx, nil))
+		logErr(slot.execute(cctx, nil, acts.RunStarted, run))
 	}
 	a := req.Run
 	// Temporal doesn't compare an activity's input on replay, so this needs
@@ -689,17 +698,18 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 	req.HandBack = true
 	opts := stageOptions(s, a.Stage)
 	var rep StageReport
-	err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opts), acts.RunStage, req).Get(ctx, &rep)
+	err := slot.execute(workflow.WithActivityOptions(ctx, opts), &rep, acts.RunStage, req)
 	if err == nil && rep.NeedsDocker && workflow.GetVersion(ctx, handBackVersion, workflow.DefaultVersion, 1) >= 1 {
 		// The same run waits for a worker with Docker: no new admission, so
-		// it keeps its agent-run slot and its daily-limit unit. It is recorded
-		// first, because workers find the queue there (PRODUCT-SPEC FR-14 AC5,
-		// work plan #650 D2, D4).
+		// it keeps its agent-run slot and its daily-limit unit, unless no
+		// worker takes it in time (runSlot.execute). It is recorded first,
+		// because workers find the queue there (PRODUCT-SPEC FR-14 AC5, work
+		// plan #650 D2, D4).
 		caps := withDockerCap(run.Caps)
-		logErr(workflow.ExecuteActivity(cctx, acts.RunHandedBack, RunCaps{RunID: a.RunID, Caps: caps}).Get(ctx, nil))
+		logErr(slot.execute(cctx, nil, acts.RunHandedBack, RunCaps{RunID: a.RunID, Caps: caps}))
 		opts.TaskQueue = ProjectQueue(s.Project, CapabilityQueue(caps))
 		req.HandBack, rep = false, StageReport{}
-		err = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, opts), acts.RunStage, req).Get(ctx, &rep)
+		err = slot.execute(workflow.WithActivityOptions(ctx, opts), &rep, acts.RunStage, req)
 	}
 	end := RunEnd{RunID: a.RunID, LogPath: rep.LogPath}
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
@@ -708,6 +718,11 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 	switch {
 	case ctx.Err() != nil:
 		end.Result = "stopped"
+	case slot.refused != nil:
+		// Nothing ran: no attempt and no crash rerun. The run after the
+		// hold is a new one (TECHNICAL-SPEC §6.3).
+		end.Result = slot.refused.Reason
+		e = slot.refusedAgain(ctx, core.FixPosted)
 	case err != nil:
 		var te *temporal.TimeoutError
 		if errors.As(err, &te) && te.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE {
@@ -738,6 +753,11 @@ func stageRun(ctx workflow.Context, s ItemSettings, run projection.StageRun, req
 	end.Ended = workflow.Now(ctx)
 	if end.Result == "" {
 		end.Result = contract.ReasonWorkerLost
+	}
+	// The record of the end can wait for a host itself, so the slot goes
+	// back first (TECHNICAL-SPEC §6.3 "The end of a run").
+	if slot.on && workflow.GetVersion(ctx, releaseAtEndVersion, workflow.DefaultVersion, 1) >= 1 {
+		slot.release(ctx)
 	}
 	logErr(workflow.ExecuteActivity(dctx, acts.RunFinished, end).Get(dctx, nil))
 	return e, rep, err == nil && ctx.Err() == nil
@@ -851,10 +871,10 @@ func (w *itemWF) merge(ctx workflow.Context, a core.Merge) core.Event {
 }
 
 // stageOptions are RunStage's activity options: the project's queue for the
-// stage's capabilities, its time limit from the start, one attempt, and no
-// schedule-to-start or schedule-to-close timeout, so a stage queued for a
-// capable host waits there without using an attempt or its time limit
-// (FR-14 AC2, TECHNICAL-SPEC §6.4, work plan #162 D3).
+// stage's capabilities, its time limit from the start and one attempt. A
+// stage queued for a capable host waits there without using an attempt or its
+// time limit (FR-14 AC2, TECHNICAL-SPEC §6.4, work plan #162 D3); runSlot adds
+// the limit after which it waits without its slot.
 func stageOptions(s ItemSettings, stage contract.Stage) workflow.ActivityOptions {
 	return workflow.ActivityOptions{
 		TaskQueue:           ProjectQueue(s.Project, CapabilityQueue(s.StageCaps[stage])),

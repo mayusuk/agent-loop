@@ -187,29 +187,26 @@ func TestT12_CheckKeychainTrust(t *testing.T) {
 		t.Fatalf("names = %q", names)
 	}
 	s := useTrustStore(t, adHocSig)
-	var warned []string
-	warn := func(w string) { warned = append(warned, w) }
-	if err := checkKeychainTrust(ctx, s, names, warn); err != nil {
-		t.Fatal(err)
+	check := func(b secrets.Backend) (warning string, err error) {
+		return adHocWarning(ctx, b), checkItemTrust(ctx, b, names)
 	}
-	if len(warned) != 1 || !strings.Contains(warned[0], "agent-loop sign") {
-		t.Fatalf("an ad-hoc build: warnings %q", warned)
+	if w, err := check(s); err != nil || !strings.Contains(w, "agent-loop sign") {
+		t.Fatalf("an ad-hoc build: %v, warning %q", err, w)
 	}
-	warned = nil
 	runningSignature = func(context.Context) (secrets.CodeSignature, error) { return stableSig, nil }
 	s.stale["github-app/p/coder/app_id"] = true
-	if err := checkKeychainTrust(ctx, s, names, warn); err == nil || !strings.Contains(err.Error(), "github-app/p/coder/app_id") || len(warned) != 0 {
-		t.Fatalf("a stale item: %v, warnings %q", err, warned)
+	if w, err := check(s); err == nil || !strings.Contains(err.Error(), "github-app/p/coder/app_id") || w != "" {
+		t.Fatalf("a stale item: %v, warning %q", err, w)
 	}
 	// The env/file store and other systems have nothing to check.
 	env := &secrets.EnvFile{Path: "/nonexistent"}
 	runningSignature = func(context.Context) (secrets.CodeSignature, error) { return adHocSig, nil }
-	if err := checkKeychainTrust(ctx, env, names, warn); err != nil || len(warned) != 0 {
-		t.Fatalf("envfile: %v, %q", err, warned)
+	if w, err := check(env); err != nil || w != "" {
+		t.Fatalf("envfile: %v, %q", err, w)
 	}
 	goos = "linux"
-	if err := checkKeychainTrust(ctx, s, names, warn); err != nil || len(warned) != 0 {
-		t.Fatalf("linux: %v, %q", err, warned)
+	if w, err := check(s); err != nil || w != "" {
+		t.Fatalf("linux: %v, %q", err, w)
 	}
 }
 

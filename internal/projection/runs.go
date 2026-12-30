@@ -294,6 +294,10 @@ type Host struct {
 	// worker that records no build, one older than 0.5.0 (work plan #529
 	// D2, D9). Zero when there was none.
 	UnknownBuildSeen time.Time
+	// Projects is what workers under this name last recorded of each project.
+	// A heartbeat gives only the projects it has something to record of, and
+	// the others are kept.
+	Projects map[string]HostProject
 }
 
 // RunsBuild reports whether a worker of build b heartbeated under this
@@ -354,11 +358,15 @@ func (p *DB) UpsertHost(ctx context.Context, h Host) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id, unknown_build_seen)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
+	projects, err := p.nextProjects(ctx, tx, h)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id, unknown_build_seen, projects)
+		VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
 		last_seen = excluded.last_seen, last_check = excluded.last_check, build_id = excluded.build_id,
-		unknown_build_seen = excluded.unknown_build_seen`,
-		h.Name, string(caps), nanos(h.LastSeen), h.LastCheck, builds, unknown); err != nil {
+		unknown_build_seen = excluded.unknown_build_seen, projects = excluded.projects`,
+		h.Name, string(caps), nanos(h.LastSeen), h.LastCheck, builds, unknown, projects); err != nil {
 		return fmt.Errorf("projection: host: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -441,7 +449,8 @@ func newestBuild(builds map[string]int64) int64 {
 // claim one name at the same moment with different capabilities, only the
 // first wins (work plan #162 D7). When the claim fails, it returns false
 // and the host that holds the name. The build is kept beside the builds of
-// other workers under the name (nextBuilds, work plan #529 D9).
+// other workers under the name (nextBuilds, work plan #529 D9), and so are
+// the projects (nextProjects).
 func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, error) {
 	if h.Name == "" {
 		return false, Host{}, errors.New("projection: host: no name")
@@ -459,11 +468,16 @@ func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, 
 	if err != nil {
 		return false, Host{}, err
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id, unknown_build_seen)
-		VALUES (?, ?, ?, '', ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
-		last_seen = excluded.last_seen, build_id = excluded.build_id, unknown_build_seen = excluded.unknown_build_seen
+	projects, err := p.nextProjects(ctx, tx, h)
+	if err != nil {
+		return false, Host{}, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO hosts (name, capabilities, last_seen, last_check, build_id, unknown_build_seen, projects)
+		VALUES (?, ?, ?, '', ?, ?, ?) ON CONFLICT (name) DO UPDATE SET capabilities = excluded.capabilities,
+		last_seen = excluded.last_seen, build_id = excluded.build_id, unknown_build_seen = excluded.unknown_build_seen,
+		projects = excluded.projects
 		WHERE hosts.capabilities = excluded.capabilities OR hosts.last_seen = 0 OR hosts.last_seen < ?`,
-		h.Name, string(caps), nanos(h.LastSeen), builds, unknown, now.Add(-HostHealthWindow).UnixNano())
+		h.Name, string(caps), nanos(h.LastSeen), builds, unknown, projects, now.Add(-HostHealthWindow).UnixNano())
 	if err != nil {
 		return false, Host{}, fmt.Errorf("projection: host: %w", err)
 	}
@@ -494,7 +508,7 @@ func (p *DB) ClaimHost(ctx context.Context, h Host, now time.Time) (bool, Host, 
 // last seen by a worker that records no build, so UnknownBuildSeen is at
 // least that last_seen (work plan #529 D9).
 func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT name, capabilities, last_seen, last_check, build_id, unknown_build_seen FROM hosts ORDER BY name`)
+	rows, err := p.db.QueryContext(ctx, `SELECT name, capabilities, last_seen, last_check, build_id, unknown_build_seen, projects FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("projection: hosts: %w", err)
 	}
@@ -502,9 +516,9 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 	var out []Host
 	for rows.Next() {
 		var h Host
-		var caps, stored string
+		var caps, stored, projects string
 		var seen, unknown int64
-		if err := rows.Scan(&h.Name, &caps, &seen, &h.LastCheck, &stored, &unknown); err != nil {
+		if err := rows.Scan(&h.Name, &caps, &seen, &h.LastCheck, &stored, &unknown, &projects); err != nil {
 			return nil, fmt.Errorf("projection: hosts: %w", err)
 		}
 		if err := json.Unmarshal([]byte(caps), &h.Capabilities); err != nil {
@@ -523,6 +537,12 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 			unknown = max(unknown, seen)
 		}
 		h.UnknownBuildSeen = fromNanos(unknown)
+		for name, hp := range p.hostProjects(h.Name, projects) {
+			if h.Projects == nil {
+				h.Projects = map[string]HostProject{}
+			}
+			h.Projects[name] = HostProject{Served: fromNanos(hp.Served), Failed: fromNanos(hp.Failed), Reason: hp.Reason}
+		}
 		out = append(out, h)
 	}
 	if err := rows.Err(); err != nil {

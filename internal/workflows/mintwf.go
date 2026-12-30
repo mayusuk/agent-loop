@@ -184,9 +184,10 @@ func (w *mintWF) do(a core.Action) error {
 
 // admit asks the project for the mint run's daily-limit unit, as an agent
 // stage that takes no WIP slot (FR-16 AC3, work plan #158 D5). A pause
-// holds the answer. ok is false when the workflow was cancelled.
-func (w *mintWF) admit(ctx workflow.Context, runID string, slots bool) (AdmissionReply, bool) {
-	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true, Slots: slots, Stage: contract.StageMint}
+// holds the answer. again is AdmitRequest.Again. ok is false when the workflow
+// was cancelled.
+func (w *mintWF) admit(ctx workflow.Context, runID string, slots, again bool) (AdmissionReply, bool) {
+	req := AdmitRequest{WorkflowID: w.in.WorkflowID, Item: w.s.MintID, RunID: runID, Agent: true, Mint: true, Slots: slots, Stage: contract.StageMint, Again: again}
 	for {
 		err := workflow.SignalExternalWorkflow(ctx, ProjectID(w.in.Settings.Project), "", SignalAdmit, req).Get(ctx, nil)
 		if err == nil {
@@ -221,11 +222,11 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 	ctx := w.ctx
 	// The mint run takes an agent-run slot and no WIP slot (FR-16 AC2).
 	slots := slotsOn(ctx)
-	adm, ok := w.admit(ctx, a.RunID, slots)
+	slot := &runSlot{project: w.in.Settings.Project, workflowID: w.in.WorkflowID, runID: a.RunID, on: slots, held: true,
+		ask: func(ctx workflow.Context) (AdmissionReply, bool) { return w.admit(ctx, a.RunID, slots, true) }}
+	adm, ok := w.admit(ctx, a.RunID, slots, false)
 	if !ok {
-		if slots {
-			releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
-		}
+		slot.release(ctx)
 		return nil
 	}
 	if adm.Admission == core.AdmitWaitingLimit {
@@ -235,10 +236,8 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 	rs := a
 	rs.Deadline = time.Time{}
 	req := StageRequest{WorkflowID: w.in.WorkflowID, MintID: w.s.MintID, Run: rs}
-	e, _, _ := stageRun(ctx, w.in.Settings, run, req, nil)
-	if slots {
-		releaseSlot(ctx, w.in.Settings.Project, w.in.WorkflowID, a.RunID)
-	}
+	e, _, _ := stageRun(ctx, w.in.Settings, run, req, nil, slot)
+	slot.release(ctx)
 	return e
 }
 

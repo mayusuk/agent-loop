@@ -96,7 +96,7 @@ func TestFR13AC4_WorkerHostRerunsWithTheRerunToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, prof, err := onlyProject(dep)
+	name, prof, err := loadOnly(dep)
 	if err != nil {
 		t.Fatal(err)
 	}

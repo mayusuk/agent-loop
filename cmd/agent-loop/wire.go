@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -16,43 +14,20 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/core"
-	"github.com/mayusuk/agent-loop/internal/notify"
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
-	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 	"github.com/mayusuk/agent-loop/internal/workspace"
 )
 
-// checkOneProject refuses a deployment with no project or more than one.
-// v0.1 runs one project (PRODUCT-SPEC §12; FR-15 is v0.3): the activities of
-// a worker are named by method, so two projects' activities on one core
-// queue would act on each other's repositories (work plan D8). The server
-// itself has no such limit (serveProjects).
-func checkOneProject(dep *profile.Deployment) error {
-	switch names := dep.ProjectNames(); len(names) {
-	case 0:
+// checkRegistered refuses a deployment with no project.
+func checkRegistered(dep *profile.Deployment) error {
+	if len(dep.ProjectNames()) == 0 {
 		return errors.New("no project is registered in the deployment config: run agent-loop init in the repository")
-	case 1:
-		return nil
-	default:
-		return fmt.Errorf("projects %v are registered, but v0.1 runs one project per deployment (FR-15 is v0.3)", names)
 	}
-}
-
-// onlyProject returns the one registered project (checkOneProject).
-func onlyProject(dep *profile.Deployment) (string, *profile.Profile, error) {
-	if err := checkOneProject(dep); err != nil {
-		return "", nil, err
-	}
-	name := dep.ProjectNames()[0]
-	profs, err := dep.LoadProjects()
-	if err != nil {
-		return "", nil, err
-	}
-	return name, profs[name], nil
+	return nil
 }
 
 // githubSetup is what the GitHub adapters need beyond the profile: the API,
@@ -265,7 +240,7 @@ func (l *lazyToken) Token(ctx context.Context) (ports.Token, error) {
 // closes them.
 func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo, base string) (githubSetup, *secrets.Run, error) {
 	tokens := secrets.NewRun(store)
-	g := githubSetup{Tokens: map[ports.Identity]github.TokenSource{}, Permissions: store}
+	g := githubSetup{BaseURL: githubAPI, Tokens: map[ports.Identity]github.TokenSource{}, Permissions: store}
 	for _, id := range []ports.Identity{ports.IdentityLoop, ports.IdentityCoder, ports.IdentityReviewer} {
 		s, err := clientScope(id, repo)
 		if err != nil {
@@ -282,7 +257,7 @@ func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo, base st
 		return g, tokens, err
 	}
 	g.Rerun = &lazyToken{run: tokens, id: id, scope: s}
-	c, err := github.NewClient(github.ClientConfig{Repo: repo, Tokens: g.Tokens})
+	c, err := github.NewClient(github.ClientConfig{BaseURL: g.BaseURL, Repo: repo, Tokens: g.Tokens})
 	if err != nil {
 		return g, tokens, err
 	}
@@ -312,50 +287,6 @@ func resolveGitHub(ctx context.Context, store *secrets.GitHubApps, repo, base st
 		}
 	}
 	return g, tokens, nil
-}
-
-// newActivities builds the worker's activities for the project, with the
-// coder-run store shared with the host.
-func newActivities(ctx context.Context, dep *profile.Deployment, name string, p *profile.Profile, db *projection.DB,
-	gh *githubAdapters, g githubSetup, store ports.SecretStore, red *secrets.Redactor, host string) (*workflows.Activities, error) {
-	approvals, err := gh.Host.RequiredApprovals(ctx)
-	if err != nil {
-		return nil, err
-	}
-	git, err := workspace.New("")
-	if err != nil {
-		return nil, err
-	}
-	// The fetch uses the client's coder token, which reads contents and
-	// can't push (work plan D16).
-	if coder := g.Tokens[ports.IdentityCoder]; coder != nil {
-		git.Auth = func(ctx context.Context, _ ports.RepoRef) (ports.Token, error) { return coder.Token(ctx) }
-	}
-	local, err := runners.NewLocal(dep, red)
-	if err != nil {
-		return nil, err
-	}
-	// A docker stage runs only on a worker that advertises docker, which
-	// it does only when the daemon answers (FR-14 AC2, work plan #164 D9).
-	runner := runners.ByRunner{Local: local, Docker: &runners.Docker{Redactor: red, Worker: host}}
-	note, warnings, err := notify.New(dep.Notifiers, notify.Options{})
-	if err != nil {
-		return nil, err
-	}
-	for _, w := range warnings {
-		fmt.Fprintln(os.Stderr, "agent-loop worker:", w)
-	}
-	runsDir := filepath.Join(git.Root, "results")
-	if err := os.MkdirAll(runsDir, 0o700); err != nil {
-		return nil, err
-	}
-	a := projectActivities(activityConfig(name, p, g.Identities, approvals > 0, runsDir), gh, db)
-	if a.AgentSecrets, err = secrets.Open(dep.Secrets); err != nil {
-		return nil, err
-	}
-	a.Environments = runner
-	a.Workspace, a.Runner, a.Secrets, a.Git, a.Notifier, a.Redactor = git, runner, store, git, note, red
-	return a, nil
 }
 
 // projectActivities are the activities' adapters and stores: the coder

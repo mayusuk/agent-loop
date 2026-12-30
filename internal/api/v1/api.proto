@@ -90,6 +90,20 @@ message ProjectBoard {
   // and empty for a loaded one (FR-11 AC1, FR-15 AC5, work plan #667 D1).
   // The other fields are still filled when its workflow runs.
   string not_loaded = 14;
+  // hosts_not_loaded are the healthy hosts whose worker couldn't load the
+  // project within the last minute, by host name (FR-11 AC4, FR-15 AC5,
+  // TECHNICAL-SPEC §10).
+  repeated HostNotLoaded hosts_not_loaded = 15;
+  // no_host is set when no healthy host serves the project, also because no
+  // worker runs. Nothing of the project moves then.
+  bool no_host = 16;
+}
+
+// HostNotLoaded is why the worker on a host couldn't load a project, on one
+// line.
+message HostNotLoaded {
+  string host = 1;
+  string reason = 2;
 }
 
 // BoardPlan is one planning wait on the board (work plan #158 D8).
