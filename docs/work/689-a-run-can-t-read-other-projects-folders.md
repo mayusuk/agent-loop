@@ -3,7 +3,7 @@
 **Issue:** [#689](https://github.com/mayusuk/agent-loop/issues/689) (feature)
 **Branch:** `issue/689-a-run-can-t-read-other-projects-folders`
 **Base:** `origin/main @ 1c20795` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -39,7 +39,7 @@ What the real sandbox does (Claude Code 2.1.358 on macOS; `@anthropic-ai/sandbox
 
 - [x] The settings and the runner, with their tests, the golden file and the handlers' copy
 - [x] The live test with the real sandbox
-- [ ] TECHNICAL-SPEC and the guide
+- [x] TECHNICAL-SPEC and the guide
 
 ## Acceptance criteria
 
@@ -69,4 +69,4 @@ What the real sandbox does (Claude Code 2.1.358 on macOS; `@anthropic-ai/sandbox
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The live test passes on macOS with Claude Code 2.1.358, and it fails, as do the unit tests, when the rule is taken out. On Linux the same rule was tried with `@anthropic-ai/sandbox-runtime` in a container, not with Claude Code itself. `docs/GETTING-STARTED.md` "Several projects" and TECHNICAL-SPEC §3, §7.2 and §7.3 describe the rule. The changelog has no 0.7.0 section yet, so the release adds the entry. No follow-up issue was filed; D5 is open for the owner.

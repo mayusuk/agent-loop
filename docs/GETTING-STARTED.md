@@ -183,7 +183,7 @@ Two limits keep many workers from running too much at once: `limits.agent_runs` 
 
 ### Several projects
 
-One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ.
+One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ. The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Claude's own file tools, such as Read, are refused files outside the run by default, but a rule in your `~/.claude/settings.json` that allows `Read` everywhere opens them. Your other files, such as a checkout in `~/code`, stay readable to every project's agents.
 
 The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why when it starts:
 
