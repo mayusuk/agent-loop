@@ -3,7 +3,7 @@
 **Issue:** [#669](https://github.com/mayusuk/agent-loop/issues/669) (feature)
 **Branch:** `issue/669-add-and-remove-projects-while-the`
 **Base:** `origin/main @ 1c20795` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -27,13 +27,13 @@ Projects are added and removed while the server and the workers run. `project re
 
 ## Steps
 
-- [ ] 1. Projection and the settings hash: every worker's settings under a name (R18).
-- [ ] 2. The deployment config is replaced with a rename.
-- [ ] 3. Server: `project reload` loads, starts and drops projects, and names hosts with older settings.
-- [ ] 4. `project remove` and `init` tell a running server.
-- [ ] 5. Worker: open, retry and close projects on the heartbeat.
-- [ ] 6. Live test: add a project with `init` and remove it while the other's stage runs.
-- [ ] 7. Specs (R18) and user docs.
+- [x] 1. Projection and the settings hash: every worker's settings under a name (R18).
+- [x] 2. The deployment config is replaced with a rename.
+- [x] 3. Server: `project reload` loads, starts and drops projects, and names hosts with older settings.
+- [x] 4. `project remove` and `init` tell a running server.
+- [x] 5. Worker: open, retry and close projects on the heartbeat.
+- [x] 6. Live test: add a project with `init` and remove it while the other's stage runs.
+- [x] 7. Specs (R18) and user docs.
 
 ## Acceptance criteria
 
@@ -49,6 +49,13 @@ Projects are added and removed while the server and the workers run. `project re
 ## Decisions
 
 - **D1** [gap] TECHNICAL-SPEC §6.4 "Older settings", §10 `hosts` (R18 of #677): `projects` keeps the settings hash of each worker under the name, with its last heartbeat, by an ID the worker makes at its start. `project reload` names the host when any hash of the last minute differs. A heartbeat replaces all that its worker recorded, and a worker that stops takes its records out. Why: the review's fix, one time for each hash, would name a host for a minute after its owner restarted the worker as told.
+- **D2** [gap] TECHNICAL-SPEC §11 "Project reload" gives no words for a load or a drop. The reply has the new fields `loaded`, `dropped`, `running` and `older_hosts`. The command prints `Loaded <project> and started project/<project>. Running workers load it on their next heartbeat, within 15 seconds.`, or `Dropped <project>: it isn't in the deployment config any more.` with the workflows that still run.
+- **D3** [reading] INTEGRATION-SPEC §12.2 step 9: a declined load counts as a skipped step, as in every other step of `init`, so `init` exits 1 and prints the reload command.
+- **D4** [reading] TECHNICAL-SPEC §7.2 "Unattended commands", §11: the server checks the Keychain trust of a new project before the validation, which reads its secrets and would wait at a password prompt. The problem has the code `secrets_unreadable`.
+- **D5** [gap] TECHNICAL-SPEC §6.4 "Loading projects" gives no limit for opening a project. A worker does it beside its heartbeat, one project at a time, and gives up after 1 minute, so a host that doesn't answer delays neither the heartbeat nor, for longer than that, the other projects.
+- **D6** [gap] TECHNICAL-SPEC §6.4 says that a closed project's tokens are revoked, not what happens when GitHub can't be reached. The worker tries again on each heartbeat for an hour, when the tokens have expired.
+- **D7** [gap] TECHNICAL-SPEC §11 "Project remove": the error "nothing to remove" also names `agent-loop project reload <name>`, because a server that didn't answer the removal can still show the project.
+- **D8** [reading] TECHNICAL-SPEC §11: "every reload checks that no other project uses a repository" is #670's, with the check at the start. Until it merges, a reload loads a project whose repository another one uses.
 
 ## Verification
 
@@ -61,4 +68,8 @@ Projects are added and removed while the server and the workers run. `project re
 
 ## Outcome
 
-In progress.
+- All steps and acceptance criteria are done. No workflow code changed, so the histories of 0.5.0 and 0.6.0 replay as before.
+- Live, on Temporal dev servers of the tests' own: `init` added a project to a running server and worker while a stage of the other ran, and `project remove` took it away while its own stage ran. The other's stage was one run from start to result. An entry deleted by hand ended its run as `worker_lost`, and the item went on when the entry was back.
+- R18 of #677 is settled in TECHNICAL-SPEC §6.4 and §10 (D1), and #687 settled R19, so this closes #677.
+- Left to #670: the check that no two projects share a repository (D8).
+- `CHANGELOG.md` has no section for 0.7.0 yet: the release task of the plan writes it.

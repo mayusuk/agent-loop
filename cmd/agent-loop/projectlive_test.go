@@ -434,20 +434,15 @@ func TestFR15AC6_InitNamesTheReloadWhenTheServerDidntLoadTheProject(t *testing.T
 		t.Errorf("declined: exit %d, running %v\n%s", code, c.running, out)
 	}
 	// A project that isn't valid isn't offered to the server.
-	prof := filepath.Join(e.repo, ".agent-loop.toml")
-	good, err := os.ReadFile(prof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(prof, []byte("wip = 99\n"+string(good)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	perms := e.srv.AppBySlug("widgets-coder").Permissions
+	perms["administration"] = "read"
 	if code, out, _ = e.run(t, "", "--yes"); code == 0 || strings.Contains(out, "have the running server load project") || strings.Contains(out, "server start") {
 		t.Errorf("not valid: exit %d\n%s", code, out)
 	}
-	if err := os.WriteFile(prof, good, 0o600); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(out, "fix the problems above, then have the running server load it: agent-loop project reload widgets") {
+		t.Errorf("not valid:\n%s", out)
 	}
+	delete(perms, "administration")
 	svc.Reloader = refusingReloader{}
 	code, out, _ = e.run(t, "", "--yes")
 	if code != 1 || !strings.Contains(out, "error   clash: another project uses the repository") || !strings.Contains(out, later) {

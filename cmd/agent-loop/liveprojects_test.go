@@ -269,7 +269,7 @@ func TestFR15AC6_AWorkerServesOnWithNoProjects(t *testing.T) {
 }
 
 // TestFR15AC6_AWorkerKeepsItsProjectsWhenTheConfigCantBeRead: a broken or
-// missing config changes nothing and is logged once for each reason, and one
+// missing config changes nothing and is logged once until it can be read again, and one
 // that is empty for a moment, as an editor can leave it, closes nothing (#665
 // D19).
 func TestFR15AC6_AWorkerKeepsItsProjectsWhenTheConfigCantBeRead(t *testing.T) {
@@ -288,9 +288,10 @@ func TestFR15AC6_AWorkerKeepsItsProjectsWhenTheConfigCantBeRead(t *testing.T) {
 	const line = "the deployment config can't be read, so no project is added or removed: "
 	for i, spoil := range []func(){func() { write([]byte("[projects\n")) }, func() { _ = os.Remove(two.cfg) }} {
 		spoil()
-		for range 3 {
-			l.step(ctx)
-		}
+		l.step(ctx)
+		l.step(ctx)
+		write([]byte("projects = 3\n")) // broken in another way
+		l.step(ctx)
 		l.want(t, "with an unreadable config", twoNames)
 		if n := strings.Count(l.errOut.String(), line); n != i+1 {
 			t.Errorf("logged %d time(s), want %d:\n%s", n, i+1, l.errOut)

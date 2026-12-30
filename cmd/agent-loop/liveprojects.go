@@ -194,6 +194,9 @@ func (l *liveProjects) entries(ctx context.Context) (entries map[string]profile.
 		dep, err = withProjectsNow(l.shared.dep)
 	}
 	if err != nil {
+		if l.said[""] != "" {
+			return nil, false // logged already, maybe with another reason
+		}
 		l.sayOnce("", fmt.Sprintf("the deployment config can't be read, so no project is added or removed: %s", strings.Join(problemLines(err), "; ")))
 		return nil, false
 	}
