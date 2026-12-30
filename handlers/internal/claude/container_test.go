@@ -120,6 +120,11 @@ func TestT8_ModeArgs(t *testing.T) {
 	if got := strings.Join(Mode{Settings: "/s.json"}.Args(agent, "go"), " "); got != strings.Join(Args(agent, "go", "/s.json"), " ") {
 		t.Errorf("settings args = %q", got)
 	}
+	// The read lock goes before "--", so it isn't part of the prompt.
+	got = strings.Join(Mode{Settings: "/s.json", ReadLock: "{}"}.Args(agent, "--go"), " ")
+	if want := "--effort high -p --output-format json --permission-mode acceptEdits --settings /s.json --managed-settings {} -- --go"; got != want {
+		t.Errorf("args with a read lock = %q, want %q", got, want)
+	}
 	if got := strings.Join(Mode{}.Args(nil, "go"), " "); got != strings.Join(Args(nil, "go", ""), " ") {
 		t.Errorf("unsandboxed args = %q", got)
 	}

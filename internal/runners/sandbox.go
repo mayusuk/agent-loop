@@ -81,6 +81,10 @@ type sandboxSettings struct {
 }
 
 type filesystemSettings struct {
+	// Disabled is always false: written out, it beats the owner's own Claude
+	// Code settings, which could turn the read and write rules off (work plan
+	// #689 D7).
+	Disabled   bool     `json:"disabled"`
 	AllowWrite []string `json:"allowWrite"`
 	DenyRead   []string `json:"denyRead"`
 	AllowRead  []string `json:"allowRead"`
@@ -178,6 +182,9 @@ func Settings(p SandboxPaths) ([]byte, error) {
 // the work area as a whole, so a project that is added while the run is going
 // is covered too, and opens only these again (work plan #689 D1). A path that
 // holds the work area would open all of it, so it is an error.
+//
+// The owner's own allowRead entries would join these. agent-loop-claude stops
+// that when it starts claude (its ReadLock, work plan #689 D6).
 //
 // None may be the parent of a path the run writes: on Linux the sandbox mounts
 // an allowed read last and read-only, over a writable path inside it.

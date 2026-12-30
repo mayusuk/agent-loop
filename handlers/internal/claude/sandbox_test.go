@@ -112,3 +112,45 @@ func TestPlanT8_Sandbox(t *testing.T) {
 		t.Errorf("relative path gave %q", p)
 	}
 }
+
+// TestIssue689_ReadLock: the reads that the settings allow become the only
+// ones, whatever the owner's own settings allow, and nothing else is managed.
+func TestIssue689_ReadLock(t *testing.T) {
+	dir := t.TempDir()
+	const start = `{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false`
+	none := func(string) string { return "" }
+	for name, tc := range map[string]struct{ settings, want string }{
+		"allowed reads": {start + `,"filesystem":{"denyRead":["/w"],"allowRead":["/w/a","/w/b \"c\""]}},"permissions":{"deny":["x"]}}`,
+			`{"sandbox":{"filesystem":{"allowRead":["/w/a","/w/b \"c\""],"allowManagedReadPathsOnly":true}}}`},
+		"an empty list":     {start + `,"filesystem":{"allowRead":[]}}}`, ""},
+		"no list":           {start + `,"filesystem":{"denyRead":["/w"]}}}`, ""},
+		"no file rules":     {start + `}}`, ""},
+		"the lock is there": {start + `,"filesystem":{"allowRead":["/w/a"],"allowManagedReadPathsOnly":false}}}`, `{"sandbox":{"filesystem":{"allowRead":["/w/a"],"allowManagedReadPathsOnly":true}}}`},
+	} {
+		p := writeFile(t, dir, "s.json", tc.settings)
+		if got, err := ReadLock(p); err != nil || got != tc.want {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, tc.want)
+		}
+		m, err := SandboxMode(func(k string) string { return map[string]string{EnvSettings: p}[k] }, false, nil)
+		if err != nil || m.Settings != p || m.ReadLock != tc.want {
+			t.Errorf("%s: mode %+v, %v", name, m, err)
+		}
+	}
+	for name, p := range map[string]string{
+		"missing":     filepath.Join(dir, "none.json"),
+		"not JSON":    writeFile(t, dir, "bad.json", "{"),
+		"not strings": writeFile(t, dir, "bad2.json", start+`,"filesystem":{"allowRead":[1]}}}`),
+	} {
+		if got, err := ReadLock(p); err == nil || !strings.Contains(err.Error(), p) {
+			t.Errorf("%s: %q, %v; want an error that names the file", name, got, err)
+		}
+	}
+	// A list that can't be read fails the run before claude starts.
+	bad := filepath.Join(dir, "bad2.json")
+	if _, err := SandboxMode(func(k string) string { return map[string]string{EnvSettings: bad}[k] }, false, nil); err == nil {
+		t.Error("settings with an unreadable allowRead were accepted")
+	}
+	if m, err := SandboxMode(none, true, nil); err != nil || !m.Unsandboxed() || m.ReadLock != "" {
+		t.Errorf("unsandboxed: %+v, %v", m, err)
+	}
+}

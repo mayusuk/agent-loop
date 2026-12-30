@@ -98,6 +98,11 @@ func TestSandboxSettingsMeetTechnicalSpec72(t *testing.T) {
 		t.Error("skip-permissions must be disabled under the local runner")
 	}
 
+	// Written out, so that it beats the owner's own settings (#689 D7).
+	if !strings.Contains(string(data), `"disabled": false`) {
+		t.Error("the owner's settings may turn the read and write rules off")
+	}
+
 	// Writes: the worktree, AGENT_LOOP_OUT, the result path and a per-run
 	// temp directory. Nothing else.
 	wantWrites := []string{p.Worktree, p.OutDir, p.ResultPath, p.TempDir}

@@ -31,7 +31,7 @@ This guide takes a GitHub repository to its first merged pull request in about 3
 - Admin rights on the GitHub repository, checked out with a GitHub `origin` remote. Private repositories need a GitHub plan that supports rulesets.
 - The [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). `agent-loop init` uses its token to set up the repository (or pass `--oauth-client-id` to log in with an OAuth App's device flow instead).
 - Docker, to run Temporal, the workflow engine agent-loop uses. Any version works, unless your project describes [its own container environment](#run-stages-in-a-container-v02): that needs Docker Engine 23.0 or later.
-- The [Claude Code](https://docs.anthropic.com/claude-code) CLI, logged in (`claude` works in your terminal). This is only needed for the starter handlers.
+- The [Claude Code](https://docs.anthropic.com/claude-code) CLI, version 2.1.126 or later, logged in (`claude` works in your terminal). This is only needed for the starter handlers.
 - On Linux, the `bubblewrap` and `socat` packages, which Claude Code's sandbox needs (`sudo apt-get install bubblewrap socat` on Debian or Ubuntu). agent-loop runs the starter handlers in that sandbox, and a run fails if it can't start. Some Ubuntu versions also need an [AppArmor profile for bubblewrap](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap). macOS needs nothing extra.
 - At least one required check on your default branch, for example your CI tests, that runs whenever a pull request is pushed. agent-loop never merges past a failing check. Without a required check, merges wait only for the review.
 
@@ -183,7 +183,14 @@ Two limits keep many workers from running too much at once: `limits.agent_runs` 
 
 ### Several projects
 
-One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ. The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Claude's own file tools, such as Read, are refused files outside the run by default, but a rule in your `~/.claude/settings.json` that allows `Read` everywhere opens them. Your other files, such as a checkout in `~/code`, stay readable to every project's agents.
+One server and one worker can run several projects. Run `agent-loop init` in the other repository too, then restart the server and every worker. Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ. The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Your own Claude Code settings still apply in a run, with these effects on that rule:
+
+- `sandbox.filesystem.allowRead` entries in your settings are ignored in a run, so they can't open another project's files.
+- A permission rule that allows `Read` everywhere lets Claude's own file tools, such as Read, open them. Without one they are refused files outside the run.
+- Commands that you both exclude from the sandbox (`sandbox.excludedCommands`) and allow, and your hooks and MCP servers, run outside the sandbox.
+- If an administrator manages Claude Code on your machine, their managed settings replace the ones that agent-loop passes, and your `allowRead` entries can count again.
+
+Your other files, such as a checkout in `~/code`, stay readable to every project's agents.
 
 The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why when it starts:
 

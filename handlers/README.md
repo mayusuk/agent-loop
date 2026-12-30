@@ -178,7 +178,13 @@ result, when the settings are missing (`no sandbox settings: AGENT_LOOP_CLAUDE_S
 set`), don't set both `sandbox.enabled` and `sandbox.failIfUnavailable` to true (`sandbox
 settings <path>: sandbox.enabled is not true`, or the same for `sandbox.failIfUnavailable`), or
 don't set `sandbox.allowUnsandboxedCommands` to false (`sandbox settings <path>:
-sandbox.allowUnsandboxedCommands is not false`), so no command can run outside the sandbox.
+sandbox.allowUnsandboxedCommands is not false`), so Claude can't run a command outside the sandbox.
+
+Your own Claude Code settings are loaded too, so your sign-in, model and hooks work. Only your
+`sandbox.filesystem.allowRead` entries are left out: when the run's settings have such a list,
+`agent-loop-claude` also passes it to `claude` with `--managed-settings` and
+`allowManagedReadPathsOnly`, so that yours can't open the files of agent-loop's other projects. This
+needs Claude Code 2.1.126 or later. TECHNICAL-SPEC §7.2 "The work area" says what it doesn't cover.
 
 To run without the sandbox, set `runner = "local-unsandboxed"` and add `--unsandboxed` to the
 command. Claude then has your full user access: your files, any network address and agent-loop's

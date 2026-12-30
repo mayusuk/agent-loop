@@ -78,6 +78,7 @@ type sandboxSettings struct {
 }
 
 type filesystemSettings struct {
+	Disabled   bool     `json:"disabled"`
 	AllowWrite []string `json:"allowWrite"`
 	DenyRead   []string `json:"denyRead"`
 	AllowRead  []string `json:"allowRead"`
@@ -355,7 +356,7 @@ func TestT7_2_FakeGhLogsToStageTmp(t *testing.T) {
 // upstreamSandboxSHA256 is the SHA-256 of internal/runners/sandbox.go in
 // this repository, the file liveSettings copies (work plan 43 D2; read from
 // this tree since the merge, #179).
-const upstreamSandboxSHA256 = "7eae7e42c48fbc7190c2da25125760e52eac384ad0feba7592c11d4ebdda827b"
+const upstreamSandboxSHA256 = "1db99b5607fe16ee2e183d25022cbdc00e0ad708dec1a758facd340b987664cd"
 
 // TestT7_2_SandboxCopyInStep: the sandbox.go that liveSettings copies is
 // the one it was copied from, so bumping agent-loop can't leave the copy

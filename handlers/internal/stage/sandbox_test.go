@@ -67,6 +67,30 @@ func TestPlanT8_SettingsArePassedToClaude(t *testing.T) {
 	}
 }
 
+// TestIssue689_ClaudeGetsTheReadLock: the reads that the runner's settings
+// allow are also passed as managed settings, so that the owner's own settings
+// can't add to them.
+func TestIssue689_ClaudeGetsTheReadLock(t *testing.T) {
+	f := newFixture(t, false)
+	settings := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(settings, []byte(`{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowRead":["/w/a"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := filepath.Join(t.TempDir(), "rec.json")
+	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_RECORD", rec, claude.EnvSettings, settings)
+	if o.res.Result != contract.OutcomeDone {
+		t.Fatalf("result = %s: %+v\n%s", o.res.Result, o.res.Failed, o.stderr)
+	}
+	args := recordedArgs(t, rec)
+	i := slices.Index(args, "--managed-settings")
+	if want := `{"sandbox":{"filesystem":{"allowRead":["/w/a"],"allowManagedReadPathsOnly":true}}}`; i < 0 || args[i+1] != want {
+		t.Errorf("args = %q, want --managed-settings %s", args, want)
+	}
+	if got, ok := settingsArg(args); !ok || got != settings {
+		t.Errorf("--settings = %q (%v), want %q", got, ok, settings)
+	}
+}
+
 // TestPlanT8_NoSettingsIsFailedAndClaudeNeverStarts: without the settings
 // variable the run is failed and claude never runs (plan T8, TECHNICAL-SPEC
 // §7.2, work plan #9 D2).

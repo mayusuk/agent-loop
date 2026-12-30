@@ -6,6 +6,7 @@
     "allowUnsandboxedCommands": false,
     "excludedCommands": [],
     "filesystem": {
+      "disabled": false,
       "allowWrite": [
         "/Users/owner/Library/Caches/agent-loop/workspaces/runs/agent-42-abc",
         "/Users/owner/Library/Caches/agent-loop/workspaces/results/item_web_42_1_implement_1_a/out",

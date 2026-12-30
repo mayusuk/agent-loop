@@ -39,6 +39,38 @@ func Sandbox(settings string, unsandboxed bool) (string, error) {
 	return abs, nil
 }
 
+// ReadLock returns the managed settings that make the reads which the settings
+// file at path allows (sandbox.filesystem.allowRead) the only ones, or "" when
+// it allows none. Claude Code adds the owner's own allowRead entries to the
+// file's, and one of them could open other projects' files, or close the run's
+// own (TECHNICAL-SPEC §7.2 "The work area", agent-loop work plan #689 D6). Only
+// managed settings can stop that. The owner's other settings still apply.
+func ReadLock(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("sandbox settings %s: cannot read: %v", path, errors.Unwrap(err))
+	}
+	type filesystem struct {
+		AllowRead []string `json:"allowRead"`
+		Only      bool     `json:"allowManagedReadPathsOnly"`
+	}
+	type sandbox struct {
+		Filesystem filesystem `json:"filesystem"`
+	}
+	var s struct {
+		Sandbox sandbox `json:"sandbox"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return "", fmt.Errorf("sandbox settings %s: invalid JSON: %v", path, err)
+	}
+	if len(s.Sandbox.Filesystem.AllowRead) == 0 {
+		return "", nil
+	}
+	s.Sandbox.Filesystem.Only = true
+	lock, err := json.Marshal(s)
+	return string(lock), err
+}
+
 // CheckSettings checks that the Claude Code settings file at path turns
 // the sandbox on and makes it required: a JSON object whose
 // sandbox.enabled and sandbox.failIfUnavailable are both true (work plan
