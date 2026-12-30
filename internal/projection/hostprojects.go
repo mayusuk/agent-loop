@@ -2,11 +2,15 @@ package projection
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -17,6 +21,42 @@ type HostProject struct {
 	Served time.Time // a worker had loaded it and polled its queues
 	Failed time.Time // a worker couldn't load it
 	Reason string    // why, on one line and with no secret's value
+	// Settings is the SettingsHash of the profile that the worker of a
+	// heartbeat serves the project with. Hosts leaves it empty and fills
+	// Workers instead.
+	Settings string
+	// Workers is what each worker under the name serves the project with, by
+	// Host.Worker, so that two of them never hide each other's.
+	Workers map[string]WorkerSettings
+}
+
+// WorkerSettings are the worker settings that one worker serves a project
+// with, and its last heartbeat with them.
+type WorkerSettings struct {
+	Hash string    `json:"hash"`
+	Seen time.Time `json:"seen"`
+}
+
+// SettingsHash is the hash of a profile's worker settings, by key, which a
+// worker records with its heartbeat (TECHNICAL-SPEC §6.4 "Older settings").
+func SettingsHash(settings map[string]string) string {
+	h := sha256.New()
+	for _, k := range slices.Sorted(maps.Keys(settings)) {
+		fmt.Fprintf(h, "%q=%q\n", k, settings[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// OlderSettings reports whether a worker under this name recorded within
+// HostHealthWindow of now that it serves the project with other worker
+// settings than those with the hash (FR-15 AC6).
+func (h Host) OlderSettings(project, hash string, now time.Time) bool {
+	for _, w := range h.Projects[project].Workers {
+		if w.Hash != hash && within(w.Seen, now) {
+			return true
+		}
+	}
+	return false
 }
 
 // Serves reports whether a worker under this name recorded within
@@ -44,11 +84,15 @@ type storedHostProject struct {
 	Served int64  `json:"served,omitempty"`
 	Failed int64  `json:"failed,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// Workers is each worker's settings, by its ID.
+	Workers map[string]WorkerSettings `json:"workers,omitempty"`
 }
 
 // nextProjects is what a heartbeat of h makes of the name's hosts.projects:
-// h's projects over the ones stored, as nextBuilds does for the builds. It
-// runs in the caller's write transaction.
+// h's projects over the ones stored, as nextBuilds does for the builds. The
+// settings that h's worker recorded before are replaced, also for a project it
+// no longer serves, and those of a worker that hasn't been seen for
+// HostHealthWindow are dropped. It runs in the caller's write transaction.
 func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, error) {
 	var stored string
 	err := tx.QueryRowContext(ctx, `SELECT projects FROM hosts WHERE name = ?`, h.Name).Scan(&stored)
@@ -56,8 +100,15 @@ func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, erro
 		return "", fmt.Errorf("projection: host: %w", err)
 	}
 	projects := p.hostProjects(h.Name, stored)
+	forgetWorker(projects, h.Worker, h.LastSeen)
 	for name, now := range h.Projects {
 		next := projects[name]
+		if h.Worker != "" && now.Settings != "" {
+			if next.Workers == nil {
+				next.Workers = map[string]WorkerSettings{}
+			}
+			next.Workers[h.Worker] = WorkerSettings{Hash: now.Settings, Seen: h.LastSeen.UTC()}
+		}
 		if !now.Served.IsZero() {
 			next.Served = nanos(now.Served)
 		}
@@ -71,6 +122,36 @@ func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, erro
 		return "", fmt.Errorf("projection: host: %w", err)
 	}
 	return string(b), nil
+}
+
+// forgetWorker drops the settings that the worker recorded, and those of the
+// workers not seen within HostHealthWindow of now.
+func forgetWorker(projects map[string]storedHostProject, worker string, now time.Time) {
+	for _, hp := range projects {
+		maps.DeleteFunc(hp.Workers, func(id string, w WorkerSettings) bool { return id == worker || !within(w.Seen, now) })
+	}
+}
+
+// LeaveHost drops what the worker recorded of its settings under the host's
+// name, when it stops, so that a reload doesn't ask to restart a worker that
+// has just been restarted. The host turns unhealthy by itself.
+func (p *DB) LeaveHost(ctx context.Context, host, worker string, now time.Time) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("projection: host: %w", err)
+	}
+	defer tx.Rollback()
+	projects, err := p.nextProjects(ctx, tx, Host{Name: host, Worker: worker, LastSeen: now})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE hosts SET projects = ? WHERE name = ?`, projects, host); err != nil {
+		return fmt.Errorf("projection: host: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("projection: host: %w", err)
+	}
+	return nil
 }
 
 // hostProjects reads host's stored hosts.projects. A row that an older build

@@ -294,6 +294,10 @@ type Host struct {
 	// worker that records no build, one older than 0.5.0 (work plan #529
 	// D2, D9). Zero when there was none.
 	UnknownBuildSeen time.Time
+	// Worker is the ID of the worker that ClaimHost records, one for each
+	// worker process, since two workers can share a name. Hosts leaves it
+	// empty.
+	Worker string
 	// Projects is what workers under this name last recorded of each project.
 	// A heartbeat gives only the projects it has something to record of, and
 	// the others are kept.
@@ -541,7 +545,7 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 			if h.Projects == nil {
 				h.Projects = map[string]HostProject{}
 			}
-			h.Projects[name] = HostProject{Served: fromNanos(hp.Served), Failed: fromNanos(hp.Failed), Reason: hp.Reason}
+			h.Projects[name] = HostProject{Served: fromNanos(hp.Served), Failed: fromNanos(hp.Failed), Reason: hp.Reason, Workers: hp.Workers}
 		}
 		out = append(out, h)
 	}

@@ -56,6 +56,67 @@ func TestFR11AC4_HostsRecordTheirProjects(t *testing.T) {
 	}
 }
 
+// TestFR15AC6_EachWorkerUnderANameKeepsItsSettings (R18 of #677): two workers
+// that share a name serve a project with different settings. Whichever wrote
+// last, the older settings are seen. A worker's own next heartbeat replaces its
+// settings, also for a project it no longer serves, and one that stopped, or
+// left, no longer counts.
+func TestFR15AC6_EachWorkerUnderANameKeepsItsSettings(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	beat := func(worker string, at time.Time, settings map[string]string) {
+		t.Helper()
+		h := Host{Name: "mac", Worker: worker, LastSeen: at, Projects: map[string]HostProject{}}
+		for project, hash := range settings {
+			h.Projects[project] = HostProject{Served: at, Settings: hash}
+		}
+		if ok, _, err := p.ClaimHost(ctx, h, at); !ok || err != nil {
+			t.Fatalf("claim: ok=%v err=%v", ok, err)
+		}
+	}
+	older := func(project string, at time.Time) bool {
+		t.Helper()
+		return hostNamed(t, p, "mac").OlderSettings(project, "new", at)
+	}
+	for i, order := range [][2]string{{"w1", "w2"}, {"w2", "w1"}} {
+		at := t0.Add(time.Duration(i) * 15 * time.Second)
+		for _, w := range order {
+			beat(w, at, map[string]string{"a": map[string]string{"w1": "old", "w2": "new"}[w]})
+		}
+		if !older("a", at) || older("b", at) {
+			t.Errorf("order %v: want older settings of a only: %+v", order, hostNamed(t, p, "mac"))
+		}
+	}
+	at := t0.Add(30 * time.Second)
+	beat("w1", at, map[string]string{"a": "new"})
+	if older("a", at) {
+		t.Errorf("w1 has the new settings: %+v", hostNamed(t, p, "mac"))
+	}
+	beat("w1", at, map[string]string{"a": "old", "b": "old"})
+	beat("w1", at, map[string]string{"a": "old"})
+	if older("b", at) || !older("a", at) {
+		t.Errorf("w1 serves a only: %+v", hostNamed(t, p, "mac"))
+	}
+	if err := p.LeaveHost(ctx, "mac", "w1", at); err != nil {
+		t.Fatal(err)
+	}
+	if h := hostNamed(t, p, "mac"); h.OlderSettings("a", "new", at) || !h.OlderSettings("a", "other", at) || !h.Serves("a", at) || !h.LastSeen.Equal(at) {
+		t.Errorf("w1 left: %+v; want only w2's settings, and the host as it was", h)
+	}
+	if err := p.LeaveHost(ctx, "nobody", "w1", at); err != nil {
+		t.Errorf("a host that was never seen: %v", err)
+	}
+	beat("w1", at, map[string]string{"a": "old"})
+	later := at.Add(HostHealthWindow + time.Second)
+	if older("a", later) {
+		t.Error("w1 wasn't seen for over a minute, want its settings ignored")
+	}
+	beat("w2", later, map[string]string{"a": "new"})
+	if w := hostNamed(t, p, "mac").Projects["a"].Workers; len(w) != 1 {
+		t.Errorf("workers %+v, want only w2 kept", w)
+	}
+}
+
 // TestFR11AC4_ARefusedClaimRecordsNoProjects: a worker that can't have the
 // name leaves the holder's projects as they are.
 func TestFR11AC4_ARefusedClaimRecordsNoProjects(t *testing.T) {
