@@ -187,7 +187,7 @@ func newWF(t *testing.T) *wfHarness { return newWFLogging(t, io.Discard) }
 // newWFLogging is newWF with the workflow and activity log written to logs.
 func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 	h := newHarness(t)
-	w := &wfHarness{harness: h, rec: &recorder{}, notes: &notices{}, handlers: map[contract.Stage]handler{}, ran: map[contract.Stage]int{}, queues: &queueLog{t: t, on: map[string]map[string]bool{}}}
+	w := &wfHarness{harness: h, rec: &recorder{}, notes: &notices{}, handlers: map[contract.Stage]handler{}, ran: map[contract.Stage]int{}, queues: &queueLog{t: t, on: map[string]map[string]bool{}, waits: map[string][]time.Duration{}}}
 	h.a.Projection = w.rec
 	h.a.Notifier = w.notes
 	h.a.Identities = core.Identities{Owners: []string{fake.Owner.ID}, Coder: fake.Coder.ID, Reviewer: fake.Reviewer.ID, Loop: fake.Loop.ID}

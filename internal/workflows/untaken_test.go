@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -93,6 +94,23 @@ func oneItem(t *testing.T) (*wfHarness, ports.ItemRef) {
 	return w, item
 }
 
+// gateFixItem is oneItem with a change whose gate fails until one gate fix.
+func gateFixItem(t *testing.T) (*wfHarness, ports.ItemRef) {
+	w, item := oneItem(t)
+	branch := "agent/" + string(item)
+	w.handle(contract.StageImplement, failingCI(branch))
+	var got []contract.FailedGate
+	fix := gateFixer(&got, branch)
+	w.handle(contract.StageAddress, func(h *harness, in contract.Input, out string) string {
+		res := fix(h, in, out)
+		if err := h.f.SetGate(h.head(branch), "ci", ports.GatePass); err != nil {
+			h.t.Error(err)
+		}
+		return res
+	})
+	return w, item
+}
+
 // FR-15 AC2, TECHNICAL-SPEC §6.3 "A run that no worker takes": a granted run
 // that no worker takes gives its slot back, waits for a host without one, and
 // then the same run asks for a slot again: one run ID, one attempt, one row
@@ -149,6 +167,71 @@ func TestFR15AC2_AFailedWaitForAHostStillShowsOne(t *testing.T) {
 	}
 	noSlotLeak(t, st)
 	w.dep.idle(t)
+}
+
+// FR-14 AC2, FR-15 AC2, TECHNICAL-SPEC §6.3 "Five minutes": a worker must take
+// RunStage, and each activity between the grant and it, within 5 minutes. No
+// other activity has such a limit, the wait for a host least of all.
+func TestFR14AC2_AGrantedRunIsTakenWithinFiveMinutes(t *testing.T) {
+	const coreQ, agentQ, dockerQ = " project/p/core", " project/p/cap:agent", " project/p/cap:agent+docker"
+	const started = "RunStartedWithDecision" + coreQ + " "
+	for _, c := range []struct {
+		name    string
+		run     func(t *testing.T) *wfHarness
+		limited map[string]int // how often each activity with the limit is scheduled
+		free    []string       // some that have none
+	}{
+		{"an environment fix", func(t *testing.T) *wfHarness {
+			w, _, _ := envWF(t, 2)
+			return w
+		}, map[string]int{"RunStage" + agentQ: 3, started + "implement": 2, started + "review": 1, "PostStatus" + coreQ + " environment_fix": 1},
+			[]string{"CheckEnvironment" + dockerQ, started + "environment_check", "RunFinished" + coreQ}},
+		{"a gate fix", func(t *testing.T) *wfHarness {
+			w, _ := gateFixItem(t)
+			return w
+		}, map[string]int{"RunStage" + agentQ: 3, started + "implement": 1, started + "address": 1, started + "review": 1, "PostStatus" + coreQ + " gate_fix": 1},
+			[]string{"CheckGates" + coreQ, "RunFinished" + coreQ}},
+		{"a run that is handed back", func(t *testing.T) *wfHarness {
+			w, _ := oneItem(t)
+			twoHosts(w, contract.StageImplement)
+			return w
+		}, map[string]int{"RunStage" + agentQ: 2, "RunStage" + dockerQ: 1, "RunHandedBack" + coreQ: 1, started + "implement": 1, started + "review": 1},
+			[]string{"RunFinished" + coreQ}},
+		{"a run that no worker takes", func(t *testing.T) *wfHarness {
+			w, _ := oneItem(t)
+			noTakerFor(w, map[string]int{"RunStage": 1}, 20*time.Minute)
+			return w
+		}, map[string]int{"RunStage" + agentQ: 3, started + "implement": 1, started + "review": 1},
+			[]string{"WaitForHost" + agentQ, "RunFinished" + coreQ}},
+		{"a mint", func(t *testing.T) *wfHarness {
+			w := newMintWF(t)
+			w.handle(contract.StageMint, minter("003-auth", validPlan("plans/003-auth", "003-auth")))
+			w.mintAt(time.Minute)
+			return w
+		}, map[string]int{"RunStage" + agentQ: 1, "RunStarted" + coreQ: 1},
+			[]string{"RunFinished" + coreQ}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := c.run(t)
+			w.runProject()
+			w.queues.mu.Lock()
+			defer w.queues.mu.Unlock()
+			for key, waits := range w.queues.waits {
+				want := make([]time.Duration, len(waits))
+				if n := c.limited[key]; n > 0 {
+					want = slices.Repeat([]time.Duration{5 * time.Minute}, n)
+				}
+				if !slices.Equal(waits, want) {
+					t.Errorf("%s: schedule-to-start timeouts %v, want %v", key, waits, want)
+				}
+			}
+			for _, key := range append(slices.Collect(maps.Keys(c.limited)), c.free...) {
+				if len(w.queues.waits[key]) == 0 {
+					t.Errorf("%s wasn't scheduled; got %v", key, slices.Sorted(maps.Keys(w.queues.waits)))
+				}
+			}
+		})
+	}
 }
 
 // FR-15 AC2: the record of a gate fix is posted between the grant and the run.
@@ -280,19 +363,8 @@ func TestFR16AC5_AHoldThatRefusesAFixsSecondRequest(t *testing.T) {
 		return w, item
 	}
 	gateFix := func(t *testing.T) (*wfHarness, ports.ItemRef) {
-		w, item := oneItem(t)
+		w, item := gateFixItem(t)
 		w.cfg.Item.Policy.MaxGateFixes = 1
-		branch := "agent/" + string(item)
-		w.handle(contract.StageImplement, failingCI(branch))
-		var got []contract.FailedGate
-		fix := gateFixer(&got, branch)
-		w.handle(contract.StageAddress, func(h *harness, in contract.Input, out string) string {
-			res := fix(h, in, out)
-			if err := h.f.SetGate(h.head(branch), "ci", ports.GatePass); err != nil {
-				h.t.Error(err)
-			}
-			return res
-		})
 		return w, item
 	}
 	isFix := func(req StageRequest) bool {

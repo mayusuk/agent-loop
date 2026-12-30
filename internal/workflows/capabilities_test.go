@@ -97,11 +97,12 @@ func TestFR14AC2_StageRunRecordsItsCapabilities(t *testing.T) {
 	}
 }
 
-// TestFR14AC2_QueuedStageHasNoScheduleTimeout: RunStage, on the stage's
-// capability queue, sets no schedule-to-start or schedule-to-close timeout
-// and allows one attempt, so a stage that waits for a capable host waits
-// without timing out or using an attempt; only its time limit, from the
-// start, applies (FR-14 AC2, work plan #162 D3).
+// TestFR14AC2_QueuedStageHasNoScheduleTimeout: a stage's own options, on its
+// capability queue, set no schedule-to-start or schedule-to-close timeout and
+// allow one attempt; its time limit applies from the start (FR-14 AC2, work
+// plan #162 D3). The 5 minutes a granted run has to be taken in are set when it
+// is queued, and after them it waits for a host without a limit or an attempt
+// (TECHNICAL-SPEC §6.3): TestFR14AC2_AGrantedRunIsTakenWithinFiveMinutes.
 func TestFR14AC2_QueuedStageHasNoScheduleTimeout(t *testing.T) {
 	s := ItemSettings{
 		Project:   "p",
