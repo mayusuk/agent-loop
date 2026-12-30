@@ -150,8 +150,11 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	const usage = "project remove [--config <path>] [--yes] <project>"
 	fs, cfg := newFlags("project remove", stderr)
 	yes := fs.Bool("yes", false, "don't ask before stopping and removing")
-	if fs.Parse(args) != nil || fs.NArg() != 1 || fs.Arg(0) == "" {
+	if fs.Parse(args) != nil {
 		return usageErr(stderr, usage)
+	}
+	if fs.NArg() != 1 || fs.Arg(0) == "" {
+		return usageProject(stderr, "project remove", usage, *cfg, fs.NArg())
 	}
 	name := fs.Arg(0)
 	fail := func(err error) int {

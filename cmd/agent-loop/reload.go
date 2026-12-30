@@ -64,6 +64,13 @@ func (r *serverReloader) Reload(ctx context.Context, name string, loaded bool) (
 	}
 	lp := &localProject{name: name, dep: dep}
 	lp.prof, lp.profErr = profile.LoadProfile(dep.Projects[name].Profile, dep)
+	if lp.prof != nil {
+		// First of all, so that nothing of a project on another one's
+		// repository is read or called (FR-15 AC7).
+		if probs := repoProblem(lp); probs != nil {
+			return api.Reload{Problems: apiProblems(probs)}, nil
+		}
+	}
 	if lp.prof != nil && !loaded {
 		// Before the validation reads the items, which would wait at a
 		// password prompt (TECHNICAL-SPEC §7.2 "Unattended commands").
@@ -71,15 +78,20 @@ func (r *serverReloader) Reload(ctx context.Context, name string, loaded bool) (
 			return api.Reload{Problems: []api.Problem{{Error: true, Code: "secrets_unreadable", Message: err.Error()}}}, nil
 		}
 	}
-	var out api.Reload
-	for _, p := range validateProject(ctx, lp) {
-		out.Problems = append(out.Problems, api.Problem{Error: p.Severity == ports.SeverityError, Code: p.Code, Message: p.Message, Hint: p.Hint})
-	}
+	out := api.Reload{Problems: apiProblems(validateProject(ctx, lp))}
 	if lp.prof != nil {
 		out.Config = serverConfig(name, lp.prof, r.clockOffset)
 		out.WorkerSettings = workerSettings(lp.prof)
 	}
 	return out, nil
+}
+
+func apiProblems(probs []ports.Problem) []api.Problem {
+	var out []api.Problem
+	for _, p := range probs {
+		out = append(out, api.Problem{Error: p.Severity == ports.SeverityError, Code: p.Code, Message: p.Message, Hint: p.Hint})
+	}
+	return out
 }
 
 // withProjectsNow is dep with the projects that its file registers now. The

@@ -411,8 +411,8 @@ var itemCommands = map[apiv1.ItemCommandKind]core.Command{
 }
 
 // ItemCommand signals an owner command to the item's workflow (FR-10 AC3,
-// AC7). The item is found on the board; without a project it must be on
-// one project's board only (work plan #22 D3).
+// AC7). The item is found on the board of a registered project; without a
+// project it must be on one project's board only (FR-15 AC8, work plan #22 D3).
 func (s *Service) ItemCommand(ctx context.Context, req *apiv1.ItemCommandRequest) (*apiv1.CommandReply, error) {
 	cmd, ok := itemCommands[req.GetCommand()]
 	if !ok {
@@ -430,6 +430,8 @@ func (s *Service) ItemCommand(ctx context.Context, req *apiv1.ItemCommandRequest
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "item command: %v", err)
 	}
+	// The projection keeps the items of removed projects.
+	found = slices.DeleteFunc(found, func(f projection.BoardItem) bool { return s.known(f.Project) != nil })
 	switch len(found) {
 	case 0:
 		return nil, status.Errorf(codes.NotFound, "item %s isn't on the board", req.GetItem())
@@ -439,7 +441,7 @@ func (s *Service) ItemCommand(ctx context.Context, req *apiv1.ItemCommandRequest
 		for _, f := range found {
 			ps = append(ps, f.Project)
 		}
-		return nil, status.Errorf(codes.FailedPrecondition, "item %s is on the board of %s: name the project", req.GetItem(), strings.Join(ps, ", "))
+		return nil, status.Errorf(codes.FailedPrecondition, "item %s is on the board of %s: name one with --project", req.GetItem(), strings.Join(ps, ", "))
 	}
 	sig := workflows.MustSignal(core.OwnerCommand{At: core.At{Time: s.now()}, Command: cmd})
 	if err := s.signal(ctx, found[0].WorkflowID, workflows.SignalEvent, sig); err != nil {
@@ -500,7 +502,8 @@ func (s *Service) signal(ctx context.Context, id, name string, arg any) error {
 }
 
 // ItemLog returns an item's stage runs and decisions in time order (FR-11
-// AC2). Without a project the item must be in one project's log only.
+// AC2). Without a project the item must be in one project's log only (FR-15
+// AC8).
 func (s *Service) ItemLog(ctx context.Context, req *apiv1.ItemLogRequest) (*apiv1.ItemLogReply, error) {
 	if req.GetItem() == "" {
 		return nil, status.Error(codes.InvalidArgument, "log: no item")
@@ -514,7 +517,7 @@ func (s *Service) ItemLog(ctx context.Context, req *apiv1.ItemLogRequest) (*apiv
 		projects = s.projects.names()
 	}
 	var (
-		found   string
+		found   []string // the projects whose log has the item
 		entries []projection.LogEntry
 	)
 	for _, p := range projects {
@@ -525,15 +528,16 @@ func (s *Service) ItemLog(ctx context.Context, req *apiv1.ItemLogRequest) (*apiv
 		if len(es) == 0 {
 			continue
 		}
-		if found != "" {
-			return nil, status.Errorf(codes.FailedPrecondition, "item %s is in the log of %s and %s: name the project", req.GetItem(), found, p)
-		}
-		found, entries = p, es
+		found, entries = append(found, p), es
 	}
-	if found == "" {
+	switch len(found) {
+	case 0:
 		return nil, status.Errorf(codes.NotFound, "item %s has no log", req.GetItem())
+	case 1:
+	default:
+		return nil, status.Errorf(codes.FailedPrecondition, "item %s is in the log of %s: name one with --project", req.GetItem(), strings.Join(found, ", "))
 	}
-	out := &apiv1.ItemLogReply{Project: found}
+	out := &apiv1.ItemLogReply{Project: found[0]}
 	for _, e := range entries {
 		out.Entries = append(out.Entries, logEntry(e))
 	}

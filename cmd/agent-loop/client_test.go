@@ -225,7 +225,7 @@ func TestFR10AC3_CLICommandsSendSignals(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"item", "pause", "--config", cfg, "7"}, "name the project"},
+		{[]string{"item", "pause", "--config", cfg, "7"}, "item 7 is on the board of p, q: name one with --project"},
 		{[]string{"item", "pause", "--config", cfg, "99"}, "isn't on the board"},
 		{[]string{"project", "pause", "--config", cfg, "nope"}, "isn't registered"},
 	}

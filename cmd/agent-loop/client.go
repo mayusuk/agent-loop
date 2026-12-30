@@ -115,6 +115,25 @@ func usageErr(stderr io.Writer, usage string) int {
 	return 2
 }
 
+// usageProject is usageErr for a command that needs one project. When the call
+// has none, it names the registered ones to choose from (PRODUCT-SPEC FR-15 AC8).
+func usageProject(stderr io.Writer, name, usage, cfg string, given int) int {
+	if given == 0 {
+		fmt.Fprintf(stderr, "agent-loop %s: name one project%s\n", name, registeredHint(cfg))
+	}
+	return usageErr(stderr, usage)
+}
+
+// registeredHint lists the projects that the deployment config registers, for
+// the end of a message, or is empty when it has none or can't be read.
+func registeredHint(cfg string) string {
+	dep, err := loadDeployment(cfg)
+	if err != nil || len(dep.Projects) == 0 {
+		return ""
+	}
+	return " (registered: " + strings.Join(dep.ProjectNames(), ", ") + ")"
+}
+
 func runBoard(args []string, stdout, stderr io.Writer) int {
 	fs, cfg := newFlags("board", stderr)
 	if fs.Parse(args) != nil || fs.NArg() > 1 {
@@ -245,9 +264,13 @@ func planWait(pl *apiv1.BoardPlan) string {
 // runMint is `agent-loop mint <project>`: it starts the project's mint, or
 // prints why it can't and exits 1 (FR-9 AC1, work plan #158 D7).
 func runMint(args []string, stdout, stderr io.Writer) int {
+	const usage = "mint [--config <path>] <project>"
 	fs, cfg := newFlags("mint", stderr)
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
-		return usageErr(stderr, "mint [--config <path>] <project>")
+	if fs.Parse(args) != nil {
+		return usageErr(stderr, usage)
+	}
+	if fs.NArg() != 1 {
+		return usageProject(stderr, "mint", usage, *cfg, fs.NArg())
 	}
 	return withClient(*cfg, stderr, "mint", func(ctx context.Context, c apiv1.AgentLoopClient) error {
 		r, err := c.Mint(ctx, &apiv1.MintRequest{Project: fs.Arg(0)})
@@ -279,7 +302,7 @@ func runItem(args []string, stdout, stderr io.Writer) int {
 	}
 	kind, ok := itemKinds[args[0]]
 	fs, cfg := newFlags("item "+args[0], stderr)
-	project := fs.String("project", "", "the item's project, when its key is on more than one board")
+	project := fs.String("project", "", "the item's project, when its key is on the board of more than one")
 	if !ok || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
 		return usageErr(stderr, usage)
 	}
@@ -315,8 +338,11 @@ func runProject(args []string, stdout, stderr io.Writer) int {
 	}
 	kind, ok := pauseKinds[args[0]]
 	fs, cfg := newFlags("project "+args[0], stderr)
-	if !ok || fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
+	if !ok || fs.Parse(args[1:]) != nil {
 		return usageErr(stderr, usage)
+	}
+	if fs.NArg() != 1 {
+		return usageProject(stderr, "project "+args[0], usage, *cfg, fs.NArg())
 	}
 	return withClient(*cfg, stderr, "project "+args[0], func(ctx context.Context, c apiv1.AgentLoopClient) error {
 		r, err := c.ProjectCommand(ctx, &apiv1.ProjectCommandRequest{Project: fs.Arg(0), Command: kind})
@@ -334,10 +360,14 @@ func runProject(args []string, stdout, stderr io.Writer) int {
 // problems are printed as project validate prints them, and it exits 1
 // (work plan #525 D2, D5).
 func runProjectReload(args []string, stdout, stderr io.Writer) int {
+	const usage = "project reload [--dry-run] [--config <path>] <project>"
 	fs, cfg := newFlags("project reload", stderr)
 	dry := fs.Bool("dry-run", false, "list what a reload would change, and send nothing")
-	if fs.Parse(args) != nil || fs.NArg() != 1 {
-		return usageErr(stderr, "project reload [--dry-run] [--config <path>] <project>")
+	if fs.Parse(args) != nil {
+		return usageErr(stderr, usage)
+	}
+	if fs.NArg() != 1 {
+		return usageProject(stderr, "project reload", usage, *cfg, fs.NArg())
 	}
 	project := fs.Arg(0)
 	return withClientTimeout(*cfg, stderr, "project reload", reloadTimeout, func(ctx context.Context, c apiv1.AgentLoopClient) error {
@@ -426,7 +456,7 @@ func runDeploymentCommand(name string) func(args []string, stdout, stderr io.Wri
 
 func runLog(args []string, stdout, stderr io.Writer) int {
 	fs, cfg := newFlags("log", stderr)
-	project := fs.String("project", "", "the item's project, when its key is in more than one project")
+	project := fs.String("project", "", "the item's project, when its key is in the log of more than one")
 	if fs.Parse(args) != nil || fs.NArg() != 1 {
 		return usageErr(stderr, "log [--config <path>] [--project <project>] <item>")
 	}
