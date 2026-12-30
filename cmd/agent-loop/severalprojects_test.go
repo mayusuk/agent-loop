@@ -185,13 +185,29 @@ func TestFR15AC8_LogNamesEveryProjectWithTheItem(t *testing.T) {
 }
 
 // TestFR15AC8_NoProjectsToName: with none registered, or a config that can't be
-// read, a command without its project gives its usage alone.
+// read, a command without its project names none.
 func TestFR15AC8_NoProjectsToName(t *testing.T) {
 	bad := writeDeployment(t, nil)
 	addConfig(t, bad, "nonsense = \n")
 	for _, cfg := range []string{writeDeployment(t, nil), bad} {
 		if code, _, errs := cli(t, "mint", "--config", cfg); code != 2 || errs != "agent-loop mint: name one project\nusage: agent-loop mint [--config <path>] <project>\n" {
 			t.Errorf("exit %d, stderr %q", code, errs)
+		}
+	}
+	// Nor does one with too many need the list (#670 D5).
+	two := writeDeployment(t, map[string]string{"gadgets": gadgets, "widgets": cleanProfile})
+	for command, want := range map[string]string{
+		"mint":             "usage: agent-loop mint ",
+		"project pause":    "usage: agent-loop project ",
+		"project resume":   "usage: agent-loop project ",
+		"project reload":   "usage: agent-loop project reload ",
+		"project remove":   "usage: agent-loop project remove ",
+		"project validate": "agent-loop project validate: name one project\n",
+		"run --dry-run":    "agent-loop run: name one project\n",
+	} {
+		args := append(strings.Fields(command), "--config", two, "gadgets", "widgets")
+		if code, _, errs := cli(t, args...); code != 2 || !strings.HasPrefix(errs, want) || strings.Contains(errs, "registered") {
+			t.Errorf("%s with two projects: exit %d, stderr %q, want %q", command, code, errs, want)
 		}
 	}
 }
