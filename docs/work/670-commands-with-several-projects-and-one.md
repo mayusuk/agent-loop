@@ -31,11 +31,11 @@ Two projects can't share a repository any more: `init` and `project reload` refu
 
 ## Steps
 
-- [ ] 1. The check, and its use in `server start`, `worker`, `project reload`, `project validate` and `init`.
-- [ ] 2. A running worker doesn't open the second project, and logs the clash.
+- [x] 1. The check, and its use in `server start`, `worker`, `project reload`, `project validate` and `init`.
+- [x] 2. A running worker doesn't open the second project, and logs the clash.
 - [ ] 3. Ambiguous commands name the projects and how to choose one, with the table test. Notifications: a test for every kind.
-- [ ] 4. The `init` test left from #693 (R9).
-- [ ] 5. Live test: a clash while the server and a worker run.
+- [x] 4. The `init` test left from #693 (R9).
+- [x] 5. Live test: a clash while the server and a worker run.
 - [ ] 6. Specs and user docs.
 
 ## Acceptance criteria
@@ -48,7 +48,7 @@ Two projects can't share a repository any more: `init` and `project reload` refu
 
 ## Decisions
 
-- **D1** [gap] TECHNICAL-SPEC §6.4 "Two projects on one repository", §11, INTEGRATION-SPEC §12.2 step 1: the words of a clash. `server start` and `worker` print, for each pair that shares a repository: `projects <a> and <b> both use the repository <repo>, and two projects can't share one: change the repository in one's profile, or remove one with agent-loop project remove <project>`. `project reload` and `project validate` report the same text as an error with the code `repository_shared`. `init` stops with `the repository <repo> is already used by project <a> (<profile>), and two projects can't share one`. When that is this checkout's own project under another name, it says to run `init` with `--name <a>`.
+- **D1** [gap] TECHNICAL-SPEC §6.4 "Two projects on one repository", §11, INTEGRATION-SPEC §12.2 step 1: the words of a clash. `server start` and `worker` print, for each pair that shares a repository: `projects <a> and <b> both use the repository <repo>, and two projects can't share one: change the repository in one's profile, or remove one with agent-loop project remove <project>`. `project reload` and `project validate` report the same as an error with the code `repository_shared`, with the part after the colon as its fix. A running worker prints it after `project <name> not loaded:` and adds `This worker serves <a> on it: if you changed that profile since, restart the worker`. `init` stops with `the repository <repo> is already used by project <a> (<profile>), and two projects can't share one`. When that is this checkout's own project under another name, it says to run `init` with `--name <a>`.
 - **D2** [gap] TECHNICAL-SPEC §11 `project validate`: it reports the clash too. Why: a reload validates as `project validate` does, and a project that validates and is then refused would be hard to understand.
 - **D3** [ambiguity] TECHNICAL-SPEC §6.4, §11: which projects are "the others". `server start`, `worker`, `project reload`, `project validate` and `init` compare the profiles, as they are on disk now, of every project registered in the deployment config, also of one that is skipped for another reason than its profile. A running worker compares with the projects it serves, by the profile it opened each with, because those are the repositories it works on. So when a project's repository was changed and the worker not restarted, the worker still refuses a second project on the old one, and its reason says to restart it.
 - **D4** [ambiguity] FR-15 AC7, TECHNICAL-SPEC §6.4: a running worker logs the clash also for a new entry that no server has loaded, once, and reads only its profile for that. Why: the server refuses such a project, so its workflow never starts, and by #665 D16 the worker would otherwise never say anything. The board shows the clash only once the worker has tried to open the project.

@@ -175,6 +175,8 @@ func (l *liveProjects) step(ctx context.Context) {
 		switch {
 		case p == nil && l.started(ctx, name):
 			l.open(ctx, name, path)
+		case p == nil:
+			l.sayClash(name, path)
 		case p != nil && p.err != nil && l.due(p, path):
 			l.open(ctx, name, path)
 		}
@@ -225,6 +227,31 @@ func (l *liveProjects) started(ctx context.Context, name string) bool {
 	return runs
 }
 
+// serving are the projects that the worker serves.
+func (l *liveProjects) serving() []workerProject {
+	var out []workerProject
+	for _, name := range slices.Sorted(maps.Keys(l.projects)) {
+		if p := l.projects[name]; p.served != nil {
+			out = append(out, p.workerProject)
+		}
+	}
+	return out
+}
+
+// sayClash logs that a new project is on the repository of one that the worker
+// serves. The server refuses such a project, so its workflow never runs and the
+// worker never comes to open it (PRODUCT-SPEC FR-15 AC7).
+func (l *liveProjects) sayClash(name, path string) {
+	subject := name + " clash" // no project's name has a space
+	var clash []string
+	// A profile that can't be read says nothing: its owner may still be
+	// writing it.
+	if prof, err := profile.LoadProfile(path, l.shared.dep); err == nil {
+		clash = l.shared.skipped(workerProject{name: name, err: repoServed(name, prof, l.serving())})
+	}
+	l.sayOnce(subject, clash...)
+}
+
 // due reports whether to try a skipped project again: its profile or the
 // deployment config changed, or the last try was long enough ago.
 func (l *liveProjects) due(p *liveProject, path string) bool {
@@ -236,7 +263,7 @@ func (l *liveProjects) open(ctx context.Context, name, path string) {
 	tried := l.now()
 	octx, cancel := context.WithTimeout(ctx, l.openLimit)
 	defer cancel()
-	p := &liveProject{workerProject: l.shared.open(octx, name, path), tried: tried}
+	p := &liveProject{workerProject: l.shared.open(octx, name, path, l.serving()), tried: tried}
 	if ctx.Err() != nil {
 		// The worker is stopping, so a failure says nothing of the project.
 		l.giveBack(p.workerProject)

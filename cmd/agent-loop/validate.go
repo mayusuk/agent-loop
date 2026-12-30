@@ -76,7 +76,7 @@ func validateProject(ctx context.Context, lp *localProject) []ports.Problem {
 		return out
 	}
 	p := lp.prof
-	out := checkStages(ctx, p)
+	out := append(repoProblem(lp), checkStages(ctx, p)...)
 	out = append(out, checkEnvironmentFiles(p)...)
 	out = append(out, checkAgentSecrets(ctx, lp)...)
 	for i, k := range p.Caches {

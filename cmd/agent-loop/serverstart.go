@@ -97,10 +97,13 @@ func runServerStart(args []string, stdout, stderr io.Writer) int {
 // ends. Each project is loaded on its own: one that can't be is skipped and
 // shown on the board with its error, and the others run (PRODUCT-SPEC FR-15
 // AC5, TECHNICAL-SPEC §11 "Server start"). It returns the exit code, 1 when
-// no project loads.
+// no project loads, or when two share a repository (FR-15 AC7).
 func serveProjects(ctx context.Context, dep *profile.Deployment, clockOffset time.Duration, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "agent-loop server start: %v\n", err)
+		return 1
+	}
+	if refuseSharedRepos(dep, "server start", stderr) {
 		return 1
 	}
 	backend, err := openBackend(dep.Secrets)

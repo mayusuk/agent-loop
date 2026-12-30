@@ -231,9 +231,6 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		name = m[2]
 	}
 	profPath := profile.DefaultProfilePath(repoDir)
-	if reg, ok := dep.Projects[name]; ok && reg.Profile != profPath {
-		return 0, fmt.Errorf("project %q is already registered in %s for %s: pass --name to name this one", name, cfg, reg.Profile)
-	}
 	var prof *profile.Profile
 	if _, err := os.Stat(profPath); err == nil {
 		if prof, err = profile.LoadProfile(profPath, dep); err != nil {
@@ -242,6 +239,12 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		if prof.Tracker.Repo != repo && !strings.EqualFold(prof.Tracker.Repo, repo) {
 			return 0, fmt.Errorf("%s is for %s, not %s", profPath, prof.Tracker.Repo, repo)
 		}
+	}
+	if err := repoFree(dep, name, profPath, repo, prof); err != nil {
+		return 0, err
+	}
+	if reg, ok := dep.Projects[name]; ok && reg.Profile != profPath {
+		return 0, fmt.Errorf("project %q is already registered in %s for %s: pass --name to name this one", name, cfg, reg.Profile)
 	}
 	refs := map[ports.Identity]string{}
 	for _, id := range []ports.Identity{ports.IdentityCoder, ports.IdentityReviewer, ports.IdentityLoop} {
