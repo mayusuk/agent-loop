@@ -68,6 +68,12 @@ func agentSecretNames(p *profile.Profile) []string {
 	return names
 }
 
+// projectSecretNames are the names of the Keychain items that the deployment's
+// processes read for a project.
+func projectSecretNames(p *profile.Profile) []string {
+	return append(identitySecretNames(p.Identities), agentSecretNames(p)...)
+}
+
 // adHocWarning returns a warning when the deployment keeps its secrets in
 // the Keychain and the running build is signed ad hoc, so the Keychain
 // stops trusting it at the next rebuild (work plan #95 D6).
@@ -102,10 +108,11 @@ func staleTrustError(stale []string) error {
 	return fmt.Errorf("the Keychain items trust a different agent-loop build, so reading them would wait for your password: %s (fix: run agent-loop sign, then agent-loop init in the project's repository to re-trust them)", strings.Join(stale, ", "))
 }
 
-// errKeychainLocked is a locked keychain for server start and worker, which
-// stop rather than wait for macOS to ask for the password that unlocks it
-// (work plan #95 D9).
-var errKeychainLocked = errors.New("the keychain is locked, so reading the secrets would wait for your password (fix: unlock it with security unlock-keychain, or by logging in to the Mac, then start again)")
+// errKeychainLocked is a locked keychain. Server start and worker stop rather
+// than wait for macOS to ask for the password that unlocks it (work plan #95
+// D9). Once they run, it only keeps the project they try skipped
+// (TECHNICAL-SPEC §7.2 "Unattended commands").
+var errKeychainLocked = errors.New("the keychain is locked, so reading the secrets would wait for your password (fix: unlock it with security unlock-keychain, or by logging in to the Mac)")
 
 // checkItemTrust fails on named items that trust another build, and with
 // errKeychainLocked when the keychain is locked.

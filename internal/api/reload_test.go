@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,10 +29,23 @@ type fakeReloader struct {
 	results []Reload
 	err     error
 	calls   int
+	loaded  []bool // what each call said of the project
+	// started are the configs of the workflows it started; startErr fails that.
+	started  []workflows.ProjectConfig
+	startErr error
 }
 
-func (f *fakeReloader) Reload(context.Context) (Reload, error) {
+func (f *fakeReloader) Start(_ context.Context, cfg workflows.ProjectConfig) error {
+	if f.startErr != nil {
+		return f.startErr
+	}
+	f.started = append(f.started, cfg)
+	return nil
+}
+
+func (f *fakeReloader) Reload(_ context.Context, _ string, loaded bool) (Reload, error) {
 	f.calls++
+	f.loaded = append(f.loaded, loaded)
 	if f.err != nil {
 		return Reload{}, f.err
 	}
@@ -76,11 +90,11 @@ func TestFR12AC5_ReloadSendsTheNewConfig(t *testing.T) {
 	start := reloadConfig(2, []string{"agent"})
 	next := reloadConfig(3, []string{"agent"})
 	rl := &fakeReloader{results: []Reload{
-		{Config: next, WorkerChanges: []string{"stages.implement.command"},
+		{Config: next, WorkerSettings: map[string]string{"stages.implement.command": "new"},
 			Problems: []Problem{{Code: "no_gates", Message: "gates = []"}}},
 		{Config: next},
 	}}
-	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
+	s := withProject(&Service{Workflows: wf, Reloader: rl}, "p", Project{Config: start})
 	r, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
@@ -113,13 +127,13 @@ func TestFR12AC5_ReloadRefusesAnInvalidProfile(t *testing.T) {
 	wf := &configWorkflows{}
 	start := reloadConfig(2, nil)
 	rl := &fakeReloader{results: []Reload{
-		{Config: reloadConfig(9, nil), WorkerChanges: []string{"caches"}, Problems: []Problem{
+		{Config: reloadConfig(9, nil), WorkerSettings: map[string]string{"caches": "new"}, Problems: []Problem{
 			{Error: true, Code: "profile", Message: "wip: 99 is out of range", Hint: "fix the value"},
 			{Code: "no_gates", Message: "gates = []"},
 		}},
 		{Config: reloadConfig(3, nil)},
 	}}
-	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
+	s := withProject(&Service{Workflows: wf, Reloader: rl}, "p", Project{Config: start})
 	r, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
@@ -156,13 +170,14 @@ func TestFR12AC5_ReloadErrors(t *testing.T) {
 		rl      Reloader
 		code    codes.Code
 	}{
-		{"unregistered", "nope", &configWorkflows{}, &fakeReloader{}, codes.NotFound},
+		{"unregistered", "nope", &configWorkflows{}, &fakeReloader{results: []Reload{{Gone: true}}}, codes.NotFound},
 		{"not running", "p", &configWorkflows{down: true}, &fakeReloader{results: []Reload{{Config: reloadConfig(3, nil)}}}, codes.FailedPrecondition},
+		{"no config", "p", &configWorkflows{}, &fakeReloader{err: fmt.Errorf("%w: no such file", ErrConfig)}, codes.FailedPrecondition},
 		{"reloader fails", "p", &configWorkflows{}, &fakeReloader{err: errors.New("disk")}, codes.Internal},
 		{"no reloader", "p", &configWorkflows{}, nil, codes.Unimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := withProject(&Service{Workflows: tc.wf}, "p", Project{Config: start, Reloader: tc.rl})
+			s := withProject(&Service{Workflows: tc.wf, Reloader: tc.rl}, "p", Project{Config: start})
 			_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: tc.project})
 			if status.Code(err) != tc.code {
 				t.Fatalf("error %v, want %s", err, tc.code)
@@ -209,7 +224,7 @@ func TestFR14AC2_BoardJudgesEachItemByItsOwnCapabilities(t *testing.T) {
 		}
 	}
 	s.Workflows = &configWorkflows{}
-	setReloader(s, "p", &fakeReloader{results: []Reload{{Config: reloadConfig(2, []string{"agent"})}}})
+	s.Reloader = &fakeReloader{results: []Reload{{Config: reloadConfig(2, []string{"agent"})}}}
 	if _, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"}); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +289,7 @@ func TestFR14AC2_MintWaitUsesTheMintsOwnCapabilities(t *testing.T) {
 // blockingReloader is a reloader each call of which waits on release; it
 // records which calls are inside Reload at once.
 type blockingReloader struct {
+	fakeReloader
 	mu      sync.Mutex
 	entered chan int
 	release chan struct{}
@@ -283,7 +299,7 @@ type blockingReloader struct {
 	overlap bool
 }
 
-func (b *blockingReloader) Reload(context.Context) (Reload, error) {
+func (b *blockingReloader) Reload(context.Context, string, bool) (Reload, error) {
 	b.mu.Lock()
 	n := b.calls
 	b.calls++
@@ -308,7 +324,7 @@ func TestFR12AC5_ReloadsAreSerialised(t *testing.T) {
 	wf := &configWorkflows{}
 	rl := &blockingReloader{entered: make(chan int, 2), release: make(chan struct{}),
 		configs: []workflows.ProjectConfig{reloadConfig(3, nil), reloadConfig(4, nil)}}
-	s := withProject(&Service{Workflows: wf}, "p", Project{Config: reloadConfig(2, nil), Reloader: rl})
+	s := withProject(&Service{Workflows: wf, Reloader: rl}, "p", Project{Config: reloadConfig(2, nil)})
 	type result struct {
 		rep *apiv1.ProjectReloadReply
 		err error
@@ -358,7 +374,7 @@ func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
 	rl := &blockingReloader{entered: make(chan int, 1), release: make(chan struct{}),
 		configs: []workflows.ProjectConfig{reloadConfig(2, []string{"agent"})}}
 	s.Workflows = &configWorkflows{}
-	setReloader(s, "p", rl)
+	s.Reloader = rl
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p"})
@@ -407,8 +423,7 @@ func TestFR12AC5_BoardAnswersDuringAReload(t *testing.T) {
 // TECHNICAL-SPEC §11: the gateway serves ProjectReload, with the token.
 func TestFR12AC5_GatewayServesProjectReload(t *testing.T) {
 	wf := &configWorkflows{}
-	s := withProject(&Service{Workflows: wf}, "p", Project{Config: reloadConfig(2, nil),
-		Reloader: &fakeReloader{results: []Reload{{Config: reloadConfig(4, nil)}}}})
+	s := withProject(&Service{Workflows: wf, Reloader: &fakeReloader{results: []Reload{{Config: reloadConfig(4, nil)}}}}, "p", Project{Config: reloadConfig(2, nil)})
 	srv := httptest.NewServer(Gateway(s, "s3cret"))
 	defer srv.Close()
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/ProjectReload", strings.NewReader(`{"project":"p"}`))
@@ -433,10 +448,10 @@ func TestFR12AC5_ReloadDryRunSendsNothing(t *testing.T) {
 	wf := &configWorkflows{}
 	start := reloadConfig(2, []string{"agent"})
 	rl := &fakeReloader{results: []Reload{
-		{Config: reloadConfig(3, []string{"agent", "x"}), WorkerChanges: []string{"stages.implement.command"}},
-		{Config: reloadConfig(3, nil), Problems: []Problem{{Error: true, Code: "profile", Message: "wip out of range"}}, WorkerChanges: []string{"types"}},
+		{Config: reloadConfig(3, []string{"agent", "x"}), WorkerSettings: map[string]string{"stages.implement.command": "new"}},
+		{Config: reloadConfig(3, nil), Problems: []Problem{{Error: true, Code: "profile", Message: "wip out of range"}}, WorkerSettings: map[string]string{"types": "new"}},
 	}}
-	s := withProject(&Service{Workflows: wf}, "p", Project{Config: start, Reloader: rl})
+	s := withProject(&Service{Workflows: wf, Reloader: rl}, "p", Project{Config: start})
 	rep, err := s.ProjectReload(context.Background(), &apiv1.ProjectReloadRequest{Project: "p", DryRun: true})
 	if err != nil {
 		t.Fatal(err)

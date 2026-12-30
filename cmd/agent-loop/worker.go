@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
@@ -86,9 +89,16 @@ type hostStore interface {
 	ClaimHost(ctx context.Context, h projection.Host, now time.Time) (bool, projection.Host, error)
 }
 
-// projectLoads is the projects of a worker: why it couldn't load each, or ""
-// for one it serves.
-type projectLoads map[string]string
+// workerID tells this worker process from others that share its host name
+// (TECHNICAL-SPEC §10 `hosts`).
+var workerID = rand.Text()
+
+// projectLoads is the projects of a worker, by name.
+type projectLoads map[string]projectLoad
+
+// projectLoad is why the worker couldn't load a project, or, for one it
+// serves, the hash of the worker settings it opened it with.
+type projectLoad struct{ reason, settings string }
 
 // recordHost records the worker's name, capabilities, build, projects and
 // heartbeat at now, keeping the host's last check (FR-11 AC4, FR-14 AC1). The build
@@ -101,12 +111,12 @@ type projectLoads map[string]string
 // conditional write, so two workers that start at the same moment can't
 // both pass it.
 func recordHost(ctx context.Context, db hostStore, name string, caps []string, loads projectLoads, now time.Time) error {
-	h := projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now, Projects: map[string]projection.HostProject{}}
-	for project, reason := range loads {
-		if reason == "" {
-			h.Projects[project] = projection.HostProject{Served: now}
+	h := projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now, Worker: workerID, Projects: map[string]projection.HostProject{}}
+	for project, l := range loads {
+		if l.reason == "" {
+			h.Projects[project] = projection.HostProject{Served: now, Settings: l.settings}
 		} else {
-			h.Projects[project] = projection.HostProject{Failed: now, Reason: reason}
+			h.Projects[project] = projection.HostProject{Failed: now, Reason: l.reason}
 		}
 	}
 	ok, holder, err := db.ClaimHost(ctx, h, now)
@@ -167,12 +177,13 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 	if caps, err = withDocker(caps, func() bool { return runners.DockerReachable(ctx, nil) }); err != nil {
 		return fail(err)
 	}
-	return workProjects(ctx, dep, *cfg, host, caps, stdout, stderr)
+	return workProjects(ctx, dep, host, caps, stdout, stderr)
 }
 
 // workProjects is the worker, once its name and capabilities are known, until
-// ctx ends. It returns the exit code, 1 when no project could be opened.
-func workProjects(ctx context.Context, dep *profile.Deployment, config, host string, caps []string, stdout, stderr io.Writer) int {
+// ctx ends. It returns the exit code, 1 when no project could be opened. While
+// it runs, liveProjects follows the deployment config's list of projects.
+func workProjects(ctx context.Context, dep *profile.Deployment, host string, caps []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "agent-loop worker: %v\n", err)
 		return 1
@@ -190,20 +201,15 @@ func workProjects(ctx context.Context, dep *profile.Deployment, config, host str
 		fmt.Fprintf(stderr, "agent-loop worker: warning: %s\n", w)
 	}
 	projects, err := shared.openAll(ctx)
-	defer func() {
-		for _, p := range projects {
-			p.close(ctx)
-		}
-	}()
+	live := newLiveProjects(shared, projects, stdout, stderr)
+	defer live.end(ctx)
 	shared.printSkipped(stderr, projects)
 	if err != nil {
 		return fail(err)
 	}
-	usable := opened(projects)
-	if len(usable) == 0 {
+	if len(opened(projects)) == 0 {
 		return fail(errors.New("no registered project could be loaded"))
 	}
-	loads := shared.loads(projects)
 
 	c, err := dialTemporal(dep)
 	if err != nil {
@@ -230,7 +236,7 @@ func workProjects(ctx context.Context, dep *profile.Deployment, config, host str
 		}
 		defer shared.docker.Close()
 	}
-	if err := claimName(ctx, db, host, caps, loads, time.Now()); err != nil {
+	if err := claimName(ctx, db, host, caps, live.loaded(), time.Now()); err != nil {
 		return fail(err)
 	}
 	if docker {
@@ -243,37 +249,42 @@ func workProjects(ctx context.Context, dep *profile.Deployment, config, host str
 	opts.OnFatalError = onFatal       // a worker that stops polling stops the heartbeat (work plan #162 D2)
 	opts.DisableWorkflowWorker = true // the server runs the workflows
 	opts.Identity = fmt.Sprintf("%d@%s", os.Getpid(), host)
-	begin := func(q string, o worker.Options, a *workflows.Activities) (worker.Worker, error) {
-		return startWorker(c, q, o, a)
+	live.serve = func(p workerProject) (*servedProject, error) {
+		return p.serve(dep.Path, caps, opts, func(q string, o worker.Options, a *workflows.Activities) (worker.Worker, error) {
+			return startWorker(c, q, o, a)
+		}, db, stdout, stderr)
 	}
-	var served []*servedProject
-	defer func() { stopAll(served) }()
-	var names, queues []string
-	for _, p := range usable {
-		s, err := p.serve(config, caps, opts, begin, db, stdout, stderr)
-		if err != nil {
-			return fail(err)
-		}
-		served = append(served, s)
-		names, queues = append(names, p.name), append(queues, s.queues...)
+	live.running = func(ctx context.Context, project string) (bool, error) {
+		return workflowRuns(ctx, c, workflows.ProjectID(project))
 	}
-	pollItems := func() {
-		for _, s := range served {
-			s.items.poll(ctx)
-		}
-	}
-	beat := func() error {
-		if err := heartbeat(ctx, check, db, host, caps, loads, time.Now(), stderr); err != nil {
-			return err
-		}
-		pollItems()
-		return nil
+	defer live.stopServing()
+	names, queues, err := live.serveAll()
+	if err != nil {
+		return fail(err)
 	}
 	fmt.Fprintf(stdout, "agent-loop worker %s: %s, capabilities %s, queues %s\n", host, projectsLabel(names), strings.Join(caps, ","), strings.Join(queues, ", "))
-	pollItems()
+	step := live.follow(ctx)
+	step()
+	beat := func() error {
+		if err := heartbeat(ctx, check, db, host, caps, live.loaded(), time.Now(), stderr); err != nil {
+			return err
+		}
+		step()
+		return nil
+	}
 	tick := time.NewTicker(heartbeatInterval)
 	defer tick.Stop()
 	return heartbeatLoop(ctx, tick.C, fatal, beat, stderr)
+}
+
+// workflowRuns reports whether the workflow is running.
+func workflowRuns(ctx context.Context, c client.Client, id string) (bool, error) {
+	d, err := c.DescribeWorkflowExecution(ctx, id, "")
+	var nf *serviceerror.NotFound
+	if errors.As(err, &nf) {
+		return false, nil
+	}
+	return err == nil && d.GetWorkflowExecutionInfo().GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, err
 }
 
 // claimName claims the worker's name before its queues start: it is the

@@ -490,6 +490,7 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 
 	// 9. Next steps.
 	o.step(9, "Next steps")
+	running := code == 0 && !o.check && o.loadLive(ctx, dep.API.Socket, name)
 	switch {
 	case o.check && o.drift > 0:
 		o.note("%d change(s) to make: run agent-loop init to make them", o.drift)
@@ -502,9 +503,48 @@ func initProject(ctx context.Context, o *initOptions) (int, error) {
 		return 1, nil
 	}
 	o.note("review and commit %s: git add %s && git commit -m \"Add agent-loop profile\"", profile.ProfileFileName, profile.ProfileFileName)
-	o.note("start the server: agent-loop server start")
+	if !running {
+		o.note("start the server: agent-loop server start")
+	}
 	o.note("label an issue %q, then watch: agent-loop board %s", labelOf(prof, "ready"), name)
 	return code, nil
+}
+
+// loadLive is the first part of step 9: with a server running, it asks it to
+// load the project, as project reload does, so nothing needs a restart
+// (INTEGRATION-SPEC §12.2, 0.7.0 plan D8). It returns whether a server runs. A
+// server that refuses or fails is a failed step (#665 D21).
+func (o *initOptions) loadLive(ctx context.Context, socket, name string) bool {
+	later := func() { o.note("to load it later: agent-loop project reload %s", name) }
+	failed := func(err error) bool {
+		o.errs++
+		fmt.Fprintf(o.out, "   error: the running server didn't load %s: %s\n", name, rpcMessage(err))
+		later()
+		return true
+	}
+	if up, err := serverListens(socket); err != nil {
+		return failed(err)
+	} else if !up {
+		return false
+	}
+	if !o.confirm("Load it?", []string{fmt.Sprintf("have the running server load project %s, with no restart", name)}) {
+		later()
+		return true
+	}
+	r, answered, err := tellServer(ctx, socket, name)
+	if err == nil && !answered {
+		return false // it stopped in the meantime
+	}
+	if err == nil {
+		err = printReload(o.out, name, r, false)
+	}
+	if err == nil && r.GetDropped() {
+		err = errors.New("its deployment config doesn't register the project")
+	}
+	if err != nil {
+		return failed(err)
+	}
+	return true
 }
 
 // identity is step 2 for one identity: reuse the stored app, or create it
@@ -829,11 +869,9 @@ func registerProject(cfg string, exists bool, name, profPath string) error {
 		key = strconv.Quote(key)
 	}
 	entry := fmt.Sprintf("[projects.%s]\nprofile = %q\n", key, profPath)
+	text := "# agent-loop deployment config. Every key left out takes its default.\n\n" + entry
 	if !exists {
 		if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(cfg, []byte("# agent-loop deployment config. Every key left out takes its default.\n\n"+entry), 0o600); err != nil {
 			return err
 		}
 	} else {
@@ -841,19 +879,16 @@ func registerProject(cfg string, exists bool, name, profPath string) error {
 		if err != nil {
 			return err
 		}
-		text := string(old)
+		text = string(old)
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			text += "\n"
 		}
-		if err := os.WriteFile(cfg, []byte(text+"\n"+entry), 0o600); err != nil {
-			return err
-		}
-		if _, err := profile.LoadDeployment(cfg); err != nil {
-			_ = os.WriteFile(cfg, old, 0o600)
+		text += "\n" + entry
+		if _, err := loadText(cfg, []byte(text)); err != nil {
 			return fmt.Errorf("registering the project would break %s, so it is left as it was: %w", cfg, err)
 		}
 	}
-	return nil
+	return replaceFile(cfg, []byte(text))
 }
 
 // defaultOwnerToken is the gh CLI's token, or a device-flow login when

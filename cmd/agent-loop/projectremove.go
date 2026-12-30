@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,6 +14,8 @@ import (
 
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/workflows"
@@ -143,8 +144,8 @@ var projectRemoveIn io.Reader = os.Stdin
 
 // runProjectRemove is agent-loop project remove (TECHNICAL-SPEC §11,
 // FR-15 AC3): it stops the project's running workflows and removes its
-// entry from the deployment config, after asking. It never writes to the
-// project's tracker or repository.
+// entry from the deployment config, after asking, and has a running server
+// drop it. It never writes to the project's tracker or repository.
 func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	const usage = "project remove [--config <path>] [--yes] <project>"
 	fs, cfg := newFlags("project remove", stderr)
@@ -175,7 +176,7 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	running := projectWorkflowIDs(ids, name)
 	if !registered && len(running) == 0 {
-		return fail(fmt.Errorf("project %q isn't registered in %s and has no running workflows: nothing to remove", name, configName(dep)))
+		return fail(fmt.Errorf("project %q isn't registered in %s and has no running workflows: nothing to remove. If a running server still shows it, agent-loop project reload %s drops it", name, configName(dep), name))
 	}
 	// The config edit is checked before anything is stopped, so a config
 	// it can't edit changes nothing (review R3, work plan #477 D7).
@@ -224,7 +225,23 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "Removed [projects.%s] from %s\n", name, configName(dep))
 	}
-	fmt.Fprintln(stdout, "Restart agent-loop server and every worker so they stop serving it.")
+	r, answered, err := tellServer(ctx, dep.API.Socket, name)
+	switch {
+	case !answered && err == nil:
+		fmt.Fprintf(stdout, "No server answers on %s. The next agent-loop server start won't load %s.\n", dep.API.Socket, name)
+	case status.Code(err) == codes.NotFound:
+		fmt.Fprintf(stdout, "The server had already dropped %s.\n", name)
+	case err == nil && r.GetDropped():
+		fmt.Fprintf(stdout, "The server dropped %s. Workers close it on their next heartbeat, within 15 seconds.\n", name)
+	default:
+		if err == nil {
+			err = errors.New("the server read the project again and still runs it")
+			if ps := r.GetProblems(); r.GetRefused() && len(ps) > 0 {
+				err = errors.New(ps[0].GetMessage())
+			}
+		}
+		return fail(fmt.Errorf("the server didn't drop %s: %s\nIts workflows are stopped and it isn't in %s any more. To try again, run agent-loop project reload %s; if the server is older than 0.7.0, restart it", name, rpcMessage(err), configName(dep), name))
+	}
 	return 0
 }
 
@@ -245,13 +262,12 @@ func unregisterProject(cfg, name string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cfg, text, 0o600)
+	return replaceFile(cfg, text)
 }
 
 // unregisteredText is the deployment config at cfg without project name's
-// entry. It is checked by loading it from a file beside cfg, so relative
-// profile paths resolve as they do in cfg; cfg itself isn't changed. It
-// fails when the result doesn't load or still registers the project.
+// entry; cfg itself isn't changed. It fails when the result doesn't load or
+// still registers the project.
 func unregisteredText(cfg, name string) ([]byte, error) {
 	old, err := os.ReadFile(cfg)
 	if err != nil {
@@ -261,19 +277,7 @@ func unregisteredText(cfg, name string) ([]byte, error) {
 	refuse := func(err error) ([]byte, error) {
 		return nil, fmt.Errorf("can't remove [projects.%s] from %s (%v), so nothing was changed: remove the project's entry by hand, then run this again", name, cfg, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(cfg), ".deployment-*.toml")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(text); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, err
-	}
-	dep, err := profile.LoadDeployment(tmp.Name())
+	dep, err := loadText(cfg, text)
 	if err != nil {
 		return refuse(err)
 	}

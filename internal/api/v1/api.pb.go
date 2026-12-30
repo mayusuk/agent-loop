@@ -995,7 +995,7 @@ func (x *ValidationProblem) GetHint() string {
 type ProjectReloadReply struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// workflow_id is the project workflow the config was signalled to; empty
-	// when the reload was refused or was a dry run.
+	// when the reload was refused, was a dry run or dropped the project.
 	WorkflowId string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
 	// refused: the profile has errors, so nothing was sent and the running
 	// config is unchanged (work plan #525 D2).
@@ -1009,6 +1009,18 @@ type ProjectReloadReply struct {
 	// the server loaded the project with; they apply when the workers
 	// restart.
 	WorkerChanges []string `protobuf:"bytes,5,rep,name=worker_changes,json=workerChanges,proto3" json:"worker_changes,omitempty"`
+	// loaded: the project was new or skipped, and this reload loaded it and
+	// started its workflow, or would in a dry run (FR-15 AC6).
+	Loaded bool `protobuf:"varint,6,opt,name=loaded,proto3" json:"loaded,omitempty"`
+	// dropped: the project's entry is gone, and this reload dropped it from the
+	// server, or would in a dry run.
+	Dropped bool `protobuf:"varint,7,opt,name=dropped,proto3" json:"dropped,omitempty"`
+	// running are the workflows of a dropped project that still run. The reload
+	// stops none (#665 D5).
+	Running []string `protobuf:"bytes,8,rep,name=running,proto3" json:"running,omitempty"`
+	// older_hosts are the healthy hosts, by name, with a worker that serves the
+	// project with other worker settings than the profile's (#665 D22).
+	OlderHosts    []string `protobuf:"bytes,9,rep,name=older_hosts,json=olderHosts,proto3" json:"older_hosts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1074,6 +1086,34 @@ func (x *ProjectReloadReply) GetServerChanges() []string {
 func (x *ProjectReloadReply) GetWorkerChanges() []string {
 	if x != nil {
 		return x.WorkerChanges
+	}
+	return nil
+}
+
+func (x *ProjectReloadReply) GetLoaded() bool {
+	if x != nil {
+		return x.Loaded
+	}
+	return false
+}
+
+func (x *ProjectReloadReply) GetDropped() bool {
+	if x != nil {
+		return x.Dropped
+	}
+	return false
+}
+
+func (x *ProjectReloadReply) GetRunning() []string {
+	if x != nil {
+		return x.Running
+	}
+	return nil
+}
+
+func (x *ProjectReloadReply) GetOlderHosts() []string {
+	if x != nil {
+		return x.OlderHosts
 	}
 	return nil
 }
@@ -1695,14 +1735,19 @@ const file_api_proto_rawDesc = "" +
 	"\bseverity\x18\x01 \x01(\tR\bseverity\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x12\n" +
-	"\x04hint\x18\x04 \x01(\tR\x04hint\"\xde\x01\n" +
+	"\x04hint\x18\x04 \x01(\tR\x04hint\"\xcb\x02\n" +
 	"\x12ProjectReloadReply\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x18\n" +
 	"\arefused\x18\x02 \x01(\bR\arefused\x12?\n" +
 	"\bproblems\x18\x03 \x03(\v2#.agentloop.api.v1.ValidationProblemR\bproblems\x12%\n" +
 	"\x0eserver_changes\x18\x04 \x03(\tR\rserverChanges\x12%\n" +
-	"\x0eworker_changes\x18\x05 \x03(\tR\rworkerChanges\"X\n" +
+	"\x0eworker_changes\x18\x05 \x03(\tR\rworkerChanges\x12\x16\n" +
+	"\x06loaded\x18\x06 \x01(\bR\x06loaded\x12\x18\n" +
+	"\adropped\x18\a \x01(\bR\adropped\x12\x18\n" +
+	"\arunning\x18\b \x03(\tR\arunning\x12\x1f\n" +
+	"\volder_hosts\x18\t \x03(\tR\n" +
+	"olderHosts\"X\n" +
 	"\x18DeploymentCommandRequest\x12<\n" +
 	"\acommand\x18\x01 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"/\n" +
 	"\fCommandReply\x12\x1f\n" +

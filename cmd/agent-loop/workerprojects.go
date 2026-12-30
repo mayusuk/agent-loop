@@ -68,29 +68,32 @@ func newWorkerShared(dep *profile.Deployment, host string, caps []string, db *pr
 // others (PRODUCT-SPEC FR-15 AC5, TECHNICAL-SPEC §6.4 "Loading projects"). Its
 // profile, tokens, adapters, workspace and activities are its own.
 type workerProject struct {
-	name   string
-	prof   *profile.Profile
-	acts   *workflows.Activities
-	tokens *secrets.Run
-	err    error
+	name     string
+	prof     *profile.Profile
+	settings string // the projection.SettingsHash of prof as it was read
+	acts     *workflows.Activities
+	tokens   *secrets.Run
+	err      error
 }
 
-// open opens one registered project. The error is errKeychainLocked when the
-// keychain is locked, which is no fault of the project's.
-func (s *workerShared) open(ctx context.Context, name string) workerProject {
+// open opens one project with the profile at path. The error is
+// errKeychainLocked when the keychain is locked, which is no fault of the
+// project's.
+func (s *workerShared) open(ctx context.Context, name, path string) workerProject {
 	p := workerProject{name: name}
-	if p.err = s.fill(ctx, &p); p.err != nil {
-		p.close(ctx)
+	if p.err = s.fill(ctx, &p, path); p.err != nil {
+		_ = p.close(ctx)
 	}
 	return p
 }
 
-func (s *workerShared) fill(ctx context.Context, p *workerProject) error {
+func (s *workerShared) fill(ctx context.Context, p *workerProject, path string) error {
 	var err error
-	if p.prof, err = profile.LoadProfile(s.dep.Projects[p.name].Profile, s.dep); err != nil {
+	if p.prof, err = profile.LoadProfile(path, s.dep); err != nil {
 		return err
 	}
-	if err := checkItemTrust(ctx, s.backend, append(identitySecretNames(p.prof.Identities), agentSecretNames(p.prof)...)); err != nil {
+	p.settings = projection.SettingsHash(workerSettings(p.prof))
+	if err := checkItemTrust(ctx, s.backend, projectSecretNames(p.prof)); err != nil {
 		return err
 	}
 	store, err := secrets.NewGitHubApps(s.backend, p.prof.Identities, s.red)
@@ -141,11 +144,13 @@ func (s *workerShared) activities(ctx context.Context, p *workerProject, gh *git
 	return a, nil
 }
 
-// close revokes the project's tokens.
-func (p workerProject) close(ctx context.Context) {
-	if p.tokens != nil {
-		p.tokens.Close(context.WithoutCancel(ctx))
+// close revokes the project's tokens. After an error it can be called again
+// for those that are left.
+func (p workerProject) close(ctx context.Context) error {
+	if p.tokens == nil {
+		return nil
 	}
+	return p.tokens.Close(context.WithoutCancel(ctx))
 }
 
 // openAll opens every registered project, in name order, so that one
@@ -157,7 +162,7 @@ func (s *workerShared) openAll(ctx context.Context) ([]workerProject, error) {
 	var out []workerProject
 	var locked error
 	for _, name := range s.dep.ProjectNames() {
-		p := s.open(ctx, name)
+		p := s.open(ctx, name, s.dep.Projects[name].Profile)
 		if errors.Is(p.err, errKeychainLocked) {
 			locked = p.err
 			continue
@@ -181,17 +186,34 @@ func (s *workerShared) problems(p workerProject) []string {
 // open, one a line.
 func (s *workerShared) printSkipped(w io.Writer, projects []workerProject) {
 	for _, p := range projects {
-		for _, l := range s.problems(p) {
-			fmt.Fprintf(w, "agent-loop worker: project %s not loaded: %s\n", p.name, l)
+		for _, l := range s.skipped(p) {
+			fmt.Fprintf(w, "agent-loop worker: %s\n", l)
 		}
 	}
 }
 
-// loads is what the worker records of its projects with every heartbeat.
+// skipped is what the worker prints of a project that it couldn't open.
+func (s *workerShared) skipped(p workerProject) []string {
+	lines := s.problems(p)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("project %s not loaded: %s", p.name, lines[i])
+	}
+	return lines
+}
+
+// load is what the worker records of the project with every heartbeat.
+func (s *workerShared) load(p workerProject) projectLoad {
+	if p.err != nil {
+		return projectLoad{reason: strings.Join(s.problems(p), "; ")}
+	}
+	return projectLoad{settings: p.settings}
+}
+
+// loads are the projects' loads.
 func (s *workerShared) loads(projects []workerProject) projectLoads {
 	out := projectLoads{}
 	for _, p := range projects {
-		out[p.name] = strings.Join(s.problems(p), "; ")
+		out[p.name] = s.load(p)
 	}
 	return out
 }

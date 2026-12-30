@@ -119,7 +119,7 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 	if err := db.UpsertHost(ctx, projection.Host{Name: "h2", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Hour), LastCheck: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"p": "", "q": "no key"}, testNow); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"p": {}, "q": {reason: "no key"}}, testNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordHost(ctx, db, "mac", []string{"agent"}, nil, testNow.Add(-time.Second)); err != nil {
@@ -156,10 +156,10 @@ func TestFR14AC2_BoardShowsHostsAndTheCapableHostWait(t *testing.T) {
 	if err := db.StartRun(ctx, projection.StageRun{RunID: "r1", Project: "widgets", Item: "42", Stage: contract.StageReview, Attempt: 1, Started: testNow.Add(-5 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "mac", []string{"agent"}, projectLoads{"widgets": ""}, testNow.Add(-5*time.Second)); err != nil {
+	if err := recordHost(ctx, db, "mac", []string{"agent"}, projectLoads{"widgets": {}}, testNow.Add(-5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": ""}, testNow.Add(-90*time.Second)); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": {}}, testNow.Add(-90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	line := func(out, prefix string) string {
@@ -190,7 +190,7 @@ func TestFR14AC2_BoardShowsHostsAndTheCapableHostWait(t *testing.T) {
 	}
 
 	// h2 returns.
-	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": ""}, testNow); err != nil {
+	if err := recordHost(ctx, db, "h2", []string{"agent", "x"}, projectLoads{"widgets": {}}, testNow); err != nil {
 		t.Fatal(err)
 	}
 	_, out, _ = cli(t, "board", "--config", cfg, "widgets")
@@ -227,7 +227,7 @@ func TestFR11AC4_BoardLineOfAProjectThatHostsCantLoad(t *testing.T) {
 		t.Errorf("no worker runs:\n got %q\nwant %q", got, want)
 	}
 	for _, host := range []string{"mac", "box"} {
-		if err := recordHost(ctx, db, host, []string{"agent"}, projectLoads{"p": "no key on " + host, "q": ""}, testNow); err != nil {
+		if err := recordHost(ctx, db, host, []string{"agent"}, projectLoads{"p": {reason: "no key on " + host}, "q": {}}, testNow); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,7 +342,7 @@ func TestFR14AC2_BoardJudgesWaitsByTheItemsCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := loadServer(t, dep, 0)[0]
-	got := p.apiProject(dep).Config.Item.StageCaps
+	got := p.apiProject().Config.Item.StageCaps
 	if len(got) == 0 || !reflect.DeepEqual(got, p.cfg.Item.StageCaps) {
 		t.Fatalf("board stage caps %v, want %v", got, p.cfg.Item.StageCaps)
 	}

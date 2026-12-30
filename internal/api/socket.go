@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc"
@@ -80,6 +82,23 @@ func Listen(path string) (net.Listener, error) {
 		return nil, fmt.Errorf("api: socket mode: %w", err)
 	}
 	return l, nil
+}
+
+// Listening reports whether a server listens on the Unix socket at path. An
+// error means that nobody can tell.
+func Listening(path string) (bool, error) {
+	if CheckSocketPath(path) != nil {
+		return false, nil // no server can listen there
+	}
+	c, err := net.DialTimeout("unix", path, time.Second)
+	switch {
+	case err == nil:
+		c.Close()
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED):
+		return false, nil
+	}
+	return false, fmt.Errorf("api: %w", err)
 }
 
 // NewServer returns a gRPC server serving s.

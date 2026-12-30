@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -107,63 +109,55 @@ var profileEffects = map[string]fieldEffect{
 	"ReleaseApps":             eff(effWorker, "release_apps"),
 }
 
-// workerChanges names the worker and both settings whose values differ
-// between two profiles, for `project reload` (TECHNICAL-SPEC §11, §13,
-// #525): they apply only when the workers restart. A key inside a stage or
-// connector names it (stages.implement.command); the other keys are named
-// as §13 names them (work plan #525 D4). Sorted, without repeats.
-func workerChanges(a, b *profile.Profile) []string {
-	var out []string
-	for path, e := range profileEffects {
+// workerSettings are the profile's worker and both settings (TECHNICAL-SPEC
+// §13 "Takes effect"), by key: they apply only when the workers restart. A key
+// inside a stage or connector names it (stages.implement.command), and the
+// other keys are named as §13 names them (work plan #525 D4). A value is the
+// key's fields in JSON. A field without a value is left out, so a stage that
+// one profile lacks compares as an empty one.
+func workerSettings(p *profile.Profile) map[string]string {
+	out := map[string]string{}
+	for _, path := range slices.Sorted(maps.Keys(profileEffects)) {
+		e := profileEffects[path]
 		if e.class != effWorker && e.class != effBoth {
 			continue
 		}
-		diffField(reflect.ValueOf(*a), reflect.ValueOf(*b), strings.Split(path, "."), "", func(name string) {
+		fields := map[string]any{} // by the stage, connector or marker it is in
+		fieldValues(reflect.ValueOf(*p), strings.Split(path, "."), "", func(name string, v any) { fields[name] = v })
+		for _, name := range slices.Sorted(maps.Keys(fields)) {
+			b, err := json.Marshal(fields[name])
+			if err != nil {
+				panic(fmt.Sprintf("profile field %s: %v", path, err)) // every leaf is plain data
+			}
 			for _, k := range e.keys {
 				k = strings.NewReplacer("<stage>", name, "<name>", name).Replace(k)
-				out = append(out, k)
+				out[k] += fmt.Sprintf("%s %q %s\n", path, name, b)
 			}
-		})
+		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return out
 }
 
-// diffField calls changed for each value at path that differs between a
-// and b, with the name of the map entry it is in. A map entry one side
-// doesn't have compares as its zero value, and slices of structs of other
-// lengths differ.
-func diffField(a, b reflect.Value, path []string, name string, changed func(name string)) {
+// fieldValues calls found for each value at path in v that isn't its type's
+// zero value, with the name of the map entry it is in. The values at a path
+// through a slice of structs are one list.
+func fieldValues(v reflect.Value, path []string, name string, found func(name string, v any)) {
 	switch {
-	case a.Kind() == reflect.Map && a.Type().Elem().Kind() == reflect.Struct:
-		keys := map[string]reflect.Value{}
-		for _, k := range append(a.MapKeys(), b.MapKeys()...) {
-			keys[k.String()] = k
+	case v.Kind() == reflect.Map && v.Type().Elem().Kind() == reflect.Struct:
+		for _, k := range v.MapKeys() {
+			fieldValues(v.MapIndex(k), path, k.String(), found)
 		}
-		for _, n := range slices.Sorted(maps.Keys(keys)) {
-			k := keys[n]
-			diffField(mapValue(a, k), mapValue(b, k), path, n, changed)
+	case v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Struct:
+		list := make([]any, v.Len())
+		for i := range list {
+			fieldValues(v.Index(i), path, name, func(_ string, v any) { list[i] = v })
 		}
-	case a.Kind() == reflect.Slice && a.Type().Elem().Kind() == reflect.Struct:
-		if a.Len() != b.Len() {
-			changed(name)
-			return
-		}
-		for i := range a.Len() {
-			diffField(a.Index(i), b.Index(i), path, name, changed)
+		if len(list) > 0 {
+			found(name, list)
 		}
 	case len(path) > 0:
-		diffField(a.FieldByName(path[0]), b.FieldByName(path[0]), path[1:], name, changed)
-	default:
-		if !reflect.DeepEqual(a.Interface(), b.Interface()) {
-			changed(name)
-		}
+		fieldValues(v.FieldByName(path[0]), path[1:], name, found)
+	case !v.IsZero():
+		found(name, v.Interface())
 	}
-}
-
-func mapValue(m, k reflect.Value) reflect.Value {
-	if v := m.MapIndex(k); v.IsValid() {
-		return v
-	}
-	return reflect.Zero(m.Type().Elem())
 }
