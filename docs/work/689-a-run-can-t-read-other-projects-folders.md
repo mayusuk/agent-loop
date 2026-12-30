@@ -38,7 +38,7 @@ What the real sandbox does (Claude Code 2.1.358 on macOS; `@anthropic-ai/sandbox
 ## Steps
 
 - [x] The settings and the runner, with their tests, the golden file and the handlers' copy
-- [ ] The live test with the real sandbox
+- [x] The live test with the real sandbox
 - [ ] TECHNICAL-SPEC and the guide
 
 ## Acceptance criteria
