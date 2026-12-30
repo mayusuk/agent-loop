@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -25,7 +26,12 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github/githubtest"
@@ -345,13 +351,13 @@ func TestFR15AC4_EachProjectsQueuesHaveItsActivitiesOnly(t *testing.T) {
 	if err := two.db.RecordSharedQueues(ctx, "widgets", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	polled := map[string]string{}
+	polled, options := map[string]string{}, map[string]worker.Options{}
 	var workers []*countedWorker
 	begin := func(q string, o worker.Options, a *workflows.Activities) (worker.Worker, error) {
 		if was := polled[q]; was != "" {
 			t.Errorf("%s is polled for %s and for %s", q, was, a.Project)
 		}
-		polled[q] = a.Project
+		polled[q], options[q] = a.Project, o
 		w := &countedWorker{}
 		workers = append(workers, w)
 		return w, nil
@@ -378,6 +384,15 @@ func TestFR15AC4_EachProjectsQueuesHaveItsActivitiesOnly(t *testing.T) {
 	if len(polled) != len(want) || errOut.Len() != 0 {
 		t.Errorf("polls %v, want %v; stderr %q", polled, want, errOut.String())
 	}
+	// Each queue's worker refuses the other project's activities, also on the
+	// queues of 0.6.0, whose names have no project (FR-15 AC3, §6.1).
+	for q, o := range options {
+		for _, name := range twoNames {
+			if ran, err := runActivityOf(t, name, o); ran != (name == want[q]) || refusedAsForeign(err) == ran {
+				t.Errorf("an activity of %s on %s: ran %v, %v", name, q, ran, err)
+			}
+		}
+	}
 	stopAll(served)
 	for i, w := range workers {
 		if w.stopped() != 1 {
@@ -399,6 +414,29 @@ func TestFR15AC4_EachProjectsQueuesHaveItsActivitiesOnly(t *testing.T) {
 	if err == nil || len(workers) != 1 || workers[0].stopped() != 1 {
 		t.Errorf("a queue that can't be polled: %v, %d workers", err, len(workers))
 	}
+}
+
+// runActivityOf runs an activity of an item of the project on a worker with the
+// options, and reports whether it ran and the workflow's error.
+func runActivityOf(t *testing.T, project string, o worker.Options) (ran bool, err error) {
+	t.Helper()
+	var s testsuite.WorkflowTestSuite
+	s.SetLogger(slog.New(slog.DiscardHandler))
+	env := s.NewTestWorkflowEnvironment()
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
+		ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: time.Minute})
+		return workflow.ExecuteActivity(ctx, "Probe").Get(ctx, nil)
+	}, workflow.RegisterOptions{Name: "Item"})
+	env.RegisterActivityWithOptions(func(context.Context) error { ran = true; return nil }, activity.RegisterOptions{Name: "Probe"})
+	env.SetWorkerOptions(o)
+	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "item/" + project + "/1"})
+	env.ExecuteWorkflow("Item")
+	return ran, env.GetWorkflowError()
+}
+
+func refusedAsForeign(err error) bool {
+	var app *temporal.ApplicationError
+	return errors.As(err, &app) && app.Type() == workflows.ForeignProjectError && app.NonRetryable()
 }
 
 type countedWorker struct {
