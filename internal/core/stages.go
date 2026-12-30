@@ -15,12 +15,13 @@ type plan struct {
 	// gates are a gate_failed run's failed gates, read on gatesHead.
 	gates     []contract.FailedGate
 	gatesHead string
+	goesOn    bool // Run.GateFixGoesOn
 	// check makes the run an environment fix.
 	check *FailedCheck
 }
 
 func planOf(r *Run) plan {
-	p := plan{stage: r.Stage, check: r.EnvironmentCheck}
+	p := plan{stage: r.Stage, check: r.EnvironmentCheck, goesOn: r.GateFixGoesOn}
 	if r.Review != nil {
 		p.kind = r.Review.Kind
 	}
@@ -68,8 +69,8 @@ func (d *decision) start(pl plan, attempt, crashes int) {
 // escalated (FR-6 AC8). The second check, the daily limit, is the
 // workflow's when it acts on RunStage (work plan D12).
 func (d *decision) run(pl plan, attempt, crashes int) {
-	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check}
-	d.s.GateFixKept = d.s.GateFixKept.next(pl, attempt, crashes)
+	r := Run{Stage: pl.stage, Attempt: attempt, Crashes: crashes, EnvironmentCheck: pl.check, GateFixGoesOn: pl.goesOn}
+	d.s.GateFixKept = nil // only a limit that stops this run keeps a gate fix
 	switch pl.stage {
 	case contract.StageReview:
 		if d.unchecked() {
@@ -376,7 +377,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	}
 	d.seenHead(e.Pushed)
 	d.returnBypass(r)
-	d.uncountGateFix()
+	d.stopGateFix(FixNotPosted)
 	d.keepFix(false)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit

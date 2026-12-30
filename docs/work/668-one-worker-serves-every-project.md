@@ -61,7 +61,34 @@ One worker process serves every registered project: each project gets its own pr
 - **D8** [gap] TECHNICAL-SPEC §6.3 "Older histories": the two steps have a version each. `untaken-run` is read when Temporal reports the 5-minute limit, and `release-slot-at-run-end` when a run ends. Why: Temporal keeps a version that was first read during a replay for the rest of the workflow run. With one version, read when a run ends, an item that moved from 0.6.0 could treat a run that no worker took as a crash. Such an item can keep the older order of the release only: its slot goes back after the run's end is recorded.
 - **D9** [gap] TECHNICAL-SPEC §6.3 "Waiting for a host": before a second request the project reads every waiting `slot_released` signal, as it already does for `provider_wait`. Why: when no worker ran for a while, the release and the request reach the project in the same task. Read in the other order, the request would be granted on the old slot, and the release would then take the slot or the wait away from the run.
 - **D10** [gap] TECHNICAL-SPEC §6.3 "Waiting for a host" (R19 of #677): a provider hold that refuses the second request ends the run with the result `provider_limit`, with no attempt used and no crash rerun. The run after the hold is a new run with the same attempt and its own daily-limit unit. A gate or environment fix whose record is posted stays the same fix. Why: an open row would keep the board on the capable-host wait and the worker polling a queue that nothing waits on. The day's count is rebuilt from the rows, so each row is one unit.
-- **D11** [gap] TECHNICAL-SPEC §8.4 "The record": a gate fix that a hold refuses on its second request isn't counted when its record isn't posted. When it is, the fix goes on after the hold with its number, on the same head only; another head gets a new fix (#632 D4). That holds too when a limit then stops the run that goes on, or its retry or crash rerun. No history from before this change holds such a run, so it needs no version guard (review of PR #687, R8). Why: §8.5 says this for environment fixes (#518 D7), and §8.4 said nothing, so a gate fix was counted twice (review of PR #687, R1). The same double count on the older paths, a limit that a run reports and a hold on a first request, is #688: it changes what recorded histories decide, so it needs a version guard.
+- **D11** [gap] TECHNICAL-SPEC §8.4 "The record": a gate fix that a hold refuses on its second request isn't counted when its record isn't posted. When it is, the fix goes on after the hold with its number, on the same head only; another head gets a new fix (#632 D4). That holds too when a limit then stops the run that goes on, or its retry or crash rerun. A run that ends in any other way ends the fix, so the next failed read counts a new one (R9, "The gate-fix count" below). No history from before this change holds such a run, so it needs no version guard (review of PR #687, R8). Why: §8.5 says this for environment fixes (#518 D7), and §8.4 said nothing, so a gate fix was counted twice (review of PR #687, R1). The same double count on the older paths, a limit that a run reports and a hold on a first request, is #688: it changes what recorded histories decide, so it needs a version guard.
+
+## The gate-fix count
+
+Every way the run of a gate fix can end, once a hold has refused the fix after its record (D11). `max_gate_fixes` stops the fixes in each case, because only a limit lets a fix go on without a new count, and the limits themselves wait: the provider's and the holds' waits use up `provider_wait`, and a run that the daily limit refuses doesn't start.
+
+| The run | Then | Counted |
+|---|---|---|
+| is `done` with a new head, or finds that the head had moved | `checking`; with `[environment]`, `verifying` first | the next failed read is a new fix, also when the branch goes back to the old head |
+| is `blocked` on a dependency that is done, or on an open one that then closes as done | `checking` on the same head | the next failed read is a new fix |
+| fails, is `done` without a new head, or its result isn't allowed | a retry, then `retries_exhausted` | the same fix |
+| crashes, with or without a push | a crash rerun, then `worker_lost` | the same fix |
+| is refused by the daily limit, or by a hold on its first or second request | `waiting_limit`, then `checking` | the same fix on the same head, a new one on another |
+| reports its provider's limit | `waiting_limit` until `provider_wait` is used up, then an escalation | the same fix on the same head, a new one on another |
+| needs the owner, times out, is refused by the trust check, or is blocked on nothing or on a dropped dependency | an escalation | the owner's resume starts the count at 0 |
+
+Around it:
+
+| Before the run, or during a wait | Counted |
+|---|---|
+| A hold refuses the first run before its record, or the daily limit refuses it | not at all: it starts again with its number |
+| The owner ends the provider wait | the same fix, with a new attempt count |
+| A pause and its end, or the resume of an escalation | from 0 |
+| The gates pass | the fix is over |
+
+`TestFR6AC11_EveryEndOfAGateFixThatGoesOn` has each end. `TestFR6AC11_TheGateFixCountInEveryOrder` compares the core with a separate count in every order of these events up to 7 steps, and in 1,000 random runs of 80.
+
+Not made right here, because recorded histories decide them: a fix that no hold has refused after its record, and a pause that ends while a first run waits for its admission, which can allow one fix more (both #688).
 
 ## Verification
 
@@ -86,3 +113,4 @@ Done as planned. One worker opens every registered project with its own profile,
 - **No changelog entry:** `## 0.7.0` is #672's.
 - **Review round 1:** a gate fix that a hold refuses on its second request is counted once (R1, D11; #688 has the older paths). New tests: a hold that refuses a gate fix, an environment fix or a mint on its second request (R2, R3), a worker that can open no project or finds the Keychain locked (R4), and the live missing-key test up to the merge (R5).
 - **Review round 2:** a gate fix that goes on after a hold stays the same fix when a limit then stops that run, its retry or its crash rerun (R8, D11). New tests: the 5-minute limit on each activity it covers and on no other (R6), and each queue's worker refusing the other project's activities (R7).
+- **Review round 3:** R9 came with R8's fix: a gate fix stayed kept while it ran, so one that ended as `blocked` started again with no count and no end. Now only a limit that stops a run keeps the fix, and the run carries the mark. The list of every end is under "The gate-fix count", with a test of each and of their orders.

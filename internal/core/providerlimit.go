@@ -179,12 +179,7 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report bool, f
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
 	d.keepFix(report || fix == FixPosted) // a run that reported its limit was admitted
-	switch fix {
-	case FixPosted:
-		d.keepGateFix()
-	case FixNotPosted:
-		d.uncountGateFix()
-	}
+	d.stopGateFix(fix)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}
