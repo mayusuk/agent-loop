@@ -164,6 +164,12 @@ func (l *liveProjects) step(ctx context.Context) {
 				l.close(name)
 			}
 		}
+		// What was said of an entry that is gone doesn't hold for a new one
+		// with its name. "" is the config itself.
+		maps.DeleteFunc(l.said, func(name, _ string) bool {
+			_, registered := entries[name]
+			return name != "" && !registered
+		})
 	}
 	l.revoke(ctx)
 	old := len(l.revoking)
@@ -173,10 +179,8 @@ func (l *liveProjects) step(ctx context.Context) {
 		}
 		p, path := l.projects[name], entries[name].Profile
 		switch {
-		case p == nil && l.started(ctx, name):
-			l.open(ctx, name, path)
 		case p == nil:
-			l.sayClash(name, path)
+			l.openNew(ctx, name, path)
 		case p != nil && p.err != nil && l.due(p, path):
 			l.open(ctx, name, path)
 		}
@@ -213,18 +217,30 @@ func (l *liveProjects) entries(ctx context.Context) (entries map[string]profile.
 	return dep.Projects, true
 }
 
-// started reports whether a server has loaded a new project. Until then its
-// owner can still be editing the profile, and the worker would keep what it
-// opened (#665 D16).
-func (l *liveProjects) started(ctx context.Context, name string) bool {
+// openNew opens a new project once a server has loaded it. Until then its owner
+// can still be editing the profile, and the worker would keep what it opened
+// (#665 D16), so it only logs a clash with a project that it serves: the server
+// refuses such a project, whose workflow then never runs (PRODUCT-SPEC FR-15
+// AC7, #670 D4).
+func (l *liveProjects) openNew(ctx context.Context, name, path string) {
 	runs, err := l.running(ctx, name)
-	if err != nil {
-		if ctx.Err() == nil {
-			l.sayOnce(name, fmt.Sprintf("can't tell whether project %s has started: %v", name, err))
-		}
-		return false
+	if ctx.Err() != nil {
+		return
 	}
-	return runs
+	if err == nil && runs {
+		l.open(ctx, name, path)
+		return
+	}
+	var lines []string
+	// A profile that can't be read says nothing: its owner may still be
+	// writing it.
+	if prof, perr := profile.LoadProfile(path, l.shared.dep); perr == nil {
+		lines = l.shared.skipped(workerProject{name: name, err: repoServed(name, prof, l.serving())})
+	}
+	if len(lines) == 0 && err != nil {
+		lines = []string{fmt.Sprintf("can't tell whether project %s has started: %v", name, err)}
+	}
+	l.sayOnce(name, lines...)
 }
 
 // serving are the projects that the worker serves.
@@ -236,20 +252,6 @@ func (l *liveProjects) serving() []workerProject {
 		}
 	}
 	return out
-}
-
-// sayClash logs that a new project is on the repository of one that the worker
-// serves. The server refuses such a project, so its workflow never runs and the
-// worker never comes to open it (PRODUCT-SPEC FR-15 AC7).
-func (l *liveProjects) sayClash(name, path string) {
-	subject := name + " clash" // no project's name has a space
-	var clash []string
-	// A profile that can't be read says nothing: its owner may still be
-	// writing it.
-	if prof, err := profile.LoadProfile(path, l.shared.dep); err == nil {
-		clash = l.shared.skipped(workerProject{name: name, err: repoServed(name, prof, l.serving())})
-	}
-	l.sayOnce(subject, clash...)
 }
 
 // due reports whether to try a skipped project again: its profile or the

@@ -207,6 +207,14 @@ func TestFR15AC7_InitKnowsItsOwnProject(t *testing.T) {
 			t.Errorf("a second checkout as %s: exit %d, stderr %q\nwant %q", name, code, errs, want)
 		}
 	}
+	// The first checkout was moved: its profile can't be read, so it isn't
+	// compared, and only the name is taken (#670 D7).
+	if err := os.Remove(prof); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := e.run(t, "", "--yes"); code != 1 || !strings.HasPrefix(errs, "agent-loop init: project \"widgets\" is already registered in "+e.cfg+" for "+prof) {
+		t.Errorf("a moved checkout: exit %d, stderr %q", code, errs)
+	}
 	if d := loadDep(t, e.cfg); !slices.Equal(d.ProjectNames(), []string{"widgets"}) {
 		t.Errorf("projects %q, want widgets alone", d.ProjectNames())
 	}
@@ -253,6 +261,72 @@ func TestFR15AC7_ARunningWorkerDoesntOpenTheSecondProject(t *testing.T) {
 	editProfile(t, two, "gadgets", func(string) string { return own })
 	l.step(ctx)
 	l.want(t, "on its own repository", twoNames)
+}
+
+// TestFR15AC7_AClashThatComesBackIsLoggedAgain (review R1 of #697): the worker
+// says a clash once for as long as it lasts, whether or not the project's
+// workflow has started and Temporal answers. After the entry was removed, or the
+// project had a repository of its own, the next clash is a new one.
+func TestFR15AC7_AClashThatComesBackIsLoggedAgain(t *testing.T) {
+	two := newTwoRepos(t, "")
+	path := two.dep.Projects["gadgets"].Profile
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := string(b)
+	shared := strings.ReplaceAll(own, "acme/gadgets", "acme/widgets")
+	profile := func(text string) {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile(shared)
+	two.register(t, "gadgets", false)
+	l := newLiveTwo(t, two)
+	entry := func(on bool) { two.register(t, "gadgets", on) }
+	for _, s := range []struct {
+		when   string
+		change func()
+		lines  int
+	}{
+		{"it clashes", func() { entry(true) }, 1},
+		{"Temporal doesn't answer", func() { l.runsErr = errors.New("temporal is down") }, 1},
+		{"Temporal answers again", func() { l.runsErr = nil }, 1},
+		{"its entry is removed", func() { entry(false) }, 1},
+		{"its entry is back", func() { entry(true) }, 2},
+		{"its workflow runs", func() { l.runs["gadgets"] = true }, 2},
+		{"it is opened on its own repository", func() { profile(own) }, 2},
+		{"it is closed", func() { entry(false) }, 2},
+		{"it clashes again", func() { profile(shared); entry(true) }, 3},
+	} {
+		s.change()
+		l.step(context.Background())
+		l.step(context.Background())
+		if n := strings.Count(l.errOut.String(), "project gadgets not loaded: "+bothUse("acme/widgets")); n != s.lines {
+			t.Fatalf("%s: the clash was logged %d time(s), want %d\n%s", s.when, n, s.lines, l.errOut)
+		}
+	}
+	l.want(t, "at the end", []string{"widgets"}, "gadgets")
+	if strings.Contains(l.errOut.String(), "can't tell whether") {
+		t.Errorf("stderr %q, want only the clash while there is one", l.errOut)
+	}
+}
+
+// TestFR15AC7_AWorkerThatStopsSaysNothingOfANewProject: an answer that the stop
+// cut off is no reason to log anything.
+func TestFR15AC7_AWorkerThatStopsSaysNothingOfANewProject(t *testing.T) {
+	two := newTwoRepos(t, "")
+	editProfile(t, two, "gadgets", func(p string) string { return strings.ReplaceAll(p, "acme/gadgets", "acme/widgets") })
+	two.register(t, "gadgets", false)
+	l := newLiveTwo(t, two)
+	two.register(t, "gadgets", true)
+	ctx, cancel := context.WithCancel(context.Background())
+	l.running = func(context.Context, string) (bool, error) { cancel(); return false, ctx.Err() }
+	l.step(ctx)
+	if got := l.errOut.String(); got != "" {
+		t.Errorf("stderr %q, want nothing", got)
+	}
 }
 
 // TestFR15AC7_AWorkerComparesWithWhatItServes: widgets' profile has moved to
