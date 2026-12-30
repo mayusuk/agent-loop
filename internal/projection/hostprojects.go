@@ -25,16 +25,18 @@ type HostProject struct {
 	// heartbeat serves the project with. Hosts leaves it empty and fills
 	// Workers instead.
 	Settings string
-	// Workers is what each worker under the name serves the project with, by
-	// Host.Worker, so that two of them never hide each other's.
-	Workers map[string]WorkerSettings
+	// Workers is what each worker under the name last recorded, by
+	// Host.Worker, so that two of them never hide each other's. Hosts gives
+	// Failed and Reason from the newest failure among them.
+	Workers map[string]WorkerLoad
 }
 
-// WorkerSettings are the worker settings that one worker serves a project
-// with, and its last heartbeat with them.
-type WorkerSettings struct {
-	Hash string    `json:"hash"`
-	Seen time.Time `json:"seen"`
+// WorkerLoad is how one worker loaded a project at its last heartbeat: the hash
+// of the worker settings it serves the project with, or why it couldn't.
+type WorkerLoad struct {
+	Hash   string    `json:"hash,omitempty"`
+	Reason string    `json:"reason,omitempty"`
+	Seen   time.Time `json:"seen"`
 }
 
 // SettingsHash is the hash of a profile's worker settings, by key, which a
@@ -52,7 +54,7 @@ func SettingsHash(settings map[string]string) string {
 // settings than those with the hash (FR-15 AC6).
 func (h Host) OlderSettings(project, hash string, now time.Time) bool {
 	for _, w := range h.Projects[project].Workers {
-		if w.Hash != hash && within(w.Seen, now) {
+		if w.Hash != "" && w.Hash != hash && within(w.Seen, now) {
 			return true
 		}
 	}
@@ -81,17 +83,25 @@ func within(seen, now time.Time) bool {
 // storedHostProject is a HostProject in hosts.projects, with its times in
 // Unix nanoseconds.
 type storedHostProject struct {
-	Served int64  `json:"served,omitempty"`
-	Failed int64  `json:"failed,omitempty"`
-	Reason string `json:"reason,omitempty"`
-	// Workers is each worker's settings, by its ID.
-	Workers map[string]WorkerSettings `json:"workers,omitempty"`
+	Served int64 `json:"served,omitempty"`
+	// Workers is each worker's load, by its ID.
+	Workers map[string]WorkerLoad `json:"workers,omitempty"`
+}
+
+// failure is the newest one among the workers.
+func (hp storedHostProject) failure() (at time.Time, reason string) {
+	for _, id := range slices.Sorted(maps.Keys(hp.Workers)) {
+		if w := hp.Workers[id]; w.Reason != "" && w.Seen.After(at) {
+			at, reason = w.Seen, w.Reason
+		}
+	}
+	return at, reason
 }
 
 // nextProjects is what a heartbeat of h makes of the name's hosts.projects:
 // h's projects over the ones stored, as nextBuilds does for the builds. The
-// settings that h's worker recorded before are replaced, also for a project it
-// no longer serves, and those of a worker that hasn't been seen for
+// settings and failures that h's worker recorded before are replaced, also for
+// a project it no longer has, and those of a worker that hasn't been seen for
 // HostHealthWindow are dropped. It runs in the caller's write transaction.
 func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, error) {
 	var stored string
@@ -103,17 +113,18 @@ func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, erro
 	forgetWorker(projects, h.Worker, h.LastSeen)
 	for name, now := range h.Projects {
 		next := projects[name]
-		if h.Worker != "" && now.Settings != "" {
+		load := WorkerLoad{Hash: now.Settings, Seen: h.LastSeen.UTC()}
+		if !now.Failed.IsZero() {
+			load = WorkerLoad{Reason: now.Reason, Seen: now.Failed.UTC()}
+		}
+		if load.Hash != "" || load.Reason != "" {
 			if next.Workers == nil {
-				next.Workers = map[string]WorkerSettings{}
+				next.Workers = map[string]WorkerLoad{}
 			}
-			next.Workers[h.Worker] = WorkerSettings{Hash: now.Settings, Seen: h.LastSeen.UTC()}
+			next.Workers[h.Worker] = load
 		}
 		if !now.Served.IsZero() {
 			next.Served = nanos(now.Served)
-		}
-		if !now.Failed.IsZero() {
-			next.Failed, next.Reason = nanos(now.Failed), now.Reason
 		}
 		projects[name] = next
 	}
@@ -124,16 +135,16 @@ func (p *DB) nextProjects(ctx context.Context, tx *sql.Tx, h Host) (string, erro
 	return string(b), nil
 }
 
-// forgetWorker drops the settings that the worker recorded, and those of the
+// forgetWorker drops the loads that the worker recorded, and those of the
 // workers not seen within HostHealthWindow of now.
 func forgetWorker(projects map[string]storedHostProject, worker string, now time.Time) {
 	for _, hp := range projects {
-		maps.DeleteFunc(hp.Workers, func(id string, w WorkerSettings) bool { return id == worker || !within(w.Seen, now) })
+		maps.DeleteFunc(hp.Workers, func(id string, w WorkerLoad) bool { return id == worker || !within(w.Seen, now) })
 	}
 }
 
-// LeaveHost drops what the worker recorded of its settings under the host's
-// name, when it stops, so that a reload doesn't ask to restart a worker that
+// LeaveHost drops the settings and failures that the worker recorded under the
+// host's name, when it stops, so that a reload doesn't ask to restart a worker that
 // has just been restarted. The host turns unhealthy by itself.
 func (p *DB) LeaveHost(ctx context.Context, host, worker string, now time.Time) error {
 	tx, err := p.db.BeginTx(ctx, nil)

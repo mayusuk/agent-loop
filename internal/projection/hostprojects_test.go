@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-func claimProjects(t *testing.T, p *DB, name string, at time.Time, projects map[string]HostProject) {
+func claimProjects(t *testing.T, p *DB, name, worker string, at time.Time, projects map[string]HostProject) {
 	t.Helper()
-	if ok, _, err := p.ClaimHost(context.Background(), Host{Name: name, Capabilities: []string{"agent"}, BuildID: "0.7.0", LastSeen: at, Projects: projects}, at); !ok || err != nil {
+	if ok, _, err := p.ClaimHost(context.Background(), Host{Name: name, Worker: worker, Capabilities: []string{"agent"}, BuildID: "0.7.0", LastSeen: at, Projects: projects}, at); !ok || err != nil {
 		t.Fatalf("claim %s: ok=%v err=%v", name, ok, err)
 	}
 }
@@ -25,7 +25,7 @@ func claimProjects(t *testing.T, p *DB, name string, at time.Time, projects map[
 // recorded for over a minute no longer counts.
 func TestFR11AC4_HostsRecordTheirProjects(t *testing.T) {
 	p := openTest(t)
-	claimProjects(t, p, "mac", t0, map[string]HostProject{"a": {Served: t0}, "b": {Failed: t0, Reason: "no key"}})
+	claimProjects(t, p, "mac", "w1", t0, map[string]HostProject{"a": {Served: t0}, "b": {Failed: t0, Reason: "no key"}})
 	h, now := hostNamed(t, p, "mac"), t0.Add(HostHealthWindow)
 	reason, failed := h.NotLoaded("b", now)
 	if !h.Serves("a", now) || h.Serves("b", now) || h.Serves("c", now) || !failed || reason != "no key" {
@@ -38,7 +38,7 @@ func TestFR11AC4_HostsRecordTheirProjects(t *testing.T) {
 	// Another worker under the name serves b; the first one's failure stays
 	// for a minute.
 	at := t0.Add(7 * time.Second)
-	claimProjects(t, p, "mac", at, map[string]HostProject{"b": {Served: at}})
+	claimProjects(t, p, "mac", "w2", at, map[string]HostProject{"b": {Served: at}})
 	h = hostNamed(t, p, "mac")
 	if _, failed := h.NotLoaded("b", at); !h.Serves("a", at) || !h.Serves("b", at) || !failed {
 		t.Errorf("host %+v: want a and b served, and b's failure kept", h)
@@ -117,11 +117,51 @@ func TestFR15AC6_EachWorkerUnderANameKeepsItsSettings(t *testing.T) {
 	}
 }
 
+// TestFR15AC6_ALoadedProjectHasNoOldFailure (review R5 of #693): the next
+// heartbeat of the worker that couldn't load a project replaces the reason, so
+// the board doesn't keep it beside a project that the worker serves. Another
+// worker's failure stays, the newest first, until that worker stops.
+func TestFR15AC6_ALoadedProjectHasNoOldFailure(t *testing.T) {
+	p := openTest(t)
+	failure := func(at time.Time, why string) map[string]HostProject {
+		return map[string]HostProject{"b": {Failed: at, Reason: why}}
+	}
+	reason := func(at time.Time) string {
+		t.Helper()
+		r, failed := hostNamed(t, p, "mac").NotLoaded("b", at)
+		if failed != (r != "") {
+			t.Fatalf("reason %q, failed %v", r, failed)
+		}
+		return r
+	}
+	at := t0.Add(15 * time.Second)
+	claimProjects(t, p, "mac", "w1", t0, failure(t0, "no key"))
+	claimProjects(t, p, "mac", "w1", at, map[string]HostProject{"b": {Served: at, Settings: "x"}})
+	if r := reason(at); r != "" || !hostNamed(t, p, "mac").Serves("b", at) {
+		t.Errorf("reason %q after the worker loaded b, want none", r)
+	}
+	claimProjects(t, p, "mac", "w2", at, failure(at, "of w2"))
+	next := at.Add(time.Second)
+	claimProjects(t, p, "mac", "w1", next, failure(next, "of w1"))
+	if r := reason(next); r != "of w1" {
+		t.Errorf("reason %q, want the newest", r)
+	}
+	if hostNamed(t, p, "mac").OlderSettings("b", "x", next) {
+		t.Error("a worker that serves nothing has older settings")
+	}
+	if err := p.LeaveHost(context.Background(), "mac", "w1", next); err != nil {
+		t.Fatal(err)
+	}
+	if r := reason(next); r != "of w2" {
+		t.Errorf("reason %q after w1 stopped, want w2's", r)
+	}
+}
+
 // TestFR11AC4_ARefusedClaimRecordsNoProjects: a worker that can't have the
 // name leaves the holder's projects as they are.
 func TestFR11AC4_ARefusedClaimRecordsNoProjects(t *testing.T) {
 	p := openTest(t)
-	claimProjects(t, p, "mac", t0, map[string]HostProject{"a": {Served: t0}})
+	claimProjects(t, p, "mac", "w1", t0, map[string]HostProject{"a": {Served: t0}})
 	ok, _, err := p.ClaimHost(context.Background(), Host{Name: "mac", Capabilities: []string{"agent", "x"}, LastSeen: t0,
 		Projects: map[string]HostProject{"b": {Served: t0}}}, t0)
 	if ok || err != nil {
@@ -174,7 +214,7 @@ func TestFR11AC4_OpenAddsProjectsToA060HostsTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	claimProjects(t, p, "mac", t0, map[string]HostProject{"a": {Served: t0}})
+	claimProjects(t, p, "mac", "w1", t0, map[string]HostProject{"a": {Served: t0}})
 	claim04(t, p, "mac", `["agent"]`, t0.Add(5*time.Second)) // it writes no projects, like 0.6.0
 	if h := hostNamed(t, p, "mac"); !h.Serves("a", t0.Add(5*time.Second)) || h.Serves("a", t0.Add(2*time.Minute)) {
 		t.Errorf("host %+v: want a served only while the 0.7.0 worker's heartbeat is recent", h)
@@ -192,7 +232,7 @@ func TestFR11AC4_ABadProjectsValueIsLoggedAndRepaired(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
 			t.Cleanup(func() { slog.SetDefault(old) })
 			p := openTest(t)
-			claimProjects(t, p, "mac", t0, map[string]HostProject{"a": {Served: t0}})
+			claimProjects(t, p, "mac", "w1", t0, map[string]HostProject{"a": {Served: t0}})
 			if _, err := p.db.Exec(`UPDATE hosts SET projects = ?`, bad); err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +244,7 @@ func TestFR11AC4_ABadProjectsValueIsLoggedAndRepaired(t *testing.T) {
 			if got := logged.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "host=mac") {
 				t.Errorf("logged %q, want one warning that names the host", got)
 			}
-			claimProjects(t, p, "mac", t0, map[string]HostProject{"b": {Served: t0}})
+			claimProjects(t, p, "mac", "w1", t0, map[string]HostProject{"b": {Served: t0}})
 			if h := hostNamed(t, p, "mac"); !h.Serves("b", t0) || len(h.Projects) != 1 {
 				t.Errorf("after a heartbeat: %+v, want b served", h)
 			}

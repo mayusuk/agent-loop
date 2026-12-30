@@ -545,7 +545,8 @@ func (p *DB) Hosts(ctx context.Context) ([]Host, error) {
 			if h.Projects == nil {
 				h.Projects = map[string]HostProject{}
 			}
-			h.Projects[name] = HostProject{Served: fromNanos(hp.Served), Failed: fromNanos(hp.Failed), Reason: hp.Reason, Workers: hp.Workers}
+			failed, reason := hp.failure()
+			h.Projects[name] = HostProject{Served: fromNanos(hp.Served), Failed: failed, Reason: reason, Workers: hp.Workers}
 		}
 		out = append(out, h)
 	}

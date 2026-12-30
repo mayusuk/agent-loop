@@ -133,7 +133,8 @@ func TestFR11AC4_WorkerHeartbeatKeepsTheLastCheck(t *testing.T) {
 		// h2's earlier row, written with no build, was a worker of unknown
 		// build an hour ago (work plan #529 D9).
 		{Name: "h2", Capabilities: []string{"agent", "x"}, LastSeen: testNow, LastCheck: "ok", Builds: map[string]time.Time{"0.5.0": testNow}, UnknownBuildSeen: testNow.Add(-time.Hour),
-			Projects: map[string]projection.HostProject{"p": {Served: testNow}, "q": {Failed: testNow, Reason: "no key"}}},
+			Projects: map[string]projection.HostProject{"p": {Served: testNow}, "q": {Failed: testNow, Reason: "no key",
+				Workers: map[string]projection.WorkerLoad{workerID: {Reason: "no key", Seen: testNow}}}}},
 		{Name: "mac", Capabilities: []string{"agent"}, LastSeen: testNow.Add(-time.Second), Builds: map[string]time.Time{"0.5.0": testNow.Add(-time.Second)}},
 	}
 	if !reflect.DeepEqual(got, want) {
