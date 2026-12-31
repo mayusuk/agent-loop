@@ -201,7 +201,7 @@ Cursors, WIP and the daily count live in the workflow state and survive continue
 - **A bad time zone:** a config whose time zone doesn't load is refused as a whole. The workflow keeps its config and logs an error. The server validates the profile first, so this only keeps a bad signal from failing the workflow (#524 D4).
 - **Limits:** a raised `wip` takes effect at the next poll's pick. A raised `limits.agent_runs` asks at once for slots for the stages already waiting. A lowered value takes back nothing already claimed or held (#524 D6).
 
-A removed project (§11 `project remove`) stays in the deployment workflow's project list, since there is no unregister signal. A later deployment pause or resume logs that it couldn't tell that project (#477 D10). The same goes for a name that never was a project, when `project remove` is run for it (#695 D3).
+A removed project (§11 `project remove`) stays in the deployment workflow's project list, since there is no unregister signal. The workflow logs that it couldn't tell that project of the deployment pause when it handles the signal of `project remove`, and at each later deployment pause or resume (#477 D10, #695 D3). The same goes for a name that never was a project, when `project remove` is run for it (#695 D3).
 
 ### 6.3 Item workflow
 
