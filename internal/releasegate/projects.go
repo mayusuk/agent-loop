@@ -148,8 +148,11 @@ func (r *Runner) readProjects(path string) (*ProjectsRun, error) {
 	return &p, nil
 }
 
-// report renders the record as a section of the tier's report.
-func (p ProjectsRun) report() string {
+// projectsTitle heads a record in the report.
+const projectsTitle = "Several projects, 11.3 step 12"
+
+// report renders the record as a section of the tier's report, under heading.
+func (p ProjectsRun) report(heading string) string {
 	var b strings.Builder
 	at := func(t time.Time) string {
 		if t.IsZero() {
@@ -157,7 +160,7 @@ func (p ProjectsRun) report() string {
 		}
 		return "at " + t.UTC().Format(time.RFC3339)
 	}
-	fmt.Fprintf(&b, "\n### Several projects, 11.3 step 12\n\n")
+	fmt.Fprintf(&b, "\n%s\n\n", heading)
 	fmt.Fprintf(&b, "- `%s` was added %s, while run `%s` of `%s` was in progress. That run ended %s.\n", p.Second, at(p.Added), p.Run, p.First, orNone(p.RunResult))
 	fmt.Fprintf(&b, "- `%s` was paused %s, and its ready item is #%s. The step checked both %s, as the first project's item had merged.\n", p.Second, at(p.Paused), orNone(p.SecondItem), at(p.Ended))
 	merged := "didn't merge"

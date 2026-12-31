@@ -284,7 +284,7 @@ func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
 // A step that stopped before the pause and the last look at the processes says
 // so in the report, and doesn't claim a restart.
 func TestScenario11_3_Step12_TheReportOfAStoppedStep(t *testing.T) {
-	rep := ProjectsRun{First: "a", Second: "b", Item: "7", Run: "r", Processes: []ProcessSeen{{Name: "server", PID: 11, Started: "then"}}}.report()
+	rep := ProjectsRun{First: "a", Second: "b", Item: "7", Run: "r", Processes: []ProcessSeen{{Name: "server", PID: 11, Started: "then"}}}.report("### Several projects")
 	for _, want := range []string{"`b` was added never", "`b` was paused never, and its ready item is #none. The step checked both never", "| server | 11, started then | 0, started none | not known |"} {
 		if !strings.Contains(rep, want) {
 			t.Errorf("the report lacks %q:\n%s", want, rep)
@@ -348,5 +348,50 @@ func TestScenario11_3_Step12_TheHeldRunWaitsForItsRelease(t *testing.T) {
 	}
 	if _, err := holdImplement(map[string]any{}, dir); err == nil {
 		t.Error("a profile without an implement stage was held")
+	}
+}
+
+// A first attempt that failed keeps its record in the result and the report, so
+// a restart that it saw isn't hidden by the second attempt's.
+func TestScenario11_3_Step12_TheReportKeepsTheFirstAttemptsRecord(t *testing.T) {
+	restarted := strings.Replace(passingProjects, `"pid_after":11,"started_after":"Thu Dec 31 09:58:00 2026"`, `"pid_after":31,"started_after":"Thu Dec 31 10:05:00 2026"`, 1)
+	for name, first := range map[string][2]string{
+		"its test failed":            {"fail", restarted},
+		"only its record is refused": {"pass", restarted},
+		"it wrote no record":         {"fail", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, r, _ := projectsOnly(t)
+			inner, calls := r.GoTest, 0
+			r.GoTest = func(ctx context.Context, run Run, env []string) ([]byte, error) {
+				calls++
+				f.projects, f.results[run.Pattern] = passingProjects, [][2]string{{"TestScenario11_3_Live_Step12", "pass"}}
+				if calls == 1 {
+					f.projects, f.results[run.Pattern] = first[1], [][2]string{{"TestScenario11_3_Live_Step12", first[0]}}
+				}
+				return inner(ctx, run, env)
+			}
+			res := r.Execute(context.Background(), []int{4}, "c", nil)
+			tier := res.Tiers[0]
+			if calls != 2 || tier.Status != Pass || len(tier.Retried) != 1 || len(tier.Projects.Problems()) != 0 {
+				t.Fatalf("%d attempts, %+v", calls, tier)
+			}
+			_, retried, _ := strings.Cut(Report(res), "### Retried: "+step12)
+			const table = "| server | 11, started Thu Dec 31 09:58:00 2026 | 31, started Thu Dec 31 10:05:00 2026 | YES |"
+			if first[1] == "" {
+				if tier.Retried[0].Projects != nil || strings.Contains(retried, "| Process |") {
+					t.Errorf("a record from nowhere: %+v\n%s", tier.Retried[0].Projects, retried)
+				}
+				return
+			}
+			if !strings.Contains(retried, "#### Several projects, 11.3 step 12 (attempt 1)") || !strings.Contains(retried, table) {
+				t.Errorf("the retried section lacks the first attempt's record:\n%s", retried)
+			}
+			js, _ := json.Marshal(res)
+			var back Result
+			if err := json.Unmarshal(js, &back); err != nil || back.Tiers[0].Retried[0].Projects == nil || back.Tiers[0].Retried[0].Projects.Processes[0].PIDAfter != 31 {
+				t.Errorf("the result lacks the first attempt's record (%v): %s", err, js)
+			}
+		})
 	}
 }

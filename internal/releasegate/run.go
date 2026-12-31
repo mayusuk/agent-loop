@@ -282,6 +282,8 @@ type RunAttempt struct {
 	Tests   []TestResult `json:"tests"`
 	// Resets are the reset's lines before the second attempt.
 	Resets []string `json:"resets,omitempty"`
+	// Projects is what a failed step-12 run saw, as far as it got (#671 D4).
+	Projects *ProjectsRun `json:"projects,omitempty"`
 }
 
 // RetryTier is the tier whose failed runs are retried once (#392); a run
@@ -574,7 +576,7 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 		// run once more; a skip is not retried, since it would skip again
 		// (#392, #430 D7, #671 D6).
 		if f := runFailure(run.Name, tests, err); (t.N == RetryTier || run.Retry) && f != "" && !hasSkip(tests) {
-			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
+			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests, Projects: rec.projects}
 			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
 			tr.Logs = append(tr.Logs, logs...)
 			r.say("tier %d: %s failed (%s); resetting and running it once more", t.N, run.Name, firstLine(first.Failure))
@@ -1157,7 +1159,7 @@ func Report(res Result) string {
 			}
 		}
 		if t.Projects != nil {
-			b.WriteString(t.Projects.report())
+			b.WriteString(t.Projects.report("### " + projectsTitle))
 		}
 		for _, a := range t.Retried {
 			fmt.Fprintf(&b, "\n### Retried: %s\n\nAttempt 1 failed: %s\n\nThe repositories were reset and the run ran once more; the table above is attempt 2.\n", a.Run, strings.ReplaceAll(a.Failure, "\n", " "))
@@ -1167,6 +1169,9 @@ func Report(res Result) string {
 			b.WriteString("\n\n| Test (attempt 1) | Result | Duration |\n|---|---|---|\n")
 			for _, tt := range a.Tests {
 				fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
+			}
+			if a.Projects != nil {
+				b.WriteString(a.Projects.report("#### " + projectsTitle + " (attempt 1)"))
 			}
 		}
 		if len(t.Logs) > 0 {
