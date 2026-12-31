@@ -421,6 +421,7 @@ func TestLiveRunUsesOnlySomeRepositoryFiles(t *testing.T) {
 	add("change.sh", mark("command")+"\n"+
 		"cat > lib/linked/SKILL.md <<'X'\n"+skill("hooks: "+hook("changed")+"\n", "CHANGED-SKILL")+"\nX\nmkdir late; ln -s '"+other+"' late/CLAUDE.md; echo LATE-FILE > late/a.txt; sleep 5\n"+
 		"cat > \"$AGENT_LOOP_CLAUDE_DRAFT\" <<'X'\n"+liveDraft+"\nX\n")
+	add("commit.sh", "git add late lib && git -c user.name=t -c user.email=t@example.org commit --quiet -m work && echo COMMITTED\n")
 	inner := func(tree string) string { return filepath.Join(tree, "inner") }
 	git(remote, "init", "--quiet", inner(remote))
 	git(inner(remote), "commit", "--quiet", "--allow-empty", "-m", "inner")
@@ -457,7 +458,7 @@ func TestLiveRunUsesOnlySomeRepositoryFiles(t *testing.T) {
 	}
 	api, results, seen := scriptedAPI(t, []toolCall{
 		bash("sh ./change.sh"), bash("echo denied"), read("sub/a.txt"), read("late/a.txt"),
-		use("plain"), use("hooked"), use("linked"), use("other"), bash("git add --all; git commit --quiet -m work && echo COMMITTED"),
+		use("plain"), use("hooked"), use("linked"), use("other"), bash("sh ./commit.sh"),
 	})
 	liveOwner(t, l, &s, home, owner, api)
 	res, err := l.Run(context.Background(), s)
