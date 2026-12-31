@@ -48,6 +48,7 @@ PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and
 - **D5** [gap] TECHNICAL-SPEC §14 "Resets": the gate resets both repositories right after the step, before the report is written, also when the step failed. The report lists it as `after tier 4 (<run name>)`, and a failed reset fails the tier. A gate that was stopped (Ctrl-C, a job's time limit) doesn't reset; the next run starts with a reset. Why: the step is the only run that leaves work in both repositories, and nothing runs after it that would clean them.
 - **D6** [gap] TECHNICAL-SPEC §14 "Retries": a failed step-12 run is reset and run once more, like the step-10 run. Its item isn't filed a second time within a run. Why: one real Claude run can fail for a reason that a retry clears, and a second item would no longer be the one that was in progress when the project was added.
 - **D7** [gap] TECHNICAL-SPEC §14 ("a run in progress"): the gate holds the first project's implement run. Its implement command is a script, also named `agent-loop-claude`, that runs the real handler and then waits for a file that the test writes once the second project is paused, for 15 minutes at most. Why: in the first live run, Claude finished the seed issue in 30 seconds, twice, while adding a project took about 40. A longer issue would cost more quota and still be a race.
+- **D8** [gap] TECHNICAL-SPEC §14, §15 (the gate runs on the owner's Mac or in GitHub Actions): until `release-gate.yml` has a job for the new run (#703), the gate passes only on the owner's Mac. A gate in GitHub Actions runs its tiers and then fails at the merge, which names the missing `projects` run, and it posts no status. Why: a minor release needs the step, so the merge must refuse a result without it, and a change to a workflow file needs the owner's approval first (#671).
 
 ## Verification
 
@@ -56,7 +57,7 @@ PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and
 
 ## Risks and open questions
 
-- `release-gate.yml` has no job for the new run, and changing it needs the owner's approval first. Until it has one, a gate in GitHub Actions stops at the merge, naming the missing run. The gate on the owner's Mac runs everything. The change it needs: a job `tier4projects`, a copy of `tier4mint` that needs `tier4mint` and runs `scripts/release-gate.sh --tiers 4projects`, uploads the artifact `gate-tier4projects`, and has a `timeout-minutes` of at least 160 (two attempts of 75 minutes and the setup); `post` lists it in `needs` and in its `if`; and `tierJobs` in `tools/release-gate/workflow_test.go` lists it.
+- Until #703 is done, the gate can't pass in GitHub Actions (D8).
 
 ## Outcome
 

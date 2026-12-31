@@ -127,8 +127,8 @@ The workflow resolves `ref` to one commit, runs tiers 0 to 2, tier 3 for a
 major release only, and then tier 4 (its local and Docker delivery runners and
 the real mint of §11.2 step 10 as three jobs),
 and stops at the first failed tier.
-**Tier 4's fourth run, several projects (§11.3 step 12), has no job yet.** Until
-it has one, the last job fails, naming the missing `projects` run, and posts no
+**Tier 4's fourth run, several projects (§11.3 step 12), has no job yet (#703).**
+Until it has one, the last job fails, naming the missing `projects` run, and posts no
 status, so run the gate on your Mac instead (step 2 above). That run uses both
 dummy repositories, and the gate resets them after it, also when it fails.
 Its last job merges the results and posts the `release-gate` status on that
