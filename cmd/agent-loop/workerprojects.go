@@ -83,19 +83,23 @@ type workerProject struct {
 
 // open opens one project with the profile at path. The error is
 // errKeychainLocked when the keychain is locked, which is no fault of the
-// project's. The tokens that a failed one has taken are the caller's to
-// revoke.
-func (s *workerShared) open(ctx context.Context, name, path string) workerProject {
+// project's. A project on the repository of one that the worker serves isn't
+// opened (PRODUCT-SPEC FR-15 AC7). The tokens that a failed one has taken are
+// the caller's to revoke.
+func (s *workerShared) open(ctx context.Context, name, path string, served []workerProject) workerProject {
 	// An edit made from here on isn't in what is opened, so it must show as a
 	// change (TECHNICAL-SPEC §6.4).
 	p := workerProject{name: name, files: projectFiles(s.dep.Path, path)}
-	p.err = s.fill(ctx, &p, path)
+	p.err = s.fill(ctx, &p, path, served)
 	return p
 }
 
-func (s *workerShared) fill(ctx context.Context, p *workerProject, path string) error {
+func (s *workerShared) fill(ctx context.Context, p *workerProject, path string, served []workerProject) error {
 	var err error
 	if p.prof, err = profile.LoadProfile(path, s.dep); err != nil {
+		return err
+	}
+	if err := repoServed(p.name, p.prof, served); err != nil {
 		return err
 	}
 	p.settings = projection.SettingsHash(workerSettings(p.prof))
@@ -169,7 +173,7 @@ func (s *workerShared) openAll(ctx context.Context) ([]workerProject, error) {
 	var out []workerProject
 	var locked error
 	for _, name := range s.dep.ProjectNames() {
-		p := s.open(ctx, name, s.dep.Projects[name].Profile)
+		p := s.open(ctx, name, s.dep.Projects[name].Profile, opened(out))
 		if p.err != nil {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeLimit)
 			_ = p.close(rctx)

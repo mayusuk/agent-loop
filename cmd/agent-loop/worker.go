@@ -181,11 +181,15 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 }
 
 // workProjects is the worker, once its name and capabilities are known, until
-// ctx ends. It returns the exit code, 1 when no project could be opened. While
-// it runs, liveProjects follows the deployment config's list of projects.
+// ctx ends. It returns the exit code, 1 when no project could be opened, or when
+// two share a repository (PRODUCT-SPEC FR-15 AC7). While it runs, liveProjects
+// follows the deployment config's list of projects.
 func workProjects(ctx context.Context, dep *profile.Deployment, host string, caps []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "agent-loop worker: %v\n", err)
+		return 1
+	}
+	if refuseSharedRepos(dep, "worker", stderr) {
 		return 1
 	}
 	db, err := projection.Open(ctx, dep.Projection.Path)

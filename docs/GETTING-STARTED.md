@@ -101,7 +101,7 @@ agent-loop init
 
 `init` asks before each change. Here's what it does:
 
-1. **Detect**: checks that you're an admin on the repository and that it supports rulesets.
+1. **Detect**: checks that you're an admin on the repository, that it supports rulesets, and that no other project uses it.
 2. **Identities**: creates three GitHub Apps, `my-project-coder` (writes code), `my-project-reviewer` (reviews and approves; it never pushes, though GitHub only counts an approval from an app with `contents: write`, so it has that permission) and `my-project-loop` (labels and merges), each installed on this repository only. For each app your browser opens twice: once to create it (click **Create**), then once to install it on the repository. Their keys go into your macOS Keychain (on Linux, into `~/.config/agent-loop/secrets.env`).
 3. **Profile**: writes `.agent-loop.toml` with sensible defaults and you as the owner, and registers the project in `~/.config/agent-loop/deployment.toml`. It offers to add the repository's other admins as owners, and asks for each stage's handler: press Enter to accept the starter handler (`agent-loop-claude implement`, `review`, `address`). If your default branch has no required checks, it asks which checks merges should wait for.
 4. **Labels**: creates `ready`, `in-progress`, `needs-owner`, `blocked`, `paused`, `aborted`, `follow-up`, `plan`, `plan-proposal`, `feature` and `bug`.
@@ -192,6 +192,18 @@ agent-loop project reload <project>
 Use the same command after you add a `[projects.<project>]` entry to `deployment.toml` by hand.
 
 Each project has its own profile, limits, GitHub tokens, agent secrets and queues, so a pause, a daily limit or a provider's usage limit in one leaves the others working. They share the `[limits] agent_runs` of the deployment config. An agent secret's name is one for the whole deployment, so give two projects' secrets different names if their values differ.
+
+Two projects can't share a repository, as tracker or as code host, because they would fight over the same labels and branches. `init` stops before it changes anything when another project has the repository. `project reload` and `project validate` report `repository_shared`, and `server start` and `worker` stop and name both projects. A worker that is already running keeps its projects, and logs that it didn't load the second one. Change the repository in one of the profiles, or [remove one of the projects](#removing-a-project). If you moved a project that a worker is running, restart that worker too: until then it keeps the old repository.
+
+Issues of two projects can have the same number. When a command could mean more than one, it changes nothing and names the projects. Say which one you mean with `--project`:
+
+```bash
+agent-loop item pause --project <project> 42
+agent-loop log --project <project> 42
+agent-loop plan abandon --project <project> <plan-key>
+```
+
+Desktop notifications start with the project's name.
 
 The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Your own Claude Code settings still apply in a run, with these effects on that rule:
 
@@ -818,6 +830,7 @@ can't take over waits as `build <newer version>` until a worker of that version 
 | Nothing gets picked | Run `agent-loop run --dry-run <project>`: it gives the rule that excludes each issue |
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
 | You get a `tracker_events_missed` notification | The server was away so long that GitHub no longer lists every issue change since its last poll. The loop read the running items again, so closed and assigned issues are handled. Any label change you made on a running issue in that time was missed: pause, resume, abort, release (`in-progress` or `aborted` removed), escalate (`needs-owner` added) and unblock (`blocked` removed). Check `agent-loop board`, and make the change again: undo it and repeat it on the issue, or use `agent-loop item pause\|resume\|abort <issue>`. Assigning the issue to a person also releases it |
+| `repository_shared`, or `server start` or `worker` says that two projects both use a repository | Two entries in `deployment.toml` name the same repository. Change it in one of the profiles, or run `agent-loop project remove <project>` for one of them (§5, "Several projects") |
 | A stage keeps failing | `agent-loop log <issue>` shows each run's log and result |
 | `project validate` reports `handler_not_sandboxed` | The stage uses your own handler with the default `local` runner. Run it in a container ("Use your own handler" in §7) |
 | `project validate` reports `required_checks_missing` | Your default branch has no required checks. List them at the top of `.agent-loop.toml` (`gates = ["test"]`) and run `agent-loop init`, which offers to create a ruleset for them, or add them yourself in a new ruleset (or in classic branch protection) with "Require branches to be up to date before merging" on. Don't add them to `agent-loop: base branch`: the loop app bypasses that ruleset, so its merges would skip them |
