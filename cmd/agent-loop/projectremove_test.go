@@ -291,10 +291,15 @@ func TestFR15AC3_ProjectRemoveIsRepeatedUntilTheSlotsAreFree(t *testing.T) {
 func TestFR15AC3_ProjectRemoveFreesAnUnregisteredProjectsSlots(t *testing.T) {
 	e := newRemoveEnv(t, "deployment", "project/old")
 	e.f.signalErr = serviceerror.NewUnavailable("temporal is down")
+	left := map[string]string{"first": "Its workflows are stopped", "second": "Nothing else is left to remove"}
 	for _, try := range []string{"first", "second"} {
-		code, _, errs := e.run(t, "", "--yes", "old")
-		if code != 1 || !strings.Contains(errs, "the deployment wasn't told to free old's agent-run slots") || !strings.Contains(errs, "run agent-loop project remove old again") {
+		code, out, errs := e.run(t, "", "--yes", "old")
+		if code != 1 || !strings.Contains(errs, "the deployment wasn't told to free old's agent-run slots") || !strings.Contains(errs, left[try]+": run agent-loop project remove old again") {
 			t.Fatalf("%s try: exit %d\n%s", try, code, errs)
+		}
+		// The command stops there: it doesn't go on to call the server.
+		if stopped := strings.Contains(out, "Stopped project/old"); stopped != (try == "first") || strings.Contains(out, "No server answers on") {
+			t.Errorf("%s try: output\n%s", try, out)
 		}
 		if strings.Contains(errs, "nothing to remove") || strings.Contains(errs, "is still in") {
 			t.Errorf("%s try: %s", try, errs)
