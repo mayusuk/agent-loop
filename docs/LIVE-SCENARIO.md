@@ -244,12 +244,12 @@ release-gate run --tiers 4mint --secrets env-file --secrets-file <file> --out <d
 `TestScenario11_3_Live_Step12` is §11.3 step 12, several projects, with the real `agent-loop-claude` and the local runner (TECHNICAL-SPEC §14 "Several projects"). The release gate runs it as tier 4's fourth and last run, `--tiers 4projects`, after a reset (#671). One server and one worker start with `agent-loop-e2e-project` alone. The test:
 
 1. files the first seed issue and waits until its implement run is in progress, then notes the process ID and start time of the server and the worker;
-2. adds `agent-loop-sandbox` with `agent-loop init --yes`, and waits until the worker serves it. The run must still be in progress;
-3. pauses it with `agent-loop project pause`, waits until the board shows it paused and 30 seconds more, and files a ready issue in it;
+2. adds `agent-loop-sandbox` with `agent-loop init --yes`, and waits until the worker serves it;
+3. pauses it with `agent-loop project pause`, waits until the board shows it paused and 30 seconds more, and files a ready issue in it. The first project's run must still be in progress. The test then lets it end;
 4. waits for the seed issue to merge, and checks it as the delivery runs do;
 5. checks that the same run ended `done`, that the sandbox is still paused, with its issue open, ready, without a comment or a run, and that the server and the worker are the same processes. It ends with the step-8 credential check of the two projects' run logs and texts.
 
-The gate writes the sandbox's profile for it, and passes that profile's directory in `AGENT_LOOP_LIVE_SECOND_DIR` and the server's process ID in `AGENT_LOOP_LIVE_SERVER_PID`. The test writes what it saw to `AGENT_LOOP_LIVE_PROJECTS_REPORT`. The gate's report shows it under "Several projects, 11.3 step 12". The gate resets both repositories after the run, also when it failed. If you stop the gate during the run, the next run's reset cleans them. One run costs one seed issue's Claude runs, about 15 to 40 minutes.
+The gate writes the sandbox's profile for it, and passes that profile's directory in `AGENT_LOOP_LIVE_SECOND_DIR` and the server's process ID in `AGENT_LOOP_LIVE_SERVER_PID`. A real implement run takes about as long as adding a project does, so the gate holds the first project's: its implement command is a script that runs `agent-loop-claude` as it is, and then doesn't exit until the test has written the file `AGENT_LOOP_LIVE_RELEASE` (15 minutes at most). The test writes what it saw to `AGENT_LOOP_LIVE_PROJECTS_REPORT`. The gate's report shows it under "Several projects, 11.3 step 12". The gate resets both repositories after the run, also when it failed. If you stop the gate during the run, the next run's reset cleans them. One run costs one seed issue's Claude runs, about 15 to 40 minutes.
 
 Like every live run on your Mac, its worker keeps its clones and run logs in the default work area, beside those of a worker of your own.
 

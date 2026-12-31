@@ -51,6 +51,9 @@ func TestScenario11_3_Live_Step12(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The implement run ends only once this file is there: Claude can be done
+	// before the second project is added (releasegate.holdScript).
+	releaseFile := liveEnv(t, "AGENT_LOOP_LIVE_RELEASE")
 	seeds, err := releasegate.SeedIssues()
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +106,21 @@ func TestScenario11_3_Live_Step12(t *testing.T) {
 		if err != nil {
 			t.Fatalf("agent-loop %s: %v\n%s", strings.Join(args[:2], " "), err, text)
 		}
-		t.Logf("agent-loop %s:\n%s", strings.Join(args[:2], " "), text)
+		for _, l := range strings.Split(text, "\n") {
+			if strings.HasPrefix(l, "Loaded ") || strings.HasPrefix(l, "Sent ") {
+				t.Logf("agent-loop %s: %s", strings.Join(args[:2], " "), l)
+			}
+		}
+	}
+
+	// inProgress fails the test when the first project's run has ended.
+	inProgress := func(when string) {
+		t.Helper()
+		for _, r := range runs(rec.First, rec.Item) {
+			if r.RunID == rec.Run && !r.Ended.IsZero() {
+				t.Fatalf("run %s ended %q before %s", rec.Run, r.Result, when)
+			}
+		}
 	}
 
 	var item2 ports.ItemRef
@@ -142,11 +159,7 @@ func TestScenario11_3_Live_Step12(t *testing.T) {
 			return slices.ContainsFunc(hosts, func(h projection.Host) bool { return !h.Projects[rec.Second].Served.IsZero() })
 		})
 		rec.Added = time.Now().UTC()
-		for _, r := range runs(rec.First, rec.Item) {
-			if r.RunID == rec.Run && !r.Ended.IsZero() {
-				t.Fatalf("run %s ended %q before the worker served %s: nothing was in progress", rec.Run, r.Result, rec.Second)
-			}
-		}
+		inProgress("the worker served " + rec.Second)
 		command("project", "pause", "--config", ld.cfgPath, rec.Second)
 		await("the board to show "+rec.Second+" paused", secondWait, func() bool { p := board(); return p != nil && p.GetPaused() })
 		rec.Paused = time.Now().UTC()
@@ -156,7 +169,11 @@ func TestScenario11_3_Live_Step12(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec.SecondItem = string(item2)
+		inProgress(rec.Second + " was paused")
 		t.Logf("%s is paused, with its ready item #%s; run %s of %s is in progress", rec.Second, item2, rec.Run, rec.First)
+		if err := os.WriteFile(releaseFile, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	a := ld.attempt(ctx, seeds[0], 1)

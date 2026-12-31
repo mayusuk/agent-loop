@@ -82,9 +82,16 @@ func TestScenario11_3_Step12_TheGatePreparesBothProjects(t *testing.T) {
 	if first.CodeHost.Repo == second.CodeHost.Repo || !strings.HasSuffix(second.CodeHost.Repo, "agent-loop-other") {
 		t.Errorf("the repositories are %s and %s", first.CodeHost.Repo, second.CodeHost.Repo)
 	}
-	for _, p := range []*profile.Profile{first, second} {
+	held := filepath.Join(filepath.Dir(f.specs[0].Config), "held")
+	if env["AGENT_LOOP_LIVE_RELEASE"] != filepath.Join(held, "release") {
+		t.Errorf("the run is released by %q", env["AGENT_LOOP_LIVE_RELEASE"])
+	}
+	if got := first.Stages["review"].Command; !slices.Equal(got, []string{"/bin/agent-loop-claude", "review"}) {
+		t.Errorf("the first project reviews with %v", got)
+	}
+	for p, handler := range map[*profile.Profile]string{first: filepath.Join(held, "agent-loop-claude"), second: "/bin/agent-loop-claude"} {
 		st := p.Stages["implement"]
-		if !slices.Equal(st.Command, []string{"/bin/agent-loop-claude", "implement"}) || st.Runner != profile.RunnerLocal || !slices.Equal(p.Gates, []string{CIStatus}) || p.BaseBranch != "main" {
+		if !slices.Equal(st.Command, []string{handler, "implement"}) || st.Runner != profile.RunnerLocal || !slices.Equal(p.Gates, []string{CIStatus}) || p.BaseBranch != "main" {
 			t.Errorf("%s implements with %v on %s, gates %v, base %q", p.CodeHost.Repo, st.Command, st.Runner, p.Gates, p.BaseBranch)
 		}
 	}
@@ -177,8 +184,8 @@ func TestScenario11_3_Step12_TheReportShowsThatNothingRestarted(t *testing.T) {
 	rep := Report(res)
 	for _, want := range []string{
 		"### Several projects, 11.3 step 12",
-		"- `agent-loop-sandbox` was added 2026-12-31T10:00:00Z, while run `item/agent-loop-e2e-project/7#1:implement:1:1` of `agent-loop-e2e-project` was in progress. That run ended done.",
-		"- `agent-loop-sandbox` was paused 2026-12-31T10:01:00Z, and at 2026-12-31T10:20:00Z it was still paused, with its ready item #9 untouched.",
+		"- `agent-loop-sandbox` was added at 2026-12-31T10:00:00Z, while run `item/agent-loop-e2e-project/7#1:implement:1:1` of `agent-loop-e2e-project` was in progress. That run ended done.",
+		"- `agent-loop-sandbox` was paused at 2026-12-31T10:01:00Z, and its ready item is #9. The step checked both at 2026-12-31T10:20:00Z, as the first project's item had merged.",
 		"- Item #7 of `agent-loop-e2e-project` merged after 1 review rounds.",
 		"| server | 11, started Thu Dec 31 09:58:00 2026 | 11, started Thu Dec 31 09:58:00 2026 | no |",
 		"| worker | 12, started Thu Dec 31 09:59:00 2026 | 12, started Thu Dec 31 09:59:00 2026 | no |",
@@ -273,3 +280,73 @@ func TestScenario11_3_Step12_TheGateKnowsTheServersProcess(t *testing.T) {
 }
 
 func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+// A step that stopped before the pause and the last look at the processes says
+// so in the report, and doesn't claim a restart.
+func TestScenario11_3_Step12_TheReportOfAStoppedStep(t *testing.T) {
+	rep := ProjectsRun{First: "a", Second: "b", Item: "7", Run: "r", Processes: []ProcessSeen{{Name: "server", PID: 11, Started: "then"}}}.report()
+	for _, want := range []string{"`b` was added never", "`b` was paused never, and its ready item is #none. The step checked both never", "| server | 11, started then | 0, started none | not known |"} {
+		if !strings.Contains(rep, want) {
+			t.Errorf("the report lacks %q:\n%s", want, rep)
+		}
+	}
+}
+
+// The held handler runs the real one with its arguments and exit code, and ends
+// only once it is released. Only an implement run is held (#671 D7).
+func TestScenario11_3_Step12_TheHeldRunWaitsForItsRelease(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's here")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real, ran := filepath.Join(dir, "real"), filepath.Join(dir, "ran")
+	mustWrite(t, real, "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/ran\"\nexit 3\n", 0o755)
+	prof := map[string]any{"stages": map[string]any{"implement": map[string]any{"command": []string{real, "implement"}}}}
+	release, err := holdImplement(prof, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := prof["stages"].(map[string]any)["implement"].(map[string]any)["command"].([]string)[0]
+	code := func(err error) int {
+		var x *exec.ExitError
+		if errors.As(err, &x) {
+			return x.ExitCode()
+		}
+		return 0
+	}
+	if got := code(exec.Command(script, "check-args", "implement").Run()); got != 3 {
+		t.Errorf("check-args exited %d, want the real handler's 3, without a wait", got)
+	}
+	os.Remove(ran)
+	c := exec.Command(script, "implement", "--skill", "a b")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- c.Wait() }()
+	defer c.Process.Kill()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(ran); string(b) == "implement --skill a b\n" {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the real handler got %q", b)
+		}
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("the run ended before its release: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	mustWrite(t, release, "", 0o600)
+	select {
+	case err := <-ended:
+		if code(err) != 3 {
+			t.Errorf("the run ended with %v, want the real handler's 3", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the run didn't end after its release")
+	}
+	if _, err := holdImplement(map[string]any{}, dir); err == nil {
+		t.Error("a profile without an implement stage was held")
+	}
+}

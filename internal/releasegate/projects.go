@@ -16,6 +16,53 @@ import (
 // projects", work plan #671): one server and one worker with the e2e project, to
 // which the test adds the sandbox while a run is in progress.
 
+// holdLimit is how long the held run waits at most, so a test that stopped
+// leaves no run waiting.
+const holdLimit = 15 * time.Minute
+
+// holdScript is the first project's implement handler. A real implement run of a
+// seed issue takes about as long as adding a project does, so it could end first
+// (#671 D7). The script runs the handler as it is, and then doesn't exit until
+// the file release is there. Any other command, such as check-args, isn't held.
+func holdScript(handler, release string) string {
+	return fmt.Sprintf(`#!/bin/sh
+[ "$1" = implement ] || exec %[1]s "$@"
+%[1]s "$@"
+code=$?
+n=0
+while [ ! -e %[2]s ] && [ $n -lt %[3]d ]; do
+  sleep 1
+  n=$((n + 1))
+done
+exit $code
+`, shellQuote(handler), shellQuote(release), int(holdLimit/time.Second))
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// holdImplement puts holdScript on the profile's implement stage, in a directory
+// of its own under dir. It returns the file that releases the run.
+func holdImplement(prof map[string]any, dir string) (string, error) {
+	stages, _ := prof["stages"].(map[string]any)
+	st, _ := stages[profile.StageImplement].(map[string]any)
+	cmd, _ := st["command"].([]string)
+	if len(cmd) != 2 {
+		return "", fmt.Errorf("the implement stage runs %v, not agent-loop-claude", st["command"])
+	}
+	held := filepath.Join(dir, "held")
+	if err := os.MkdirAll(held, 0o755); err != nil {
+		return "", err
+	}
+	// The name of the real one, which the runner knows as a handler that wraps
+	// its agent in the sandbox.
+	script, release := filepath.Join(held, "agent-loop-claude"), filepath.Join(held, "release")
+	if err := os.WriteFile(script, []byte(holdScript(cmd[0], release)), 0o755); err != nil {
+		return "", err
+	}
+	st["command"] = []string{script, cmd[1]}
+	return release, nil
+}
+
 // ProjectsRun is what the step's test saw.
 type ProjectsRun struct {
 	// First is the project that runs from the start, Item its item, and Run the
@@ -104,10 +151,15 @@ func (r *Runner) readProjects(path string) (*ProjectsRun, error) {
 // report renders the record as a section of the tier's report.
 func (p ProjectsRun) report() string {
 	var b strings.Builder
-	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return "at " + t.UTC().Format(time.RFC3339)
+	}
 	fmt.Fprintf(&b, "\n### Several projects, 11.3 step 12\n\n")
 	fmt.Fprintf(&b, "- `%s` was added %s, while run `%s` of `%s` was in progress. That run ended %s.\n", p.Second, at(p.Added), p.Run, p.First, orNone(p.RunResult))
-	fmt.Fprintf(&b, "- `%s` was paused %s, and at %s it was still paused, with its ready item #%s untouched.\n", p.Second, at(p.Paused), at(p.Ended), orNone(p.SecondItem))
+	fmt.Fprintf(&b, "- `%s` was paused %s, and its ready item is #%s. The step checked both %s, as the first project's item had merged.\n", p.Second, at(p.Paused), orNone(p.SecondItem), at(p.Ended))
 	merged := "didn't merge"
 	if p.Merged {
 		merged = fmt.Sprintf("merged after %d review rounds", p.Rounds)
@@ -118,6 +170,9 @@ func (p ProjectsRun) report() string {
 		restarted := "no"
 		if !x.Same() {
 			restarted = "YES"
+			if x.StartedAfter == "" {
+				restarted = "not known"
+			}
 		}
 		fmt.Fprintf(&b, "| %s | %d, started %s | %d, started %s | %s |\n", x.Name, x.PID, orNone(x.Started), x.PIDAfter, orNone(x.StartedAfter), restarted)
 	}

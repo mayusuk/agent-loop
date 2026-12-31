@@ -34,6 +34,9 @@ type runConfig struct {
 	// Second is the directory with the profile of the second project, which the
 	// deployment config doesn't register (§11.3 step 12, #671).
 	Second string
+	// Release is the file that lets the first project's implement run end in that
+	// step (holdScript).
+	Release string
 }
 
 // placeholderTemporal is the address in a config until the run's own Temporal
@@ -145,6 +148,11 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		}
 		limits["daily_agent_runs"] = int64(Step9Limit)
 		prof["timezone"] = Step9Zone
+	}
+	if v.Second {
+		if cfg.Release, err = holdImplement(prof, dir); err != nil {
+			return runConfig{}, err
+		}
 	}
 	profPath := filepath.Join(dir, "profile.toml")
 	if err := writeProfile(profPath, prof); err != nil {

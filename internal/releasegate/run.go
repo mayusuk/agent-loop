@@ -891,6 +891,7 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		if run.Projects {
 			projectsPath = filepath.Join(filepath.Dir(cfg.Deployment), "projects.json")
 			env = append(env, "AGENT_LOOP_LIVE_PROJECTS_REPORT="+projectsPath, "AGENT_LOOP_LIVE_SECOND_DIR="+cfg.Second,
+				"AGENT_LOOP_LIVE_RELEASE="+cfg.Release,
 				fmt.Sprintf("AGENT_LOOP_LIVE_SERVER_PID=%d", pid))
 		}
 		env = append(env, "AGENT_LOOP_LIVE_CONFIG="+cfg.Deployment, "AGENT_LOOP_LIVE_SERVER_LOG="+log,
