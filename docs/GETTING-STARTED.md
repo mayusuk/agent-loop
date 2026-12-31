@@ -248,7 +248,7 @@ The commands that an agent runs in Claude Code's sandbox can't read another proj
 
 Your other files, such as a checkout in `~/code`, stay readable to every project's agents. So are the temporary directories of a run, which aren't in the work area: other projects' runs can read them while they exist.
 
-This is what `agent-loop-claude` does. A handler of your own that runs `claude` gets only the sandbox settings, in `AGENT_LOOP_CLAUDE_SETTINGS`. It has to limit Claude's own file tools, your `allowRead` entries and the repository's own Claude Code files itself (TECHNICAL-SPEC §7.2).
+All of this is for `agent-loop-claude`. agent-loop doesn't run a handler of your own with `runner = "local"`. In a container it sees only what is mounted, and with `local-unsandboxed` it can read everything that you can ([Use your own handler](#use-your-own-handler)).
 
 **Your repository's own Claude Code files.** With `runner = "local"`, a run uses only these of them: CLAUDE.md, rules, agents, skills and commands, and from `.claude/settings.json` the `deny` and `ask` permission rules, the model and a few other settings (TECHNICAL-SPEC §7.2 lists them). These don't work in a local run:
 
@@ -817,6 +817,11 @@ everything that waits for a version no healthy worker runs, without the server:
 agent-loop host check   # exits 1 while anything waits for an old build
 ```
 
+A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
+`build` waits.
+
+Running a second `server start` moves nothing twice and notifies nothing again.
+
 #### An item that can't be moved
 
 **Don't follow the message's advice: neither part of it works** (#704). A worker of the old version doesn't
@@ -844,11 +849,6 @@ its other items finish first. To keep new ones from starting meanwhile, take `re
    then claims the issue again.
 
 A mint or plan that can't be moved is stopped in the same way. Start a mint again with `agent-loop mint my-project`.
-
-A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
-`build` waits.
-
-Running a second `server start` moves nothing twice and notifies nothing again.
 
 ### Upgrading from 0.6.0
 
