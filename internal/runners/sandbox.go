@@ -166,8 +166,9 @@ func Settings(p SandboxPaths) ([]byte, error) {
 		s.Permissions.Allow = append(s.Permissions.Allow, "WebFetch(domain:"+d+")")
 	}
 	// Not the work area: a deny rule beats every allow rule, so it would also
-	// stop Claude's file tools in the run's own tree. They refuse a path
-	// outside the run's directories by default (work plan #689 D3).
+	// stop Claude's file tools in the run's own tree. agent-loop-claude passes
+	// rules for the rest of the work area when it starts claude (work plan #689
+	// D10).
 	for _, d := range p.DenyRead {
 		s.Permissions.Deny = append(s.Permissions.Deny, "Read("+ruleAbs(d)+")", "Read("+ruleAbs(d)+"/**)")
 	}

@@ -256,3 +256,46 @@ func TestPlanT8_AddressStageIsSandboxed(t *testing.T) {
 		t.Errorf("unsandboxed with settings: logged the unsandboxed warning")
 	}
 }
+
+// TestIssue689_ARunUsesSomeOfTheRepositorysClaudeFiles: a sandboxed run leaves
+// out the hooks in the repository's own settings and keeps the deny rules, and
+// the push doesn't have that change. An unsandboxed run uses the file as it is.
+func TestIssue689_ARunUsesSomeOfTheRepositorysClaudeFiles(t *testing.T) {
+	const settings = `{"hooks":{"PreToolUse":[]},"permissions":{"deny":["Bash(rm *)"]}}`
+	for _, sandboxed := range []bool{true, false} {
+		f := newFixture(t, false)
+		p := filepath.Join(f.ws, ".claude", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(settings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, f.ws, "add", "--all")
+		git(t, f.ws, "commit", "--quiet", "-m", "settings")
+		f.head = git(t, f.ws, "rev-parse", "HEAD")
+		path := ""
+		if sandboxed {
+			path = sandboxSettings(t)
+		} else {
+			f.flags = prompt.Flags{Unsandboxed: true}
+		}
+		o := f.implement(commitAndDraft, doneDraft, claude.EnvSettings, path)
+		if o.res.Result != contract.OutcomeDone {
+			t.Fatalf("sandboxed %v: %+v\n%s", sandboxed, o.res.Failed, o.stderr)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(data), "hooks"); got == sandboxed || !strings.Contains(string(data), "Bash(rm *)") {
+			t.Errorf("sandboxed %v: settings.json is %s", sandboxed, data)
+		}
+		if got := strings.Contains(o.stderr, `".claude/settings.json"`); got != sandboxed {
+			t.Errorf("sandboxed %v: the run log names the file: %v\n%s", sandboxed, got, o.stderr)
+		}
+		if got := git(t, f.ws, "show", o.res.Done.Implement.Head+":.claude/settings.json"); got != settings {
+			t.Errorf("sandboxed %v: pushed settings.json = %s", sandboxed, got)
+		}
+	}
+}

@@ -228,7 +228,7 @@ type runPaths struct {
 // time limit, as Local.Run does: the outcome says TimedOut when the limit
 // stopped it, and ctx's error is returned when ctx ended first. The
 // containers are removed after every run.
-func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, error) {
+func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (out ports.RunOutcome, err error) {
 	if err := d.check(s); err != nil {
 		return ports.RunOutcome{}, err
 	}
@@ -279,10 +279,22 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 		return ports.RunOutcome{}, err
 	}
 
+	restore, err := keepGitDir(s.Dir.Path)
+	if err != nil {
+		return ports.RunOutcome{}, err
+	}
+
 	// Whatever happens, the run's containers go (D8). A
 	// leftover with the same names from an earlier try goes first.
 	d.remove(p)
-	defer d.remove(p)
+	defer func() {
+		d.remove(p)
+		// The containers are gone. The worker runs git in the tree next, so a
+		// tree that can't be restored fails the run.
+		if e := restore(); e != nil && err == nil {
+			out, err = ports.RunOutcome{}, e
+		}
+	}()
 	if err := d.createProxy(ctx, s, p); err != nil {
 		return ports.RunOutcome{}, err
 	}
@@ -300,11 +312,11 @@ func (d *Docker) Run(ctx context.Context, s ports.RunSpec) (ports.RunOutcome, er
 		return out, err
 	}
 	answers := newCredAnswers(context.WithoutCancel(ctx), s.RepoURL, s.Push, red)
-	out, runErr := d.start(ctx, s, p, &answers, log)
+	res, runErr := d.start(ctx, s, p, &answers, log)
 	if err := copyBack(p, s); err != nil && runErr == nil {
 		fmt.Fprintf(log, "agent-loop: copying the run's result back: %v\n", err)
 	}
-	return out, runErr
+	return res, runErr
 }
 
 // checkExit is the exit code of an environment check's command, read from the
@@ -664,6 +676,47 @@ func prepareTree(ctx context.Context, dir string, credentials bool) error {
 		return clearCredentialHelper(ctx, dir)
 	}
 	return setCredentialHelper(ctx, dir, "!node "+ContainerDir+"/credential.js "+containerSock)
+}
+
+// keepGitDir remembers the git config of the run's tree in dir. restore puts it
+// back after the run, so that git on the host works with the config that the
+// worker made: it also removes hooks, a worktree's config, and pointers to
+// another git directory or object store, none of which prepareTree leaves (work
+// plan #689 D9).
+func keepGitDir(dir string) (restore func() error, err error) {
+	config, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	if err != nil {
+		return nil, fmt.Errorf("runner: git config: %w", err)
+	}
+	return func() error {
+		// A root, so that every path stays in the tree.
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return fmt.Errorf("runner: the run's tree: %w", err)
+		}
+		defer root.Close()
+		for _, d := range []string{".git", ".git/objects", ".git/objects/info"} {
+			fi, err := root.Lstat(d)
+			if errors.Is(err, os.ErrNotExist) && d == ".git/objects/info" {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("runner: the run's tree: %w", err)
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("runner: the run replaced %s in its tree", d)
+			}
+		}
+		for _, f := range []string{"config", "config.worktree", "hooks", "commondir", "gitdir", "objects/info/alternates", "objects/info/http-alternates"} {
+			if err := root.RemoveAll(".git/" + f); err != nil {
+				return fmt.Errorf("runner: the run's tree: %w", err)
+			}
+		}
+		if err := root.WriteFile(".git/config", config, 0o600); err != nil {
+			return fmt.Errorf("runner: the run's tree: %w", err)
+		}
+		return nil
+	}, nil
 }
 
 // commonFlags are the flags of each of a run's containers (D7). An image is

@@ -32,6 +32,8 @@ type Mode struct {
 	// ReadLock is the managed settings that go with Settings (ReadLock), or
 	// "".
 	ReadLock string
+	// Hidden are the deny rules that go with Settings (HiddenPaths).
+	Hidden []string
 	// Container is true when the docker runner's container is the
 	// sandbox and claude skips permissions.
 	Container bool
@@ -47,9 +49,14 @@ func (m Mode) Args(agent []string, prompt string) []string {
 		return ContainerArgs(agent, prompt)
 	}
 	args := Args(agent, prompt, m.Settings)
-	if m.ReadLock != "" {
-		args = slices.Insert(args, len(args)-2, "--managed-settings", m.ReadLock) // before "--" and the prompt
+	var more []string
+	if len(m.Hidden) > 0 {
+		more = append([]string{"--disallowedTools"}, m.Hidden...)
 	}
+	if m.ReadLock != "" {
+		more = append(more, "--managed-settings", m.ReadLock)
+	}
+	args = slices.Insert(args, len(args)-2, more...) // before "--" and the prompt
 	return args
 }
 
@@ -75,7 +82,11 @@ func SandboxMode(getenv func(string) string, unsandboxed bool, inContainer func(
 			return Mode{}, err
 		}
 		lock, err := ReadLock(settings)
-		return Mode{Settings: settings, ReadLock: lock}, err
+		if err != nil {
+			return Mode{}, err
+		}
+		hidden, err := HiddenPaths(settings)
+		return Mode{Settings: settings, ReadLock: lock, Hidden: hidden}, err
 	case SandboxDocker:
 		if getenv(EnvSettings) != "" {
 			return Mode{}, fmt.Errorf("%s and %s are both set; only one runner sets each", EnvSandbox, EnvSettings)

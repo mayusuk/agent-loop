@@ -196,11 +196,20 @@ Each project has its own profile, limits, GitHub tokens, agent secrets and queue
 The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Your own Claude Code settings still apply in a run, with these effects on that rule:
 
 - `sandbox.filesystem.allowRead` entries in your settings are ignored in a run, so they can't open another project's files.
-- A permission rule that allows `Read` everywhere lets Claude's own file tools, such as Read, open them. Without one they are refused files outside the run.
-- Commands that you both exclude from the sandbox (`sandbox.excludedCommands`) and allow, and your hooks and MCP servers, run outside the sandbox.
+- Claude's own file tools, such as Read, are refused another project's files too, even with a permission rule that allows `Read` everywhere.
+- Commands that you both exclude from the sandbox (`sandbox.excludedCommands`) and allow, and your hooks and MCP servers, run outside the sandbox. If you allow the Skill tool, treat every command that you exclude as allowed.
+- On Linux, don't let commands write agent-loop's work area (`~/.cache/agent-loop/workspaces`) in your settings, with `sandbox.filesystem.allowWrite` or `permissions.additionalDirectories`: they could then read all of it.
 - If an administrator manages Claude Code on your machine, their managed settings replace the ones that agent-loop passes, and your `allowRead` entries can count again.
 
 Your other files, such as a checkout in `~/code`, stay readable to every project's agents.
+
+**Your repository's own Claude Code files.** With `runner = "local"`, a run uses only these of them: CLAUDE.md, rules, agents, skills and commands, and from `.claude/settings.json` the `deny` and `ask` permission rules, the model and a few other settings (TECHNICAL-SPEC §7.2 lists them). These don't work in a local run:
+
+- hooks, `env`, plugins and helper commands such as `apiKeyHelper` in the repository's settings
+- the servers in its `.mcp.json`
+- skills and commands that declare hooks, and links in `.claude` that lead out of the repository
+
+The run log names what was left out. If your agents need one of these, put it in your own `~/.claude/settings.json`, where it runs with your access for every project, or use `runner = "docker"`, where the repository's hooks and MCP servers run in the container.
 
 The server and each worker load every registered project. A project that one of them can't load, for example because its profile has an error or a key is missing, is skipped, and the others run. A worker says why:
 

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"errors"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -76,7 +77,7 @@ func TestT8_SandboxMode(t *testing.T) {
 		}
 	}
 	// Unset: the Claude sandbox, as before.
-	if m, err := SandboxMode(env(EnvSettings, good), false, ok); err != nil || m != (Mode{Settings: good}) {
+	if m, err := SandboxMode(env(EnvSettings, good), false, ok); err != nil || !reflect.DeepEqual(m, Mode{Settings: good}) {
 		t.Errorf("settings: %+v, %v", m, err)
 	}
 	if _, err := SandboxMode(env(), false, ok); !errors.Is(err, ErrNoSandbox) {
@@ -87,7 +88,7 @@ func TestT8_SandboxMode(t *testing.T) {
 	}
 	// docker: the container, whatever --unsandboxed says.
 	for _, u := range []bool{false, true} {
-		if m, err := SandboxMode(env(EnvSandbox, SandboxDocker), u, ok); err != nil || m != (Mode{Container: true}) || m.Unsandboxed() {
+		if m, err := SandboxMode(env(EnvSandbox, SandboxDocker), u, ok); err != nil || !reflect.DeepEqual(m, Mode{Container: true}) || m.Unsandboxed() {
 			t.Errorf("docker (unsandboxed %v): %+v, %v", u, m, err)
 		}
 	}

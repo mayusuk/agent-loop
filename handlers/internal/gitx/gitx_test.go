@@ -384,3 +384,54 @@ func TestPlan428D2_TreeFilesReadsABlobAtTheLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestIssue689_GitIgnoresTheTreesOwnConfig: the handler's git commands use no
+// file system monitor and no hook that the tree, or a repository in it, sets.
+func TestIssue689_GitIgnoresTheTreesOwnConfig(t *testing.T) {
+	ws, _ := clone(t)
+	base := run(t, ws, "rev-parse", "HEAD")
+	ran := filepath.Join(t.TempDir(), "ran")
+	sub := filepath.Join(ws, "sub")
+	run(t, ws, "init", "-q", sub)
+	run(t, sub, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "sub")
+	run(t, ws, "add", "sub")
+	run(t, ws, "commit", "-q", "-m", "a repository in the tree")
+	run(t, sub, "config", "core.fsmonitor", "touch '"+ran+"'; false")
+	if err := os.WriteFile(filepath.Join(sub, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A plain git uses it, so the checks below mean something.
+	run(t, ws, "status", "--porcelain")
+	if err := os.Remove(ran); err != nil {
+		t.Fatalf("a plain git status didn't use the config, so this test proves nothing: %v", err)
+	}
+	// And the tree's own config and hooks.
+	run(t, ws, "config", "core.fsmonitor", "touch '"+ran+"'; false")
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	head, err := Head(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := IsAncestor(ctx, ws, base, head); !ok || err != nil {
+		t.Errorf("IsAncestor = %v, %v", ok, err)
+	}
+	if dirty, err := Dirty(ctx, ws); dirty || err != nil {
+		t.Errorf("Dirty = %v, %v; what is in the inner repository doesn't count", dirty, err)
+	}
+	if _, err := Git(ctx, ws, "diff", "--no-renames", "--name-only", base+"..."+head); err != nil {
+		t.Error(err)
+	}
+	if err := Push(ctx, ws, head, "agent/1", nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the handler's git used the tree's own config")
+	}
+}

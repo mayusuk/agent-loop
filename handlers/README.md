@@ -184,7 +184,23 @@ Your own Claude Code settings are loaded too, so your sign-in, model and hooks w
 `sandbox.filesystem.allowRead` entries are left out: when the run's settings have such a list,
 `agent-loop-claude` also passes it to `claude` with `--managed-settings` and
 `allowManagedReadPathsOnly`, so that yours can't open the files of agent-loop's other projects. This
-needs Claude Code 2.1.126 or later. TECHNICAL-SPEC §7.2 "The work area" says what it doesn't cover.
+needs Claude Code 2.1.126 or later. It also passes `--disallowedTools` with `Read` rules for the other
+directories in agent-loop's work area, because what Claude Code itself reads follows permission rules,
+not the sandbox. TECHNICAL-SPEC §7.2 "The work area" says what this doesn't cover.
+
+A sandboxed run uses only some of the repository's own Claude Code files. Before it starts `claude`,
+`agent-loop-claude` changes them in the run's tree:
+
+- `.claude/settings.json` and `.claude/settings.local.json` keep their `deny` and `ask` permission
+  rules, the model and a few other keys (TECHNICAL-SPEC §7.2 lists them). Hooks, `env`, helper commands, plugins and everything else
+  are left out.
+- `.mcp.json`, skills and commands that declare hooks, and links in `.claude` that lead out of the
+  repository are removed.
+- A linked skill or command becomes a copy.
+
+CLAUDE.md, rules, agents and the other skills work as before. The run log has a line for each file that
+was changed (`".claude/settings.json": these settings are not used: "hooks"`). Git doesn't show or commit
+the changes. With `--unsandboxed`, and in the docker runner's container, the files are used as they are.
 
 To run without the sandbox, set `runner = "local-unsandboxed"` and add `--unsandboxed` to the
 command. Claude then has your full user access: your files, any network address and agent-loop's

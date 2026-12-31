@@ -356,7 +356,7 @@ func TestT7_2_FakeGhLogsToStageTmp(t *testing.T) {
 // upstreamSandboxSHA256 is the SHA-256 of internal/runners/sandbox.go in
 // this repository, the file liveSettings copies (work plan 43 D2; read from
 // this tree since the merge, #179).
-const upstreamSandboxSHA256 = "1db99b5607fe16ee2e183d25022cbdc00e0ad708dec1a758facd340b987664cd"
+const upstreamSandboxSHA256 = "08b5691cbe7083b167072ff88e935db920a6e66eee8387cf6d794a12e57e0bd9"
 
 // TestT7_2_SandboxCopyInStep: the sandbox.go that liveSettings copies is
 // the one it was copied from, so bumping agent-loop can't leave the copy
