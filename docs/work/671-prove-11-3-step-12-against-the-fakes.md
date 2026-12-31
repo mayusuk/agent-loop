@@ -26,7 +26,7 @@ PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and
 ## Steps
 
 - [x] 1. The fake scenario, and the slots shared by items of two projects
-- [ ] 2. The whole worker with two projects
+- [x] 2. The whole worker with two projects
 - [ ] 3. The gate's run `4projects`: the second profile, the reset after it, its record in the report, the merge
 - [ ] 4. The live test
 - [ ] 5. Docs and TECHNICAL-SPEC §14

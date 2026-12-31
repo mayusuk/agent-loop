@@ -30,22 +30,7 @@ func (two *twoRepos) start(t *testing.T) (serverOut, workerOut *output) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The worker finds git on PATH: this one takes both repositories from
-	// the test's.
-	real, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	text := "#!/bin/sh\nexec '" + real + "'"
-	for name, remote := range two.remotes {
-		text += fmt.Sprintf(" -c 'url.%s.insteadOf=https://github.com/acme/%s.git'", remote, name)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(text+" \"$@\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
+	two.gitOnPath(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	serverOut, workerOut = &output{}, &output{}
 	codes := make(chan string, 2)
@@ -62,6 +47,25 @@ func (two *twoRepos) start(t *testing.T) (serverOut, workerOut *output) {
 		}
 	})
 	return serverOut, workerOut
+}
+
+// gitOnPath puts a git first on PATH, where the worker finds it, that takes both
+// repositories from the test's.
+func (two *twoRepos) gitOnPath(t *testing.T) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	text := "#!/bin/sh\nexec '" + real + "'"
+	for name, remote := range two.remotes {
+		text += fmt.Sprintf(" -c 'url.%s.insteadOf=https://github.com/acme/%s.git'", remote, name)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(text+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // ready makes a ready item in each project's repository.
