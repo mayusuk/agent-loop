@@ -139,12 +139,22 @@ var dialWorkflows = func(dep *profile.Deployment) (temporalWorkflows, func(), er
 	return c, c.Close, nil
 }
 
+// maxWorkflowID is the length of the longest workflow ID Temporal takes, by
+// default. The deployment workflow signals the project a register signal names,
+// and a longer ID there fails its workflow task, again on each retry, so it
+// would handle nothing more for any project (review R1 of #699).
+const maxWorkflowID = 1000
+
 // freeSlots has the deployment workflow free the agent-run slots that project
 // name held, as it does for a project's fresh run (work plan #477 D9). It is
 // sent only once the project's workflows are stopped, touches no other
-// project's slots, and can be repeated. told is false when no deployment
-// workflow runs, so that nobody holds a slot.
+// project's slots, and can be repeated. told is false when the project can't
+// hold a slot: no deployment workflow runs, or Temporal takes no workflow of
+// that name.
 func freeSlots(ctx context.Context, c temporalWorkflows, name string) (told bool, err error) {
+	if len(workflows.ProjectID(name)) > maxWorkflowID {
+		return false, nil
+	}
 	err = c.SignalWorkflow(ctx, workflows.DeploymentID, "", workflows.SignalRegister, workflows.RegisterSignal{WorkflowID: workflows.ProjectID(name), Fresh: true})
 	var nf *serviceerror.NotFound
 	switch {
@@ -197,8 +207,13 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	running := projectWorkflowIDs(ids, name)
 	if !registered && len(running) == 0 {
-		// An earlier removal may have left its slots taken (#695).
-		told, err := freeSlots(ctx, c, name)
+		// An earlier removal may have left its slots taken (#695), if the
+		// name can have been a project's.
+		var told bool
+		var err error
+		if profile.ValidProjectName(name) {
+			told, err = freeSlots(ctx, c, name)
+		}
 		if err != nil {
 			return fail(fmt.Errorf("%w\nNothing else is left to remove: run agent-loop project remove %s again to free them", err, name))
 		}

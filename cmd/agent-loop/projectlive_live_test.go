@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/api/enums/v1"
+
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -254,6 +256,42 @@ func TestLiveFR15AC3_ARepeatedRemoveGivesTheSlotToTheOther(t *testing.T) {
 	if held, waiting := slots(); !slices.Equal(held, []string{other}) || len(waiting) != 0 || !two.alive(t, other) {
 		t.Fatalf("the third removal changed the slots\n%s", state())
 	}
+
+	// Review R1 of #699: no name stalls the deployment workflow. The longest one
+	// that Temporal takes is sent, and one more character isn't. The workflow
+	// still handles what comes after them.
+	longest := strings.Repeat("x", 1000-len("project/"))
+	for name, told := range map[string]bool{longest: true, longest + "x": false} {
+		code, _, errs = cli(t, "project", "remove", "--config", two.cfg, "--yes", name)
+		if code != 1 || strings.Contains(errs, "was told") != told {
+			t.Fatalf("project remove of a name of %d characters: exit %d\n%s", len(name), code, errs)
+		}
+	}
+	if code, _, errs := cli(t, "pause", "--config", two.cfg); code != 0 {
+		t.Fatalf("pause: exit %d\n%s", code, errs)
+	}
+	// The pause is the last signal, and the workflow has handled it in a task
+	// that Temporal took. A query alone doesn't show that: it is answered from
+	// the worker's memory also while each task is refused.
+	eventually(t, "the deployment workflow handles the pause", 30*time.Second, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		signalled, handled := false, false
+		for it := c.GetWorkflowHistory(ctx, workflows.DeploymentID, "", false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT); it.HasNext(); {
+			e, err := it.Next()
+			if err != nil {
+				return false
+			}
+			if f := e.GetWorkflowTaskFailedEventAttributes(); f != nil {
+				t.Fatalf("the deployment workflow's task failed: %.200s", f.GetFailure().GetMessage())
+			}
+			if e.GetWorkflowExecutionSignaledEventAttributes().GetSignalName() == workflows.SignalPause {
+				signalled = true
+			}
+			handled = signalled && e.GetEventType() == enums.EVENT_TYPE_WORKFLOW_TASK_COMPLETED || handled
+		}
+		return handled
+	}, state)
 }
 
 // TestLiveFR15AC6_AnEntryDeletedByHandEndsItsRun (#665 D18): the worker ends the

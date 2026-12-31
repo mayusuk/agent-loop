@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -47,6 +48,14 @@ type Deployment struct {
 	// Projects maps each registered project's name to its profile path.
 	Projects map[string]Project
 }
+
+// projectName is the pattern of the names under projects in
+// schema/deployment.schema.json.
+var projectName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ValidProjectName reports whether the deployment config can register a
+// project under name.
+func ValidProjectName(name string) bool { return projectName.MatchString(name) }
 
 type Temporal struct {
 	Address   string

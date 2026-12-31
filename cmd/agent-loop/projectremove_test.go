@@ -316,6 +316,47 @@ func TestFR15AC3_ProjectRemoveFreesAnUnregisteredProjectsSlots(t *testing.T) {
 	}
 }
 
+// Review R1 of #699: the deployment workflow signals the workflow a register
+// signal names, and one whose ID Temporal doesn't take would stall it for every
+// project. So a name that can't have been a project's isn't sent.
+func TestFR15AC3_ProjectRemoveSendsNoNameThatCantBeAProjects(t *testing.T) {
+	longest := strings.Repeat("x", 1000-len("project/"))
+	for _, c := range []struct {
+		what, name string
+		told       bool
+	}{
+		{"the longest name", longest, true},
+		{"a name one too long", longest + "x", false},
+		{"a slash", "acme/web", false},
+		{"a space", "my project", false},
+		{"a line break", "web\n", false},
+		{"a leading dash", "-web", false},
+	} {
+		e := newRemoveEnv(t, "deployment")
+		code, _, errs := e.run(t, "", "--yes", "--", c.name)
+		if code != 1 || !strings.Contains(errs, "nothing to remove") || strings.Contains(errs, "was told") != c.told {
+			t.Errorf("%s: exit %d\n%s", c.what, code, errs)
+		}
+		if got := len(e.f.signals) > 0; got != c.told {
+			t.Errorf("%s: deployment told %v, want %v", c.what, got, c.told)
+		}
+	}
+	// The config takes a name of any length: its entry can still be removed.
+	e := newRemoveEnv(t, "deployment")
+	b, _ := os.ReadFile(e.cfg)
+	long := longest + "x"
+	if err := os.WriteFile(e.cfg, []byte(strings.Replace(string(b), "[projects.mdtoc-e2e]", "[projects."+long+"]", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadDep(t, e.cfg).Projects[long]; !ok {
+		t.Fatal("setup: the long name isn't registered")
+	}
+	code, out, errs := e.run(t, "", "--yes", long)
+	if _, still := loadDep(t, e.cfg).Projects[long]; code != 0 || still || len(e.f.signals) != 0 {
+		t.Fatalf("registered: exit %d, still registered %v, %d signals\n%s%s", code, still, len(e.f.signals), out, errs)
+	}
+}
+
 // #695: a deployment workflow that doesn't run holds no slots, so it is no
 // error that it can't be told.
 func TestFR15AC3_ProjectRemoveWithoutADeploymentWorkflow(t *testing.T) {
