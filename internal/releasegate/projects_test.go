@@ -105,6 +105,17 @@ func TestScenario11_3_Step12_TheGatePreparesBothProjects(t *testing.T) {
 	}
 }
 
+// Without the sandbox's profile there is no second project to add: the run fails
+// before its server starts.
+func TestScenario11_3_Step12_TheGateNeedsTheSecondProfile(t *testing.T) {
+	f, r, _ := projectsOnly(t)
+	r.Base = filepath.Join(t.TempDir(), "none.toml")
+	res := r.Execute(context.Background(), []int{4}, "c", nil)
+	if res.Tiers[0].Status != Fail || !strings.Contains(res.FirstFailure, "the second project's profile: the sandbox profile") || len(f.started) != 0 {
+		t.Fatalf("servers %v, %+v", f.started, res)
+	}
+}
+
 // The gate resets the repositories after the step, also when it failed, and says
 // so in the report (#671 D5).
 func TestScenario11_3_Step12_TheGateResetsAfterIt(t *testing.T) {
@@ -202,6 +213,7 @@ func TestScenario11_3_Step12_TheReportShowsThatNothingRestarted(t *testing.T) {
 
 	for name, c := range map[string]struct{ old, new, want string }{
 		"no record":                    {passingProjects, "", "the record of step 12: open"},
+		"not JSON":                     {`{"first"`, `"first"`, "the record of step 12 is not JSON"},
 		"the server restarted":         {`"pid_after":11,"started_after":"Thu Dec 31 09:58:00 2026"`, `"pid_after":31,"started_after":"Thu Dec 31 10:05:00 2026"`, "the server restarted: process 11"},
 		"the worker's ID was reused":   {`"pid_after":12,"started_after":"Thu Dec 31 09:59:00 2026"`, `"pid_after":12,"started_after":"Thu Dec 31 10:05:00 2026"`, "the worker restarted: process 12"},
 		"the worker isn't in it":       {`"name":"worker"`, `"name":"handler"`, "the worker's process isn't in the record"},
