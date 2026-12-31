@@ -1,0 +1,62 @@
+# Work plan: Prove §11.3 step 12 against the fakes and live
+
+**Issue:** [#671](https://github.com/mayusuk/agent-loop/issues/671) (feature)
+**Branch:** `issue/671-prove-11-3-step-12-against-the-fakes`
+**Base:** `origin/main @ 9b0800b` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and live in the release gate on its two repositories. The live step is the last run of tier 4, a minor release needs it, and the gate resets both repositories after it. New tests also run the whole `agent-loop worker` command with two projects.
+
+## Context
+
+- PRODUCT-SPEC §11.3 step 12, FR-15 AC1, AC2, AC6, FR-16 AC2; TECHNICAL-SPEC §14 ("Several projects", tier 4, retries, resets, the merge). 0.7.0 plan T8, #665 D14 (the live step is a run of tier 4).
+- The fake scenarios (`internal/workflows/scenario_*_test.go`) run one project in Temporal's test environment. `twoprojects_test.go` runs two, with a script instead of items.
+- Until now the parts were tested alone: `liveProjects`, `openAll` and `serve` with a stand-in for Temporal's workers, the slots with scripted admissions, and the hidden work area (#689) from the runner's fields. The tests that run the server and a worker together need a real Temporal server, so CI skips them.
+- `internal/releasegate`: tiers and runs (`run.go`), the run's profile (`runconfig.go`), `Merge` and `Tier4Subs` (`merge.go`). `cmd/agent-loop/real_delivery_live_test.go` takes a seed issue to its merge and checks it.
+
+## Approach
+
+- **Fake scenario** (`internal/workflows/scenario_v03_test.go`): two `scen`s, each with its own fake repository, activities, queues and items, in one test environment with the real `DeploymentWorkflow` and one projection. While the first project's implement handler runs, the second project's workflow starts and is paused. The first item merges after one implement run. The second project's ready item isn't touched until the project is resumed, and then it merges too, so the pause is what held it. A second test runs an item of each project with one deployment slot, and then with two.
+- **The whole worker** (`cmd/agent-loop/scenario_v03_test.go`): `runWorker` from its flags against an in-process stand-in for Temporal's frontend that hands out activity tasks. It starts with one project, whose stage runs. The second is registered, opened and gets a stage, and is removed again, with the first stage still in the same process. The test reads the Claude settings of both handlers and checks that neither can read the other project's folders.
+- **The gate**: `Variant.Second` writes a second profile, for the sandbox, that the deployment config doesn't register. A run with `ResetAfter` is followed by a reset, whatever its result. `TestScenario11_3_Live_Step12` (`cmd/agent-loop/scenario_live_step12_test.go`) reuses the delivery harness and writes what it saw to a file, which becomes the tier's `projects` record and a section of the report.
+- `docs/LIVE-SCENARIO.md`, `docs/RELEASING.md` and TECHNICAL-SPEC §14 describe the step.
+
+## Steps
+
+- [ ] 1. The fake scenario, and the slots shared by items of two projects
+- [ ] 2. The whole worker with two projects
+- [ ] 3. The gate's run `4projects`: the second profile, the reset after it, its record in the report, the merge
+- [ ] 4. The live test
+- [ ] 5. Docs and TECHNICAL-SPEC §14
+- [ ] 6. The live run on both repositories
+
+## Acceptance criteria
+
+- The fake scenario adds the second project while the first has a run in progress, pauses it, and shows the first reach merge while the second stays paused. It runs in CI.
+- The live step passes on both repositories, and its report shows that no server or worker was restarted.
+- The gate's reset cleans both repositories after the step, also when it failed.
+- A gate run that skips the step can't report success for a minor release.
+
+## Decisions
+
+- **D1** [gap] TECHNICAL-SPEC §14 (#665 D14): the live step is tier 4's fourth and last run, named `projects` (`--tiers 4projects`), with the local runner. `release-gate merge` needs it as it needs `local`, `docker` and `mint`. Why: the step is about projects, not runners, and the local runner is the one whose runs share a disk.
+- **D2** [gap] TECHNICAL-SPEC §14: the first project is `agent-loop-e2e-project` with the first seed issue, and the second is `agent-loop-sandbox`. The second project's ready item is filed once the project is paused. Why: the e2e project has code and a `ci` that Claude can work on. An item that was ready earlier could be picked before the pause and use Claude runs that prove nothing.
+- **D3** [gap] TECHNICAL-SPEC §14: the live step adds the second project with `agent-loop init --yes` and pauses it with `agent-loop project pause`. Why: these are the owner's commands (FR-15 AC6, FR-10 AC3), so the step also covers that `init` tells the running server.
+- **D4** [gap] TECHNICAL-SPEC §14 ("Its report shows that neither the server nor a worker restarted"): the report has the process ID and the start time of the server and the worker, read before the second project is added and after the merge, and the ID of the run that was in progress with its result. The step fails when any of them changed. Why: a process that was replaced has another ID or start time, also when the system reuses the ID.
+- **D5** [gap] TECHNICAL-SPEC §14 "Resets": the gate resets both repositories right after the step, before the report is written, also when the step failed. The report lists it as `after tier 4 (<run name>)`, and a failed reset fails the tier. A gate that was stopped (Ctrl-C, a job's time limit) doesn't reset; the next run starts with a reset. Why: the step is the only run that leaves work in both repositories, and nothing runs after it that would clean them.
+- **D6** [gap] TECHNICAL-SPEC §14 "Retries": a failed step-12 run is reset and run once more, like the step-10 run. Its item isn't filed a second time within a run. Why: one real Claude run can fail for a reason that a retry clears, and a second item would no longer be the one that was in progress when the project was added.
+
+## Verification
+
+- `$WF verify`, `GOOS=linux go build ./...`, `CGO_ENABLED=0 GOOS=darwin go build ./...`, and `go vet` of the tests for Linux.
+- `scripts/release-gate-bootstrap.sh run --tiers 4projects`: the live step on both repositories.
+
+## Risks and open questions
+
+- `release-gate.yml` has no job for the new run, and changing it needs the owner's approval first. Until it has one, a gate in GitHub Actions stops at the merge, naming the missing run. The gate on the owner's Mac runs everything.
+
+## Outcome
+
+_Filled in before shipping._
