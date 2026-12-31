@@ -3,7 +3,7 @@
 **Issue:** [#671](https://github.com/mayusuk/agent-loop/issues/671) (feature)
 **Branch:** `issue/671-prove-11-3-step-12-against-the-fakes`
 **Base:** `origin/main @ 9b0800b` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -30,7 +30,7 @@ PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and
 - [x] 3. The gate's run `4projects`: the second profile, the reset after it, its record in the report, the merge
 - [x] 4. The live test
 - [x] 5. Docs and TECHNICAL-SPEC §14
-- [ ] 6. The live run on both repositories
+- [x] 6. The live run on both repositories
 
 ## Acceptance criteria
 
@@ -56,8 +56,13 @@ PRODUCT-SPEC §11.3 step 12 is now proven twice: with fakes on every commit, and
 
 ## Risks and open questions
 
-- `release-gate.yml` has no job for the new run, and changing it needs the owner's approval first. Until it has one, a gate in GitHub Actions stops at the merge, naming the missing run. The gate on the owner's Mac runs everything.
+- `release-gate.yml` has no job for the new run, and changing it needs the owner's approval first. Until it has one, a gate in GitHub Actions stops at the merge, naming the missing run. The gate on the owner's Mac runs everything. The change it needs: a job `tier4projects`, a copy of `tier4mint` that needs `tier4mint` and runs `scripts/release-gate.sh --tiers 4projects`, uploads the artifact `gate-tier4projects`, and has a `timeout-minutes` of at least 160 (two attempts of 75 minutes and the setup); `post` lists it in `needs` and in its `if`; and `tierJobs` in `tools/release-gate/workflow_test.go` lists it.
 
 ## Outcome
 
-_Filled in before shipping._
+- The fakes run step 12 on every commit: `TestScenario11_3_Step12_SecondProjectAddedAndPausedWhileTheFirstRuns` and `..._ItemsOfBothProjectsShareTheSlots` in `internal/workflows`, and `..._OneWorkerTakesOnAndDropsASecondProject` in `cmd/agent-loop`, which runs the whole worker command and checks that neither project's run can read the other's folders (#689). `heartbeatInterval` became a variable, so that this test can shorten it.
+- The gate has the run `4projects`. A minor release needs it, both repositories are reset after it, and the report shows the two processes and the run that was in progress.
+- Live, `scripts/release-gate-bootstrap.sh run --tiers 4projects`, 2026-12-31:
+  - The first run (commit 932775f) failed, and so did its retry: Claude ended the implement run in 30 seconds, before the worker served the second project. That was a fault of the test, not of agent-loop, and D7 fixes it. Both repositories were reset after the failure.
+  - The second run (commit 34976f2) passed on its first attempt, in 5m52s. Item #208 of `agent-loop-e2e-project` merged after one review round, and its run that was in progress ended `done`. `agent-loop-sandbox` was added and paused, and nothing touched its ready item #2360. The server (process 5618) and the worker (process 5683) had the same IDs and start times before and after. The gate reset both repositories after it.
+- No product bug was found.
