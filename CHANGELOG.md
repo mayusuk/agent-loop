@@ -78,8 +78,8 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
   do instead.
 - **Items in progress stay stopped when you remove a project and set it up again** (#705). On each such
   issue, remove `in-progress` and add `ready`.
-- **A gate fix that a limit stops counts twice towards `max_gate_fixes`** (#688), so the item can come to you
-  with `gate_failed` one try early.
+- **A gate fix that a limit stops can be counted wrongly towards `max_gate_fixes`** (#688). The item can come to
+  you with `gate_failed` one try early. After a pause and resume, the coder can also get one try more.
 
 ## 0.6.0
 
