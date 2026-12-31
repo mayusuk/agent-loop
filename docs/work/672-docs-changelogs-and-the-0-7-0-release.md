@@ -29,7 +29,7 @@ Check each upgrade statement by running it before writing it: the real 0.6.0 and
 
 ## Acceptance criteria
 
-- The guide shows how to add a second project, start to finish. Every command and TOML example in it was run as written.
+- The guide shows how to add a second project, start to finish. Every command and TOML example in it was run as written, except the commands in D6.
 - No user doc says that a deployment runs one project, or asks for a restart to add or remove one.
 - The changelog lists 0.6.0's known issue #650 as fixed, and the upgrade notes cover work queued by 0.6.0.
 - The release tests pass. The release gate on the tag commit is the owner's, later.
@@ -42,6 +42,7 @@ Check each upgrade statement by running it before writing it: the real 0.6.0 and
 - **D3** [gap] TECHNICAL-SPEC §6.3 (going back a release): the guide goes back to 0.6.0 by removing every project with 0.7.0 first, then setting up one with 0.6.0. Why: 0.6.0 refuses a config with two projects, and its server refuses to start while work waits in 0.7.0's queues. Both were seen, and the steps were run.
 - **D4** [gap] #672 (known issues): the changelog lists #688, #704 and #705, and not #703. Why: #703 is about the release gate in GitHub Actions, which only someone who releases agent-loop runs.
 - **D5** [gap] docs/RELEASING.md step 4, #672: the PR references #672 and doesn't close it. Why: the 0.7.0 history corpus can only be recorded after the tag.
+- **D6** [gap] #672 (first criterion), 0.7.0 plan T9: these commands of the guide weren't run for this PR. `agent-loop sign`, `brew install`, `brew upgrade` and `agent-loop server init` would change the agent-loop or the Temporal that is installed and running on this machine. `gh api` for a dependency needs an issue on real GitHub. `plan abandon` was run only on a plan that it refuses. The CI step was run with 0.6.0, because it downloads a published release. Why: none of them can be run before the release without touching a running installation or a real repository. This PR doesn't change them, except the version that `brew upgrade` installs.
 
 ## Verification
 
@@ -53,6 +54,8 @@ Beyond the repository's checks, on the setup described under Approach:
 - Back to 0.6.0: refused with two projects, refused while work waits, and working after both projects were removed with 0.7.0.
 - The guide's new §3 steps, answered by hand, and the steps for an item that can't be moved, on a fresh setup.
 - Every TOML example in the guide, README.md and `handlers/README.md`, loaded with `project validate`: the only errors were the test machine's missing Docker, Dockerfile and secrets.
+- The guide's Docker steps (§7) with Docker 29.5.2 and a base image built from this commit, tagged locally as `ghcr.io/mayusuk/agent-loop-base:0.7.0`: `check-environment`, `project validate`, both `docker build` commands, the label (`0.7.0`), the reload and the worker restart, the `PACKAGES_FROM` and here-document examples, and the CI step. No agent run was started in the container. The images were removed afterwards.
+- `secrets set` with a made-up value, `mint` with a fake handler, and installing both programs from source.
 - An item that 0.7.0 can't take over, with a 0.7.0 build changed so that 0.6.0's items don't replay.
 
 ## Risks and open questions
@@ -65,5 +68,6 @@ Beyond the repository's checks, on the setup described under Approach:
 - The changelogs, the starter handlers' version, `handlers/README.md`, the guide and README.md are ready for 0.7.0. README.md's "Where it stands today" was already right and now links to the guide. Both `docs/assets/loop-*.svg` show only the stages, which didn't change, so they stay as they are.
 - Not done as #672 says: the way out for an item that can't be moved is not a 0.6.0 worker, because that doesn't work (D1).
 - Filed: #704 and #705.
-- Not run: `agent-loop sign`, `brew upgrade` and the guide's Docker steps with base image 0.7.0, which exists only after the release. The runs used a stand-in GitHub and a fake handler, not real ones. That a run with `needs-owner` or `paused` needs those labels removed too was read in `internal/core/pick.go`, not run.
+- Not run: the commands in D6. The runs used a stand-in GitHub and a fake handler, not real ones. That an issue with `needs-owner` or `paused` needs those labels removed too was read in `internal/core/pick.go`, not run.
 - Still open in #672: the release gate, the tag, and the 0.7.0 history corpus in a follow-up PR after the tag. The corpus recorder was tried on this code in a scratch directory and works.
+- Review round 1 (PR #707): R2 to R5 led to changes. R2: the guide says what a handler of your own can read under each runner. R3: the Docker steps were run, and D6 records the commands that weren't. R4: the changelog names both ways the count of #688 can be wrong. R5: two general paragraphs moved above the steps for an item that can't be moved.
