@@ -67,8 +67,8 @@ func cloneDir(workDir, full string) string {
 }
 
 // parseTiers reads --tiers: tier numbers, the sub-tier 3gatefix, and for
-// tier 4 the sub-tiers 4local, 4docker and 4mint, so each run can be its own
-// Actions job (work plan #274 D12, #430 D1, #489 D5). A bare 3 or 4 runs all
+// tier 4 the sub-tiers 4local, 4docker, 4mint and 4projects, so each run can be
+// its own Actions job (work plan #274 D12, #430 D1, #489 D5, #671 D1). A bare 3 or 4 runs all
 // of that tier.
 func parseTiers(s string) ([]int, []string, error) {
 	if s == "" {
@@ -83,7 +83,7 @@ func parseTiers(s string) ([]int, []string, error) {
 		if len(f) > 1 && tierSubs[f[:1]] != nil {
 			tier, sub := f[:1], f[1:]
 			if !slices.Contains(tierSubs[tier], sub) {
-				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (3gatefix, 4local, 4docker, 4mint)", f)
+				return nil, nil, fmt.Errorf("--tiers: %q is not a tier or sub-tier (3gatefix, 4local, 4docker, 4mint, 4projects)", f)
 			}
 			subs = append(subs, sub)
 			f = tier

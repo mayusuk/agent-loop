@@ -85,6 +85,7 @@ type fakeGate struct {
 	specs    []ServerSpec
 	events   []string
 	delivery map[string]string // the report the test writes, by run name
+	projects string            // the record that step 12's test writes
 }
 
 func (f *fakeGate) runner() *Runner {
@@ -117,6 +118,9 @@ func (f *fakeGate) runner() *Runner {
 						mustWrite(f.t, p, rep, 0o600)
 					}
 				}
+				if p, ok := strings.CutPrefix(kv, "AGENT_LOOP_LIVE_PROJECTS_REPORT="); ok && f.projects != "" {
+					mustWrite(f.t, p, f.projects, 0o600)
+				}
 			}
 			return jsonLines(r.Pkg, f.results[r.Pattern]...), f.goErr[r.Pattern]
 		},
@@ -127,6 +131,7 @@ func (f *fakeGate) runner() *Runner {
 			f.started = append(f.started, s.Config)
 			f.specs = append(f.specs, s)
 			f.events = append(f.events, "server")
+			s.Started(4242)
 			return func() error { f.stopped++; return nil }, nil
 		},
 		Env: func(ctx context.Context, tier int) ([]string, error) {
@@ -153,9 +158,10 @@ func passing(t *testing.T) *fakeGate {
 		"^TestScenario11_2_Live$":                {{"TestScenario11_2_Live", "pass"}, {"TestScenario11_2_Live/Step11_CapabilityHosts", "pass"}},
 		"^TestScenario_GateFix_Live$":            {{"TestScenario_GateFix_Live", "pass"}, {"TestScenario_GateFix_Live/GateFixBeforeReview", "pass"}},
 		"^TestScenario11_2_Live_Step10$":         {{"TestScenario11_2_Live_Step10", "pass"}},
+		"^TestScenario11_3_Live_Step12$":         {{"TestScenario11_3_Live_Step12", "pass"}},
 		"^TestRealDelivery_Live$/^LocalRunner$":  {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/LocalRunner", "pass"}},
 		"^TestRealDelivery_Live$/^DockerRunner$": {{"TestRealDelivery_Live", "pass"}, {"TestRealDelivery_Live/DockerRunner", "pass"}},
-	}, delivery: map[string]string{
+	}, projects: passingProjects, delivery: map[string]string{
 		"real delivery, local runner":  `[{"runner":"local","issues":[{"title":"Add a --version flag","passed":true,"attempts":[{"item":"7","merged":true,"rounds":2,"duration_ns":90000000000}]}]}]`,
 		"real delivery, docker runner": `[{"runner":"docker","issues":[{"title":"Fix the wordcount off-by-one","passed":true,"attempts":[{"item":"8","merged":false,"rounds":1,"duration_ns":1000000000,"failures":["not merged"]},{"item":"9","merged":true,"rounds":3,"duration_ns":120000000000}]}]}]`,
 	}}
@@ -173,9 +179,9 @@ func TestT4_AllTiersPass(t *testing.T) {
 	if !res.Complete || !res.Passed {
 		t.Fatalf("a full run must pass: %+v", res)
 	}
-	// One server for tier 0, four for tier 3, three for tier 4, all stopped, each on its own Temporal.
-	if len(f.started) != 8 || f.stopped != 8 || len(f.temporal) != 8 || f.tempStop != 8 {
-		t.Fatalf("servers started %d, stopped %d, want 8 each", len(f.started), f.stopped)
+	// One server for tier 0, four for tier 3, four for tier 4, all stopped, each on its own Temporal.
+	if len(f.started) != 9 || f.stopped != 9 || len(f.temporal) != 9 || f.tempStop != 9 {
+		t.Fatalf("servers started %d, stopped %d, want 9 each", len(f.started), f.stopped)
 	}
 }
 
@@ -853,8 +859,9 @@ func TestT3_RunResetsTheRepositoriesBeforeTier0WhenAnyLiveTierRuns(t *testing.T)
 	}
 	res := r.Execute(context.Background(), nil, "c", nil)
 	// The first reset, one before each of tiers 2, 3 and 4 (#380), and one
-	// before each of tier 4's docker run (#404) and real mint (#430).
-	if resets != 6 || ranAtReset != 0 || !res.Passed {
+	// before each of tier 4's docker run (#404), real mint (#430) and several
+	// projects, which is also followed by one (#671).
+	if resets != 8 || ranAtReset != 0 || !res.Passed {
 		t.Fatalf("resets %d, tests run before it %d, result %+v", resets, ranAtReset, res)
 	}
 	if i, j := slices.Index(f.events, "tier0"), slices.Index(f.events, "reset"); j < 0 || i < j {

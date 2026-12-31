@@ -8,15 +8,16 @@ import (
 )
 
 // Tier4Subs are tier 4's sub-tiers, one Actions job each: the two delivery
-// runners and the real mint (work plan #274 D12, #430 D1).
-var Tier4Subs = []string{DeliveryLocal, DeliveryDocker, SubMint}
+// runners, the real mint and several projects (work plan #274 D12, #430 D1,
+// #671 D1).
+var Tier4Subs = []string{DeliveryLocal, DeliveryDocker, SubMint, SubProjects}
 
 // Tier3Subs are tier 3's runs that `--tiers 3<sub>` can run alone (work plan
 // #489 D5). Tier 3 is one Actions job, so Merge never sees them.
 var Tier3Subs = []string{SubGateFix}
 
 // Merge combines the results of the per-tier Actions jobs (`release-gate run
-// --tiers N`, and `4local`, `4docker` and `4mint` for tier 4) into one result for
+// --tiers N`, and `4local`, `4docker`, `4mint` and `4projects` for tier 4) into one result for
 // `status --post` (work plan #276 D8). It fails, with nothing to write, on
 // no input, a missing tier or tier-4 runner, a tier or runner given twice,
 // or results for different commits. A failed tier is merged and shows in
@@ -67,7 +68,7 @@ func Merge(parts []Result, release string) (Result, error) {
 				}
 				if prev, ok := byTier[4]; ok {
 					prev.Tests = append(prev.Tests, t.Tests...)
-					prev.Delivery = append(prev.Delivery, t.Delivery...)
+					prev.add(runRecord{delivery: t.Delivery, projects: t.Projects})
 					prev.Duration += t.Duration
 					if t.Status != Pass {
 						prev.Status = Fail

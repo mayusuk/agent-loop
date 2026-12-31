@@ -30,11 +30,11 @@ func TestIssue404_EachTier4RunStartsFromAFreshReset(t *testing.T) {
 		return inner(ctx, run, env)
 	}
 	res := r.Execute(context.Background(), []int{4}, "c", nil)
-	want := "reset,real delivery, local runner,reset,real delivery, docker runner,reset,real mint, 11.2 step 10"
+	want := "reset,real delivery, local runner,reset,real delivery, docker runner,reset,real mint, 11.2 step 10,reset,several projects, 11.3 step 12,reset"
 	if got := strings.Join(seq, ","); got != want {
 		t.Fatalf("sequence %q, want %q", got, want)
 	}
-	if res.Tiers[0].Status != Pass || len(res.Resets) != 3 || res.Resets[1] != "before tier 4 (real delivery, docker runner): o/e2e: main reset true" {
+	if res.Tiers[0].Status != Pass || len(res.Resets) != 5 || res.Resets[1] != "before tier 4 (real delivery, docker runner): o/e2e: main reset true" {
 		t.Fatalf("resets %q, result %+v", res.Resets, res)
 	}
 }

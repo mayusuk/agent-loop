@@ -410,6 +410,53 @@ func writeDeliveryReport(t *testing.T, run releasegate.DeliveryRun) {
 // #274 D1).
 func realDelivery(t *testing.T, runner string) {
 	ctx := context.Background()
+	ld := openDelivery(t, runner)
+	seeds, err := releasegate.SeedIssues()
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := ld.run(ctx, seeds)
+	writeDeliveryReport(t, releasegate.DeliveryRun{Runner: runner, Issues: issues})
+	for _, is := range issues {
+		if !is.Passed {
+			last := is.Attempts[len(is.Attempts)-1]
+			t.Errorf("%q failed twice; the last attempt: %s", is.Title, strings.Join(last.Failures, "; "))
+		}
+	}
+
+	texts := map[string]string{}
+	for _, is := range issues {
+		for _, a := range is.Attempts {
+			for k, v := range postedTextsOf(ctx, t, ld.drv, ld.owner, ports.ItemRef(a.Item), ld.changes[ports.ItemRef(a.Item)]) {
+				texts[k] = v
+			}
+		}
+	}
+	n := credentialCheck{Files: ld.logs, Dirs: []string{ld.results}, Tokens: ld.tokens, MinTokens: 1,
+		Texts: texts, TooFew: "the check knows no token"}.run(t)
+	t.Logf("checked %d logs and posted texts, and %d board reads", n, ld.reads)
+}
+
+// liveDelivery is the setup of a run that takes seed issues to their merge: the
+// loop's adapters, the owner's driver and one worker, on the run's own config.
+type liveDelivery struct {
+	*delivery
+	cfgPath string // the run's deployment config
+	dep     *profile.Deployment
+	db      *projection.DB
+	client  apiv1.AgentLoopClient
+	bin     string // agent-loop, built from this commit
+	worker  *watchedProc
+	logs    []string // the server's and the worker's
+	results string   // the run directories
+	tokens  []string // values that no log or text may hold; the owner's is first
+}
+
+// openDelivery opens the run's config and starts its worker. It skips or fails
+// the test on a profile that isn't the runner's, as realDelivery describes.
+func openDelivery(t *testing.T, runner string) *liveDelivery {
+	t.Helper()
+	ctx := context.Background()
 	cfgPath := liveEnv(t, "AGENT_LOOP_LIVE_CONFIG")
 	dep, err := loadDeployment(cfgPath)
 	if err != nil {
@@ -521,36 +568,14 @@ func realDelivery(t *testing.T, runner string) {
 		t.Fatal(err)
 	}
 
-	seeds, err := releasegate.SeedIssues()
-	if err != nil {
-		t.Fatal(err)
-	}
 	d := &delivery{project: name, tracker: gh.Tracker, host: gh.Host, drv: drv, owner: owner,
 		board: func(ctx context.Context) (*apiv1.BoardReply, error) {
 			return c.Board(ctx, &apiv1.BoardRequest{Project: name})
 		},
 		threshold: prof.BlockingThreshold, gate: prof.Gates[0], deadline: deadline, poll: 15 * time.Second, settle: 10 * time.Minute,
 		logf: t.Logf, workerDied: w.diedEarly}
-	issues := d.run(ctx, seeds)
-	writeDeliveryReport(t, releasegate.DeliveryRun{Runner: runner, Issues: issues})
-	for _, is := range issues {
-		if !is.Passed {
-			last := is.Attempts[len(is.Attempts)-1]
-			t.Errorf("%q failed twice; the last attempt: %s", is.Title, strings.Join(last.Failures, "; "))
-		}
-	}
-
-	texts := map[string]string{}
-	for _, is := range issues {
-		for _, a := range is.Attempts {
-			for k, v := range postedTextsOf(ctx, t, drv, owner, ports.ItemRef(a.Item), d.changes[ports.ItemRef(a.Item)]) {
-				texts[k] = v
-			}
-		}
-	}
-	n := credentialCheck{Files: logs, Dirs: []string{filepath.Join(root, "results")}, Tokens: tokens, MinTokens: 1,
-		Texts: texts, TooFew: "the check knows no token"}.run(t)
-	t.Logf("checked %d logs and posted texts, and %d board reads", n, d.reads)
+	return &liveDelivery{delivery: d, cfgPath: cfgPath, dep: dep, db: db, client: c, bin: bin, worker: w,
+		logs: logs, results: filepath.Join(root, "results"), tokens: tokens}
 }
 
 // checkDeliveryProfile returns why the profile is not the one the runner's

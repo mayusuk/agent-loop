@@ -31,6 +31,9 @@ type runConfig struct {
 	// Project is the project's name in the deployment config, which the
 	// worker's run directories carry (#404).
 	Project string
+	// Second is the directory with the profile of the second project, which the
+	// deployment config doesn't register (§11.3 step 12, #671).
+	Second string
 }
 
 // placeholderTemporal is the address in a config until the run's own Temporal
@@ -72,13 +75,9 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return runConfig{}, err
 	}
-	raw, err := os.ReadFile(base)
+	prof, err := readGateProfile(base)
 	if err != nil {
-		return runConfig{}, fmt.Errorf("the sandbox profile: %w (run release-gate setup)", err)
-	}
-	var prof map[string]any
-	if err := toml.Unmarshal(raw, &prof); err != nil {
-		return runConfig{}, fmt.Errorf("%s: %w", base, err)
+		return runConfig{}, err
 	}
 	setSharedIdentities(prof)
 	cfg := runConfig{
@@ -120,19 +119,8 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		limits["daily_agent_runs"] = int64(scenarioDailyRuns)
 	}
 	if v.Claude != "" {
-		if err := r.claudeStages(prof, v.Claude); err != nil {
+		if err := r.claudeProfile(prof, v.Claude); err != nil {
 			return runConfig{}, err
-		}
-		// The gate's own profile has no gates (the loop would read them from
-		// the base branch), but the real delivery needs the required check
-		// named, so a delivery never depends on the base branch's rules (#386).
-		prof["gates"] = []string{CIStatus}
-		// An empty base_branch leaves the host on "main" but makes the worker's
-		// workspace fail with "branch name is empty" (escalated worker_lost).
-		// That is a product bug (#389; TECHNICAL-SPEC §14 sets the default), so
-		// the run profile names it as a workaround until #389 is fixed.
-		if b, _ := prof["base_branch"].(string); b == "" {
-			prof["base_branch"] = "main"
 		}
 	}
 	if v.Mint {
@@ -158,12 +146,8 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		limits["daily_agent_runs"] = int64(Step9Limit)
 		prof["timezone"] = Step9Zone
 	}
-	var pb bytes.Buffer
-	if err := toml.NewEncoder(&pb).Encode(prof); err != nil {
-		return runConfig{}, err
-	}
 	profPath := filepath.Join(dir, "profile.toml")
-	if err := os.WriteFile(profPath, pb.Bytes(), 0o600); err != nil {
+	if err := writeProfile(profPath, prof); err != nil {
 		return runConfig{}, err
 	}
 	project := "sandbox"
@@ -191,6 +175,14 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 	if err != nil {
 		return runConfig{}, fmt.Errorf("the written profile: %w", err)
 	}
+	if v.Second {
+		if cfg.Second, err = r.writeSecond(dir); err != nil {
+			return runConfig{}, fmt.Errorf("the second project's profile: %w", err)
+		}
+		if _, err := profile.LoadProfile(filepath.Join(cfg.Second, profile.ProfileFileName), d); err != nil {
+			return runConfig{}, fmt.Errorf("the second project's written profile: %w", err)
+		}
+	}
 	// Before any server starts, fail a profile the scenario would refuse
 	// (issue #351).
 	if v.Scripted {
@@ -204,6 +196,46 @@ func (r *Runner) writeConfig(ctx context.Context, name, base string, v Variant) 
 		}
 	}
 	return cfg, nil
+}
+
+// readGateProfile reads the profile at path, which release-gate setup wrote.
+func readGateProfile(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the sandbox profile: %w (run release-gate setup)", err)
+	}
+	var prof map[string]any
+	if err := toml.Unmarshal(raw, &prof); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return prof, nil
+}
+
+func writeProfile(path string, prof map[string]any) error {
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(prof); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b.Bytes(), 0o600)
+}
+
+// claudeProfile is claudeStages with what else a real delivery needs.
+func (r *Runner) claudeProfile(prof map[string]any, runner string) error {
+	if err := r.claudeStages(prof, runner); err != nil {
+		return err
+	}
+	// The gate's own profile has no gates (the loop would read them from
+	// the base branch), but the real delivery needs the required check
+	// named, so a delivery never depends on the base branch's rules (#386).
+	prof["gates"] = []string{CIStatus}
+	// An empty base_branch leaves the host on "main" but makes the worker's
+	// workspace fail with "branch name is empty" (escalated worker_lost).
+	// That is a product bug (#389; TECHNICAL-SPEC §14 sets the default), so
+	// the run profile names it as a workaround until #389 is fixed.
+	if b, _ := prof["base_branch"].(string); b == "" {
+		prof["base_branch"] = "main"
+	}
+	return nil
 }
 
 // claudeStages puts agent-loop-claude on implement, review and address:
