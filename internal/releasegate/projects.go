@@ -23,8 +23,9 @@ const holdLimit = 15 * time.Minute
 // holdScript is the first project's implement handler. A real implement run of a
 // seed issue takes about as long as adding a project does, so it could end first
 // (#671 D7). The script runs the handler as it is, and then doesn't exit until
-// the file release is there. Any other command, such as check-args, isn't held.
-func holdScript(handler, release string) string {
+// the file release is there, or limit has passed. Any other command, such as
+// check-args, isn't held.
+func holdScript(handler, release string, limit time.Duration) string {
 	return fmt.Sprintf(`#!/bin/sh
 [ "$1" = implement ] || exec %[1]s "$@"
 %[1]s "$@"
@@ -35,7 +36,7 @@ while [ ! -e %[2]s ] && [ $n -lt %[3]d ]; do
   n=$((n + 1))
 done
 exit $code
-`, shellQuote(handler), shellQuote(release), int(holdLimit/time.Second))
+`, shellQuote(handler), shellQuote(release), int(limit/time.Second))
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -56,7 +57,7 @@ func holdImplement(prof map[string]any, dir string) (string, error) {
 	// The name of the real one, which the runner knows as a handler that wraps
 	// its agent in the sandbox.
 	script, release := filepath.Join(held, "agent-loop-claude"), filepath.Join(held, "release")
-	if err := os.WriteFile(script, []byte(holdScript(cmd[0], release)), 0o755); err != nil {
+	if err := os.WriteFile(script, []byte(holdScript(cmd[0], release, holdLimit)), 0o755); err != nil {
 		return "", err
 	}
 	st["command"] = []string{script, cmd[1]}

@@ -299,6 +299,39 @@ func TestScenario11_3_Step12_TheMergeKeepsRetriedAttempts(t *testing.T) {
 	}
 }
 
+// A held run that nobody releases ends by itself at its limit, with the real
+// handler's exit code (#671 D7).
+func TestScenario11_3_Step12_TheHeldRunEndsWithoutItsRelease(t *testing.T) {
+	dir := t.TempDir()
+	real, script := filepath.Join(dir, "real"), filepath.Join(dir, "agent-loop-claude")
+	mustWrite(t, real, "#!/bin/sh\nexit 3\n", 0o755)
+	mustWrite(t, script, holdScript(real, filepath.Join(dir, "release"), time.Second), 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := exec.CommandContext(ctx, script, "implement").Run()
+	var x *exec.ExitError
+	if !errors.As(err, &x) || x.ExitCode() != 3 {
+		t.Errorf("the run ended with %v, want the real handler's 3", err)
+	}
+	if d := time.Since(start); d < time.Second {
+		t.Errorf("the run ended after %s, before its limit", d)
+	}
+}
+
+// The gate's own hold ends after 15 minutes at most.
+func TestScenario11_3_Step12_TheGatesHoldHasALimit(t *testing.T) {
+	dir := t.TempDir()
+	prof := map[string]any{"stages": map[string]any{"implement": map[string]any{"command": []string{"/bin/real", "implement"}}}}
+	if _, err := holdImplement(prof, dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "held", "agent-loop-claude"))
+	if err != nil || !strings.Contains(string(b), "-lt 900 ]") {
+		t.Errorf("the script has no limit of 900 seconds (%v):\n%s", err, b)
+	}
+}
+
 // ExecServer tells the server's process ID.
 func TestScenario11_3_Step12_TheGateKnowsTheServersProcess(t *testing.T) {
 	dir := t.TempDir()
