@@ -69,6 +69,8 @@ func Merge(parts []Result, release string) (Result, error) {
 				if prev, ok := byTier[4]; ok {
 					prev.Tests = append(prev.Tests, t.Tests...)
 					prev.add(runRecord{delivery: t.Delivery, projects: t.Projects})
+					prev.Retried = append(prev.Retried, t.Retried...)
+					prev.Logs = append(prev.Logs, t.Logs...)
 					prev.Duration += t.Duration
 					if t.Status != Pass {
 						prev.Status = Fail

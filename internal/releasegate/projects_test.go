@@ -268,6 +268,37 @@ func TestScenario11_3_Step12_AMinorReleaseNeedsIt(t *testing.T) {
 	}
 }
 
+// A merge keeps the failed first attempts, with their records, and the logs of
+// every tier-4 part, the mint run's too, whichever part comes first.
+func TestScenario11_3_Step12_TheMergeKeepsRetriedAttempts(t *testing.T) {
+	rec := func(pid int) *ProjectsRun {
+		return &ProjectsRun{First: "a", Second: "b", Processes: []ProcessSeen{{Name: "server", PID: 11, Started: "then", PIDAfter: pid, StartedAfter: "then"}}}
+	}
+	p := allParts("abc")
+	mint, projects := &p[len(p)-2].Tiers[0], &p[len(p)-1].Tiers[0]
+	mint.Retried, mint.Logs = []RunAttempt{{Run: "real mint", Failure: "no plan"}}, []string{"logs/mint"}
+	projects.Projects = rec(11)
+	projects.Retried, projects.Logs = []RunAttempt{{Run: step12, Failure: "the server restarted", Projects: rec(31)}}, []string{"logs/projects"}
+	reversed := slices.Clone(p)
+	slices.Reverse(reversed)
+	for name, parts := range map[string][]Result{"in order": p, "reversed": reversed} {
+		res, err := Merge(parts, ReleaseMajor)
+		if err != nil || !res.Passed {
+			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+		tier := res.Tiers[4]
+		if len(tier.Retried) != 2 || len(tier.Logs) != 2 || tier.Projects == nil {
+			t.Errorf("%s: retried %+v, logs %v, record %+v", name, tier.Retried, tier.Logs, tier.Projects)
+		}
+		rep := Report(res)
+		for _, want := range []string{"### Retried: real mint", "### Retried: " + step12, "(attempt 1)", "| server | 11, started then | 31, started then | YES |", "- `logs/mint`", "- `logs/projects`"} {
+			if !strings.Contains(rep, want) {
+				t.Errorf("%s: the merged report lacks %q:\n%s", name, want, rep)
+			}
+		}
+	}
+}
+
 // ExecServer tells the server's process ID.
 func TestScenario11_3_Step12_TheGateKnowsTheServersProcess(t *testing.T) {
 	dir := t.TempDir()
