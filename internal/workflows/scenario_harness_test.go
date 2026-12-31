@@ -315,33 +315,39 @@ func newScenario(t *testing.T) *scen {
 	for _, st := range []contract.Stage{contract.StageImplement, contract.StageReview, contract.StageAddress} {
 		w.handle(st, s.dispatch)
 	}
-	// Gates pass on every head when the loop reads them before a review
-	// (TECHNICAL-SPEC §8.4), unless holdChecks holds the item. At the merge
-	// check a held item's gate reads pending until release, as if it ran
-	// again, so a scenario can order its merges (hold).
-	w.env.OnActivity("CheckGates", mock.Anything, mock.Anything).Return(func(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
-		if ch, err := w.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil && !s.isHeldChecks(ch.Item) {
-			w.f.SetGate(ports.Commit(req.Action.Head), "ci", ports.GatePass)
-		}
-		return a.CheckGates(ctx, req)
-	})
-	w.env.OnActivity("CheckMerge", mock.Anything, mock.Anything).Return(func(ctx context.Context, req MergeCheckRequest) (core.MergeChecked, error) {
-		if ch, err := w.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil {
-			state := ports.GatePass
-			if s.isHeld(ch.Item) {
-				state = ports.GatePending
-			}
-			w.f.SetGate(ch.Head, "ci", state)
-		}
-		return a.CheckMerge(ctx, req)
-	})
-	w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(ctx context.Context, req StageRequest) (StageReport, error) {
-		if s.runHook != nil {
-			return s.runHook(ctx, req)
-		}
-		return a.RunStage(ctx, req)
-	})
+	w.env.OnActivity("CheckGates", mock.Anything, mock.Anything).Return(s.checkGates)
+	w.env.OnActivity("CheckMerge", mock.Anything, mock.Anything).Return(s.checkMerge)
+	w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(s.runStage)
 	return s
+}
+
+// checkGates is the CheckGates activity. Gates pass on every head when the loop
+// reads them before a review (TECHNICAL-SPEC §8.4), unless holdChecks holds the
+// item. At the merge check a held item's gate reads pending until release, as if
+// it ran again, so a scenario can order its merges (hold).
+func (s *scen) checkGates(ctx context.Context, req GateCheckRequest) (core.GatesChecked, error) {
+	if ch, err := s.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil && !s.isHeldChecks(ch.Item) {
+		s.f.SetGate(ports.Commit(req.Action.Head), "ci", ports.GatePass)
+	}
+	return s.a.CheckGates(ctx, req)
+}
+
+func (s *scen) checkMerge(ctx context.Context, req MergeCheckRequest) (core.MergeChecked, error) {
+	if ch, err := s.f.Host().Change(ctx, ports.ChangeRef(req.Action.Change)); err == nil {
+		state := ports.GatePass
+		if s.isHeld(ch.Item) {
+			state = ports.GatePending
+		}
+		s.f.SetGate(ch.Head, "ci", state)
+	}
+	return s.a.CheckMerge(ctx, req)
+}
+
+func (s *scen) runStage(ctx context.Context, req StageRequest) (StageReport, error) {
+	if s.runHook != nil {
+		return s.runHook(ctx, req)
+	}
+	return s.a.RunStage(ctx, req)
 }
 
 func (s *scen) isHeld(item ports.ItemRef) bool {
