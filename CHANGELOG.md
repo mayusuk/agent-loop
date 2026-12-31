@@ -3,6 +3,84 @@
 All notable changes to `agent-loop`. Versions follow semantic versioning; each release's git tag
 is the version with a leading `v`. A release's GitHub notes are its section of this file.
 
+## 0.7.0
+
+One server and one set of workers run several projects, and you add or remove a project while they run (the
+plan in `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md`). It ships with `agent-loop-claude`
+0.7.0, which speaks handler contract 1.2, as 0.6.0 does. No profile or deployment setting is new.
+
+**Upgrade through each minor release** (0.6.x to 0.7.0): upgrades that skip a release aren't supported. The
+steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before you upgrade from 0.6.x:
+
+- **Claude Code 2.1.126 or later** is needed on every machine that runs a worker with local stages. An
+  older one isn't supported, and its runs can fail.
+- **Check whether your agents rely on your repository's own Claude Code files.** With `runner = "local"`, a run no
+  longer uses the hooks, `env`, plugins and helper commands (such as `apiKeyHelper`) in the repository's
+  `.claude/settings.json`, the servers in its `.mcp.json`, or skills and commands that declare hooks.
+  CLAUDE.md, rules, agents and the other skills and commands work as before. If your agents need one of these,
+  put it in your own `~/.claude/settings.json`, or use `runner = "docker"`.
+- **Upgrade both programs together.** The rules for what a local run reads and uses need both at 0.7.0.
+- **Work that 0.6.0 left queued goes on.** The 0.7.0 server moves the items, mints and plans in progress to 0.7.0,
+  and the workers also take the runs that 0.6.0 had queued. 0.8.0 won't take those, so let them finish on 0.7.x first.
+- **Going back to 0.6.0** needs every project removed with 0.7.0 first, because 0.6.0 runs only one project and
+  doesn't take the work that 0.7.0 queued. The steps are in the guide's §8, "Going back to 0.6.0".
+
+### Added
+
+- **Several projects on one deployment** (#667, #666, #668): `server start` and `worker` load every project
+  in `deployment.toml`. Each project has its own profile, limits, tokens, agent secrets and queues, and they
+  share the deployment's `[limits] agent_runs`. A project that can't be loaded is skipped with its reason,
+  on the board and in the worker's output, and the others run. The workers try it again when its profile
+  or `deployment.toml` changes, and otherwise every 5 minutes.
+- **Add and remove a project while everything runs** (#669): `agent-loop init` offers to have the running server
+  load the project, and `agent-loop project reload <project>` loads one that the server doesn't run yet.
+  The workers load it within 15 seconds. `agent-loop project remove <project>` has the server drop the project and the
+  workers close it. None of this needs a restart.
+- **Commands with several projects** (#670): two projects can have an issue with the same number. An item command, `log` or
+  `plan abandon` that could mean more than one changes nothing and names the projects, and `--project` says
+  which one you mean.
+- **`repository_shared`** (#670): two projects can't use the same repository. `init`, `project validate`,
+  `project reload`, `server start` and `worker` refuse it and name both projects.
+- **`project reload` names the workers that run older settings** (#669), so you know which ones to restart.
+
+### Changed
+
+- **What a local run can read** (#689): the commands that an agent runs in Claude Code's sandbox can't read another project's
+  clone, trees or run logs in agent-loop's work area, nor those of the same project's other runs. Claude's
+  own file tools are refused them too. `sandbox.filesystem.allowRead` entries in your own Claude Code settings have no effect in a
+  run. Your other files, such as a checkout in `~/code`, stay readable to every project's agents. The
+  guide's "Several projects" (§5) lists the limits.
+- **What a local run uses from the repository's own Claude Code files** (#689): see the upgrade notes above. The
+  run log names what was left out.
+- **After a docker run**, agent-loop puts the tree's git config back as it was before the run. A run that
+  replaced `.git` itself fails (#689).
+- **A stage that no worker takes within 5 minutes gives its agent-run slot back** (#677), so it doesn't hold up the
+  others while it waits.
+- `server start` no longer stops when one project's keys or profile can't be read. It skips that project,
+  and stops only when it can load none (#667).
+
+### Fixed
+
+- **The known issue of 0.6.0** (#650): a worker without Docker that takes a stage which moved to Docker hands the
+  run back before it starts anything, and the run waits for a worker with Docker. This uses no attempt
+  and no second run of the daily limit. A run that 0.6.0 had already queued, or one of an item or a mint that stays on
+  0.6.0, still fails there.
+- `server start` no longer exits 1 after an upgrade because waiting work has no worker yet (#680).
+- `agent-loop project remove` can be repeated until the removed project's agent-run slots are free, and exits 1
+  until then (#695). Before, they could stay taken for good.
+- An error about a secret reference that isn't valid no longer quotes it (#683).
+
+### Known issues
+
+- **An item that a new version can't take over can't be finished by a worker of the old version, nor aborted**
+  (#704), although `server start` says so. This is older than 0.7.0. Every kind of work in the recorded
+  0.6.0 histories moves to 0.7.0, so you're unlikely to meet it on this upgrade. The guide's §8 says what to
+  do instead.
+- **Items in progress stay stopped when you remove a project and set it up again** (#705). On each such
+  issue, remove `in-progress` and add `ready`.
+- **A gate fix that a limit stops counts twice towards `max_gate_fixes`** (#688), so the item can come to you
+  with `gate_failed` one try early.
+
 ## 0.6.0
 
 A project can describe the container its agents work in, its environment, and agent-loop checks each

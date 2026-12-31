@@ -3,7 +3,7 @@
 **Issue:** [#672](https://github.com/mayusuk/agent-loop/issues/672) (feature)
 **Branch:** `issue/672-docs-changelogs-and-the-0-7-0-release`
 **Base:** `origin/main @ daa75f7` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -21,11 +21,11 @@ Check each upgrade statement by running it before writing it: the real 0.6.0 and
 
 ## Steps
 
-- [ ] Changelogs, `Release` and its tests, `handlers/README.md`
-- [ ] Guide: version, §3, §5, §6, §7
-- [ ] Guide §8 and §9: upgrading from 0.6.0, an item that can't be moved, going back to 0.6.0
-- [ ] README.md and the diagrams: check, and change what is out of date
-- [ ] Run the changed commands and TOML examples as written
+- [x] Changelogs, `Release` and its tests, `handlers/README.md`
+- [x] Guide: version, §3, §5, §6, §7
+- [x] Guide §8 and §9: upgrading from 0.6.0, an item that can't be moved, going back to 0.6.0
+- [x] README.md and the diagrams: check, and change what is out of date
+- [x] Run the changed commands and TOML examples as written
 
 ## Acceptance criteria
 
@@ -51,6 +51,8 @@ Beyond the repository's checks, on the setup described under Approach:
 - A second project added to the running server and worker with `agent-loop init`, and with `project reload` after a profile with errors was fixed.
 - Two projects: `board`, `item pause|resume` and `log` with and without `--project`, `project pause|resume|validate|reload|remove`, a shared repository, `mint` without a minter, `host check`.
 - Back to 0.6.0: refused with two projects, refused while work waits, and working after both projects were removed with 0.7.0.
+- The guide's new §3 steps, answered by hand, and the steps for an item that can't be moved, on a fresh setup.
+- Every TOML example in the guide, README.md and `handlers/README.md`, loaded with `project validate`: the only errors were the test machine's missing Docker, Dockerfile and secrets.
 - An item that 0.7.0 can't take over, with a 0.7.0 build changed so that 0.6.0's items don't replay.
 
 ## Risks and open questions
@@ -60,4 +62,8 @@ Beyond the repository's checks, on the setup described under Approach:
 
 ## Outcome
 
-_Filled in before shipping._
+- The changelogs, the starter handlers' version, `handlers/README.md`, the guide and README.md are ready for 0.7.0. README.md's "Where it stands today" was already right and now links to the guide. Both `docs/assets/loop-*.svg` show only the stages, which didn't change, so they stay as they are.
+- Not done as #672 says: the way out for an item that can't be moved is not a 0.6.0 worker, because that doesn't work (D1).
+- Filed: #704 and #705.
+- Not run: `agent-loop sign`, `brew upgrade` and the guide's Docker steps with base image 0.7.0, which exists only after the release. The runs used a stand-in GitHub and a fake handler, not real ones. That a run with `needs-owner` or `paused` needs those labels removed too was read in `internal/core/pick.go`, not run.
+- Still open in #672: the release gate, the tag, and the 0.7.0 history corpus in a follow-up PR after the tag. The corpus recorder was tried on this code in a scratch directory and works.

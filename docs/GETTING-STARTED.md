@@ -1,6 +1,6 @@
 # Getting started with agent-loop
 
-> This guide is for agent-loop 0.6.0, which runs your GitHub projects on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
+> This guide is for agent-loop 0.7.0, which runs your GitHub projects on your Mac or Linux machine, with one or more workers. Labels such as "v0.2" and "v0.3" below are product milestones (`specs/PRODUCT-SPEC.md` §12), not release numbers. The guide follows the onboarding in `specs/INTEGRATION-SPEC.md` §12. `agent-loop help` lists every command, and `agent-loop <command> --help` shows the flags of each command that takes any.
 
 agent-loop runs your project's development loop with coding agents. It picks issues labelled `ready`, has one agent implement them, waits for your checks to pass, has another agent review the change, answers the review, and merges once nothing blocks it. When it needs you, it stops and asks.
 
@@ -121,6 +121,39 @@ agent-loop init
 git add .agent-loop.toml && git commit -m "Add agent-loop profile" && git push
 ```
 
+### Add another project
+
+One server and one worker can run several projects, each in its own repository. Leave them running, and do the same
+in the other repository:
+
+```bash
+cd ~/code/my-other-project
+agent-loop init
+```
+
+The steps are the ones above, and this project gets three GitHub Apps of its own. When the server is running, `init`
+ends with one more question: whether the server should load the project now. Answer `y`, and it prints:
+
+```text
+Loaded my-other-project and started project/my-other-project. Running workers load it on their next heartbeat, within 15 seconds.
+```
+
+Nothing restarts, and the first project's runs go on. Commit the profile, and check what the loop would do:
+
+```bash
+git add .agent-loop.toml && git commit -m "Add agent-loop profile" && git push
+agent-loop run --dry-run my-other-project
+```
+
+Then label an issue `ready` and `feature` (or `bug`) there, as in [step 5](#5-start-the-loop), and watch it:
+
+```bash
+agent-loop board my-other-project   # without a name, the board shows every project
+```
+
+[Several projects](#several-projects) in §5 says what the projects share, and what one project's agents can read of
+another's.
+
 ### Issues created by other tools
 
 Some tools, such as the wf `plan-work` skill, mark ready issues with the label `status:ready` and write dependencies as "Blocked by #n" lines in the issue text. agent-loop reads neither by default:
@@ -164,7 +197,7 @@ You'll see the item move from `implementing` to `checking`, where it waits for y
 
 ### Several workers
 
-You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`. A worker with a name that a healthy worker already uses, with other capabilities, is refused. The board's hosts section lists each worker, its capabilities and whether it's healthy (it has recorded itself within the last minute). In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3.
+You can start more workers, each with its own `--name` (default: the machine's host name) and `--capabilities`. A worker with a name that a healthy worker already uses, with other capabilities, is refused. The board's hosts section lists each worker, its capabilities and whether it's healthy (it has recorded itself within the last minute). In v0.2 every worker must run on the same machine as the server. Workers on other machines come with the remote server in v0.3. Each worker runs every registered project that it can load, so you don't need one per project.
 
 A stage runs only on a worker whose capabilities include all the stage's. By default a stage needs `agent`. To make a stage need more, list the capabilities in the profile, for example a review that needs a tool only one machine has:
 
@@ -183,7 +216,7 @@ Two limits keep many workers from running too much at once: `limits.agent_runs` 
 
 ### Several projects
 
-One server and one worker can run several projects. Run `agent-loop init` in the other repository too. When the server is running, `init` ends by asking to have it load the project, and the workers load it within 15 seconds after that. Nothing needs a restart, and the other projects' runs go on. If you say no, or the server can't load the project, `init` prints the command that loads it later:
+One server and one worker can run several projects. Run `agent-loop init` in the other repository too ([Add another project](#add-another-project) in §3 shows every step). When the server is running, `init` ends by asking to have it load the project, and the workers load it within 15 seconds after that. Nothing needs a restart, and the other projects' runs go on. If you say no, or the server can't load the project, `init` prints the command that loads it later:
 
 ```bash
 agent-loop project reload <project>
@@ -203,7 +236,7 @@ agent-loop log --project <project> 42
 agent-loop plan abandon --project <project> <plan-key>
 ```
 
-Desktop notifications start with the project's name.
+The board shows each project under its own line. A desktop notification has the title `agent-loop`, and its subtitle starts with the project's name.
 
 The commands that an agent runs in Claude Code's sandbox can't read another project's clone, trees or run logs in agent-loop's work area. Your own Claude Code settings still apply in a run, with these effects on that rule:
 
@@ -213,7 +246,9 @@ The commands that an agent runs in Claude Code's sandbox can't read another proj
 - On Linux, don't let commands write agent-loop's work area (`~/.cache/agent-loop/workspaces`) in your settings, with `sandbox.filesystem.allowWrite` or `permissions.additionalDirectories`: they could then read all of it.
 - If an administrator manages Claude Code on your machine, their managed settings replace the ones that agent-loop passes, and your `allowRead` entries can count again.
 
-Your other files, such as a checkout in `~/code`, stay readable to every project's agents.
+Your other files, such as a checkout in `~/code`, stay readable to every project's agents. So are the temporary directories of a run, which aren't in the work area: other projects' runs can read them while they exist.
+
+This is what `agent-loop-claude` does. A handler of your own that runs `claude` gets only the sandbox settings, in `AGENT_LOOP_CLAUDE_SETTINGS`. It has to limit Claude's own file tools, your `allowRead` entries and the repository's own Claude Code files itself (TECHNICAL-SPEC §7.2).
 
 **Your repository's own Claude Code files.** With `runner = "local"`, a run uses only these of them: CLAUDE.md, rules, agents, skills and commands, and from `.claude/settings.json` the `deny` and `ask` permission rules, the model and a few other settings (TECHNICAL-SPEC §7.2 lists them). These don't work in a local run:
 
@@ -268,7 +303,7 @@ To stop running a project, remove it with agent-loop rather than by editing `dep
 agent-loop project remove <project>
 ```
 
-It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again adopts them. Then it has the running server drop the project, and the workers close it within 15 seconds: they stop polling for it and revoke its GitHub tokens. Nothing needs a restart, and the other projects' runs go on. `--yes` skips the question.
+It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again sets the project up with the same apps. It doesn't start the items that were in progress (#705): on each of those issues, remove `in-progress` (and `needs-owner` or `paused`, if it has one) and add `ready`. The loop then claims the issue again, and uses the pull request it already has. A mint or plan that was running isn't started again. After it stops the work, the command has the running server drop the project, and the workers close it within 15 seconds: they stop polling for it and revoke its GitHub tokens. Nothing needs a restart, and the other projects' runs go on. `--yes` skips the question.
 
 If the server answers but can't drop the project, the command says so and exits 1. Run `agent-loop project reload <project>` to try that part again.
 
@@ -385,7 +420,7 @@ what you don't need:
 
 ```dockerfile
 # Use the version that `agent-loop version` prints. It must be later than 0.5.0.
-FROM ghcr.io/mayusuk/agent-loop-base:0.6.0
+FROM ghcr.io/mayusuk/agent-loop-base:0.7.0
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends tmux && rm -rf /var/lib/apt/lists/*
 COPY --from=golang:1.25-bookworm /usr/local/go /usr/local/go
@@ -743,8 +778,8 @@ the item back to you (`needs_owner`).
 ## 8. Upgrading
 
 You can upgrade with items in flight: each release takes over the work that the release before it
-left running. **Upgrade through each minor release** in turn (0.4.x to 0.5.0, then 0.5.x to
-0.6.0). An upgrade that skips a release isn't supported, because a release only takes over the
+left running. **Upgrade through each minor release** in turn (0.5.x to 0.6.0, then 0.6.x to
+0.7.0). An upgrade that skips a release isn't supported, because a release only takes over the
 work of the one before it. Read the release's section of `CHANGELOG.md` first.
 
 1. Stop `agent-loop server start` and every worker (Ctrl-C in their terminals).
@@ -765,30 +800,86 @@ running, by replaying its recorded progress on the new code, and moves those tha
 new version. It prints each move, and `agent-loop log <issue>` records it:
 
 ```text
-moved item/my-project/42 from 0.4.0 to 0.5.0
+moved item/my-project/42 from 0.6.0 to 0.7.0
 ```
 
 One the new version can't take over stays on its old version. The server prints it on every start,
-with the step that didn't replay and what to do, and notifies you once:
+with the step that didn't replay, and notifies you once:
 
 ```text
-can't move item/my-project/42 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: <event>. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 42).
+can't move item/my-project/42 from build 0.6.0 to 0.7.0: its history doesn't replay on 0.7.0: <event>. Run an agent-loop 0.6.0 worker until it ends, or abort it (agent-loop item abort 42).
 ```
 
-Such an item waits on the board as `build 0.4.0`, in place of any other wait, because only a
-worker of that version can run it. Either run a worker of the old version until the item ends
-(the server and the other items keep running on the new one), or abort it with
-`agent-loop item abort <issue>`. A mint or plan can't be aborted: run the old worker until it ends.
-To list everything waiting for a version no healthy worker runs, without the server:
+It then waits on the board as `build 0.6.0`, in place of any other wait, and the other items go on. To list
+everything that waits for a version no healthy worker runs, without the server:
 
 ```bash
 agent-loop host check   # exits 1 while anything waits for an old build
 ```
 
+#### An item that can't be moved
+
+**Don't follow the message's advice: neither part of it works** (#704). A worker of the old version doesn't
+take the item further, although `build 0.6.0` then leaves the board and `host check` finds nothing.
+`agent-loop item abort <issue>` prints `Sent abort`, and the item stays as it is.
+
+What works is to set the project up again. This stops all of its work at once, not only the stuck item, so let
+its other items finish first. To keep new ones from starting meanwhile, take `ready` off their issues.
+
+1. Remove the project, with the server and the workers running:
+
+   ```bash
+   agent-loop project remove my-project
+   ```
+
+2. Set it up again in its repository, and answer `y` when `init` asks to have the server load it:
+
+   ```bash
+   cd ~/code/my-project
+   agent-loop init
+   ```
+
+3. On each issue that was in progress, remove the label `in-progress` (and `needs-owner` or `paused`, if it has
+   one) and add `ready`. Until you do, the board keeps showing the item as it was, and nothing runs. The loop
+   then claims the issue again.
+
+A mint or plan that can't be moved is stopped in the same way. Start a mint again with `agent-loop mint my-project`.
+
 A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
 `build` waits.
 
 Running a second `server start` moves nothing twice and notifies nothing again.
+
+### Upgrading from 0.6.0
+
+Check these before step 1:
+
+- **Claude Code.** Local stages need Claude Code 2.1.126 or later on every machine that runs a worker. Run `claude --version`.
+  An older one isn't supported, and its runs can fail.
+- **Your repository's own Claude Code files.** With `runner = "local"`, a run doesn't use the hooks, `env`, plugins
+  and helper commands in the repository's `.claude/settings.json`, the servers in its `.mcp.json`, or its skills
+  and commands that declare hooks. If your agents rely on one of these, move it first: "Your repository's own
+  Claude Code files" in [Several projects](#several-projects) says where to.
+- **Your own `allowRead` entries.** `sandbox.filesystem.allowRead` in your own Claude Code settings has no effect in a run.
+- **Stages you moved to Docker.** A run that 0.6.0 had already queued for such a stage still fails on a worker without
+  Docker. Let the items in progress finish first, or run only workers with Docker until they have.
+
+Upgrade both programs together in step 2. A `Dockerfile` or image on base 0.6.0 keeps working.
+
+**Work that 0.6.0 left queued goes on.** Runs that 0.6.0 had queued wait in queues that had no project in their
+name. The 0.7.0 server notes at its first start which project they belong to, and that project's workers also take
+those runs. Each worker says so:
+
+```text
+agent-loop worker: also polls core, for work that agent-loop 0.6.0 queued
+agent-loop worker: also polls cap:agent, for work that agent-loop 0.6.0 queued
+```
+
+The lines stay for as long as you run 0.7.x, also when nothing is left there. **0.8.0 won't take that work.**
+Before you upgrade to 0.8.0, run 0.7.x with workers that have every capability your stages need, until the items
+that 0.6.0 started have ended.
+
+After the upgrade you can [add another project](#add-another-project).
 
 ### Upgrading from 0.5.0 with docker stages
 
@@ -807,28 +898,42 @@ start the server and the workers again:
 Until you do, every run in the old image fails with `image <ref> doesn't extend the agent-loop base image`,
 and `project reload` refuses the profile.
 
-### Going back to 0.5.0
+### Going back to 0.6.0
 
-Going back isn't tested, so do it only if you must. 0.6.0 adds things that 0.5.0
-doesn't accept:
+Do this only if you must. 0.6.0 runs one project, and it can't take the work that 0.7.0 queued. With two projects
+its server and worker refuse to start, and with work waiting its `server start` stops with
+`proposed current version 'agent-loop:0.6.0' is missing active task queues`. So remove every project with 0.7.0
+first, then set up one again with 0.6.0:
 
-1. Stop the server and every worker.
-2. In `.agent-loop.toml`, remove `max_gate_reruns` and `[environment]` if you set them: 0.5.0 refuses a
-   profile with a key it doesn't know. A docker stage then needs an `image` that you build yourself. Set
-   every `contract = "1.2"` back to `"1.1"`.
-3. If you gave the loop app the Actions permission ("Letting the loop rerun CI jobs" in §3), set it
-   back to **No access**. Otherwise 0.5.0's `agent-loop project validate` reports it as an error. The
-   loop itself still runs.
-4. Install 0.5.0 of both programs from the GitHub release `v0.5.0`, and on macOS run
-   `agent-loop sign`. Then start the server and the workers.
+1. With 0.7.0 still running, remove each project. Note the issues that are in progress first:
 
-0.5.0 checks the items the newer version left running in the same way as an upgrade does. One it
-can't take over waits as `build <newer version>` until a worker of that version runs it or you abort it.
+   ```bash
+   agent-loop board
+   agent-loop project remove my-project
+   ```
+
+2. Stop the server and every worker.
+3. Install 0.6.0 of both programs from the GitHub release `v0.6.0`, and on macOS run `agent-loop sign`.
+4. Set up one project again. `init` reuses its apps, labels and profile:
+
+   ```bash
+   cd ~/code/my-project
+   agent-loop init
+   ```
+
+5. Start the server and the workers, as in §5.
+6. On each issue that was in progress, remove the label `in-progress` (and `needs-owner` or `paused`, if it has
+   one) and add `ready`.
+
+If your Dockerfile starts from `ghcr.io/mayusuk/agent-loop-base:0.7.0`, change it to `0.6.0`, so that it has the
+`agent-loop-claude` of the version you run. When you upgrade to 0.7.0 again, do it with the same project: 0.7.0
+keeps the project it noted at its first start, and takes only that one's work from 0.6.0.
 
 ## 9. Troubleshooting
 
 | Symptom | Check |
 |---|---|
+| Issues keep `in-progress` and nothing runs after you removed a project and set it up again | The loop doesn't start them by itself. On each one, remove `in-progress` and add `ready` (§6, "Removing a project") |
 | Nothing gets picked | Run `agent-loop run --dry-run <project>`: it gives the rule that excludes each issue |
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
 | You get a `tracker_events_missed` notification | The server was away so long that GitHub no longer lists every issue change since its last poll. The loop read the running items again, so closed and assigned issues are handled. Any label change you made on a running issue in that time was missed: pause, resume, abort, release (`in-progress` or `aborted` removed), escalate (`needs-owner` added) and unblock (`blocked` removed). Check `agent-loop board`, and make the change again: undo it and repeat it on the issue, or use `agent-loop item pause\|resume\|abort <issue>`. Assigning the issue to a person also releases it |
@@ -844,5 +949,5 @@ can't take over waits as `build <newer version>` until a worker of that version 
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
 | `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |
-| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It is pinned to an older version that no worker runs, and the new version can't take it over. Run a worker of that version until it ends, or, for an item, abort it; a mint or plan can't be aborted (§8, "Upgrading") |
+| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It is pinned to an older version that no worker runs, and the new version can't take it over. Running a worker of that version or aborting the item doesn't help. Set the project up again (§8, "An item that can't be moved") |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |

@@ -3,6 +3,31 @@
 All notable changes to `agent-loop-claude`. Versions follow semantic versioning; each release's
 git tag is the version with a leading `v`.
 
+## 0.7.0
+
+Released with agent-loop 0.7.0 (#672), which runs several projects on one deployment. Upgrade through each
+minor release, with agent-loop (see agent-loop's `CHANGELOG.md`), and upgrade both programs together.
+
+**Check before you upgrade** if you run stages with `runner = "local"`:
+
+- Claude Code 2.1.126 or later is needed. An older one isn't supported, and its runs can fail.
+- A run no longer uses the hooks, `env`, plugins and helper commands in the repository's own
+  `.claude/settings.json`, the servers in its `.mcp.json`, or its skills and commands that declare hooks.
+
+Contract versions: 1.2
+
+### Changed
+
+- A sandboxed local run uses only some of the repository's own Claude Code files (#689, TECHNICAL-SPEC §7.2).
+  CLAUDE.md, rules, agents and skills and commands without hooks work as before, and the settings files keep
+  their `deny` and `ask` permission rules, the model and a few other keys. What is left out is named in
+  the run log, and Git doesn't show or commit the change. Runs with `--unsandboxed`, and runs in a
+  container, use the files as they are.
+- With agent-loop 0.7.0, a sandboxed local run can't read the other runs' and projects' directories in
+  agent-loop's work area (#689). The handler passes the run's `allowRead` list to `claude` with
+  `--managed-settings`, and `Read` rules for the other directories with `--disallowedTools`.
+  `sandbox.filesystem.allowRead` entries in your own Claude Code settings have no effect in a run.
+
 ## 0.6.0
 
 Released with agent-loop 0.6.0 (#657). It supports project environments: containers that the
