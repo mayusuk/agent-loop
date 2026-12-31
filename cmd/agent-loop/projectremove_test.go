@@ -220,13 +220,17 @@ func TestFR15AC3_ProjectRemoveUnregisteredProject(t *testing.T) {
 	}
 }
 
-// Work plan #477 D8: a registered project with nothing running only loses
-// its entry; an unknown project with nothing running is an error.
+// Work plan #477 D8, #695 D2: a registered project with nothing running
+// loses its entry, and the deployment is told to free its slots all the same.
+// An unknown project with nothing running is an error.
 func TestFR15AC3_ProjectRemoveNothingRunning(t *testing.T) {
 	e := newRemoveEnv(t, "deployment")
+	if code, _, _ := e.run(t, "n\n", "mdtoc-e2e"); code != 1 || len(e.f.signals) != 0 {
+		t.Fatalf("declined: exit %d, deployment signals %+v", code, e.f.signals)
+	}
 	code, out, errs := e.run(t, "", "--yes", "mdtoc-e2e")
-	if code != 0 || len(e.f.terminated) != 0 || len(e.f.signals) != 0 {
-		t.Fatalf("exit %d, terminated %v: %s%s", code, e.f.terminated, out, errs)
+	if code != 0 || len(e.f.terminated) != 0 || !slices.Equal(e.f.signals, freed("mdtoc-e2e")) {
+		t.Fatalf("exit %d, terminated %v, deployment signals %+v: %s%s", code, e.f.terminated, e.f.signals, out, errs)
 	}
 	if _, ok := loadDep(t, e.cfg).Projects["mdtoc-e2e"]; ok {
 		t.Fatal("still registered")
@@ -237,6 +241,89 @@ func TestFR15AC3_ProjectRemoveNothingRunning(t *testing.T) {
 	}
 	if code, _, _ := e.run(t, ""); code != 2 {
 		t.Fatalf("no project named: exit %d", code)
+	}
+}
+
+// freed is the signal that has the deployment free the named project's slots.
+func freed(name string) []workflows.RegisterSignal {
+	return []workflows.RegisterSignal{{WorkflowID: "project/" + name, Fresh: true}}
+}
+
+// #695, FR-16 AC2: when the deployment can't be told to free the project's
+// slots, the command fails and leaves the entry. Repeating it, with the
+// workflows gone, fails the same way until the deployment is told, and then
+// finishes the removal.
+func TestFR15AC3_ProjectRemoveIsRepeatedUntilTheSlotsAreFree(t *testing.T) {
+	e := newRemoveEnv(t, "deployment", "project/mdtoc-e2e", "item/mdtoc-e2e/3", "project/mayusuk-focus")
+	before, _ := os.ReadFile(e.cfg)
+	e.f.signalErr = serviceerror.NewUnavailable("temporal is down")
+	for _, try := range []string{"first", "second"} {
+		code, out, errs := e.run(t, "", "--yes", "mdtoc-e2e")
+		if code != 1 {
+			t.Fatalf("%s try: exit %d, want 1\n%s%s", try, code, out, errs)
+		}
+		for _, want := range []string{"the deployment wasn't told to free mdtoc-e2e's agent-run slots: temporal is down", "[projects.mdtoc-e2e] is still in " + e.cfg, "run agent-loop project remove mdtoc-e2e again"} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%s try: error doesn't say %q:\n%s", try, want, errs)
+			}
+		}
+		if after, _ := os.ReadFile(e.cfg); !bytes.Equal(before, after) || strings.Contains(out, "Removed [projects") {
+			t.Fatalf("%s try: the entry was removed:\n%s\n%s", try, after, out)
+		}
+		e.f.running = []string{"deployment", "project/mayusuk-focus"} // the others are stopped
+	}
+	e.f.signalErr = nil
+	code, out, errs := e.run(t, "", "--yes", "mdtoc-e2e")
+	if code != 0 || !slices.Equal(e.f.signals, freed("mdtoc-e2e")) {
+		t.Fatalf("last try: exit %d, deployment signals %+v\n%s%s", code, e.f.signals, out, errs)
+	}
+	if p := loadDep(t, e.cfg).Projects; len(p) != 1 || p["mayusuk-focus"].Profile == "" {
+		t.Errorf("projects left %+v, want mayusuk-focus alone", p)
+	}
+	if !slices.Equal(e.f.terminated, []string{"project/mdtoc-e2e", "item/mdtoc-e2e/3"}) {
+		t.Errorf("terminated %v", e.f.terminated)
+	}
+}
+
+// #695 D2: the same for a project whose entry is already gone, for example
+// because 0.6.0 removed it. "Nothing to remove" is said only once the
+// deployment was told.
+func TestFR15AC3_ProjectRemoveFreesAnUnregisteredProjectsSlots(t *testing.T) {
+	e := newRemoveEnv(t, "deployment", "project/old")
+	e.f.signalErr = serviceerror.NewUnavailable("temporal is down")
+	for _, try := range []string{"first", "second"} {
+		code, _, errs := e.run(t, "", "--yes", "old")
+		if code != 1 || !strings.Contains(errs, "the deployment wasn't told to free old's agent-run slots") || !strings.Contains(errs, "run agent-loop project remove old again") {
+			t.Fatalf("%s try: exit %d\n%s", try, code, errs)
+		}
+		if strings.Contains(errs, "nothing to remove") || strings.Contains(errs, "is still in") {
+			t.Errorf("%s try: %s", try, errs)
+		}
+		e.f.running = []string{"deployment"}
+	}
+	e.f.signalErr = nil
+	code, _, errs := e.run(t, "", "old")
+	if code != 1 || !strings.Contains(errs, "nothing to remove. The deployment was told to free any agent-run slots it still held.") {
+		t.Fatalf("last try: exit %d\n%s", code, errs)
+	}
+	if !slices.Equal(e.f.signals, freed("old")) {
+		t.Errorf("deployment signals %+v", e.f.signals)
+	}
+}
+
+// #695: a deployment workflow that doesn't run holds no slots, so it is no
+// error that it can't be told.
+func TestFR15AC3_ProjectRemoveWithoutADeploymentWorkflow(t *testing.T) {
+	e := newRemoveEnv(t, "project/mdtoc-e2e")
+	e.f.signalErr = serviceerror.NewNotFound("workflow not found for ID: deployment")
+	code, out, errs := e.run(t, "", "--yes", "mdtoc-e2e")
+	if _, still := loadDep(t, e.cfg).Projects["mdtoc-e2e"]; code != 0 || errs != "" || still {
+		t.Fatalf("exit %d, still registered %v\n%s%s", code, still, out, errs)
+	}
+	e.f.running = nil
+	code, _, errs = e.run(t, "", "--yes", "mdtoc-e2e")
+	if code != 1 || !strings.Contains(errs, "nothing to remove") || strings.Contains(errs, "was told") {
+		t.Fatalf("repeated: exit %d\n%s", code, errs)
 	}
 }
 
@@ -282,8 +369,8 @@ func TestFR15AC3_UnregisterProjectOtherForms(t *testing.T) {
 
 // Review R2, work plan #477 D8: project remove's failures. A failed listing
 // or dial changes nothing; a failed stop ends the command before the
-// config is edited or the deployment is told; a deployment that can't be
-// told is a warning.
+// config is edited or the deployment is told, and so does a deployment that
+// can't be told (#695).
 func TestFR15AC3_ProjectRemoveFailures(t *testing.T) {
 	unavailable := serviceerror.NewUnavailable("temporal is down")
 	for _, c := range []struct {
@@ -293,15 +380,13 @@ func TestFR15AC3_ProjectRemoveFailures(t *testing.T) {
 		code       int
 		stderr     string
 		terminated []string
-		signalled  bool
-		edited     bool
 	}{
 		{name: "dial fails", dialErr: errors.New("connecting to Temporal at localhost:7233: refused"), code: 1, stderr: "connecting to Temporal"},
 		{name: "listing fails", set: func(f *fakeTemporal) { f.listErr = unavailable }, code: 1, stderr: "listing the running workflows"},
 		{name: "stop fails", set: func(f *fakeTemporal) { f.terminateErr = map[string]error{"item/mdtoc-e2e/3": unavailable} },
 			code: 1, stderr: "stopping item/mdtoc-e2e/3", terminated: []string{"project/mdtoc-e2e"}},
 		{name: "signal fails", set: func(f *fakeTemporal) { f.signalErr = unavailable },
-			code: 0, stderr: "wasn't told to free mdtoc-e2e's agent-run slots", terminated: []string{"project/mdtoc-e2e", "item/mdtoc-e2e/3"}, edited: true},
+			code: 1, stderr: "wasn't told to free mdtoc-e2e's agent-run slots", terminated: []string{"project/mdtoc-e2e", "item/mdtoc-e2e/3"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newRemoveEnv(t, "project/mdtoc-e2e", "item/mdtoc-e2e/3")
@@ -319,12 +404,11 @@ func TestFR15AC3_ProjectRemoveFailures(t *testing.T) {
 			if !slices.Equal(e.f.terminated, c.terminated) {
 				t.Errorf("terminated %v, want %v", e.f.terminated, c.terminated)
 			}
-			if got := len(e.f.signals) > 0; got != c.signalled {
-				t.Errorf("deployment told: %v", got)
+			if len(e.f.signals) > 0 {
+				t.Errorf("deployment told: %+v", e.f.signals)
 			}
-			after, _ := os.ReadFile(e.cfg)
-			if edited := !bytes.Equal(before, after); edited != c.edited {
-				t.Errorf("config edited: %v\n%s", edited, after)
+			if after, _ := os.ReadFile(e.cfg); !bytes.Equal(before, after) {
+				t.Errorf("config edited:\n%s", after)
 			}
 		})
 	}

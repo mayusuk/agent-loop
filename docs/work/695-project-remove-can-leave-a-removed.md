@@ -24,7 +24,7 @@
 
 ## Steps
 
-- [ ] 1. Tests that fail because of the bug: a failed signal, and the repeat after it, for a registered and for an unregistered project.
+- [x] 1. Tests that fail because of the bug: a failed signal, and the repeat after it, for a registered and for an unregistered project.
 - [ ] 2. The fix, with the older tests that expected the warning or no signal brought in line.
 - [ ] 3. A deployment workflow test: a repeated signal frees nobody else's slots. A live test on a real Temporal server: the waiting project gets the slot after the repeat.
 - [ ] 4. TECHNICAL-SPEC §11 and `docs/GETTING-STARTED.md` §6.
