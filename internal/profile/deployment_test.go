@@ -1,11 +1,13 @@
 package profile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -145,6 +147,21 @@ func TestD14_DeploymentProblems(t *testing.T) {
 	for _, ok := range []string{"[api.gateway]\naddress = \"localhost:1\"", "[limits]\nagent_runs = 1", "[limits]\nagent_runs = 32"} {
 		if _, err := LoadDeployment(writeDeployment(t, ok+"\n")); err != nil {
 			t.Errorf("%q rejected: %v", ok, err)
+		}
+	}
+}
+
+// ValidProjectName agrees with the deployment config's schema.
+func TestFR1AC1_ValidProjectNameIsWhatTheConfigTakes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "deployment.toml")
+	for name, want := range map[string]bool{
+		"web": true, "api.v2": true, "9_a-B": true, strings.Repeat("x", 1100): true,
+		"": false, "acme/web": false, "my project": false, "-web": false, ".web": false, "_web": false, "web\n": false, "wéb": false,
+	} {
+		writeFile(t, path, fmt.Sprintf("[projects.%q]\nprofile = \"p.toml\"\n", name))
+		_, err := LoadDeployment(path)
+		if got := ValidProjectName(name); got != want || (err == nil) != want {
+			t.Errorf("%.20q: ValidProjectName %v, the config loads: %v (%v); want %v", name, got, err == nil, err, want)
 		}
 	}
 }

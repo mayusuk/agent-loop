@@ -254,6 +254,8 @@ It lists the project's running workflows (the project, its items, its mint and i
 
 If the server answers but can't drop the project, the command says so and exits 1. Run `agent-loop project reload <project>` to try that part again.
 
+If it says `the deployment wasn't told to free <project>'s agent-run slots`, Temporal stopped answering partway. The project's workflows are stopped, but the slots its runs held (`agent_runs` in `deployment.toml`) aren't free for your other projects yet. Run the same command again until it no longer says so. Do the same if 0.6.0 or older printed that line as a warning when you removed a project: the command then answers `nothing to remove` and exits 1, but it has told the deployment to free the slots, and says so.
+
 If you already removed the project from `deployment.toml` by hand, the workers close it within 15 seconds and end its runs. `agent-loop project reload <project>` drops it from the running server and lists the workflows that still run. `server start` refuses to start while its workflows run and names the command to run, `agent-loop project remove <project>`, which then only stops them. A worker never runs another project's work: it refuses it and logs `Refused another project's activity`.
 
 ## 6a. Plan the next milestone (v0.2)

@@ -2,19 +2,25 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"go.temporal.io/api/enums/v1"
+
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/github"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/secrets"
+	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
 // waits is an implement handler that says that it runs, and gives its result
@@ -154,6 +160,138 @@ func TestLiveFR15AC6_AddAndRemoveAProjectWhileTheOthersStageRuns(t *testing.T) {
 	if n := two.starts("gadgets"); n != 1 {
 		t.Errorf("gadgets' handler was started %d times, want once", n)
 	}
+}
+
+// cantSignal is a Temporal client whose signals don't arrive.
+type cantSignal struct{ temporalWorkflows }
+
+func (cantSignal) SignalWorkflow(context.Context, string, string, string, any) error {
+	return errors.New("temporal stopped answering")
+}
+
+// TestLiveFR15AC3_ARepeatedRemoveGivesTheSlotToTheOther (#695): with one slot
+// for the deployment, a stage of one project holds it and the other's waits.
+// Temporal stops answering once project remove has stopped the first project's
+// workflows: the command fails and leaves the entry. Repeated, it finishes, and
+// the other project's stage starts. Another repeat takes nothing from it.
+func TestLiveFR15AC3_ARepeatedRemoveGivesTheSlotToTheOther(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
+		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
+	}
+	two := newTwoRepos(t, waits)
+	two.ready(t)
+	addConfig(t, two.cfg, "[limits]\nagent_runs = 1\n")
+	serverOut, workerOut := two.start(t)
+	c, err := dialTemporal(loadDep(t, two.cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	// slots are the projects that hold a slot, and those that wait for one.
+	slots := func() (held, waiting []string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		v, err := c.QueryWorkflow(ctx, workflows.DeploymentID, "", workflows.QueryState)
+		if err != nil {
+			return nil, nil // not started yet: the caller asks again
+		}
+		var st workflows.DeploymentState
+		if err := v.Get(&st); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range st.Slots {
+			held = append(held, strings.TrimPrefix(s.Project, "project/"))
+		}
+		for _, s := range st.Waiting {
+			waiting = append(waiting, strings.TrimPrefix(s.Project, "project/"))
+		}
+		return held, waiting
+	}
+	look := two.lookAt(t, serverOut, workerOut)
+	state := func() string {
+		held, waiting := slots()
+		return fmt.Sprintf("%s\nslots held by %q, waited for by %q", look(), held, waiting)
+	}
+	var first, other string
+	eventually(t, "one project's stage runs and the other's waits for the slot", 2*time.Minute, func() bool {
+		held, waiting := slots()
+		if len(held) != 1 || len(waiting) != 1 {
+			return false
+		}
+		first, other = held[0], waiting[0]
+		return two.starts(first) == 1
+	}, state)
+	if first == other || two.starts(other) != 0 {
+		t.Fatalf("%s holds the slot and %s waits, but its stage was started %d times", first, other, two.starts(other))
+	}
+
+	dial := dialWorkflows
+	t.Cleanup(func() { dialWorkflows = dial })
+	dialWorkflows = func(dep *profile.Deployment) (temporalWorkflows, func(), error) {
+		c, closeC, err := dial(dep)
+		return cantSignal{c}, closeC, err
+	}
+	code, out, errs := cli(t, "project", "remove", "--config", two.cfg, "--yes", first)
+	if code != 1 || !strings.Contains(out, "Stopped project/"+first) || !strings.Contains(errs, "wasn't told to free "+first+"'s agent-run slots: temporal stopped answering") {
+		t.Fatalf("project remove: exit %d\n%s\n%s", code, out, errs)
+	}
+	if _, still := loadDep(t, two.cfg).Projects[first]; !still {
+		t.Fatalf("%s's entry was removed", first)
+	}
+	if held, waiting := slots(); !slices.Equal(held, []string{first}) || !slices.Equal(waiting, []string{other}) {
+		t.Fatalf("slots after the failed removal\n%s", state())
+	}
+
+	dialWorkflows = dial
+	code, out, errs = cli(t, "project", "remove", "--config", two.cfg, "--yes", first)
+	if code != 0 || !strings.Contains(out, "Removed [projects."+first+"]") || !strings.Contains(out, "The server dropped "+first+".") {
+		t.Fatalf("project remove again: exit %d\n%s\n%s", code, out, errs)
+	}
+	eventually(t, "the other project's stage runs", time.Minute, func() bool { return two.starts(other) == 1 }, state)
+
+	code, _, errs = cli(t, "project", "remove", "--config", two.cfg, "--yes", first)
+	if code != 1 || !strings.Contains(errs, "nothing to remove") {
+		t.Fatalf("a third project remove: exit %d\n%s", code, errs)
+	}
+	if held, waiting := slots(); !slices.Equal(held, []string{other}) || len(waiting) != 0 || !two.alive(t, other) {
+		t.Fatalf("the third removal changed the slots\n%s", state())
+	}
+
+	// Review R1 of #699: no name stalls the deployment workflow. The longest one
+	// that Temporal takes is sent, and one more character isn't. The workflow
+	// still handles what comes after them.
+	longest := strings.Repeat("x", 1000-len("project/"))
+	for name, told := range map[string]bool{longest: true, longest + "x": false} {
+		code, _, errs = cli(t, "project", "remove", "--config", two.cfg, "--yes", name)
+		if code != 1 || strings.Contains(errs, "was told") != told {
+			t.Fatalf("project remove of a name of %d characters: exit %d\n%s", len(name), code, errs)
+		}
+	}
+	if code, _, errs := cli(t, "pause", "--config", two.cfg); code != 0 {
+		t.Fatalf("pause: exit %d\n%s", code, errs)
+	}
+	// The pause is the last signal, and the workflow has handled it in a task
+	// that Temporal took. A query alone doesn't show that: it is answered from
+	// the worker's memory also while each task is refused.
+	eventually(t, "the deployment workflow handles the pause", 30*time.Second, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		signalled, handled := false, false
+		for it := c.GetWorkflowHistory(ctx, workflows.DeploymentID, "", false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT); it.HasNext(); {
+			e, err := it.Next()
+			if err != nil {
+				return false
+			}
+			if f := e.GetWorkflowTaskFailedEventAttributes(); f != nil {
+				t.Fatalf("the deployment workflow's task failed: %.200s", f.GetFailure().GetMessage())
+			}
+			if e.GetWorkflowExecutionSignaledEventAttributes().GetSignalName() == workflows.SignalPause {
+				signalled = true
+			}
+			handled = signalled && e.GetEventType() == enums.EVENT_TYPE_WORKFLOW_TASK_COMPLETED || handled
+		}
+		return handled
+	}, state)
 }
 
 // TestLiveFR15AC6_AnEntryDeletedByHandEndsItsRun (#665 D18): the worker ends the

@@ -565,6 +565,51 @@ func TestFR16AC2_DeploymentSlotsSurviveContinueAsNew(t *testing.T) {
 	}
 }
 
+// #695, FR-15 AC3: the signal that project remove sends frees the removed
+// project's slot and waiting request, and nobody else's, also not those of a
+// project whose name extends its name. Sent again, or for a project the
+// deployment never heard of, it changes no slot.
+func TestFR15AC3_FreeingARemovedProjectsSlotsCanBeRepeated(t *testing.T) {
+	d := newDeploymentEnv(t)
+	d.at(time.Second, SignalLimits, LimitsSignal{AgentRuns: 2})
+	for i, r := range []SlotToken{tok("b", 1), tok("b/web", 1), tok("b", 2), tok("a", 1), tok("a", 2)} {
+		d.at(time.Duration(i+2)*time.Second, SignalSlotRequest, r)
+	}
+	state := func(at time.Duration, st *DeploymentState) {
+		d.env.RegisterDelayedCallback(func() {
+			v, err := d.env.QueryWorkflow(QueryState)
+			if err == nil {
+				err = v.Get(st)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}, at)
+	}
+	var before, once, again DeploymentState
+	state(10*time.Second, &before)
+	d.at(11*time.Second, SignalRegister, RegisterSignal{WorkflowID: ProjectID("b"), Fresh: true})
+	state(12*time.Second, &once)
+	d.at(13*time.Second, SignalRegister, RegisterSignal{WorkflowID: ProjectID("b"), Fresh: true})
+	d.at(14*time.Second, SignalRegister, RegisterSignal{WorkflowID: ProjectID("nope"), Fresh: true})
+	state(15*time.Second, &again)
+	d.env.RegisterDelayedCallback(d.env.CancelWorkflow, 16*time.Second)
+	d.env.ExecuteWorkflow(DeploymentWorkflow, DeploymentState{})
+	for _, c := range []struct {
+		when           string
+		st             DeploymentState
+		slots, waiting []SlotToken
+	}{
+		{"before", before, []SlotToken{tok("b", 1), tok("b/web", 1)}, []SlotToken{tok("b", 2), tok("a", 1), tok("a", 2)}},
+		{"after the signal", once, []SlotToken{tok("b/web", 1), tok("a", 1)}, []SlotToken{tok("a", 2)}},
+		{"after the repeat", again, []SlotToken{tok("b/web", 1), tok("a", 1)}, []SlotToken{tok("a", 2)}},
+	} {
+		if !slices.Equal(c.st.Slots, c.slots) || !slices.Equal(c.st.Waiting, c.waiting) {
+			t.Errorf("%s: slots %v, waiting %v; want %v and %v", c.when, c.st.Slots, c.st.Waiting, c.slots, c.waiting)
+		}
+	}
+}
+
 // FR-14 AC2, work plan #262 D1: the project records the mint's run ID in
 // RunningMint.StageRunID when it grants the mint run, on each of the three
 // ways a grant is made, and not before or when the run waits at the limit.

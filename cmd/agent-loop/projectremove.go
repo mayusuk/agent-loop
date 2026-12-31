@@ -139,13 +139,41 @@ var dialWorkflows = func(dep *profile.Deployment) (temporalWorkflows, func(), er
 	return c, c.Close, nil
 }
 
+// maxWorkflowID is the length of the longest workflow ID Temporal takes, by
+// default. The deployment workflow signals the project a register signal names,
+// and a longer ID there fails its workflow task, again on each retry, so it
+// would handle nothing more for any project (review R1 of #699).
+const maxWorkflowID = 1000
+
+// freeSlots has the deployment workflow free the agent-run slots that project
+// name held, as it does for a project's fresh run (work plan #477 D9). It is
+// sent only once the project's workflows are stopped, touches no other
+// project's slots, and can be repeated. told is false when the project can't
+// hold a slot: no deployment workflow runs, or Temporal takes no workflow of
+// that name.
+func freeSlots(ctx context.Context, c temporalWorkflows, name string) (told bool, err error) {
+	if len(workflows.ProjectID(name)) > maxWorkflowID {
+		return false, nil
+	}
+	err = c.SignalWorkflow(ctx, workflows.DeploymentID, "", workflows.SignalRegister, workflows.RegisterSignal{WorkflowID: workflows.ProjectID(name), Fresh: true})
+	var nf *serviceerror.NotFound
+	switch {
+	case errors.As(err, &nf):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("the deployment wasn't told to free %s's agent-run slots: %w", name, err)
+	}
+	return true, nil
+}
+
 // projectRemoveIn is where project remove reads the owner's answer.
 var projectRemoveIn io.Reader = os.Stdin
 
 // runProjectRemove is agent-loop project remove (TECHNICAL-SPEC §11,
-// FR-15 AC3): it stops the project's running workflows and removes its
-// entry from the deployment config, after asking, and has a running server
-// drop it. It never writes to the project's tracker or repository.
+// FR-15 AC3): it stops the project's running workflows, frees its agent-run
+// slots and removes its entry from the deployment config, after asking, and
+// has a running server drop it. Each step can be repeated. It never writes
+// to the project's tracker or repository.
 func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	const usage = "project remove [--config <path>] [--yes] <project>"
 	fs, cfg := newFlags("project remove", stderr)
@@ -179,7 +207,21 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 	}
 	running := projectWorkflowIDs(ids, name)
 	if !registered && len(running) == 0 {
-		return fail(fmt.Errorf("project %q isn't registered in %s and has no running workflows: nothing to remove. If a running server still shows it, agent-loop project reload %s drops it", name, configName(dep), name))
+		// An earlier removal may have left its slots taken (#695), if the
+		// name can have been a project's.
+		var told bool
+		var err error
+		if profile.ValidProjectName(name) {
+			told, err = freeSlots(ctx, c, name)
+		}
+		if err != nil {
+			return fail(fmt.Errorf("%w\nNothing else is left to remove: run agent-loop project remove %s again to free them", err, name))
+		}
+		slots := ""
+		if told {
+			slots = " The deployment was told to free any agent-run slots it still held."
+		}
+		return fail(fmt.Errorf("project %q isn't registered in %s and has no running workflows: nothing to remove.%s If a running server still shows it, agent-loop project reload %s drops it", name, configName(dep), slots, name))
 	}
 	// The config edit is checked before anything is stopped, so a config
 	// it can't edit changes nothing (review R3, work plan #477 D7).
@@ -213,14 +255,14 @@ func runProjectRemove(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "Stopped %s\n", id)
 	}
-	if len(running) > 0 {
-		// The deployment frees the slots the project's run held, as it does
-		// for a project's fresh run (work plan #477 D9).
-		err := c.SignalWorkflow(ctx, workflows.DeploymentID, "", workflows.SignalRegister, workflows.RegisterSignal{WorkflowID: workflows.ProjectID(name), Fresh: true})
-		var nf *serviceerror.NotFound
-		if err != nil && !errors.As(err, &nf) {
-			fmt.Fprintf(stderr, "agent-loop project remove: warning: the deployment wasn't told to free %s's agent-run slots: %v\n", name, err)
+	// Before the entry goes, so that the same command can be repeated until
+	// the slots are free (#695).
+	if _, err := freeSlots(ctx, c, name); err != nil {
+		left := "Its workflows are stopped"
+		if registered {
+			left += fmt.Sprintf(", and [projects.%s] is still in %s", name, configName(dep))
 		}
+		return fail(fmt.Errorf("%w\n%s: run agent-loop project remove %s again to finish", err, left, name))
 	}
 	if registered {
 		if err := unregisterProject(dep.Path, name); err != nil {
