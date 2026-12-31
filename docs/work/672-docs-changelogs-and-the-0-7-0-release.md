@@ -1,0 +1,63 @@
+# Work plan: Docs, changelogs and the 0.7.0 release
+
+**Issue:** [#672](https://github.com/mayusuk/agent-loop/issues/672) (feature)
+**Branch:** `issue/672-docs-changelogs-and-the-0-7-0-release`
+**Base:** `origin/main @ daa75f7` (checked before branching)
+**Status:** In progress
+
+## Summary
+
+Prepares the 0.7.0 release: both changelogs, the starter handlers' version, and the owner's guide for several projects on one deployment, with the upgrade from 0.6.0 and the way back. The release gate, the tag and the 0.7.0 history corpus come later, so this PR is part of #672 and doesn't close it.
+
+## Context
+
+- T9 of `docs/plans/2026-12-29-release-0-7-0-several-projects-on-one.md`. `docs/RELEASING.md` step 1 lists what changes for a version. The 0.6.0 release PR (#659) is the model.
+- The PRs since 0.6.0 changed the guide as they went, so §5 already has "Several projects". What is left is the version, §3, §8, and what the owner's comments on #672 name.
+- Tests that tie the version together: `TestIssue451_GuideNamesTheCurrentReleaseBaseImage`, `TestI12_4_*` in `handlers/cmd/agent-loop-claude`, `TestFR12AC5_ThisReleaseCarriesThePreviousCorpus`, and `scripts/release-notes.sh`.
+
+## Approach
+
+Check each upgrade statement by running it before writing it: the real 0.6.0 and 0.7.0 code with a Temporal dev server, a stand-in GitHub on this machine and a fake handler, under a temporary home directory. Write only what was seen or what the code or specs say. Where the product doesn't do what the guide said, file a bug and describe what works.
+
+## Steps
+
+- [ ] Changelogs, `Release` and its tests, `handlers/README.md`
+- [ ] Guide: version, §3, §5, §6, §7
+- [ ] Guide §8 and §9: upgrading from 0.6.0, an item that can't be moved, going back to 0.6.0
+- [ ] README.md and the diagrams: check, and change what is out of date
+- [ ] Run the changed commands and TOML examples as written
+
+## Acceptance criteria
+
+- The guide shows how to add a second project, start to finish. Every command and TOML example in it was run as written.
+- No user doc says that a deployment runs one project, or asks for a restart to add or remove one.
+- The changelog lists 0.6.0's known issue #650 as fixed, and the upgrade notes cover work queued by 0.6.0.
+- The release tests pass. The release gate on the tag commit is the owner's, later.
+- Open: `internal/workflows/testdata/histories/0.7.0/` is recorded in a follow-up PR after the tag.
+
+## Decisions
+
+- **D1** [open] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 (work a new version can't take over): both say to run a worker of the old version until the item ends, or to abort it. Neither works, because a worker never runs workflow code and nothing polls the old build's workflow tasks (#704). The guide and the changelog say so and give what works: remove the project, set it up again, and label its issues `ready` again. The specs and the server's message stay as they are until #704 is decided. Why: #672 asks for the 0.6.0 worker as the way out, and an owner who follows that waits for good.
+- **D2** [open] PRODUCT-SPEC FR-12 AC1, TECHNICAL-SPEC §6.2 step 3 (missing runs): the supervisor doesn't start a run for an issue that has `in-progress` and no workflow, so setting up a removed project again doesn't adopt its items (#705). The guide's §6 now says to replace `in-progress` with `ready`. Why: the guide promised something that doesn't happen.
+- **D3** [gap] TECHNICAL-SPEC §6.3 (going back a release): the guide goes back to 0.6.0 by removing every project with 0.7.0 first, then setting up one with 0.6.0. Why: 0.6.0 refuses a config with two projects, and its server refuses to start while work waits in 0.7.0's queues. Both were seen, and the steps were run.
+- **D4** [gap] #672 (known issues): the changelog lists #688, #704 and #705, and not #703. Why: #703 is about the release gate in GitHub Actions, which only someone who releases agent-loop runs.
+- **D5** [gap] docs/RELEASING.md step 4, #672: the PR references #672 and doesn't close it. Why: the 0.7.0 history corpus can only be recorded after the tag.
+
+## Verification
+
+Beyond the repository's checks, on the setup described under Approach:
+
+- 0.6.0 with two items running, upgraded to 0.7.0: both items moved, and the runs that 0.6.0 had queued were taken and run again.
+- A second project added to the running server and worker with `agent-loop init`, and with `project reload` after a profile with errors was fixed.
+- Two projects: `board`, `item pause|resume` and `log` with and without `--project`, `project pause|resume|validate|reload|remove`, a shared repository, `mint` without a minter, `host check`.
+- Back to 0.6.0: refused with two projects, refused while work waits, and working after both projects were removed with 0.7.0.
+- An item that 0.7.0 can't take over, with a 0.7.0 build changed so that 0.6.0's items don't replay.
+
+## Risks and open questions
+
+- The changelog describes what a local run can read and use in the words of the guide and TECHNICAL-SPEC §7.2.
+- `ghcr.io/mayusuk/agent-loop-base:0.7.0` exists only after the release, so the guide's `docker build` step can't be run before it.
+
+## Outcome
+
+_Filled in before shipping._
