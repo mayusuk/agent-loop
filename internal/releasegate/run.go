@@ -55,6 +55,12 @@ type Run struct {
 	// is: tier 4's step-10 run is a §11.2 run too (TECHNICAL-SPEC §14, work
 	// plan #430 D7).
 	Retry bool
+	// Projects is true for the run of §11.3 step 12, whose test writes a
+	// ProjectsRun: the runner reads it into the tier's result (#671).
+	Projects bool
+	// ResetAfter resets the repositories right after the run too, whether it
+	// passed or failed, for a run that no later reset follows (#671 D5).
+	ResetAfter bool
 }
 
 // Variant is how a run's profile differs from the one `agent-loop init`
@@ -77,6 +83,9 @@ type Variant struct {
 	// other stages need MintHoldCapability, which no worker of the run has
 	// (§11.2 step 10, work plan #430 D4).
 	Mint bool
+	// Second also writes a profile for the sandbox, with the same stages, as a
+	// second project that isn't registered (§11.3 step 12, #671).
+	Second bool
 }
 
 // Tier 4's profile (work plan #274 D7).
@@ -89,12 +98,18 @@ const (
 	// SubMint is tier 4's third run, §11.2 step 10 with the real mint
 	// (`--tiers 4mint`, work plan #430 D1).
 	SubMint = "mint"
+	// SubProjects is tier 4's fourth run, §11.3 step 12 (`--tiers 4projects`,
+	// work plan #671 D1).
+	SubProjects = "projects"
 	// SubGateFix is tier 3's gate fix run (`--tiers 3gatefix`, work plan
 	// #489 D5).
 	SubGateFix = "gatefix"
 	// mintTimeout bounds the step-10 run: one mint (with its fix pass), the
 	// proposal's ci, and materialise.
 	mintTimeout = 90 * time.Minute
+	// projectsTimeout bounds the step-12 run: one issue within the delivery's
+	// deadline (40 minutes), after the time to its first run, init and the pause.
+	projectsTimeout = 75 * time.Minute
 	// deliveryTimeout bounds one tier-4 run: three issues, each with one
 	// retry, within the issue deadline the test defaults to. One run's worst
 	// case is 3 issues x 2 attempts x (40m deadline + 10m settle) = 5h, so it
@@ -182,6 +197,10 @@ func Tiers() []Tier {
 			{Name: "real mint, 11.2 step 10", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_2_Live_Step10$",
 				Expect: []string{"TestScenario11_2_Live_Step10"}, Timeout: mintTimeout, Sub: SubMint, Retry: true,
 				Variant: &Variant{Mint: true, E2E: true}},
+			// The only run that uses both repositories (#671).
+			{Name: "several projects, 11.3 step 12", Pkg: "./cmd/agent-loop", Pattern: "^TestScenario11_3_Live_Step12$",
+				Expect: []string{"TestScenario11_3_Live_Step12"}, Timeout: projectsTimeout, Sub: SubProjects, Retry: true,
+				Projects: true, ResetAfter: true, Variant: &Variant{Claude: DeliveryLocal, E2E: true, Second: true}},
 		}},
 	}
 }
@@ -244,12 +263,15 @@ type TierResult struct {
 	Failure  string        `json:"failure,omitempty"`
 	// Delivery is tier 4's per-issue record (work plan #274 D8).
 	Delivery []DeliveryRun `json:"delivery,omitempty"`
+	// Projects is what tier 4's run of §11.3 step 12 saw (#671 D4).
+	Projects *ProjectsRun `json:"projects,omitempty"`
 	// Logs are the files kept from the tier's runs (server, Temporal and
 	// worker logs, the go test output), as paths relative to the report's
 	// directory (issue #359).
 	Logs []string `json:"logs,omitempty"`
 	// Retried holds the failed first attempt of every tier 3 run, and of
-	// tier 4's step-10 run, that was reset and run once more (#392, #430 D7). Tests holds the second attempt's.
+	// tier 4's step-10 and step-12 runs, that was reset and run once more (#392,
+	// #430 D7, #671 D6). Tests holds the second attempt's.
 	Retried []RunAttempt `json:"retried,omitempty"`
 }
 
@@ -260,6 +282,8 @@ type RunAttempt struct {
 	Tests   []TestResult `json:"tests"`
 	// Resets are the reset's lines before the second attempt.
 	Resets []string `json:"resets,omitempty"`
+	// Projects is what a failed step-12 run saw, as far as it got (#671 D4).
+	Projects *ProjectsRun `json:"projects,omitempty"`
 }
 
 // RetryTier is the tier whose failed runs are retried once (#392); a run
@@ -275,7 +299,8 @@ type Result struct {
 	Tiers    []TierResult      `json:"tiers"`
 	// Resets records the reset of every gate repository: the run's first
 	// reset, then one more before each later live tier, its lines prefixed
-	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380).
+	// "before tier N: " (TECHNICAL-SPEC §14, issues #330 and #380), and the one
+	// after a run with ResetAfter.
 	Resets []string `json:"resets,omitempty"`
 	// Release is the release kind the run was for (major or minor, #392);
 	// empty in a result written before it, which counts as major.
@@ -285,7 +310,7 @@ type Result struct {
 	// value the commit status may use (T6).
 	Complete bool `json:"complete"`
 	// Subs limits a tier's runs to those whose Sub is listed (tier 3
-	// "gatefix", tier 4 "local", "docker", "mint"), in the tiers they belong
+	// "gatefix", tier 4 "local", "docker", "mint", "projects"), in the tiers they belong
 	// to; empty runs them all. A limited run is never Complete.
 	Subs []string `json:"subs,omitempty"`
 	// Dirty is true when the work tree had uncommitted changes: what ran is
@@ -303,6 +328,8 @@ type ServerSpec struct {
 	Log      string
 	Socket   string
 	Env      []string
+	// Started, when set, is told the server's process ID.
+	Started func(pid int)
 }
 
 // Runner runs the tiers.
@@ -330,7 +357,7 @@ type Runner struct {
 	// the first run's profile for every later run.
 	StartTemporal func(ctx context.Context, dir string) (addr string, stop func() error, err error)
 	// Subs limits a tier to the runs whose Sub is listed (tier 3 "gatefix";
-	// tier 4 "local", "docker", "mint"): a tier none of them belongs to runs
+	// tier 4 "local", "docker", "mint", "projects"): a tier none of them belongs to runs
 	// in full. Empty runs them all. A limited run is never Complete.
 	Subs []string
 	// Release is the release kind (ReleaseMajor, ReleaseMinor): a run with
@@ -533,23 +560,23 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 		}
 		ranOne = true
 		name := fmt.Sprintf("tier%d-%d", t.N, i)
-		tests, delivery, err := r.runOne(ctx, t.N, name, run)
+		tests, rec, err := r.runOne(ctx, t.N, name, run)
 		logs := r.takeLogs()
 		// A run that failed because the gate was cancelled (Ctrl-C, or the
 		// Actions job's time limit) is not retried: the reset and the retry
 		// would fail on the same cancelled context (#397 R4).
 		if f := runFailure(run.Name, tests, err); f != "" && ctx.Err() != nil {
 			tr.Tests = append(tr.Tests, tests...)
-			tr.Delivery = append(tr.Delivery, delivery...)
+			tr.add(rec)
 			tr.Logs = append(tr.Logs, logs...)
 			fail("%s (the gate was cancelled: %v)", f, ctx.Err())
 			break
 		}
-		// A failed tier 3 run, or tier 4's step-10 run, is reset and run once
-		// more; a skip is not retried, since it would skip again (#392, #430
-		// D7).
+		// A failed tier 3 run, or tier 4's step-10 or step-12 run, is reset and
+		// run once more; a skip is not retried, since it would skip again
+		// (#392, #430 D7, #671 D6).
 		if f := runFailure(run.Name, tests, err); (t.N == RetryTier || run.Retry) && f != "" && !hasSkip(tests) {
-			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests}
+			first := RunAttempt{Run: run.Name, Failure: r.scrub(f), Tests: tests, Projects: rec.projects}
 			// Both attempts' logs are kept: tier3-<i> and tier3-<i>-retry.
 			tr.Logs = append(tr.Logs, logs...)
 			r.say("tier %d: %s failed (%s); resetting and running it once more", t.N, run.Name, firstLine(first.Failure))
@@ -563,16 +590,26 @@ func (r *Runner) runTier(ctx context.Context, t Tier, resets *[]string) TierResu
 				fail("%s: reset before the retry: %v", run.Name, rerr)
 				break
 			}
-			tests, delivery, err = r.runOne(ctx, t.N, name+"-retry", run)
+			tests, rec, err = r.runOne(ctx, t.N, name+"-retry", run)
 			logs = r.takeLogs()
 		}
 		tr.Tests = append(tr.Tests, tests...)
-		tr.Delivery = append(tr.Delivery, delivery...)
+		tr.add(rec)
 		tr.Logs = append(tr.Logs, logs...)
 		// A run that failed stops the tier: the runs after it start from
 		// what it left behind, and a scenario run costs hours (issue #359).
 		if f := runFailure(run.Name, tests, err); f != "" {
 			fail("%s", f)
+		}
+		if run.ResetAfter && r.Reset != nil {
+			lines, err := r.Reset(ctx)
+			if err != nil {
+				lines = append(lines, "failed: "+r.scrub(err.Error()))
+				fail("reset after %s: %v", run.Name, err)
+			}
+			for _, l := range lines {
+				*resets = append(*resets, fmt.Sprintf("after tier %d (%s): %s", t.N, run.Name, l))
+			}
 		}
 	}
 	tr.Duration = r.now().Sub(start)
@@ -618,7 +655,7 @@ func (r *Runner) preflight(ctx context.Context) []TestResult {
 		if err != nil {
 			return err
 		}
-		stop, err := r.startServer(ctx, cfg, StateEnv(cfg.Deployment))
+		stop, _, err := r.startServer(ctx, cfg, StateEnv(cfg.Deployment))
 		if err != nil {
 			return err
 		}
@@ -640,27 +677,27 @@ func (r *Runner) preflight(ctx context.Context) []TestResult {
 // startServer starts the run's own Temporal, rewrites the run's deployment
 // config to point at it, and starts the server; stop stops both. Every run
 // has a fresh Temporal and a fresh state directory (D9), so its profile is
-// the one the ProjectWorkflow starts with.
-func (r *Runner) startServer(ctx context.Context, cfg runConfig, env []string) (func() error, error) {
+// the one the ProjectWorkflow starts with. pid is the server's process.
+func (r *Runner) startServer(ctx context.Context, cfg runConfig, env []string) (stop func() error, pid int, err error) {
 	addr := "127.0.0.1:7233"
 	stopTemporal := func() error { return nil }
 	if r.StartTemporal != nil {
-		var err error
 		addr, stopTemporal, err = r.StartTemporal(ctx, filepath.Dir(cfg.Deployment))
 		if err != nil {
-			return nil, fmt.Errorf("starting Temporal: %w", err)
+			return nil, 0, fmt.Errorf("starting Temporal: %w", err)
 		}
 	}
 	if err := cfg.setTemporal(addr); err != nil {
 		stopTemporal()
-		return nil, err
+		return nil, 0, err
 	}
-	stop, err := r.StartServer(ctx, ServerSpec{Temporal: addr, Config: cfg.Deployment, Log: filepath.Join(filepath.Dir(cfg.Deployment), "server.log"), Socket: cfg.Socket, Env: env})
+	stopServer, err := r.StartServer(ctx, ServerSpec{Temporal: addr, Config: cfg.Deployment, Log: filepath.Join(filepath.Dir(cfg.Deployment), "server.log"), Socket: cfg.Socket, Env: env,
+		Started: func(p int) { pid = p }})
 	if err != nil {
 		stopTemporal()
-		return nil, err
+		return nil, 0, err
 	}
-	return func() error { return errors.Join(stop(), stopTemporal()) }, nil
+	return func() error { return errors.Join(stopServer(), stopTemporal()) }, pid, nil
 }
 
 // keepLogs copies the run directory's logs (server.log, temporal.log and the
@@ -784,19 +821,33 @@ func StateEnv(deployment string) []string {
 
 func slicesClone(c []Check) []Check { return append([]Check(nil), c...) }
 
+// runRecord is what a run's test wrote for the tier's result.
+type runRecord struct {
+	delivery []DeliveryRun
+	projects *ProjectsRun
+}
+
+func (t *TierResult) add(rec runRecord) {
+	t.Delivery = append(t.Delivery, rec.delivery...)
+	if rec.projects != nil {
+		t.Projects = rec.projects
+	}
+}
+
 // runOne writes the run's config, starts its server, runs its tests and
 // stops the server.
-func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]TestResult, []DeliveryRun, error) {
+func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]TestResult, runRecord, error) {
 	var goTestOut []byte
+	var rec runRecord
 	env, err := r.Env(ctx, tier)
 	if err != nil {
-		return nil, nil, fmt.Errorf("credentials: %w", err)
+		return nil, runRecord{}, fmt.Errorf("credentials: %w", err)
 	}
 	env = append(env, "AGENT_LOOP_LIVE=1")
 	if tier == 2 && r.Filter != "" {
 		run.Pattern += "/" + r.Filter
 	}
-	var reportPath string
+	var reportPath, projectsPath string
 	if tier == 1 {
 		env = append(env, "AGENT_LOOP_COMPOSE=1")
 	}
@@ -808,13 +859,13 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		if run.Variant.Claude == DeliveryDocker && r.ProjectImage != nil && r.projectImage == "" {
 			img, err := r.ProjectImage(ctx, r.dockerBase())
 			if err != nil {
-				return nil, nil, fmt.Errorf("building the project image: %w", err)
+				return nil, runRecord{}, fmt.Errorf("building the project image: %w", err)
 			}
 			r.projectImage = img
 		}
 		cfg, err := r.writeConfig(ctx, name, base, *run.Variant)
 		if err != nil {
-			return nil, nil, err
+			return nil, runRecord{}, err
 		}
 		if run.Variant.Step9 {
 			// The live test clock, read by the server and the test alike:
@@ -830,14 +881,20 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		// Deferred after keepLogs, so it runs once the server has stopped.
 		// Its runDirTimes argument is read here, before the server starts.
 		defer r.keepRunOutputs(name, cfg.Project, r.runDirTimes(name))
-		stop, err := r.startServer(ctx, cfg, env)
+		stop, pid, err := r.startServer(ctx, cfg, env)
 		if err != nil {
-			return nil, nil, fmt.Errorf("starting the server: %w", err)
+			return nil, runRecord{}, fmt.Errorf("starting the server: %w", err)
 		}
 		defer stop()
 		if run.Delivery {
 			reportPath = filepath.Join(filepath.Dir(cfg.Deployment), "delivery.json")
 			env = append(env, "AGENT_LOOP_LIVE_DELIVERY_REPORT="+reportPath)
+		}
+		if run.Projects {
+			projectsPath = filepath.Join(filepath.Dir(cfg.Deployment), "projects.json")
+			env = append(env, "AGENT_LOOP_LIVE_PROJECTS_REPORT="+projectsPath, "AGENT_LOOP_LIVE_SECOND_DIR="+cfg.Second,
+				"AGENT_LOOP_LIVE_RELEASE="+cfg.Release,
+				fmt.Sprintf("AGENT_LOOP_LIVE_SERVER_PID=%d", pid))
 		}
 		env = append(env, "AGENT_LOOP_LIVE_CONFIG="+cfg.Deployment, "AGENT_LOOP_LIVE_SERVER_LOG="+log,
 			"AGENT_LOOP_LIVE_LOG_DIR="+filepath.Dir(cfg.Deployment),
@@ -850,16 +907,21 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 		tests[i].Detail = r.scrub(tests[i].Detail)
 	}
 	if perr != nil {
-		return tests, nil, perr
+		return tests, rec, perr
 	}
 	if goErr != nil && !anyFailed(tests) {
-		return tests, nil, fmt.Errorf("go test: %v", goErr)
+		return tests, rec, fmt.Errorf("go test: %v", goErr)
 	}
-	var delivery []DeliveryRun
 	if reportPath != "" {
 		var derr error
-		if delivery, derr = r.readDelivery(reportPath); derr != nil && !anyFailed(tests) {
-			return tests, nil, derr
+		if rec.delivery, derr = r.readDelivery(reportPath); derr != nil && !anyFailed(tests) {
+			return tests, rec, derr
+		}
+	}
+	if projectsPath != "" {
+		var perr error
+		if rec.projects, perr = r.readProjects(projectsPath); perr != nil && !anyFailed(tests) {
+			return tests, rec, perr
 		}
 	}
 	for _, want := range run.Expect {
@@ -870,10 +932,10 @@ func (r *Runner) runOne(ctx context.Context, tier int, name string, run Run) ([]
 			}
 		}
 		if !found {
-			return tests, nil, fmt.Errorf("%s did not run", want)
+			return tests, rec, fmt.Errorf("%s did not run", want)
 		}
 	}
-	return tests, delivery, nil
+	return tests, rec, nil
 }
 
 // readDelivery reads the delivery report the tier-4 test wrote, scrubbed
@@ -1096,6 +1158,9 @@ func Report(res Result) string {
 				}
 			}
 		}
+		if t.Projects != nil {
+			b.WriteString(t.Projects.report("### " + projectsTitle))
+		}
 		for _, a := range t.Retried {
 			fmt.Fprintf(&b, "\n### Retried: %s\n\nAttempt 1 failed: %s\n\nThe repositories were reset and the run ran once more; the table above is attempt 2.\n", a.Run, strings.ReplaceAll(a.Failure, "\n", " "))
 			for _, l := range a.Resets {
@@ -1104,6 +1169,9 @@ func Report(res Result) string {
 			b.WriteString("\n\n| Test (attempt 1) | Result | Duration |\n|---|---|---|\n")
 			for _, tt := range a.Tests {
 				fmt.Fprintf(&b, "| %s | %s | %s |\n", strings.ReplaceAll(tt.Name, "|", "/"), tt.Status, tt.Duration.Round(time.Millisecond))
+			}
+			if a.Projects != nil {
+				b.WriteString(a.Projects.report("#### " + projectsTitle + " (attempt 1)"))
 			}
 		}
 		if len(t.Logs) > 0 {
@@ -1159,6 +1227,9 @@ func (e ExecServer) Start(ctx context.Context, s ServerSpec) (func() error, erro
 	if err := c.Start(); err != nil {
 		log.Close()
 		return nil, err
+	}
+	if s.Started != nil {
+		s.Started(c.Process.Pid)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- c.Wait() }()

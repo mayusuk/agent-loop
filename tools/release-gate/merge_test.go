@@ -35,6 +35,7 @@ func TestT7_MergeCommandWritesAPostableResult(t *testing.T) {
 	partFile(t, root, "gate-l", []string{"local"}, 4)
 	partFile(t, root, "gate-d", []string{"docker"}, 4)
 	partFile(t, root, "gate-m", []string{"mint"}, 4)
+	partFile(t, root, "gate-p", []string{"projects"}, 4)
 	out := t.TempDir()
 	var so, se bytes.Buffer
 	if code := run([]string{"merge", "--out", out, root}, &so, &se); code != 0 {
@@ -76,6 +77,7 @@ func TestT7D8_MergeCommandWritesAFailedTierThenExits1(t *testing.T) {
 	partFile(t, root, "gate-l", []string{"local"}, 4)
 	partFile(t, root, "gate-d", []string{"docker"}, 4)
 	partFile(t, root, "gate-m", []string{"mint"}, 4)
+	partFile(t, root, "gate-p", []string{"projects"}, 4)
 	// Fail tier 2 in its file.
 	f := filepath.Join(root, "gate-t2", "release-gate-result.json")
 	b, _ := os.ReadFile(f)
@@ -111,7 +113,7 @@ func TestT7D1_MergeCommandAcceptsOneTier4FileWithEveryRun(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		partFile(t, root, "gate-t"+string(rune(0x30+i)), nil, i)
 	}
-	partFile(t, root, "gate-4", []string{"local", "docker", "mint"}, 4)
+	partFile(t, root, "gate-4", []string{"local", "docker", "mint", "projects"}, 4)
 	out := t.TempDir()
 	var so, se bytes.Buffer
 	if code := run([]string{"merge", "--out", out, root}, &so, &se); code != 0 {
@@ -137,6 +139,7 @@ func TestIssue392_MergeCommandTakesTheReleaseKind(t *testing.T) {
 	partFile(t, root, "gate-l", []string{"local"}, 4)
 	partFile(t, root, "gate-d", []string{"docker"}, 4)
 	partFile(t, root, "gate-m", []string{"mint"}, 4)
+	partFile(t, root, "gate-p", []string{"projects"}, 4)
 	var so, se bytes.Buffer
 	if code := run([]string{"merge", "--release", "minor", "--out", t.TempDir(), root}, &so, &se); code != 0 {
 		t.Fatalf("minor: exit %d: %s", code, se.String())

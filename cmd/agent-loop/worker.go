@@ -81,8 +81,8 @@ func workerName(flag string, given bool, osHost func() (string, error)) (string,
 
 // heartbeatInterval is how often a worker records itself in the hosts
 // table; a host is unhealthy after projection.HostHealthWindow without one
-// (work plan #162 D2).
-const heartbeatInterval = 15 * time.Second
+// (work plan #162 D2). A test of the whole command shortens it.
+var heartbeatInterval = 15 * time.Second
 
 // hostStore is the projection's hosts table.
 type hostStore interface {

@@ -203,6 +203,22 @@ func TestIssue430_CLIParsesTheMintSubTier(t *testing.T) {
 	}
 }
 
+// #671 D1: several projects (§11.3 step 12) is tier 4's fourth sub-tier.
+func TestScenario11_3_Step12_CLIParsesTheProjectsSubTier(t *testing.T) {
+	got, subs, err := parseTiers("4projects")
+	if err != nil || !slices.Equal(got, []int{4}) || !slices.Equal(subs, []string{"projects"}) {
+		t.Fatalf("%v %v %v", got, subs, err)
+	}
+	if _, subs, err := parseTiers("4mint,4projects"); err != nil || !slices.Equal(subs, []string{"mint", "projects"}) {
+		t.Errorf("4mint,4projects: %v %v", subs, err)
+	}
+	for _, bad := range []string{"3projects", "4project"} {
+		if _, _, err := parseTiers(bad); err == nil || !strings.Contains(err.Error(), "4projects)") {
+			t.Errorf("%s: %v, want an error that lists 4projects", bad, err)
+		}
+	}
+}
+
 func TestT4_CLIRunRefusesAnUnknownSecretsBackend(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"run", "--owner", "me", "--human", "h", "--bot", "b", "--secrets", "vault"}, &out, &errb)

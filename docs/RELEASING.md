@@ -41,7 +41,7 @@ One `v*` tag releases `agent-loop` and `agent-loop-claude` together
    A major release (`vX.0.0` with X ≥ 1) needs tiers 0 to 4; any other,
    including every `v0.Y.0`, needs tiers 0, 1, 2 and 4 (#392). `--release`
    also takes `major` or `minor`, and defaults to `minor`. A failed tier 3 run,
-   or tier 4's step-10 run, is reset and retried once. `status --post` refuses a partial run, a failed
+   or tier 4's §11.2 step-10 or §11.3 step-12 run, is reset and retried once. `status --post` refuses a partial run, a failed
    run, a run on a dirty work tree, a result for another commit, and a token
    that is not the owner's. The status description lists the tiers passed
    (`tiers 0,1,2,4 passed; report sha256:...`) and gives the SHA-256 of the
@@ -131,6 +131,11 @@ Its last job merges the results and posts the `release-gate` status on that
 commit as the owner, only when every tier job succeeded. Download the
 `release-gate-report` artifact for the merged report. Only one gate run goes at
 a time. Each job waits for the owner to approve it in the run's page. Tag the commit it printed (`git tag vX.Y.Z <commit>`) as in step 3.
+
+**Tier 4's fourth run, several projects (§11.3 step 12), has no job yet (#703).**
+Until it has one, the last job fails, naming the missing `projects` run, and posts no
+status, so run the gate on your Mac instead (step 2 above). The several-projects run uses both
+dummy repositories, and the gate resets them after it, also when it fails.
 
 ## Waiving the gate
 
