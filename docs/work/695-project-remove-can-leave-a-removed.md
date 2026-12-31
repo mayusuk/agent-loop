@@ -3,7 +3,7 @@
 **Issue:** [#695](https://github.com/mayusuk/agent-loop/issues/695) (bug)
 **Branch:** `issue/695-project-remove-can-leave-a-removed`
 **Base:** `origin/main @ 7c2061d` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -25,9 +25,9 @@
 ## Steps
 
 - [x] 1. Tests that fail because of the bug: a failed signal, and the repeat after it, for a registered and for an unregistered project.
-- [ ] 2. The fix, with the older tests that expected the warning or no signal brought in line.
-- [ ] 3. A deployment workflow test: a repeated signal frees nobody else's slots. A live test on a real Temporal server: the waiting project gets the slot after the repeat.
-- [ ] 4. TECHNICAL-SPEC §11 and `docs/GETTING-STARTED.md` §6.
+- [x] 2. The fix, with the older tests that expected the warning or no signal brought in line.
+- [x] 3. A deployment workflow test: a repeated signal frees nobody else's slots. A live test on a real Temporal server: the waiting project gets the slot after the repeat.
+- [x] 4. TECHNICAL-SPEC §11 and `docs/GETTING-STARTED.md` §6.
 
 ## Acceptance criteria
 
@@ -53,4 +53,8 @@ None for the owner.
 
 ## Outcome
 
-_Filled in before shipping: what was done, deviations from this work plan's approach and why, follow-up issues filed. Details the specs should record go in Decisions, not here._
+- All steps and acceptance criteria are done, as in Approach, with no deviation. No workflow code changed, so the 0.5.0 and 0.6.0 histories replay as before.
+- `TestFR15AC3_ProjectRemoveIsRepeatedUntilTheSlotsAreFree` and `TestFR15AC3_ProjectRemoveFreesAnUnregisteredProjectsSlots` failed on `main` and pass now. Two older tests expected the warning, and no signal for a project with nothing running: they now expect D1 and D2.
+- Live, on a Temporal dev server of the test's own with one slot (`TestLiveFR15AC3_ARepeatedRemoveGivesTheSlotToTheOther`): the removal failed at the signal and left the entry and the slot, the repeat finished it, the waiting project's stage started, and a third run took nothing from it. The signal's failure is made by the test's client; the server itself wasn't stopped.
+- The baseline check failed once on `TestD53_AStoppedBuildLeavesNothing` (`internal/runners`), under load. It passed three times alone and in the next full run. Nothing here touches that package.
+- `CHANGELOG.md` has no section for 0.7.0 yet: the release task of the plan writes it.
