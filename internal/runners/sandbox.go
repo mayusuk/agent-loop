@@ -55,7 +55,12 @@ type SandboxPaths struct {
 	TempDir    string   // the run's writable temp directory (TMPDIR)
 	Socket     string   // the credential helper's socket
 	DenyRead   []string // DeniedReads
-	Egress     []string // the stage's egress allowlist
+	// WorkArea is the directory that holds every project's clones, trees and
+	// run directories (workspace.Git's Root). The run can't read it, except
+	// the paths above that are in it and Reads. Empty means none.
+	WorkArea string
+	Reads    []string // what else the run reads there: its input and its clone
+	Egress   []string // the stage's egress allowlist
 }
 
 // claudeSettings is the part of Claude Code's settings file the runner
@@ -76,8 +81,13 @@ type sandboxSettings struct {
 }
 
 type filesystemSettings struct {
+	// Disabled is always false: written out, it beats the owner's own Claude
+	// Code settings, which could turn the read and write rules off (work plan
+	// #689 D7).
+	Disabled   bool     `json:"disabled"`
 	AllowWrite []string `json:"allowWrite"`
 	DenyRead   []string `json:"denyRead"`
+	AllowRead  []string `json:"allowRead"`
 }
 
 type networkSettings struct {
@@ -104,9 +114,10 @@ func ruleAbs(p string) string { return "/" + p }
 
 // Settings returns the Claude Code settings for one run (TECHNICAL-SPEC
 // §7.2): the sandbox on and required, writes only to the run's tree, out
-// directory, result path and temp directory, the denied reads, the egress
-// allowlist with loopback denied, the credential helper's socket as the
-// only Unix socket, and the macOS trust service as the only mach service.
+// directory, result path and temp directory, the denied reads and the work
+// area without the run's own part of it, the egress allowlist with loopback
+// denied, the credential helper's socket as the only Unix socket, and the
+// macOS trust service as the only mach service.
 func Settings(p SandboxPaths) ([]byte, error) {
 	for name, v := range map[string]string{"worktree": p.Worktree, "out dir": p.OutDir, "result path": p.ResultPath, "temp dir": p.TempDir, "socket": p.Socket} {
 		if !filepath.IsAbs(v) {
@@ -117,6 +128,14 @@ func Settings(p SandboxPaths) ([]byte, error) {
 		return nil, errors.New("sandbox settings: the egress allowlist is empty")
 	}
 	writes := []string{p.Worktree, p.OutDir, p.ResultPath, p.TempDir}
+	denyRead, allowRead := slices.Clone(p.DenyRead), []string{}
+	if p.WorkArea != "" {
+		var err error
+		if allowRead, err = ownReads(p.WorkArea, slices.Concat(writes, p.Reads)); err != nil {
+			return nil, err
+		}
+		denyRead = append(denyRead, p.WorkArea)
+	}
 	s := claudeSettings{
 		Sandbox: sandboxSettings{
 			Enabled:                  true,
@@ -126,7 +145,8 @@ func Settings(p SandboxPaths) ([]byte, error) {
 			ExcludedCommands:         []string{},
 			Filesystem: filesystemSettings{
 				AllowWrite: slices.Clone(writes),
-				DenyRead:   slices.Clone(p.DenyRead),
+				DenyRead:   denyRead,
+				AllowRead:  allowRead,
 			},
 			Network: networkSettings{
 				AllowedDomains:   allowed(p.Egress),
@@ -145,6 +165,10 @@ func Settings(p SandboxPaths) ([]byte, error) {
 	for _, d := range s.Sandbox.Network.AllowedDomains {
 		s.Permissions.Allow = append(s.Permissions.Allow, "WebFetch(domain:"+d+")")
 	}
+	// Not the work area: a deny rule beats every allow rule, so it would also
+	// stop Claude's file tools in the run's own tree. agent-loop-claude passes
+	// rules for the rest of the work area when it starts claude (work plan #689
+	// D10).
 	for _, d := range p.DenyRead {
 		s.Permissions.Deny = append(s.Permissions.Deny, "Read("+ruleAbs(d)+")", "Read("+ruleAbs(d)+"/**)")
 	}
@@ -153,6 +177,41 @@ func Settings(p SandboxPaths) ([]byte, error) {
 		return nil, err
 	}
 	return append(b, '\n'), nil
+}
+
+// ownReads are the paths of own that are in the work area. The sandbox denies
+// the work area as a whole, so a project that is added while the run is going
+// is covered too, and opens only these again (work plan #689 D1). A path that
+// holds the work area would open all of it, so it is an error.
+//
+// The owner's own allowRead entries would join these. agent-loop-claude stops
+// that when it starts claude (its ReadLock, work plan #689 D6).
+//
+// None may be the parent of a path the run writes: on Linux the sandbox mounts
+// an allowed read last and read-only, over a writable path inside it.
+func ownReads(area string, own []string) ([]string, error) {
+	if !filepath.IsAbs(area) {
+		return nil, fmt.Errorf("sandbox settings: work area %q is not absolute", area)
+	}
+	out := []string{}
+	for _, p := range own {
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("sandbox settings: read path %q is not absolute", p)
+		}
+		if within(p, area) {
+			return nil, fmt.Errorf("sandbox settings: %q holds the work area %q", p, area)
+		}
+		if within(area, p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// within reports whether p is dir or a path in it.
+func within(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // allowed is the egress allowlist without the loopback names, which are

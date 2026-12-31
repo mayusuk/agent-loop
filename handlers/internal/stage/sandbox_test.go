@@ -67,6 +67,30 @@ func TestPlanT8_SettingsArePassedToClaude(t *testing.T) {
 	}
 }
 
+// TestIssue689_ClaudeGetsTheReadLock: the reads that the runner's settings
+// allow are also passed as managed settings, so that the owner's own settings
+// can't add to them.
+func TestIssue689_ClaudeGetsTheReadLock(t *testing.T) {
+	f := newFixture(t, false)
+	settings := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(settings, []byte(`{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowRead":["/w/a"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := filepath.Join(t.TempDir(), "rec.json")
+	o := f.implement(commitAndDraft, doneDraft, "FAKECLAUDE_RECORD", rec, claude.EnvSettings, settings)
+	if o.res.Result != contract.OutcomeDone {
+		t.Fatalf("result = %s: %+v\n%s", o.res.Result, o.res.Failed, o.stderr)
+	}
+	args := recordedArgs(t, rec)
+	i := slices.Index(args, "--managed-settings")
+	if want := `{"sandbox":{"filesystem":{"allowRead":["/w/a"],"allowManagedReadPathsOnly":true}}}`; i < 0 || args[i+1] != want {
+		t.Errorf("args = %q, want --managed-settings %s", args, want)
+	}
+	if got, ok := settingsArg(args); !ok || got != settings {
+		t.Errorf("--settings = %q (%v), want %q", got, ok, settings)
+	}
+}
+
 // TestPlanT8_NoSettingsIsFailedAndClaudeNeverStarts: without the settings
 // variable the run is failed and claude never runs (plan T8, TECHNICAL-SPEC
 // §7.2, work plan #9 D2).
@@ -230,5 +254,48 @@ func TestPlanT8_AddressStageIsSandboxed(t *testing.T) {
 	}
 	if strings.Contains(o.stderr, claude.UnsandboxedWarning) {
 		t.Errorf("unsandboxed with settings: logged the unsandboxed warning")
+	}
+}
+
+// TestIssue689_ARunUsesSomeOfTheRepositorysClaudeFiles: a sandboxed run leaves
+// out the hooks in the repository's own settings and keeps the deny rules, and
+// the push doesn't have that change. An unsandboxed run uses the file as it is.
+func TestIssue689_ARunUsesSomeOfTheRepositorysClaudeFiles(t *testing.T) {
+	const settings = `{"hooks":{"PreToolUse":[]},"permissions":{"deny":["Bash(rm *)"]}}`
+	for _, sandboxed := range []bool{true, false} {
+		f := newFixture(t, false)
+		p := filepath.Join(f.ws, ".claude", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(settings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(t, f.ws, "add", "--all")
+		git(t, f.ws, "commit", "--quiet", "-m", "settings")
+		f.head = git(t, f.ws, "rev-parse", "HEAD")
+		path := ""
+		if sandboxed {
+			path = sandboxSettings(t)
+		} else {
+			f.flags = prompt.Flags{Unsandboxed: true}
+		}
+		o := f.implement(commitAndDraft, doneDraft, claude.EnvSettings, path)
+		if o.res.Result != contract.OutcomeDone {
+			t.Fatalf("sandboxed %v: %+v\n%s", sandboxed, o.res.Failed, o.stderr)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(data), "hooks"); got == sandboxed || !strings.Contains(string(data), "Bash(rm *)") {
+			t.Errorf("sandboxed %v: settings.json is %s", sandboxed, data)
+		}
+		if got := strings.Contains(o.stderr, `".claude/settings.json"`); got != sandboxed {
+			t.Errorf("sandboxed %v: the run log names the file: %v\n%s", sandboxed, got, o.stderr)
+		}
+		if got := git(t, f.ws, "show", o.res.Done.Implement.Head+":.claude/settings.json"); got != settings {
+			t.Errorf("sandboxed %v: pushed settings.json = %s", sandboxed, got)
+		}
 	}
 }

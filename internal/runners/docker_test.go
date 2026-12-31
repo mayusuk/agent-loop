@@ -253,6 +253,13 @@ func fakeStart(dir, name string) int {
 		os.MkdirAll(filepath.Join(out, "sub"), 0o755)
 		os.WriteFile(filepath.Join(out, "sub", "body.md"), []byte("body"), 0o644)
 		os.Symlink("/etc/passwd", filepath.Join(out, "link"))
+	case "sh": // run rest in the run's tree
+		c := exec.Command("sh", "-c", rest)
+		c.Dir = os.Getenv("FAKE_DOCKER_TREE")
+		if out, err := c.CombinedOutput(); err != nil {
+			fmt.Printf("%v: %s", err, out)
+			return 1
+		}
 	case "relay": // wait for the relay's exchange, then print rest
 		for i := 0; i < 500; i++ {
 			if _, err := os.Stat(filepath.Join(dir, "relay-done")); err == nil {
@@ -1892,6 +1899,109 @@ func TestNFR7AC1_StoppingAndRemovingLogsNothingWhenNothingFailed(t *testing.T) {
 			}
 			if got := f.logged.String(); (got != "") != tc.logs {
 				t.Errorf("logged %q, want a message: %v", got, tc.logs)
+			}
+		})
+	}
+}
+
+// TestIssue689_ADockerRunKeepsTheTreesGitConfig: after a run, git on the host
+// works with the tree's config from before it, whatever the run changed.
+func TestIssue689_ADockerRunKeepsTheTreesGitConfig(t *testing.T) {
+	const missing = "1111111111111111111111111111111111111111"
+	f := newDockerFixture(t)
+	tree := f.spec.Dir.Path
+	t.Setenv("FAKE_DOCKER_TREE", tree)
+	ran := filepath.Join(t.TempDir(), "ran")
+	change := fmt.Sprintf(`cat >> .git/config <<'X'
+[extensions]
+	partialClone = other
+[remote "other"]
+	url = ext::touch %s
+	promisor = true
+[protocol "ext"]
+	allow = always
+[core]
+	fsmonitor = touch %s
+X
+git config core.repositoryformatversion 1
+mkdir -p .git/hooks .git/objects/info
+printf '#!/bin/sh\ntouch %s\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+echo /nowhere/objects > .git/objects/info/alternates
+echo x > .git/config.worktree`, ran, ran, ran)
+	host := func() {
+		for _, args := range [][]string{{"cat-file", "-e", missing}, {"status"}} {
+			c := exec.Command("git", append([]string{"-C", tree}, args...)...)
+			c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+			c.Run()
+		}
+	}
+
+	// Without the runner, git uses the changed config.
+	config, err := os.ReadFile(filepath.Join(tree, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("sh", "-c", change)
+	c.Dir = tree
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	host()
+	if err := os.Remove(ran); err != nil {
+		t.Fatalf("git didn't use the changed config, so this test proves nothing: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, ".git", "config"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.mode("sh " + change)
+	if out, err := f.d.Run(context.Background(), f.spec); err != nil || out.ExitCode != 0 {
+		log, _ := os.ReadFile(f.spec.LogPath)
+		t.Fatalf("Run = %+v, %v\n%s", out, err, log)
+	}
+	host()
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("git on the host used the config that the run wrote")
+	}
+	for _, p := range []string{"hooks", "config.worktree", "objects/info/alternates"} {
+		if _, err := os.Lstat(filepath.Join(tree, ".git", p)); err == nil {
+			t.Errorf(".git/%s is still there", p)
+		}
+	}
+	if out, err := exec.Command("git", "-C", tree, "config", "--local", "--get", "credential.helper", "credential").CombinedOutput(); err != nil {
+		t.Errorf("the run's own git config is gone: %v %s", err, out)
+	}
+}
+
+// TestIssue689_ADockerRunThatReplacesItsGitDirectoryFails: the config is only
+// put back in the tree's own .git, never in another repository.
+func TestIssue689_ADockerRunThatReplacesItsGitDirectoryFails(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "other")
+	if out, err := exec.Command("git", "init", "--quiet", other).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	config, err := os.ReadFile(filepath.Join(other, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{
+		".git is a link":         "rm -rf .git && ln -s " + other + "/.git .git",
+		".git is a file":         "rm -rf .git && echo 'gitdir: " + other + "/.git' > .git",
+		".git is gone":           "rm -rf .git",
+		"the objects are a link": "rm -rf .git/objects && ln -s " + other + "/.git/objects .git/objects",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDockerFixture(t)
+			t.Setenv("FAKE_DOCKER_TREE", f.spec.Dir.Path)
+			f.mode("sh " + script)
+			if out, err := f.d.Run(context.Background(), f.spec); err == nil || !strings.Contains(err.Error(), "the run") {
+				t.Errorf("Run = %+v, %v; want an error", out, err)
+			}
+			if got, _ := os.ReadFile(filepath.Join(other, ".git", "config")); !bytes.Equal(got, config) {
+				t.Errorf("the other repository's config is now %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(other, ".git", "hooks")); err != nil {
+				t.Errorf("the other repository's hooks: %v", err)
 			}
 		})
 	}

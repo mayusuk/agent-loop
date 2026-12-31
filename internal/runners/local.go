@@ -114,6 +114,10 @@ type Local struct {
 	// DenyRead is the sandbox's denied reads (DeniedReads). Empty means
 	// DeniedReads(nil, the user's home).
 	DenyRead []string
+	// WorkArea is the directory that holds every project's clones, trees and
+	// run directories. A sandboxed run can read only its own part of it
+	// (TECHNICAL-SPEC §7.2). Empty means there is none to protect.
+	WorkArea string
 	// Redactor masks the run's tokens in its log. Nil makes one per run.
 	Redactor *secrets.Redactor
 	// HelperCommand starts the credential-helper client; the socket and
@@ -143,13 +147,17 @@ type Local struct {
 }
 
 // NewLocal returns a local runner whose sandbox denies the reads of
-// DeniedReads for dep (nil for the defaults) and the user's home.
-func NewLocal(dep *profile.Deployment, r *secrets.Redactor) (*Local, error) {
+// DeniedReads for dep (nil for the defaults) and the user's home, and of
+// everything in workArea that isn't the run's own.
+func NewLocal(dep *profile.Deployment, workArea string, r *secrets.Redactor) (*Local, error) {
+	if !filepath.IsAbs(workArea) {
+		return nil, fmt.Errorf("runner: work area %q is not absolute", workArea)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	return &Local{DenyRead: DeniedReads(dep, home), Redactor: r}, nil
+	return &Local{DenyRead: DeniedReads(dep, home), WorkArea: workArea, Redactor: r}, nil
 }
 
 var _ ports.Runner = (*Local)(nil)
@@ -490,6 +498,17 @@ func (l *Local) writeSettings(s ports.RunSpec, runDir, tmp, socket string) (stri
 			deny = append(deny, r)
 		}
 	}
+	var area string
+	if l.WorkArea != "" {
+		area = real(l.WorkArea)
+	}
+	reads, err := borrowedClones(s.Dir.Path)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range append([]string{s.InputPath}, s.InputFiles...) {
+		reads = append(reads, real(p))
+	}
 	data, err := Settings(SandboxPaths{
 		Worktree:   real(s.Dir.Path),
 		OutDir:     real(s.OutDir),
@@ -497,6 +516,8 @@ func (l *Local) writeSettings(s ports.RunSpec, runDir, tmp, socket string) (stri
 		TempDir:    tmp,
 		Socket:     socket,
 		DenyRead:   deny,
+		WorkArea:   area,
+		Reads:      reads,
 		Egress:     s.Egress,
 	})
 	if err != nil {
@@ -507,6 +528,35 @@ func (l *Local) writeSettings(s ports.RunSpec, runDir, tmp, socket string) (stri
 		return "", err
 	}
 	return path, nil
+}
+
+// borrowedClones are the clones whose objects the git repository in dir uses
+// instead of having its own copy: the project's cached clone, for a run's tree
+// (git clone --shared). It is read before the handler runs, so the handler
+// can't add another project's.
+func borrowedClones(dir string) ([]string, error) {
+	objects := filepath.Join(dir, ".git", "objects")
+	b, err := os.ReadFile(filepath.Join(objects, "info", "alternates"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("runner: the tree's clone: %w", err)
+	}
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if !filepath.IsAbs(l) {
+			l = filepath.Join(objects, l)
+		}
+		if l, err = filepath.EvalSymlinks(l); err != nil {
+			return nil, fmt.Errorf("runner: the tree's clone: %w", err)
+		}
+		out = append(out, filepath.Dir(l)) // <clone>/objects
+	}
+	return out, nil
 }
 
 // start runs the handler under the supervisor (D20), in a new process

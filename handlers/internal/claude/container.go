@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 )
 
 // Environment variables and values for the docker runner's container
@@ -28,6 +29,11 @@ const ContainerNote = "running claude with --dangerously-skip-permissions: the d
 type Mode struct {
 	// Settings is the sandbox settings file for --settings, or "".
 	Settings string
+	// ReadLock is the managed settings that go with Settings (ReadLock), or
+	// "".
+	ReadLock string
+	// Hidden are the deny rules that go with Settings (HiddenPaths).
+	Hidden []string
 	// Container is true when the docker runner's container is the
 	// sandbox and claude skips permissions.
 	Container bool
@@ -42,7 +48,16 @@ func (m Mode) Args(agent []string, prompt string) []string {
 	if m.Container {
 		return ContainerArgs(agent, prompt)
 	}
-	return Args(agent, prompt, m.Settings)
+	args := Args(agent, prompt, m.Settings)
+	var more []string
+	if len(m.Hidden) > 0 {
+		more = append([]string{"--disallowedTools"}, m.Hidden...)
+	}
+	if m.ReadLock != "" {
+		more = append(more, "--managed-settings", m.ReadLock)
+	}
+	args = slices.Insert(args, len(args)-2, more...) // before "--" and the prompt
+	return args
 }
 
 // ContainerArgs returns claude's arguments for a run in the docker
@@ -63,7 +78,15 @@ func SandboxMode(getenv func(string) string, unsandboxed bool, inContainer func(
 	switch sb := getenv(EnvSandbox); sb {
 	case "":
 		settings, err := Sandbox(getenv(EnvSettings), unsandboxed)
-		return Mode{Settings: settings}, err
+		if err != nil || settings == "" {
+			return Mode{}, err
+		}
+		lock, err := ReadLock(settings)
+		if err != nil {
+			return Mode{}, err
+		}
+		hidden, err := HiddenPaths(settings)
+		return Mode{Settings: settings, ReadLock: lock, Hidden: hidden}, err
 	case SandboxDocker:
 		if getenv(EnvSettings) != "" {
 			return Mode{}, fmt.Errorf("%s and %s are both set; only one runner sets each", EnvSandbox, EnvSettings)

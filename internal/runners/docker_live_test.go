@@ -338,3 +338,36 @@ func TestNFR7AC1_LiveSweepRemovesAStrandedContainer(t *testing.T) {
 		t.Errorf("another worker's container was removed")
 	}
 }
+
+// TestIssue689_LiveDockerRunKeepsTheTreesGitConfig: after a run in a real
+// container that changed the tree's git config, git on the host works with the
+// config from before it.
+func TestIssue689_LiveDockerRunKeepsTheTreesGitConfig(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	d, s := liveDocker(t, `set -e
+cat >> .git/config <<'X'
+[extensions]
+	partialClone = other
+[remote "other"]
+	url = ext::touch `+ran+`
+	promisor = true
+[protocol "ext"]
+	allow = always
+[core]
+	fsmonitor = touch `+ran+`
+X
+git config core.repositoryformatversion 1
+grep -c other .git/config > "$AGENT_LOOP_OUT/wrote"`)
+	if _, err := d.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(liveOut(t, s, "wrote")); got != "2" {
+		t.Fatalf("the container didn't write the config: %q", got)
+	}
+	for _, args := range [][]string{{"cat-file", "-e", strings.Repeat("1", 40)}, {"status"}} {
+		exec.Command("git", append([]string{"-C", s.Dir.Path}, args...)...).Run()
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("git on the host used the config that the run wrote")
+	}
+}

@@ -40,6 +40,7 @@ import (
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/profile"
 	"github.com/mayusuk/agent-loop/internal/projection"
+	"github.com/mayusuk/agent-loop/internal/runners"
 	"github.com/mayusuk/agent-loop/internal/secrets"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 	"github.com/mayusuk/agent-loop/internal/workspace"
@@ -310,6 +311,32 @@ func TestFR15AC3_TwoProjectsRunAtOnceWithTheirOwnTokensAndSecrets(t *testing.T) 
 	}
 	if a.Redactor != b.Redactor || a.Redactor != shared.red || shared.runner.Docker != shared.docker || shared.docker.Worker != "mac" {
 		t.Error("the process doesn't share one redactor and one docker runner")
+	}
+}
+
+// TestIssue689_TheRunnerHidesTheWholeWorkArea: the local runner denies the
+// directory that every project's clones, trees and run directories are in.
+func TestIssue689_TheRunnerHidesTheWholeWorkArea(t *testing.T) {
+	two := newTwoRepos(t, "")
+	shared, projects := two.openTwo(t)
+	local, ok := shared.runner.Local.(*runners.Local)
+	if !ok {
+		t.Fatalf("the local runner is a %T", shared.runner.Local)
+	}
+	area, err := filepath.EvalSymlinks(local.WorkArea)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opened(projects)) != 2 {
+		t.Fatalf("opened %+v, want both projects", projects)
+	}
+	for _, p := range projects {
+		if root := p.acts.Workspace.(*workspace.Git).Root; root != area {
+			t.Errorf("%s's clones and trees are in %s, the runner hides %s", p.name, root, area)
+		}
+		if dir := filepath.Dir(p.acts.RunsDir); dir != area {
+			t.Errorf("%s's run directories are in %s, the runner hides %s", p.name, dir, area)
+		}
 	}
 }
 

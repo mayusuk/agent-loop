@@ -2,6 +2,7 @@ package claude
 
 import (
 	"errors"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -76,7 +77,7 @@ func TestT8_SandboxMode(t *testing.T) {
 		}
 	}
 	// Unset: the Claude sandbox, as before.
-	if m, err := SandboxMode(env(EnvSettings, good), false, ok); err != nil || m != (Mode{Settings: good}) {
+	if m, err := SandboxMode(env(EnvSettings, good), false, ok); err != nil || !reflect.DeepEqual(m, Mode{Settings: good}) {
 		t.Errorf("settings: %+v, %v", m, err)
 	}
 	if _, err := SandboxMode(env(), false, ok); !errors.Is(err, ErrNoSandbox) {
@@ -87,7 +88,7 @@ func TestT8_SandboxMode(t *testing.T) {
 	}
 	// docker: the container, whatever --unsandboxed says.
 	for _, u := range []bool{false, true} {
-		if m, err := SandboxMode(env(EnvSandbox, SandboxDocker), u, ok); err != nil || m != (Mode{Container: true}) || m.Unsandboxed() {
+		if m, err := SandboxMode(env(EnvSandbox, SandboxDocker), u, ok); err != nil || !reflect.DeepEqual(m, Mode{Container: true}) || m.Unsandboxed() {
 			t.Errorf("docker (unsandboxed %v): %+v, %v", u, m, err)
 		}
 	}
@@ -119,6 +120,11 @@ func TestT8_ModeArgs(t *testing.T) {
 	agent := []string{"--effort", "high"}
 	if got := strings.Join(Mode{Settings: "/s.json"}.Args(agent, "go"), " "); got != strings.Join(Args(agent, "go", "/s.json"), " ") {
 		t.Errorf("settings args = %q", got)
+	}
+	// The read lock goes before "--", so it isn't part of the prompt.
+	got = strings.Join(Mode{Settings: "/s.json", ReadLock: "{}"}.Args(agent, "--go"), " ")
+	if want := "--effort high -p --output-format json --permission-mode acceptEdits --settings /s.json --managed-settings {} -- --go"; got != want {
+		t.Errorf("args with a read lock = %q, want %q", got, want)
 	}
 	if got := strings.Join(Mode{}.Args(nil, "go"), " "); got != strings.Join(Args(nil, "go", ""), " ") {
 		t.Errorf("unsandboxed args = %q", got)

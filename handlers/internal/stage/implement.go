@@ -167,6 +167,18 @@ func agent(ctx context.Context, r *run.Run, f prompt.Flags, env Env, fix draft.F
 		return run.Failed(err.Error())
 	}
 
+	if mode.Settings != "" {
+		// A sandboxed run uses only some of the repository's own Claude Code
+		// files (TECHNICAL-SPEC §7.2, agent-loop work plan #689 D8).
+		notes, err := claude.ProjectFiles(ctx, in.Workspace.Path)
+		if err != nil {
+			return run.Failed(err.Error())
+		}
+		for _, n := range notes {
+			r.Logf("%s", n)
+		}
+	}
+
 	if len(f.Agent) > 0 {
 		// The run log goes through the worker's redactor (TECHNICAL-SPEC
 		// §7.2, work plan #479 D3).

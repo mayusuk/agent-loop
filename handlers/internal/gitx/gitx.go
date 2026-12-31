@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,10 @@ import (
 
 // Remote is the remote the worker's worktree pushes to (INTEGRATION-SPEC §3.3).
 const Remote = "origin"
+
+// ownConfig are git options that go before the tree's own config: the handler's
+// git uses no file system monitor and no hooks (agent-loop work plan #689 D9).
+var ownConfig = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull}
 
 // Git runs git in dir and returns its stdout. An error includes the last
 // line git wrote to stderr. Git never prompts (GIT_TERMINAL_PROMPT=0), so
@@ -31,7 +36,7 @@ func Git(ctx context.Context, dir string, args ...string) ([]byte, error) {
 
 func git(ctx context.Context, dir string, log io.Writer, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(ownConfig), args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 	cmd.Stdin = nil
@@ -100,7 +105,7 @@ func Branch(ctx context.Context, dir string) (string, error) {
 // IsAncestor reports whether commit a is an ancestor of commit b (or b
 // itself).
 func IsAncestor(ctx context.Context, dir, a, b string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", a, b)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(ownConfig), "merge-base", "--is-ancestor", a, b)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 	var stderr bytes.Buffer
@@ -132,9 +137,10 @@ func Parents(ctx context.Context, dir, sha string) ([]string, error) {
 }
 
 // Dirty reports whether the working tree has changes that are not
-// committed, untracked files included.
+// committed, untracked files included. It doesn't look into submodules, which
+// have a git config of their own (agent-loop work plan #689 D9).
 func Dirty(ctx context.Context, dir string) (bool, error) {
-	out, err := Git(ctx, dir, "status", "--porcelain")
+	out, err := Git(ctx, dir, "status", "--porcelain", "--ignore-submodules=all")
 	if err != nil {
 		return false, err
 	}
