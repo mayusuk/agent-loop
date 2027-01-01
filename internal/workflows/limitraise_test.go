@@ -140,8 +140,11 @@ func TestFR16AC4_LoweredLimitDoesntStopARunningStage(t *testing.T) {
 	var mid string
 	w.handle(contract.StageImplement, func(h *harness, in contract.Input, out string) string {
 		w.env.SignalWorkflow(SignalConfig, ConfigSignal{Config: lowered})
-		time.Sleep(200 * time.Millisecond) // the project takes it while the stage runs
-		mid = w.projectView(t).State.ConfigHash
+		// The project takes it while the stage runs: the environment runs its
+		// callbacks in order, so this one comes after the signal's task.
+		taken := make(chan string, 1)
+		w.env.RegisterDelayedCallback(func() { taken <- w.projectView(t).State.ConfigHash }, 0)
+		mid = <-taken
 		return impl(h, in, out)
 	})
 	w.handle(contract.StageReview, approving())

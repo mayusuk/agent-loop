@@ -7,7 +7,7 @@
 
 ## Summary
 
-`TestFR12AC4_AClosedItemStopsItsCheck` failed when the check's first heartbeat went out before the item's close had cancelled the check: the Temporal SDK then holds the next heartbeat for 60 s, and only a heartbeat tells an activity that it is cancelled. The test now sends heartbeats only once the check is cancelled, and waits for the check's context with no limit of its own. Four other fakes of the package that waited a short real time no longer fail a test on a busy machine. Only tests change.
+`TestFR12AC4_AClosedItemStopsItsCheck` failed when the check's first heartbeat went out before the item's close had cancelled the check: the Temporal SDK then holds the next heartbeat for 60 s, and only a heartbeat tells an activity that it is cancelled. The test now sends heartbeats only once the check is cancelled, and waits for the check's context with no limit of its own. Four other tests of the package no longer wait a short real time in a fake. Only tests change.
 
 ## Context
 
@@ -17,8 +17,8 @@
 - So the issue's suggested fix isn't enough alone: without the 5 s, the check would wait until the test environment's idle time-out (10 s) panics.
 - The test environment gives its activities no `MaxHeartbeatThrottleInterval`, so worker options can't shorten the 60 s.
 - Other short real-time waits in the package's fakes (live and recording tests left out):
-  - `together` (`providerlimit_test.go`): a run goes on after 5 s without the other, and the test then fails.
-  - `concurrency.wrap` (`slots_test.go`): a run goes on after 1 s without the second, and the test then counts 1 run at once, not 2.
+  - `together` (`providerlimit_test.go`): a run goes on after 5 s without the other, and its comment says that the test then fails. Delays of 6 s in the second run or its activities didn't make it fail, so this is a precaution.
+  - `concurrency.wrap` (`slots_test.go`): a run goes on after 1 s without the second. Left as it is: with every second run 1.5 s late the test still passes, because the third run meets the late one.
   - `TestFR16AC4_LoweredLimitDoesntStopARunningStage` (`limitraise_test.go`): sleeps 200 ms for the project to take a config.
   - `TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded` (`untaken_test.go`): waits 2 s for a slot to come back.
   - `TestFR16AC2_StoppedStageReleasesItsSlot` (`slots_cancel_test.go`): a mock waits 5 s for a context that the test environment never cancels. It can't fail the test, but after 5 s the run would end by itself and not by the stop. `handback_test.go` already has the right form.
@@ -27,15 +27,16 @@
 ## Approach
 
 - `verify_test.go`: the fake check closes the item only after a heartbeat was due, which is the order that failed, so the test no longer depends on which comes first. The heartbeat hook sends nothing until the test environment reports the cancel (`SetOnActivityCanceledListener`), and then calls the real hook. The check waits for its context alone. What the test asserts stays.
-- `together` and `concurrency.wrap`: wait for the runs to be in flight together with no limit. If that never happens the environment's idle time-out ends the test with the workflow's stack. `wrap` keeps its 1 s for the runs after that, because the last ones have no partner.
-- `limitraise_test.go`, `untaken_test.go`: poll for the state the test needs, for up to a minute. Their polls end as soon as it is there.
+- `together`: wait for the runs to be in flight together with no limit. If that never happens the environment's idle time-out ends the test with the workflow's stack.
+- `limitraise_test.go`: read the project's config in a callback queued behind the config signal. The environment runs its callbacks in order, each with its workflow task, so nothing waits for real time. (A poll from the handler isn't possible: a query runs on the caller's goroutine and races with the workflow.)
+- `untaken_test.go`: the poll for the slot goes on for up to a minute, and still ends as soon as the slot is back.
 - `slots_cancel_test.go`: the mock waits until the workflow has ended, as in `handback_test.go`.
 
 ## Steps
 
 - [x] The fake check closes the item after a heartbeat was due: the test fails every time
 - [x] Hold the heartbeats until the cancel, and wait for the context with no limit
-- [ ] The other fakes: no short real-time waits
+- [x] The other fakes: no short real-time waits
 
 ## Acceptance criteria
 

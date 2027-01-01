@@ -492,7 +492,7 @@ func TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded(t *testing.T) {
 	w.env.OnActivity("RunFinished", mock.Anything, mock.Anything).Return(func(ctx context.Context, r RunEnd) error {
 		// The project hears of the release on a goroutine of its own.
 		n := w.slotsHeld()
-		for end := time.Now().Add(2 * time.Second); n > 0 && time.Now().Before(end); n = w.slotsHeld() {
+		for end := time.Now().Add(time.Minute); n > 0 && time.Now().Before(end); n = w.slotsHeld() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		mu.Lock()
