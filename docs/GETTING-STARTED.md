@@ -174,7 +174,7 @@ Some tools, such as the wf `plan-work` skill, mark ready issues with the label `
 agent-loop run --dry-run my-project
 ```
 
-This changes nothing, and doesn't need the server running. It lists the issues the loop would pick and in what order, why it would skip the others, the workflows it would start and what it would write to GitHub. With the server running it also shows the claimed items' next actions and the WIP and daily limits; without it, it assumes no limit applies.
+This changes nothing, and doesn't need the server running. It lists the issues the loop would pick and in what order, why it would skip the others, the workflows it would start and what it would write to GitHub. With the server running it also shows the claimed items' next actions and the WIP and daily limits; without it, it assumes no limit applies. It also lists the issues the loop claimed that have no run, which the server takes up again.
 
 ## 5. Start the loop
 
@@ -210,7 +210,7 @@ capabilities = ["x", "agent"]
 
 Then start one worker with `--capabilities agent` and another with `--capabilities agent,x`. The review runs only on the second one, and the other stages run on either. While no healthy worker has `x`, the review waits, the item stays in `in_review`, and `agent-loop board` shows `capable_host agent,x` as the reason. It doesn't time out or use a retry. Start a worker with `x` and it runs at once. A worker adds `docker` to its capabilities itself when the Docker daemon answers; `--capabilities docker` fails if it doesn't.
 
-An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. When only some stages moved to Docker, a worker without `docker` can still take such an item's moved stage. From 0.7.0 it hands the run back before it starts anything, and the run waits for a worker with `docker`: the board shows `capable_host agent,docker` while there is none. This uses no attempt and no second run of the daily limit. Only a run that 0.6.0 had already queued, or one of an item or a mint that stays on 0.6.0, still fails there. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
+An item in progress keeps the capabilities it started with when you change a stage's. Restart the workers after such a change: they then also pick up the runs of those items, if they have the old capabilities, and `docker` too once a stage uses it. The runs use the runner the profile now gives the stage. When only some stages moved to Docker, a worker without `docker` can still take such an item's moved stage. From 0.7.0 it hands the run back before it starts anything, and the run waits for a worker with `docker`: the board shows `capable_host agent,docker` while there is none. This uses no attempt and no second run of the daily limit. Only a run that 0.6.0 had already queued still fails there. A worker you didn't restart stops taking the runs of such items and logs `the profile's stages changed since this worker started: restart it`.
 
 Two limits keep many workers from running too much at once: `limits.agent_runs` in the profile (default 2) caps one project's agent runs at a time, and `[limits] agent_runs` in the deployment config (default 4) caps all projects together. A stage over either limit waits, and the board shows `waiting for an agent-run slot`. A stage that no worker takes within 5 minutes gives its place back, so it doesn't hold up the others while it waits for one.
 
@@ -911,8 +911,9 @@ first, then set up one again with 0.6.0:
    ```
 
 5. Start the server and the workers, as in §5.
-6. On each issue that was in progress, remove the label `in-progress` (and `needs-owner` or `paused`, if it has
-   one) and add `ready`.
+6. 0.6.0 doesn't continue the items that were in progress by itself. On each of those issues, remove the label
+   `in-progress` (and `needs-owner` or `paused`, if it has one) and add `ready`. The ones you leave stay stopped
+   until you run 0.7.0 again.
 
 If your Dockerfile starts from `ghcr.io/mayusuk/agent-loop-base:0.7.0`, change it to `0.6.0`, so that it has the
 `agent-loop-claude` of the version you run. When you upgrade to 0.7.0 again, do it with the same project: 0.7.0

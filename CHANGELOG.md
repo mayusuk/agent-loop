@@ -42,6 +42,12 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 - **`repository_shared`** (#670): two projects can't use the same repository. `init`, `project validate`,
   `project reload`, `server start` and `worker` refuse it and name both projects.
 - **`project reload` names the workers that run older settings** (#669), so you know which ones to restart.
+- **`agent-loop restart <workflow>`** (#704) gets an item, mint or plan going that the new version couldn't take over
+  after an upgrade. An item continues from its last completed stage and a plan from its saved state. A mint is
+  ended, and you run `agent-loop mint` again. The command refuses work that isn't stuck. The server's message, the
+  board and `host check` name the command to run. See "Upgrading" in the guide's §8.
+- **`run --dry-run` lists the items that the loop would take up again** (#705), the ones it claimed that have no run, and
+  counts them in the WIP.
 
 ### Changed
 
@@ -56,6 +62,13 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
   replaced `.git` itself fails (#689).
 - **A stage that no worker takes within 5 minutes gives its agent-run slot back** (#677), so it doesn't hold up the
   others while it waits.
+- **Setting a project up again after `project remove` continues its work** (#705): each issue the loop had in
+  progress goes on from its last completed stage about 2 minutes after the server loads the project, with no label change. One that was
+  paused, aborted, blocked or waiting for you stays so. Open plan proposals and unfinished plans continue too, but
+  a mint that was running doesn't. The project's own pause isn't kept: it starts unpaused.
+- **The board and `host check` show work that waits for another version whatever workers run** (#704), because no
+  worker can help with it. `item pause`, `item resume`, `plan abandon` and `mint` are refused on such work, and name the
+  command that helps.
 - `server start` no longer stops when one project's keys or profile can't be read. It skips that project,
   and stops only when it can load none (#667).
 
@@ -63,8 +76,11 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 
 - **The known issue of 0.6.0** (#650): a worker without Docker that takes a stage which moved to Docker hands the
   run back before it starts anything, and the run waits for a worker with Docker. This uses no attempt
-  and no second run of the daily limit. A run that 0.6.0 had already queued, or one of an item or a mint that stays on
-  0.6.0, still fails there.
+  and no second run of the daily limit. A run that 0.6.0 had already queued still fails there.
+- **Work that a new version can't take over is no longer stuck for good** (#704). The old advice, a worker of the old
+  version or an abort, didn't work. `agent-loop restart` does, and `agent-loop item abort` now works on such an item.
+- **An issue whose run is gone is taken up again** (#705), at the project's next full check (every 10 minutes by default)
+  or when you set up a removed project again. Before, it kept `in-progress` and nothing ran.
 - `server start` no longer exits 1 after an upgrade because waiting work has no worker yet (#680).
 - `agent-loop project remove` can be repeated until the removed project's agent-run slots are free, and exits 1
   until then (#695). Before, they could stay taken for good.
@@ -72,12 +88,6 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 
 ### Known issues
 
-- **An item that a new version can't take over can't be finished by a worker of the old version, nor aborted**
-  (#704), although `server start` says so. This is older than 0.7.0. Every kind of work in the recorded
-  0.6.0 histories moves to 0.7.0, so you're unlikely to meet it on this upgrade. The guide's §8 says what to
-  do instead.
-- **Items in progress stay stopped when you remove a project and set it up again** (#705). On each such
-  issue, remove `in-progress` and add `ready`.
 - **A gate fix that a limit stops can be counted wrongly towards `max_gate_fixes`** (#688). The item can come to
   you with `gate_failed` one try early. After a pause and resume, the coder can also get one try more.
 
