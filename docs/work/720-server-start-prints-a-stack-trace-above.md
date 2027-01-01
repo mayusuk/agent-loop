@@ -27,7 +27,7 @@ When a new version can't take over an item, mint or plan, `agent-loop server sta
 
 - [x] A test that a refused move prints only the refusal: it fails because of the bug
 - [x] `ReplayCheck` gives the SDK a logger, with a test that other warnings and errors keep their level
-- [ ] TECHNICAL-SPEC §6.3: one sentence in "The refusal"
+- [x] TECHNICAL-SPEC §6.3: one sentence in "The refusal"
 
 ## Acceptance criteria
 
