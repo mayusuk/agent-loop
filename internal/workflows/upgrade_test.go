@@ -182,14 +182,10 @@ func TestFR12AC5_ReplayCheckNamesAnEventGivenByID(t *testing.T) {
 	}
 }
 
-// TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity: a 0.4.0
-// item history whose gates-before-review version marker says the old
-// version makes this code skip the gate check the history scheduled, as a
-// change that loses its guard does. The SDK's replayer meets the scheduled
-// activity it has no command for (a workflow panic it reports as an
-// error). ReplayCheck, as server start's move calls it, returns a
-// *ReplayError naming the event (work plan #531 D10, review R5).
-func TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity(t *testing.T) {
+// missingGateCheck is a 0.4.0 item history whose gates-before-review marker
+// says the old version, though it scheduled the gate check.
+func missingGateCheck(t *testing.T) *historypb.History {
+	t.Helper()
 	h := loadHistory(t, filepath.Join("0.4.0", "item_checking.json"))
 	found := false
 	for _, e := range h.Events {
@@ -202,6 +198,18 @@ func TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity(t *testing.T)
 	if !found {
 		t.Fatal("no gates-before-review marker in the history")
 	}
+	return h
+}
+
+// TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity: a 0.4.0
+// item history whose gates-before-review version marker says the old
+// version makes this code skip the gate check the history scheduled, as a
+// change that loses its guard does. The SDK's replayer meets the scheduled
+// activity it has no command for (a workflow panic it reports as an
+// error). ReplayCheck, as server start's move calls it, returns a
+// *ReplayError naming the event (work plan #531 D10, review R5).
+func TestFR12AC5_ReplayCheckRefusesAHistoryMissingAGuardedActivity(t *testing.T) {
+	h := missingGateCheck(t)
 	err := ReplayCheck(h, workflow.Execution{ID: "item/p/3"})
 	var re *ReplayError
 	if !errors.As(err, &re) {
