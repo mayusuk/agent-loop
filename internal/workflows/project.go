@@ -112,6 +112,9 @@ type ProjectState struct {
 	// server's build, until the next mint is known to open no second
 	// proposal (restart.go).
 	LostMint *LostMint `json:",omitempty"`
+	// Restarts are the items and plans whose stuck run the owner ended and
+	// whose new run isn't started yet (restart.go).
+	Restarts []RestartSignal `json:",omitempty"`
 	// ConfigHash names the config the project runs with (ConfigHash), and
 	// ConfigApplied is when the project took it: at a start, or at a config
 	// signal that changed it (TECHNICAL-SPEC §10, work plan #532 D4). The
@@ -637,6 +640,9 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 // of a project with no state, also starts the runs that are missing, before
 // the pick so that the items already claimed come first.
 func (p *projectWF) pass(full bool) {
+	if len(p.st.Restarts) > 0 {
+		p.finishRestarts() // what failed when the signal came
+	}
 	ctx := p.coreCtx()
 	var rep PollReport
 	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals(), Watch: p.watchedPlans()}

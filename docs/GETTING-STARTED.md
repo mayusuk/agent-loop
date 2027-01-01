@@ -792,6 +792,9 @@ command that the message names:
 | A plan whose issues are being created | `agent-loop restart plan/my-project/<plan>` | After about 2 minutes it goes on. Issues it already created aren't created again |
 | A mint | `agent-loop restart mint/my-project` | The mint ends. Wait 2 minutes, then run `agent-loop mint my-project` again. If the ended mint had already opened its plan pull request, `mint` names it: close that first |
 
+An issue that was paused, aborted or waiting for you stays that way after the restart, even if you removed
+its label while it was stuck. The loop's comment on it says which label to remove.
+
 Nothing else of the project stops. `restart` refuses work that isn't stuck, and if it reports a failure,
 run the same command again. To list everything that waits for another version, without the server:
 

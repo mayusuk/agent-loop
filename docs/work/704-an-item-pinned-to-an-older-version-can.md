@@ -3,7 +3,7 @@
 **Issue:** [#704](https://github.com/mayusuk/agent-loop/issues/704) (bug)
 **Branch:** `issue/704-an-item-pinned-to-an-older-version-can`
 **Base:** `origin/main @ daa75f7` (checked before branching)
-**Status:** In progress (steps 6 and 7 wait for #710)
+**Status:** Done
 
 ## Summary
 
@@ -20,7 +20,7 @@ An item, mint or plan that a new version can't take over can be got going again,
 ## Approach
 
 - **Which workflows are stuck** (`internal/projection/moves.go`, `internal/api/build.go`): a run whose last recorded move to the server's build was refused. The build wait shows every pinned workflow of another build, and a refused one on the server's own build, whatever workers run. Hosts no longer count.
-- **The command** (`internal/api/restart.go`, `cmd/agent-loop/restart.go`): `Restart` on the local API. It reads the workflow's latest run from Temporal, refuses unless that run is recorded as stuck, terminates that run by its run ID, and signals the project. `ItemCommand` abort on a stuck item does the same with the abort in the signal; pause, resume, `plan abandon` and `mint` on a stuck workflow are refused and name the command. A run that is already ended and was stuck goes straight to the signal, so a repeat finishes a command that stopped halfway.
+- **The command** (`internal/api/restart.go`, `cmd/agent-loop/client.go`): `Restart` on the local API. It reads the workflow's latest run from Temporal, refuses unless that run is recorded as stuck, terminates that run by its run ID, and signals the project. `ItemCommand` abort on a stuck item does the same with the abort in the signal; pause, resume, `plan abandon` and `mint` on a stuck workflow are refused and name the command. A run that is already ended and was stuck goes straight to the signal, so a repeat finishes a command that stopped halfway.
 - **The project** (`internal/workflows/restart.go`): a new signal `restart`, handled in the main loop, so it never runs beside a supervisor pass.
   - *Item*: #705's step starts the missing run. The start comes first: Temporal refuses it while a run exists, and only a successful one frees what the old run held. So nothing is freed from a newer run. An abort reaches the new run in its input. An item whose claim no longer stands gives back its WIP and slots.
   - *Mint*: matched by run ID. It frees the minter and the slot and keeps the last mint's plan. The next `agent-loop mint` is refused for the heartbeat timeout, and then while a plan proposal is open that the project doesn't know.
@@ -35,8 +35,8 @@ An item, mint or plan that a new version can't take over can be got going again,
 - [x] 3. The API call and the command, `item abort` on a stuck item, and the other commands that a stuck workflow would leave waiting.
 - [x] 4. The project's side for a mint, with the guard for a proposal that is already open.
 - [x] 5. Specs and guide.
-- [ ] 6. After #710: merge `origin/main`; the project's side for items and plans.
-- [ ] 7. After #710: a live test on a Temporal dev server of its own with two projects and two builds.
+- [x] 6. After #710: merge `origin/main`; the project's side for items and plans.
+- [x] 7. After #710: a live test on a Temporal dev server of its own with two projects and two builds.
 
 ## Acceptance criteria
 
@@ -57,6 +57,38 @@ An item, mint or plan that a new version can't take over can be got going again,
 - **D5** [gap] PRODUCT-SPEC FR-9 AC1, AC3, TECHNICAL-SPEC §6.3 "Restart": after a mint was restarted, `mint` is refused for 2 minutes (`mint_stopping`), and then while a plan proposal is open that the project doesn't know (`open_proposal`, naming it). When GitHub can't be asked within 20 seconds it fails and starts nothing. Why: the ended mint's agent can still open its proposal until its worker's next heartbeat, and the next mint has other keys, so it would open a twin.
 - **D6** [gap] TECHNICAL-SPEC §6.3 "The refusal": the texts of the refusal, of the commands' output and of `host check`, as the specs now have them. The abort in the refusal names the project. Why: an item key can be on two boards.
 
+- **D7** [gap] TECHNICAL-SPEC §6.3 "Restart": the project keeps a restarted item or plan in its state until the new run is started, and tries again at each pass. An item whose claim no longer stands starts nothing and gives back what it held. An abort for an item that a full pass already took up goes to the newer run. Why: the run is ended by then, so a start that GitHub or the projection refuses must not be lost, and the owner shouldn't have to repeat the command for it.
+- **D8** [gap] TECHNICAL-SPEC §6.2 "Missing runs", §6.3 "Restart": a plan restarts from its row in `plans` or the project's copy, whichever has the later decision, with the finished items of both. Every stopped materialise that is taken up waits 2 minutes first, also one that #705 takes up after `project remove`. A plan whose row ended starts nothing. Why: a row written by 0.6.0 has no finished items, the copy can be behind the row, and a materialise of the lost run can create issues until its worker's next heartbeat.
+
+## Holds and manual actions on a restarted item
+
+A restarted item goes through #705's step, so the tests listed in `docs/work/705-items-in-progress-aren-t-adopted-when-a.md` cover how each action is read. The tests below show it for a restarted item, in `internal/workflows/restart_work_test.go`. TABLE is `TestFR12AC4_ActionsWhileTheItemWasStuckCount`, which makes each action twice: while the item is stuck, and during the new run's 2-minute wait.
+
+| Hold, or row of FR-12 AC4 | Test for a restarted item |
+|---|---|
+| Hold `paused` | TABLE: `paused` added, removed, and the change merged while paused |
+| Hold `aborted` | TABLE: `aborted` added, removed, and the item or change closed while aborted; `TestFR10AC7_AStuckItemIsAborted` for the command |
+| Hold `blocked` | TABLE: still blocked, the blocker closed, `blocked` removed |
+| Hold `needs-owner` | TABLE: `needs-owner` added and removed |
+| Owner merges the change | TABLE |
+| Owner closes the item | TABLE; `TestFR12AC5_ARestartedItemIsFoundWithoutABoardRow` |
+| Owner closes the change without merging | TABLE, also while aborted |
+| Owner reopens a closed item | None: nothing tells it from an item that never closed (#705) |
+| Owner reopens a closed change | None of its own: #705's `TestFR12AC4_AChangeReopenedMeanwhileIsAdopted` runs the same code |
+| Owner adds `ready` to a claimed item | TABLE |
+| Owner removes `in-progress`, or assigns the item | TABLE, both |
+| Owner adds or removes `needs-owner`, `paused`, `aborted`; removes `blocked` | TABLE, see the holds |
+| Owner pushes while the item is stopped | None of its own: #705's `TestFR12AC4_AHeadPushedWhileHeldAndNoWorkflowRan` runs the same code |
+| Someone else pushes | `TestFR12AC4_ARestartedItemReadsItsChangeAgain` |
+| Manual review | `TestFR12AC4_ARestartedItemReadsItsChangeAgain` |
+| Manual comment's thread resolved, or review dismissed, by a human or by a loop identity | None of its own: the review stage and the merge read the threads from GitHub, as for any item |
+| Label changed by a human who isn't an owner | None of its own: #705 and the feed decide it, and a restart adds no code |
+| Type label, informational labels, comments | None: the restart doesn't read them |
+| Rows for unclaimed items, and for plan proposals | Don't apply: neither has a run that can be stuck |
+| Merge of a fix to an escalated plan | `TestFR12AC5_ARestartedPlanHearsOfTheFix` |
+
+A signal that the stuck run received and never read is lost. Labels count, because the new run reads them. A hold label that the owner removed while the item was stuck is the exception that #705 D5 describes: the claim comment names it.
+
 ## Verification
 
 - `wf.py verify --plan`, `GOOS=linux go build ./...` and `CGO_ENABLED=0 GOOS=darwin go build ./...`.
@@ -68,4 +100,7 @@ None for the owner.
 
 ## Outcome
 
-_Filled in before shipping._
+- All steps and acceptance criteria are done, as in Approach.
+- Live, on a Temporal dev server of the test's own (`TestLiveFR12AC5_RestartOfWorkThatCantMove`, `cmd/agent-loop`; GitHub and Claude are stand-ins): two projects, and an older build whose item and plan workflows don't replay on the new one. The new server names the command for each. One project's item is reviewed again and merged on the pull request it had, after one implement run in all. The other's plan, stopped between its two issues, ends with one of each. An abort whose run was already ended, as if the server had stopped halfway, is completed by running the command. Restarting one project's item leaves the other project's stuck work as it was.
+- The leftovers of #710 (R11 to R13) are done: tests for a merge that closed an item with `in-progress` removed and for an earlier claim's merge, a test for the WIP that the dry run counts, and C1 to C30 in `docs/LIVE-SCENARIO.md`.
+- `CHANGELOG.md` has no section for 0.7.0 yet: the release PR #707 writes it, and has to replace its text on #704.

@@ -43,7 +43,7 @@ type ClaimedItem struct {
 // ClaimedRequest asks for the project's claimed items. Known are the items the
 // project has a workflow for, as far as it knows. Board are items to look at
 // besides the tracker's list: the dry run passes the server's board, because it
-// has no projection.
+// has no projection, and a restart its item.
 type ClaimedRequest struct {
 	Known []string `json:",omitempty"`
 	Board []string `json:",omitempty"`
@@ -266,10 +266,15 @@ func (a *Activities) blockedOn(ctx context.Context, ref ports.ItemRef) (core.Dep
 // second run (FR-2 AC4). The items come in pick order and all of them
 // start, also over the WIP limit, because each holds its claim's slot (FR-2
 // AC3); pick then claims nothing until the limit has room. It reports whether
-// the claimed items could be read.
+// the claimed items could be read. It also finishes the restarts that wait
+// for it (restart.go).
 func (p *projectWF) startMissing() bool {
+	// The run of a restarted item is over, so it isn't a workflow that says
+	// itself when its claim ended.
+	restarts := p.restartedItems()
+	req := ClaimedRequest{Known: slices.DeleteFunc(p.itemIDs(), func(item string) bool { return slices.Contains(restarts, item) }), Board: restarts}
 	var items []ClaimedItem
-	if err := workflow.ExecuteActivity(p.coreCtx(), acts.ClaimedItems, ClaimedRequest{Known: p.itemIDs()}).Get(p.ctx, &items); err != nil {
+	if err := workflow.ExecuteActivity(p.coreCtx(), acts.ClaimedItems, req).Get(p.ctx, &items); err != nil {
 		p.logErr(err)
 		return false
 	}
@@ -279,32 +284,47 @@ func (p *projectWF) startMissing() bool {
 		_, known := p.st.Items[item]
 		in := p.itemInput(it.Plan)
 		in.Missing = true
+		restart := p.restarting(id)
+		in.Abort = restart != nil && restart.Abort
 		err := p.startWorkflow(in)
 		switch {
 		case errors.Is(err, ErrItemRunning):
+			if !known {
+				// The project lost its state, not the item its workflow.
+				p.st.Items[item] = RunningItem{WorkflowID: id, Claim: it.Plan.Plan.Claim - 1}
+			}
+			if in.Abort {
+				// A full pass took the item up before the signal came.
+				p.signal(item, MustSignal(core.OwnerCommand{At: core.At{Time: workflow.Now(p.ctx)}, Command: core.CommandAbort}))
+			}
+			p.restarted(id)
 			if known {
 				continue
 			}
-			// The project lost its state, not the item its workflow.
-			p.st.Items[item] = RunningItem{WorkflowID: id, Claim: it.Plan.Plan.Claim - 1}
 		case err != nil:
 			p.logErr(err)
 			continue
 		default:
 			workflow.GetLogger(p.ctx).Info("claimed item had no workflow: started again", "item", item)
-			if known {
-				// What the lost workflow held or waited for is free.
-				p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
-				delete(p.st.Waiting, item)
-				p.takeBypass(item)
-				p.workflowEnded(id)
+			if known || restart != nil {
+				p.freeItem(item, id)
 			}
+			p.restarted(id)
 		}
 		ri := p.st.Items[item]
 		ri.Types, ri.Created = it.Types, it.Created
 		p.st.Items[item] = ri
 	}
+	p.unclaimedRestarts(items)
 	return true
+}
+
+// freeItem frees what the item's lost workflow held or waited for.
+func (p *projectWF) freeItem(item, id string) {
+	p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
+	delete(p.st.Waiting, item)
+	p.takeBypass(item)
+	p.workflowEnded(id)
 }
 
 func (c ClaimedItem) candidate() core.Candidate {
@@ -351,73 +371,111 @@ func (a *Activities) UnfinishedPlans(ctx context.Context) ([]UnfinishedPlan, err
 	}
 	var out []UnfinishedPlan
 	for i, r := range rows {
-		if r.State == core.StateMintEscalated && i == len(rows)-1 {
-			out = append(out, UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
-				PlanKey: r.PlanKey, Proposal: r.Proposal, Seq: r.Seq, Starts: r.Seq, Escalation: &core.PlanEscalation{Reason: r.Reason, Stage: contract.StageMint}}})
-			continue
+		u, err := a.unfinishedPlan(ctx, r, i == len(rows)-1)
+		if err != nil {
+			return nil, err
 		}
-		if r.PlanKey == "" || r.Proposal == "" {
-			continue
+		if u != nil {
+			out = append(out, *u)
 		}
-		u := UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
-			PlanKey: r.PlanKey, Proposal: r.Proposal, Items: r.Items, Labelled: r.Labelled, Seq: r.Seq, Starts: r.Seq}, Seen: PlanSeen{Change: r.Proposal}}
-		if r.Seen != "" {
-			if err := json.Unmarshal([]byte(r.Seen), &u.Seen); err != nil {
-				return nil, fmt.Errorf("workflows: plan %s: version seen: %w", r.PlanKey, err)
-			}
-		}
-		switch r.State {
-		case core.StatePlanProposed:
-			ch, err := a.Host.Change(ctx, ports.ChangeRef(r.Proposal))
-			if errors.Is(err, ports.ErrNotFound) {
-				logMissingProposal(ctx, r.PlanKey, r.Proposal)
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			at := core.At{Time: a.now()}
-			switch ch.State {
-			case ports.ChangeStateMerged:
-				by := core.RoleOther
-				if ch.MergedBy != nil {
-					by = a.role(*ch.MergedBy)
-				}
-				u.Merged = &core.ChangeMerged{At: at, By: by, Change: r.Proposal}
-			case ports.ChangeStateClosed:
-				u.Closed = &core.ChangeClosed{At: at, By: core.RoleOther, Change: r.Proposal}
-			}
-		case core.StateMaterialiseEscalated:
-			u.Plan.Escalation = &core.PlanEscalation{Reason: r.Reason, Stage: core.StageMaterialise}
-		case core.StateMaterialising:
-		case core.StateMaterialised:
-			ref, err := a.trackingItem(ctx, PlanCommentRequest{Action: core.RecordPlan{Proposal: r.Proposal}, WorkflowID: PlanWorkflowID(a.Project, r.PlanKey)})
-			if errors.Is(err, ports.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if ref == "" {
-				continue
-			}
-			it, err := a.Tracker.Item(ctx, ports.ItemRef(ref))
-			if errors.Is(err, ports.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if closed(it) {
-				continue
-			}
-			u.Plan.Tracking = ref
-		default:
-			continue
-		}
-		out = append(out, u)
 	}
 	return out, nil
+}
+
+// PlanLeft is what the plans table has of one plan.
+type PlanLeft struct {
+	// Found: the table has the plan, and Seq is its last decision. Plan is nil
+	// when it needs nothing more.
+	Found bool
+	Seq   int             `json:",omitempty"`
+	Plan  *UnfinishedPlan `json:",omitempty"`
+}
+
+// PlanLeft reads one plan as UnfinishedPlans does, for a restart.
+func (a *Activities) PlanLeft(ctx context.Context, key string) (PlanLeft, error) {
+	if a.Projection == nil {
+		return PlanLeft{}, nil
+	}
+	rows, err := a.Projection.Plans(ctx, a.Project)
+	if err != nil {
+		return PlanLeft{}, err
+	}
+	for _, r := range slices.Backward(rows) {
+		if r.PlanKey == key {
+			u, err := a.unfinishedPlan(ctx, r, false)
+			return PlanLeft{Found: true, Seq: r.Seq, Plan: u}, err
+		}
+	}
+	return PlanLeft{}, nil
+}
+
+// unfinishedPlan is a plan's row as what is left to do for it, or nil. last:
+// it is the project's last row.
+func (a *Activities) unfinishedPlan(ctx context.Context, r projection.PlanRow, last bool) (*UnfinishedPlan, error) {
+	if r.State == core.StateMintEscalated && last {
+		return &UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
+			PlanKey: r.PlanKey, Proposal: r.Proposal, Seq: r.Seq, Starts: r.Seq, Escalation: &core.PlanEscalation{Reason: r.Reason, Stage: contract.StageMint}}}, nil
+	}
+	if r.PlanKey == "" || r.Proposal == "" {
+		return nil, nil
+	}
+	u := UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
+		PlanKey: r.PlanKey, Proposal: r.Proposal, Items: r.Items, Labelled: r.Labelled, Seq: r.Seq, Starts: r.Seq}, Seen: PlanSeen{Change: r.Proposal}}
+	if r.Seen != "" {
+		if err := json.Unmarshal([]byte(r.Seen), &u.Seen); err != nil {
+			return nil, fmt.Errorf("workflows: plan %s: version seen: %w", r.PlanKey, err)
+		}
+	}
+	switch r.State {
+	case core.StatePlanProposed:
+		ch, err := a.Host.Change(ctx, ports.ChangeRef(r.Proposal))
+		if errors.Is(err, ports.ErrNotFound) {
+			logMissingProposal(ctx, r.PlanKey, r.Proposal)
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		at := core.At{Time: a.now()}
+		switch ch.State {
+		case ports.ChangeStateMerged:
+			by := core.RoleOther
+			if ch.MergedBy != nil {
+				by = a.role(*ch.MergedBy)
+			}
+			u.Merged = &core.ChangeMerged{At: at, By: by, Change: r.Proposal}
+		case ports.ChangeStateClosed:
+			u.Closed = &core.ChangeClosed{At: at, By: core.RoleOther, Change: r.Proposal}
+		}
+	case core.StateMaterialiseEscalated:
+		u.Plan.Escalation = &core.PlanEscalation{Reason: r.Reason, Stage: core.StageMaterialise}
+	case core.StateMaterialising:
+	case core.StateMaterialised:
+		ref, err := a.trackingItem(ctx, PlanCommentRequest{Action: core.RecordPlan{Proposal: r.Proposal}, WorkflowID: PlanWorkflowID(a.Project, r.PlanKey)})
+		if errors.Is(err, ports.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ref == "" {
+			return nil, nil
+		}
+		it, err := a.Tracker.Item(ctx, ports.ItemRef(ref))
+		if errors.Is(err, ports.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if closed(it) {
+			return nil, nil
+		}
+		u.Plan.Tracking = ref
+	default:
+		return nil, nil
+	}
+	return &u, nil
 }
 
 func logMissingProposal(ctx context.Context, plan, proposal string) {
@@ -453,7 +511,7 @@ func (p *projectWF) startPlans() bool {
 			_, err := p.startPlan(s, nil, u.Seen)
 			p.logErr(err)
 		case core.StateMaterialising:
-			p.materialiseAgain(s, u.Seen)
+			p.logErr(p.materialiseAgain(s, u.Seen))
 		default:
 			p.st.Plans = append(p.st.Plans, s)
 			if u.Merged != nil {
@@ -467,26 +525,36 @@ func (p *projectWF) startPlans() bool {
 	return true
 }
 
+// keepPlan puts the plan in the planning state, in place of the one there.
+func (p *projectWF) keepPlan(s core.PlanState) {
+	if i := slices.IndexFunc(p.st.Plans, func(x core.PlanState) bool { return x.PlanKey == s.PlanKey }); i >= 0 {
+		p.st.Plans[i] = s
+		return
+	}
+	p.st.Plans = append(p.st.Plans, s)
+}
+
 // materialiseAgain runs a materialise whose workflow is gone once more, as
-// after a crash (FR-16 AC1). Materialise creates each item once (FR-17 AC3).
-func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) {
+// after a crash (FR-16 AC1). Materialise creates each item once (FR-17 AC3);
+// the new workflow waits, so that two runs never create side by side.
+func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) error {
 	lost := s
 	lost.Run = &core.PlanRun{Stage: core.StageMaterialise, Attempt: 1, RunID: "lost"}
 	next, actions := core.DecidePlan(lost, core.StageCrashed{At: core.At{Time: workflow.Now(p.ctx)}, RunID: lost.Run.RunID}, p.cfg.Item.Policy)
 	i := slices.IndexFunc(actions, func(a core.Action) bool { _, ok := a.(core.Materialise); return ok })
 	if i < 0 {
-		return
+		return nil
 	}
 	run := actions[i].(core.Materialise)
-	started, err := p.startPlan(next, &run, seen)
-	p.logErr(err)
+	started, err := p.startPlan(next, &run, seen, afterHeartbeat)
 	if !started {
 		next = s // its workflow runs: the next plan_state signal updates it
 	}
-	p.st.Plans = append(p.st.Plans, next)
+	p.keepPlan(next)
 	if started {
 		planActions(p.ctx, p.cfg.Name, next, seen, actions, "", PlanWorkflowID(p.cfg.Name, next.PlanKey))
 	}
+	return err
 }
 
 // claimText is the comment of a claim that takes an item up again.
