@@ -2,18 +2,18 @@
 
 **Issue:** [#675](https://github.com/mayusuk/agent-loop/issues/675) (feature)
 **Branch:** `issue/675-spec-follow-up-from-665-specs-several`
-**Base:** `origin/main @ 952c42b` (checked before branching)
+**Base:** `origin/main @ 952c42b` (checked before branching), with `0ea58cf` merged in
 **Status:** Done
 
 ## Summary
 
-Folds the decisions of the 0.7.0 spec follow-ups into the specs, as the rules the merged code follows: #675 (from #665), #678 (#667), #681 (#666), #684 (#650), #686 (#668), #692 (#669), #696 (#670), #698 (#695), #701 (#671), #709 (#705), #712 (#694) and #714 (#704). Docs only.
+Folds the decisions of the 0.7.0 spec follow-ups into the specs, as the rules the merged code follows: #675 (from #665), #678 (#667), #681 (#666), #684 (#650), #686 (#668), #692 (#669), #696 (#670), #698 (#695), #701 (#671), #706 (#672), #709 (#705), #712 (#694) and #714 (#704). Docs only.
 
 ## Context
 
 - Earlier folds: #266, #466, #605, #610, #643. The last one is the model for this plan.
 - The pull requests since 0.6.0 changed the specs as they went, and later ones replaced decisions of earlier ones. So each entry was checked against the specs and the code on `origin/main`, and only the final behaviour is written.
-- `main` is frozen for 0.7.0. This change merges after v0.7.0 is tagged and after PR #707, which changes the user docs.
+- `main` is frozen for 0.7.0. This change merges after v0.7.0 is tagged. PR #707, which changes the user docs, is merged.
 
 ## Approach
 
@@ -23,6 +23,7 @@ PRODUCT-SPEC is "PRODUCT", INTEGRATION-SPEC "INT" and TECHNICAL-SPEC "TECH". The
 - **folded:** this change adds the rule, or the part of it that was missing.
 - **replaced:** a later decision took its place, and the specs have the later one.
 - **left open:** the owner has to decide.
+- **not for the specs:** a record of the release or a matter of the user guide.
 
 | Issue | ID | Result | Where |
 |---|---|---|---|
@@ -60,7 +61,7 @@ PRODUCT-SPEC is "PRODUCT", INTEGRATION-SPEC "INT" and TECHNICAL-SPEC "TECH". The
 | #681 | D3 | folded | TECH §6.4 "The shared queues of 0.6.0", "Queues of items in progress" |
 | #681 | D4 | folded | TECH §6.4 "The shared queues of 0.6.0", "Queues of items in progress" |
 | #681 | D5 | replaced by #686 D1 | TECH §6.3 "A queue with work and no new worker" |
-| #681 | D6 | not for the specs | `docs/GETTING-STARTED.md` §8 "Going back to 0.6.0", on the branch of PR #707 |
+| #681 | D6 | not for the specs | `docs/GETTING-STARTED.md` §8 "Going back to 0.6.0" (PR #707) |
 | #681 | D7 | folded | TECH §14 "Upgrade test" |
 | #684 | D1 | folded | TECH §6.4 "The Docker hand-back", "Older histories" |
 | #684 | D2 | folded | TECH §6.4 "The Docker hand-back", "At most once" |
@@ -70,7 +71,7 @@ PRODUCT-SPEC is "PRODUCT", INTEGRATION-SPEC "INT" and TECHNICAL-SPEC "TECH". The
 | #686 | D2 | folded | TECH §10 `hosts`. #692 D1 replaced its `failed` and `reason` by an entry for each worker |
 | #686 | D3 | folded | TECH §10 "A project that isn't loaded". Since #692 D1 the reason goes as soon as its own worker has loaded the project |
 | #686 | D4 | folded | TECH §10 "A project that isn't loaded" |
-| #686 | D5 | folded | TECH §6.4 "Loading projects" and the host paragraph. For a project that is opened while the worker runs, the code differs (see "Code and decisions") |
+| #686 | D5 | left open | The code differs for a project that is opened while the worker runs (D1 below). TECH §6.4 "Loading projects" says what it does today and that this is open. The rest of the entry is folded there and in the host paragraph |
 | #686 | D6 | done by #689 |  |
 | #686 | D7 | folded | TECH §6.4 "A queue per project" |
 | #686 | D8 | covered | TECH §6.3 "A run that no worker takes", §10 `stage_runs` |
@@ -105,6 +106,12 @@ PRODUCT-SPEC is "PRODUCT", INTEGRATION-SPEC "INT" and TECHNICAL-SPEC "TECH". The
 | #701 | D6 | covered | TECH §14 "Several projects", "Resets", "Retries", "The result" |
 | #701 | D7 | folded | TECH §14 "Several projects" |
 | #701 | D8 | covered | TECH §14 "Several projects", as the rule is today. #703 stays open |
+| #706 | D1 | covered | TECH §6.3 "The refusal", "Restart", PRODUCT FR-12 AC5, D55 |
+| #706 | D2 | covered | TECH §6.2 "Missing runs", PRODUCT FR-12 AC1 |
+| #706 | D3 | folded | TECH §6.3 "Going back from 0.7.0 to 0.6.0". Items that were left need no second setup after the next upgrade, only plans do (finding R8 of the review of #707) |
+| #706 | D4 | not for the specs | Which known issues the 0.7.0 changelog lists |
+| #706 | D5 | not for the specs | Why PR #707 doesn't close #672. TECH §14 "Release step" has the corpus rule |
+| #706 | D6 | not for the specs | Which commands of the guide weren't run for PR #707 |
 | #709 | D1 | folded | TECH §6.2 "Which items", PRODUCT FR-12 AC1 |
 | #709 | D2 | folded | TECH §6.2 "What happened meanwhile", INT §8.3 |
 | #709 | D3 | covered | TECH §6.1, INT §6.5 |
@@ -137,10 +144,6 @@ Sentences that a rule contradicted, corrected as well:
 - TECH §11 `run --dry-run` said that only the candidates are listed without a server (#709 D12).
 - TECH §14 said that the upgrade test uses four projects (#681 D7).
 
-### Code and decisions
-
-One decision isn't what the code does in every case. #686 D5 says that a Temporal worker that can't start ends the whole worker process, whichever project it was for. That holds when the process starts. Since #669, a project that is opened while the worker runs is skipped instead, and tried again, when one of its queues can't be started (`liveProjects.open`). TECH §6.4 describes the code. The rest of D5 holds: a Temporal worker that stops with a fatal error always ends the process.
-
 ## Steps
 
 - [x] TECHNICAL-SPEC
@@ -153,7 +156,7 @@ Every decision in the listed issues is in the specs, marked as covered or replac
 
 ## Decisions
 
-None.
+- **D1** [open] TECHNICAL-SPEC §6.4 "Loading projects" (#686 D5): #686 D5 says that a Temporal worker that can't start ends the whole worker process, whichever project it was for. The code does that only when the process starts. Since #669, a project that is opened while the worker runs is skipped instead, and tried again, when one of its queues can't be started (`liveProjects.open`), and no decision of #669 records the change. The owner hasn't ruled yet whether the code or the decision is right. Until then §6.4 says what the code does and that this is open, and #686 stays open. Why: the specs describe the merged code, and a recorded decision isn't replaced without the owner. A Temporal worker that stops with a fatal error always ends the process, as #686 D5 says.
 
 ## Verification
 
@@ -162,9 +165,10 @@ None.
 ## Risks and open questions
 
 - For the owner: how soon must a handler or check stop after its item closes (#712 D1)? #712 stays open.
-- For the owner to confirm: #686 D5 as the code has it since #669 (above).
-- #681 D6 is about the user guide. PR #707 has it, so #681 is settled once that is merged, which is before this change.
+- For the owner: when a queue of a project that is opened while the worker runs can't be started, should the worker skip the project, as today, or end the process (D1, #686 D5)? #686 stays open.
 
 ## Outcome
 
-Done as in Approach. No decision contradicts PRODUCT-SPEC, and no ID changed. #712 stays open for D1. All other issues are settled, #681 together with PR #707. The user docs don't change here: nothing a user sees does.
+Done as in Approach. No decision contradicts PRODUCT-SPEC, and no ID changed. #712 stays open for D1, and #686 for D5 (D1 here), because the owner hasn't answered either. All other issues are settled. The user docs don't change here: nothing a user sees does.
+
+Review round 1: R1 recorded the #686 D5 question as D1 and keeps #686 open. R2 and R3 corrected the `run --dry-run` line (TECH §11) and the definition of a missing run (PRODUCT FR-12 AC1). Nothing was pushed back. #706 was added after the review.
