@@ -75,5 +75,5 @@ Done as planned. A limit that stops a gate or environment fix never makes it a s
 - **The guard.** Nine histories, recorded by the code of 952c42b, replay. With the guard taken out, all nine fail to replay. The ninth is a run that began with a count of -1, for D4. `OldFixCount` was also compared with the core of 952c42b in 6,000 random runs of up to 90 events, environments and pauses included: each state and action was the same. That comparison needed a copy of the old core and isn't committed.
 - The new code ran every scene on a Temporal dev server too.
 - **Follow-up:** #719, a fix that is admitted after a resume isn't counted. It is older than this issue, and no limit is part of it.
-- **No changelog entry and no change to the guide:** release PR #707 is changing both. The guide doesn't say how fixes are counted, so it needs none.
+- **No changelog entry and no change to the guide:** the changelog of 0.7.0 (release PR #707) rightly lists #688 as a known issue, and there is no section for the next release yet. That one should list it as fixed. The guide doesn't say how fixes are counted, so it needs no change.
 - **Review round 1 of PR #722:** R1 was right and led to D4, with `TestFR6AC11_FR3AC6_ACountBelowZeroEndsAtContinueAsNew` and the ninth history. Nothing was pushed back.
