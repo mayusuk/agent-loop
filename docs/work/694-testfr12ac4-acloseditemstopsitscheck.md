@@ -29,7 +29,7 @@
 - `verify_test.go`: the fake check closes the item only after a heartbeat was due, which is the order that failed, so the test no longer depends on which comes first. The heartbeat hook sends nothing until the test environment reports the cancel (`SetOnActivityCanceledListener`), and then calls the real hook. The check waits for its context alone. What the test asserts stays.
 - `together`: wait for the runs to be in flight together with no limit. If that never happens the environment's idle time-out ends the test with the workflow's stack.
 - `limitraise_test.go`: read the project's config in a callback queued behind the config signal. The environment runs its callbacks in order, each with its workflow task, so nothing waits for real time. (A poll from the handler isn't possible: a query runs on the caller's goroutine and races with the workflow.)
-- `untaken_test.go`: the poll for the slot goes on for up to a minute, and still ends as soon as the slot is back.
+- `untaken_test.go`: the poll for the slot goes on for up to 30 s, and still ends as soon as the slot is back. The test gives its environment an idle time-out of one minute, so that a slot that stays held fails the assertion and doesn't panic at the usual 10 s (corrected in #700, finding R1 of the review of #713).
 - `slots_cancel_test.go`: the mock waits until the workflow has ended, as in `handback_test.go`.
 
 ## Steps

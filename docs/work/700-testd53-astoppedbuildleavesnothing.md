@@ -2,12 +2,12 @@
 
 **Issue:** [#700](https://github.com/mayusuk/agent-loop/issues/700) (bug)
 **Branch:** `issue/700-testd53-astoppedbuildleavesnothing`
-**Base:** `origin/main @ 0e8e45b` (checked before branching)
+**Base:** `origin/main @ 0e8e45b` (checked before branching), rebased onto `51b85b7`
 **Status:** Draft
 
 ## Summary
 
-`TestD53_AStoppedBuildLeavesNothing` could stop the fake `docker build` before it was ready for SIGTERM, and gave it only 300 ms to react. On a busy machine it then failed with "docker build got no SIGTERM". The test now waits for the fake to be ready and no longer depends on how fast it reacts. Separately, the tunnel tests' `startTunnel` gets the same wait for Node as the egress proxy's helper (finding R1 of the review of #711). Only test code changes.
+`TestD53_AStoppedBuildLeavesNothing` could stop the fake `docker build` before it was ready for SIGTERM, and gave it only 300 ms to react. On a busy machine it then failed with "docker build got no SIGTERM". The test now waits for the fake to be ready and no longer depends on how fast it reacts. Separately, the tunnel tests' `startTunnel` gets the same wait for Node as the egress proxy's helper (finding R1 of the review of #711), and the test `TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded` can report its own failure again (finding R1 of the review of #713). Only tests and a work plan change.
 
 ## Context
 
@@ -20,10 +20,11 @@
 - The product isn't at fault: `dockerGroup` sends the whole group SIGTERM, and SIGKILL after the grace, as TECHNICAL-SPEC §7.2 says. A real CLI that is stopped before it handles SIGTERM just ends.
 - The issue's other suspect, the 2 s for the plugin to end after the build returns, wasn't seen failing. It is real time for the kernel and init to end a killed process, so it can be longer at no cost.
 - `startTunnel` (`internal/runners/tunnel_test.go`) polls for the `ready` file for about 10 s, doesn't notice an exit, and reports only "the tunnel didn't listen".
+- `TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded` (`internal/workflows/untaken_test.go`) polls for a minute, but its test environment panics after 10 idle seconds. So a slot released too late ended the package's run with a panic, and not with the test's own message.
 
 ## Approach
 
-Test code only.
+Tests only, and one sentence of the work plan of #694.
 
 `docker_build_test.go`:
 
@@ -33,18 +34,22 @@ Test code only.
   - The plugin ignores SIGTERM, grace 300 ms: the plugin is gone, so the group got SIGKILL. It doesn't check `build-term`, since the CLI may be killed first.
 - The plugin gets 30 s to be gone, and is killed if the test fails, so a failure leaves no process behind.
 
-`tunnel_test.go`, as its own commit: a `runTunnel` that returns an error, as `runEgress` does. The wait ends on the `ready` file, the exit of either side, or one minute, and the error carries both sides' stderr.
+`tunnel_test.go`, as its own commit: a `runTunnel` that returns an error, as `runEgress` does. The wait ends on the `ready` file, the exit of either side, or one minute, and the error carries both sides' exit and stderr: one side's exit ends the other, so naming one could name the wrong one.
+
+`untaken_test.go`, as its own commit: an idle time-out of one minute for this test, and a poll of up to 30 s. The work plan of #694 is corrected to match.
 
 ## Steps
 
 - [x] Stop the build only when the fake is ready, and don't time its reaction
 - [x] `startTunnel` waits for Node as `startEgressWith` does, with a test for an exit (R1 of #711)
+- [x] The late-slot test fails its assertion and doesn't panic (R1 of #713)
 
 ## Acceptance criteria
 
 - The cause is named, with the assertion that failed.
 - The test passes 50 times in a row under load, and still fails when a stopped build leaves its plugin running or gets no SIGTERM.
 - From R1 of #711: `startTunnel` waits as long as `startEgressWith`, ends the wait when a side exits, and gives the cause.
+- From R1 of #713: a slot released too late fails the test's assertion, and the package's other tests still run.
 
 ## Decisions
 
