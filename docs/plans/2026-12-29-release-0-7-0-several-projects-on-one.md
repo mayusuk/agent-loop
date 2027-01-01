@@ -62,7 +62,7 @@ Sources read: PRODUCT-SPEC FR-11, FR-14, FR-15, FR-16, §11.3, §12; TECHNICAL-S
 ## Risks and open questions
 
 - T2 changes the queue of activities in running workflows. If the recorded 0.6.0 histories don't replay with the new names, the change goes behind `workflow.GetVersion`, and running workflows keep the shared queues until they end.
-- An item that can't be moved from 0.6.0 needs a 0.6.0 worker, which refuses a deployment config with two projects. T9 documents running it with `--config` and a copy of the config that has only its project.
+- An item, mint or plan that can't be moved from 0.6.0 gets no further by itself, and a 0.6.0 worker can't help, because no worker runs workflows. #704 adds `agent-loop restart <workflow>` for it (PRODUCT-SPEC D55).
 - More queues mean more long polls. T4 measures the pollers of a worker with several projects and caps them per queue if needed.
 - On macOS the Keychain trusts one signed build. A running worker of another build can't read a new project's keys, so it skips the project and says to run `agent-loop sign`.
 - The live test in T8 uses real Claude runs on two repositories, so it adds time and usage to the release gate.
@@ -163,7 +163,7 @@ Add `TestScenario11_3_Step12_...` in `internal/workflows` or `cmd/agent-loop` wi
 - A gate run that skips the step can't report success for a minor release.
 
 ### T9: Docs, changelogs and the 0.7.0 release (#672)
-Update `docs/GETTING-STARTED.md`: the version line, adding a second project (§3), the board and hosts (§5, §6), removing a project, which settings still need a worker restart (§7), and upgrading from 0.6.0, with the 0.6.0 worker for an item that can't be moved (§8). Update "Where it stands today" in `README.md`, and both `docs/assets/loop-*.svg` if the picture changes. Add `## 0.7.0` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, and set `Release` in `handlers/cmd/agent-loop-claude/main.go`. After the release, record the 0.7.0 corpus with `scripts/record-histories.sh`, as #661 did for 0.6.0.
+Update `docs/GETTING-STARTED.md`: the version line, adding a second project (§3), the board and hosts (§5, §6), removing a project, which settings still need a worker restart (§7), and upgrading from 0.6.0, with `agent-loop restart` for work that can't be moved (§8, #704). Update "Where it stands today" in `README.md`, and both `docs/assets/loop-*.svg` if the picture changes. Add `## 0.7.0` to `CHANGELOG.md` and `handlers/CHANGELOG.md`, and set `Release` in `handlers/cmd/agent-loop-claude/main.go`. After the release, record the 0.7.0 corpus with `scripts/record-histories.sh`, as #661 did for 0.6.0.
 
 **Depends on:** T8
 
