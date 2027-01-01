@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,7 +198,8 @@ func c21(s *suite) {
 }
 
 // c22: Proposals lists the coder's proposals on plan branches, open or
-// closed, and nothing else (§8.3, #157 D1).
+// closed, and nothing else (§8.3, #157 D1). OpenProposals lists the same ones
+// while they are open.
 func c22(s *suite) {
 	e := s.env()
 	ctx := s.ctx()
@@ -205,6 +207,21 @@ func c22(s *suite) {
 	s.must(err)
 	plan := planKey("c22")
 	prop, _ := s.proposal(plan, map[string]string{"plans/" + plan + "/plan.md": "p\n"})
+	open := func() []ports.ChangeRef {
+		cs, err := e.Host.OpenProposals(ctx)
+		s.must(err)
+		var out []ports.ChangeRef
+		for _, c := range cs {
+			if c.State != ports.ChangeStateOpen || c.Plan == "" {
+				s.t.Errorf("OpenProposals lists %+v, want open proposals with a plan", c)
+			}
+			out = append(out, c.Ref)
+		}
+		return out
+	}
+	if got := open(); !slices.Contains(got, prop) {
+		s.t.Errorf("OpenProposals = %v, want the open proposal %s", got, prop)
+	}
 	s.must(e.Driver.CloseChange(e.Owner, prop))
 
 	it := s.item(ports.MarkerReady, ports.MarkerTypeFeature)
@@ -212,8 +229,11 @@ func c22(s *suite) {
 	human := e.BranchPrefix + "plan/" + planKey("c22-human")
 	_, err = e.Driver.PushFiles(e.Owner, human, map[string]string{"plans/x/plan.md": "h\n"})
 	s.must(err)
-	_, err = e.Driver.OpenChange(e.Owner, "", human)
+	stray, err := e.Driver.OpenChange(e.Owner, "", human)
 	s.must(err)
+	if got := open(); slices.Contains(got, prop) || slices.Contains(got, stray) {
+		s.t.Errorf("OpenProposals = %v, want neither the closed proposal %s nor the human's change %s", got, prop, stray)
+	}
 
 	after, err := e.Host.Proposals(ctx)
 	s.must(err)

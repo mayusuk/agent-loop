@@ -158,7 +158,7 @@ func TestFR12AC5_ServerStartMovesPinnedWorkflows(t *testing.T) {
 	}
 	wantOut := "moved item/p/42 from 0.4.0 to 0.5.0\n" +
 		"can't move item/p/7 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: " + refused.Event +
-		". Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 7).\n" +
+		". To continue the item from its last completed stage, run agent-loop restart item/p/7. To abort it, run agent-loop item abort --project p 7.\n" +
 		"moved mint/p from 0.4.0 to 0.5.0\n" +
 		"moved plan/p/003-auth from 0.4.0 to 0.5.0\n"
 	if out.String() != wantOut || errOut.Len() != 0 {
@@ -168,7 +168,7 @@ func TestFR12AC5_ServerStartMovesPinnedWorkflows(t *testing.T) {
 		t.Fatalf("notifications %+v, want one", n.sent)
 	}
 	if got := n.sent[0]; got.Project != "p" || got.Item != "7" || got.Reason != "build_replay_failed" ||
-		!strings.Contains(got.Message, refused.Event) || !strings.Contains(got.Message, "agent-loop item abort 7") || got.Key == "" {
+		!strings.Contains(got.Message, refused.Event) || !strings.Contains(got.Message, "agent-loop restart item/p/7") || got.Key == "" {
 		t.Fatalf("notification %+v", got)
 	}
 	for _, c := range []struct {
@@ -274,9 +274,10 @@ func TestFR12AC5_RefusalNamesTheWorkflowsProject(t *testing.T) {
 	if len(n.sent) != 2 || n.sent[0].Project != "p" || n.sent[0].Item != "" || n.sent[1].Project != "q" || n.sent[1].Item != "" {
 		t.Fatalf("notifications %+v", n.sent)
 	}
-	want := "can't move mint/p from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e1. Run an agent-loop 0.4.0 worker until it ends.\n"
-	if !strings.HasPrefix(out.String(), want) {
-		t.Fatalf("stdout %q, want it to start %q", out.String(), want)
+	want := "can't move mint/p from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e1. To end the mint, run agent-loop restart mint/p. To mint again after that, close its plan proposal if it opened one, and run agent-loop mint p.\n" +
+		"can't move plan/q/003-auth from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e2. To continue the plan from its saved state, run agent-loop restart plan/q/003-auth.\n"
+	if out.String() != want {
+		t.Fatalf("stdout %q, want %q", out.String(), want)
 	}
 }
 
@@ -377,8 +378,8 @@ func TestFR12AC5_WorkflowThatChangedOnItsOldBuildIsMovedBack(t *testing.T) {
 	if !reflect.DeepEqual(m.moved, wantMoved) || !reflect.DeepEqual(m.rechecked, []string{"item/p/7", "item/p/8", "item/p/9", "item/p/42"}) {
 		t.Fatalf("moved %v, rechecked %v", m.moved, m.rechecked)
 	}
-	wantOut := "can't move item/p/7 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 7).\n" +
-		"can't move item/p/8 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. It is still pinned to 0.5.0, because moving it back to 0.4.0 failed (override denied); the next start tries again. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 8).\n" +
+	wantOut := "can't move item/p/7 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. To continue the item from its last completed stage, run agent-loop restart item/p/7. To abort it, run agent-loop item abort --project p 7.\n" +
+		"can't move item/p/8 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: e-late. It is still pinned to 0.5.0, because moving it back to 0.4.0 failed (override denied); the next start tries again. To continue the item from its last completed stage, run agent-loop restart item/p/8. To abort it, run agent-loop item abort --project p 8.\n" +
 		"moved item/p/9 from 0.4.0 to 0.5.0\n" +
 		"moved item/p/42 from 0.4.0 to 0.5.0\n"
 	if out.String() != wantOut {
@@ -418,7 +419,7 @@ func TestFR12AC5_WorkflowThatChangedOnItsOldBuildIsMovedBack(t *testing.T) {
 	if err := MovePinned(ctx, m3, db, n, "0.5.0", func() time.Time { return moveNow.Add(2 * time.Hour) }, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if want := "moved item/p/8 back from 0.5.0 to 0.4.0, since its history doesn't replay on 0.5.0. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 8).\n"; out.String() != want || !reflect.DeepEqual(m3.moved, []string{"item/p/8@run-item/p/8->0.4.0"}) {
+	if want := "moved item/p/8 back from 0.5.0 to 0.4.0, since its history doesn't replay on 0.5.0. To continue the item from its last completed stage, run agent-loop restart item/p/8. To abort it, run agent-loop item abort --project p 8.\n"; out.String() != want || !reflect.DeepEqual(m3.moved, []string{"item/p/8@run-item/p/8->0.4.0"}) {
 		t.Fatalf("third start: stdout %q, moved %v", out.String(), m3.moved)
 	}
 	if len(n.sent) != 2 || len(logLines(t, db, "p", "8")) != 1 {

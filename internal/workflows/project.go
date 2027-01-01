@@ -108,6 +108,15 @@ type ProjectState struct {
 	// refuse, once (work plan #178 D7). Only an item on code before #637
 	// signals it; any other sends it with its request (AdmitRequest.Bypass).
 	HoldBypass []string `json:",omitempty"`
+	// LostMint is set when the owner ended a mint that couldn't move to the
+	// server's build, until the next mint is known to open no second
+	// proposal (restart.go).
+	LostMint *LostMint `json:",omitempty"`
+	// MintSlots: what the lost mint held or waited for isn't freed yet.
+	MintSlots bool `json:",omitempty"`
+	// Restarts are the items and plans whose stuck run the owner ended and
+	// whose new run isn't started yet (restart.go).
+	Restarts []RestartSignal `json:",omitempty"`
 	// ConfigHash names the config the project runs with (ConfigHash), and
 	// ConfigApplied is when the project took it: at a start, or at a config
 	// signal that changed it (TECHNICAL-SPEC §10, work plan #532 D4). The
@@ -178,11 +187,11 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	// The mint Update handler is set before anything blocks, so a mint
 	// sent as the workflow starts is not rejected as unknown; it waits
 	// until the state is built (review R7).
-	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context) (MintReply, error) {
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context, req MintRequest) (MintReply, error) {
 		if err := workflow.Await(ctx, func() bool { return p.ready }); err != nil {
 			return MintReply{}, err
 		}
-		return p.mint(ctx)
+		return p.mint(ctx, req)
 	}); err != nil {
 		return err
 	}
@@ -224,6 +233,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
 	providerWait := workflow.GetSignalChannel(ctx, SignalProviderWait)
 	config := workflow.GetSignalChannel(ctx, SignalConfig)
+	restart := workflow.GetSignalChannel(ctx, SignalRestart)
 	// rearm sets the timers whose settings a config signal changed; it is
 	// set once the timers exist.
 	var rearm func(old ProjectConfig)
@@ -253,6 +263,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				}
 				p.slotReleased(rel)
 			}
+			p.freeLostMint()
 			p.admit(r)
 		case spent:
 			var s SpendReport
@@ -336,10 +347,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			if p.configSignal(s) {
 				rearm(old)
 			}
+		case restart:
+			var s RestartSignal
+			if !recv(ctx, c, &s, async) {
+				return false
+			}
+			p.restart(s)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config, restart}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -387,6 +404,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, p.loc).Sub(now))
 		})
 		sel.Select(ctx)
+		p.freeLostMint()
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			if reconcile {
 				p.pass(true)
@@ -626,6 +644,9 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 // of a project with no state, also starts the runs that are missing, before
 // the pick so that the items already claimed come first.
 func (p *projectWF) pass(full bool) {
+	if len(p.st.Restarts) > 0 {
+		p.finishRestarts() // what failed when the signal came
+	}
 	ctx := p.coreCtx()
 	var rep PollReport
 	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals(), Watch: p.watchedPlans()}

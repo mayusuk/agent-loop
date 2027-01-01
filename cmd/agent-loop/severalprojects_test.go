@@ -157,7 +157,7 @@ func TestFR15AC8_CommandsOfTheWholeDeployment(t *testing.T) {
 		return []api.PinnedWorkflow{{WorkflowID: "item/widgets/1", Type: "ItemWorkflow", BuildID: "0.6.0"}, {WorkflowID: "item/gadgets/1", Type: "ItemWorkflow", BuildID: "0.6.0"}}, nil
 	})
 	var out bytes.Buffer
-	if code, err := hostCheck(context.Background(), pinned, two.db, "0.7.0", testNow, &out); err != nil || code != 1 ||
+	if code, err := hostCheck(context.Background(), pinned, two.db, "0.7.0", &out); err != nil || code != 1 ||
 		!strings.Contains(out.String(), "item/gadgets/1") || !strings.Contains(out.String(), "item/widgets/1") {
 		t.Errorf("host check: exit %d, %v\n%s\nwant both items, by workflow ID", code, err, out.String())
 	}

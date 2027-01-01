@@ -47,6 +47,7 @@ type CodeHost interface {
 
 	PlanAt(ctx context.Context, dir string) (PlanVersion, error) // latest base commit that changed dir, its change, merger and files
 	Proposals(ctx context.Context) ([]Change, error)             // every plan proposal: open, closed or merged
+	OpenProposals(ctx context.Context) ([]Change, error)         // the open plan proposals
 }
 
 // HostCaps are the features a code host supports.

@@ -49,6 +49,11 @@ const (
 	// changes", #523).
 	SignalConfig = "config"
 
+	// SignalRestart tells the project that the owner ended the stuck run of
+	// an item, mint or plan, which the project starts again or frees
+	// (FR-12 AC5, TECHNICAL-SPEC §6.3, #704).
+	SignalRestart = "restart"
+
 	// UpdateMint is the owner's mint, an Update on the project: it starts
 	// the MintWorkflow or says why not (FR-9 AC1, work plan #158 D1).
 	UpdateMint = "mint"
@@ -399,6 +404,28 @@ type ItemEnded struct {
 	WorkflowID string
 	Item       string
 	Reason     string
+}
+
+// RestartSignal is the end of a run that couldn't move to the server's build
+// (SignalRestart). RunID is that run, which is ended before the signal is
+// sent. Abort: the owner aborts the item instead of continuing it.
+type RestartSignal struct {
+	WorkflowID string
+	RunID      string
+	Abort      bool `json:",omitempty"`
+}
+
+// MintRequest is the owner's mint (UpdateMint). Ended is the last mint's run
+// when it was terminated: a restart that stopped after it ended the run told
+// the project nothing (#704 D9).
+type MintRequest struct {
+	Ended *EndedMint `json:",omitempty"`
+}
+
+// EndedMint is a mint run that was ended from outside, and when.
+type EndedMint struct {
+	RunID string
+	At    time.Time
 }
 
 // PauseSignal sets or clears a pause.

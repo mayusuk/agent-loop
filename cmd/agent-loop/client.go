@@ -311,7 +311,35 @@ func runItem(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
+		if r.GetEndedStuck() {
+			fmt.Fprintf(stdout, "Ended the stuck run of %s. The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n", r.GetWorkflowId())
+			return nil
+		}
 		fmt.Fprintf(stdout, "Sent %s to %s\n", args[0], r.GetWorkflowId())
+		return nil
+	})
+}
+
+// runRestart is `agent-loop restart <workflow>`: it ends the run of an item,
+// mint or plan that the server couldn't move to its build, and the project
+// starts the work again (FR-12 AC5, TECHNICAL-SPEC §11, #704).
+func runRestart(args []string, stdout, stderr io.Writer) int {
+	fs, cfg := newFlags("restart", stderr)
+	if fs.Parse(args) != nil || fs.NArg() != 1 {
+		return usageErr(stderr, "restart [--config <path>] <workflow>, for example restart item/my-project/42")
+	}
+	return withClient(*cfg, stderr, "restart", func(ctx context.Context, c apiv1.AgentLoopClient) error {
+		r, err := c.Restart(ctx, &apiv1.RestartRequest{Workflow: fs.Arg(0)})
+		if err != nil {
+			return err
+		}
+		id := r.GetWorkflowId()
+		fmt.Fprintf(stdout, "Ended the stuck run of %s. ", id)
+		if project, ok := strings.CutPrefix(id, "mint/"); ok {
+			fmt.Fprintf(stdout, "To mint again, wait 2 minutes, close its plan proposal if it opened one, and run agent-loop mint %s.\n", project)
+			return nil
+		}
+		fmt.Fprintln(stdout, "It starts again now, and continues in about 2 minutes, once no agent of that run can still act.")
 		return nil
 	})
 }

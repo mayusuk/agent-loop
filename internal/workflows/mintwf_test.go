@@ -41,7 +41,10 @@ type mintReply struct {
 }
 
 // mintAt sends the owner's mint to the project at d into the workflow run.
-func (w *wfHarness) mintAt(d time.Duration) *mintReply {
+func (w *wfHarness) mintAt(d time.Duration) *mintReply { return w.mintEndedAt(d, nil) }
+
+// mintEndedAt is mintAt for a last mint whose run ended was terminated.
+func (w *wfHarness) mintEndedAt(d time.Duration, ended *EndedMint) *mintReply {
 	r := &mintReply{}
 	w.env.RegisterDelayedCallback(func() {
 		w.env.UpdateWorkflow(UpdateMint, "mint-"+d.String(), &testsuite.TestUpdateCallback{
@@ -53,7 +56,7 @@ func (w *wfHarness) mintAt(d time.Duration) *mintReply {
 					r.reply = m
 				}
 			},
-		})
+		}, MintRequest{Ended: ended})
 	}, d)
 	return r
 }

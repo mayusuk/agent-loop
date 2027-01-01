@@ -371,3 +371,37 @@ func TestFR1AC6_DryRunShowsItemsToTakeUp(t *testing.T) {
 		t.Errorf("no %q, or a start, in\n%s", want, out)
 	}
 }
+
+// FR-1 AC6, FR-2 AC3 (#705, work plan D12, review R12): an item that the pass
+// would take up again holds its WIP slot, so the dry run promises no pick that
+// the pass wouldn't make.
+func TestFR1AC6_DryRunCountsItemsToTakeUpInTheWIP(t *testing.T) {
+	tp := newTestProject(t, cleanProfile) // WIP 2, the default
+	ctx := context.Background()
+	lost, err := tp.f.NewItem(fake.Owner, "t", "b", ports.MarkerReady, ports.MarkerTypeFeature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := tp.f.Tracker().Item(ctx, lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tp.f.Tracker().Claim(ctx, lost, it.Version, ports.IdemKey("item/widgets/"+string(lost)+"#1:claim")); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := tp.f.NewItem(fake.Owner, "t", "b", ports.MarkerReady, ports.MarkerTypeFeature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := serverState
+	t.Cleanup(func() { serverState = old })
+	serverState = func(context.Context, *localProject) (*serverView, error) {
+		return &serverView{Project: core.ProjectView{Claimed: 1}, Items: []claimedItem{{Key: string(lost)}}}, nil
+	}
+	_, out, errOut := runCLI("run", "--dry-run", "--config", tp.cfg, "widgets")
+	for _, want := range []string{"  " + string(ready) + "  excluded: wip_full", "Would start:\n  workflow item/widgets/" + string(lost) + "\n\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s%s", want, out, errOut)
+		}
+	}
+}

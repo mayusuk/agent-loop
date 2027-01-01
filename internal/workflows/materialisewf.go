@@ -39,6 +39,10 @@ type MaterialiseInput struct {
 	Plan       core.PlanState
 	Run        *core.Materialise `json:",omitempty"`
 	Seen       PlanSeen          `json:",omitempty"`
+	// Wait: the plan had a workflow that was lost, whose materialise run can
+	// live until its worker's next heartbeat. The first run waits for that
+	// (TECHNICAL-SPEC §6.5), so that no item is created twice.
+	Wait bool `json:",omitempty"`
 }
 
 // PlanSeen is the plan version the workflow last saw, against which a
@@ -144,6 +148,11 @@ func MaterialiseWorkflow(ctx workflow.Context, in MaterialiseInput) error {
 	if err := workflow.SetUpdateHandler(ctx, UpdatePlanAbandon, w.abandon); err != nil {
 		return err
 	}
+	if in.Wait {
+		if err := workflow.Sleep(ctx, heartbeatTimeout); err != nil {
+			return err
+		}
+	}
 	for ctx.Err() == nil {
 		w.serveAbandons()
 		switch {
@@ -196,7 +205,7 @@ func (w *planWF) continueAsNew() error {
 		return nil
 	}
 	next := w.in
-	next.Plan, next.Run, next.Seen = w.s.Clone(), nil, w.seen
+	next.Plan, next.Run, next.Seen, next.Wait = w.s.Clone(), nil, w.seen, false
 	return workflow.NewContinueAsNewError(w.ctx, MaterialiseWorkflow, next)
 }
 

@@ -144,6 +144,9 @@ func Gateway(s apiv1.AgentLoopServer, token string) http.Handler {
 		"ProjectReload": {func() proto.Message { return &apiv1.ProjectReloadRequest{} }, func(ctx context.Context, m proto.Message) (proto.Message, error) {
 			return s.ProjectReload(ctx, m.(*apiv1.ProjectReloadRequest))
 		}},
+		"Restart": {func() proto.Message { return &apiv1.RestartRequest{} }, func(ctx context.Context, m proto.Message) (proto.Message, error) {
+			return s.Restart(ctx, m.(*apiv1.RestartRequest))
+		}},
 		"DeploymentCommand": {func() proto.Message { return &apiv1.DeploymentCommandRequest{} }, func(ctx context.Context, m proto.Message) (proto.Message, error) {
 			return s.DeploymentCommand(ctx, m.(*apiv1.DeploymentCommandRequest))
 		}},

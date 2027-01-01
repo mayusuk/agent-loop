@@ -766,6 +766,11 @@ func TestFR12AC4_AClaimThatHadToEndMeanwhileEnds(t *testing.T) {
 			w.must(w.f.MergeChange(fake.Owner, ch.Ref))
 			w.must(w.f.CloseItem(fake.Owner, item, ports.CloseCompleted))
 		}, core.StateMerged, []string{"2:manual_action:merged_by_hand"}, "change was merged meanwhile", 0, false},
+		{"closed by the owner's merge, in-progress removed", func(w *wfHarness, item ports.ItemRef, ch ports.Change) {
+			w.must(w.f.MergeChange(fake.Owner, ch.Ref))
+			w.must(w.f.CloseItem(fake.Owner, item, ports.CloseCompleted))
+			w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerInProgress, false))
+		}, core.StateMerged, []string{"2:manual_action:merged_by_hand"}, "change was merged meanwhile", 0, false},
 		{"closed by the loop's merge", mergeByLoop, core.StateMerged, nil, "change was merged meanwhile", 1, false},
 		{"merged by the loop, not closed yet", func(w *wfHarness, item ports.ItemRef, ch ports.Change) {
 			mergeByLoop(w, item, ch)
@@ -910,6 +915,39 @@ func TestFR12AC2_AnItemTheLoopFinishedIsNotTakenUp(t *testing.T) {
 	its, err := w.a.ClaimedItems(ctx, ClaimedRequest{})
 	if err != nil || len(its) != 0 || len(w.board()) != 0 {
 		t.Errorf("claimed items %v, %v, board %v, want none", its, err, w.board())
+	}
+}
+
+// FR-12 AC4 "Owner closes the item" (#705, work plan D13, review R11): the
+// loop merged and finished the item in an earlier claim. Reopened and claimed
+// again, then closed while no workflow ran, its new claim ends as any other: the
+// old merge doesn't make it finished.
+func TestFR12AC4_AnEarlierClaimsMergeDoesNotFinishTheItem(t *testing.T) {
+	w := newWF(t)
+	ctx := context.Background()
+	item := w.item()
+	w.claimed(item)
+	ch := w.reviewedChange(item)
+	out, err := w.f.Host().Merge(ctx, ch.Ref, ch.Head, ports.MergeMethodSquash, "m")
+	if err != nil || out != ports.MergeMerged {
+		t.Fatalf("merge: %v %v", out, err)
+	}
+	w.must(w.f.SetMarker(fake.Loop, item, ports.MarkerInProgress, false))
+	w.must(w.f.CloseItem(fake.Loop, item, ports.CloseCompleted))
+	w.must(w.f.ReopenItem(fake.Owner, item))
+	w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerReady, true))
+	w.claimed(item)
+	w.onBoard(item, core.StateImplementing)
+	w.must(w.f.CloseItem(fake.Owner, item, ports.CloseNotDone))
+	w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerInProgress, false))
+
+	w.runProject()
+
+	if got := w.status(item); !slices.Equal(got, []string{"1:claim", "2:claim", "3:claim:taken_up", "3:manual_action:item_closed"}) {
+		t.Errorf("records %v", got)
+	}
+	if b := w.board(); len(b) != 0 {
+		t.Errorf("board %v, want none", b)
 	}
 }
 

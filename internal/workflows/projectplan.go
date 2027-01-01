@@ -71,16 +71,23 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 	}
 }
 
+// afterHeartbeat makes a plan workflow wait until a materialise run of a lost
+// workflow can't write any more.
+func afterHeartbeat(in *MaterialiseInput) { in.Wait = true }
+
 // startPlan starts the plan's MaterialiseWorkflow, plan/<project>/<plan
 // key>, which lives until the plan is done or abandoned (TECHNICAL-SPEC
 // §6.1). Like an item workflow it outlives the project's run, so it is
 // abandoned when that run ends. seen is the plan version seen so far: the
 // proposal, for a plan nothing has read yet (work plan #159 D2). started is false when the
 // plan's workflow already runs.
-func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise, seen PlanSeen) (started bool, err error) {
+func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise, seen PlanSeen, opts ...func(*MaterialiseInput)) (started bool, err error) {
 	id := PlanWorkflowID(p.cfg.Name, s.PlanKey)
 	in := MaterialiseInput{Settings: p.cfg.Item, WorkflowID: id, Plan: s, Run: run, Seen: seen}
 	in.Settings.Project = p.cfg.Name
+	for _, o := range opts {
+		o(&in)
+	}
 	cctx := workflow.WithChildOptions(p.ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:            id,
 		TaskQueue:             CoreQueue,

@@ -17,26 +17,27 @@ import (
 // project's planning state, then starts the MintWorkflow with the last
 // mint's plan to continue. A start Temporal refuses for a running
 // mint/<project> is minter_running (FR-9 AC6, work plan #158 D1, D4). It
-// never starts a mint by itself: only this handler starts one (D5).
-func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
+// never starts a mint by itself: only this handler starts one (D5). After a
+// mint whose run was ended, it also looks for what that run left, last of all
+// (restart.go).
+func (p *projectWF) mint(ctx workflow.Context, req MintRequest) (MintReply, error) {
 	id := MintWorkflowID(p.cfg.Name)
 	if !p.cfg.MintEnabled {
 		return MintReply{WorkflowID: id, Refused: ReasonMinterDisabled}, nil
 	}
-	pp := core.ProjectPlanning{
-		Plans:             slices.Clone(p.st.Plans),
-		MinterRunning:     p.st.Minting != nil,
-		Paused:            p.paused(),
-		DailyLimitReached: p.limitReached(workflow.Now(ctx)),
+	if e := req.Ended; e != nil {
+		p.lostMint(e.RunID, e.At)
 	}
-	if ok, why := core.MintAllowed(pp); !ok {
-		// The minter flag may outlive its mint: a mint terminated, timed
-		// out or whose mint_ended signal was lost after this project
-		// continued as new never clears it. When the flag is the only
-		// reason, the start below asks Temporal: the workflow ID refuses
-		// it while mint/<project> really runs (work plan #158 D4).
-		pp.MinterRunning = false
-		if again, _ := core.MintAllowed(pp); why != core.ReasonMinterRunning || p.st.Minting == nil || !again {
+	if why := p.mintRefused(ctx); why != "" {
+		return MintReply{WorkflowID: id, Refused: why}, nil
+	}
+	if p.st.LostMint != nil {
+		if r, err := p.afterLostMint(ctx); err != nil || r.Refused != "" {
+			r.WorkflowID = id
+			return r, err
+		}
+		// Much can happen while GitHub is asked, such as a pause.
+		if why := p.mintRefused(ctx); why != "" {
 			return MintReply{WorkflowID: id, Refused: why}, nil
 		}
 	}
@@ -69,6 +70,7 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 	// start holds the flag; a mint that already ended (its signal came
 	// before the start returned) has freed it.
 	mine.RunID = exec.RunID
+	p.st.LostMint = nil
 	// A mint that ends without telling the project, failed or not, frees
 	// the minter when this run sees it end (work plan #158 D4).
 	workflow.Go(p.ctx, func(gctx workflow.Context) {
@@ -81,6 +83,30 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 		}
 	})
 	return MintReply{WorkflowID: id}, nil
+}
+
+// mintRefused is why MintAllowed refuses a mint now, or "".
+func (p *projectWF) mintRefused(ctx workflow.Context) core.Reason {
+	pp := core.ProjectPlanning{
+		Plans:             slices.Clone(p.st.Plans),
+		MinterRunning:     p.st.Minting != nil,
+		Paused:            p.paused(),
+		DailyLimitReached: p.limitReached(workflow.Now(ctx)),
+	}
+	ok, why := core.MintAllowed(pp)
+	if ok {
+		return ""
+	}
+	// The minter flag may outlive its mint: a mint terminated, timed
+	// out or whose mint_ended signal was lost after this project
+	// continued as new never clears it. When the flag is the only
+	// reason, the start asks Temporal: the workflow ID refuses
+	// it while mint/<project> really runs (work plan #158 D4).
+	pp.MinterRunning = false
+	if again, _ := core.MintAllowed(pp); why == core.ReasonMinterRunning && again {
+		return ""
+	}
+	return why
 }
 
 // mintEnded records the plan a mint ended with and frees the minter. A

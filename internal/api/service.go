@@ -36,13 +36,17 @@ type Workflows interface {
 	QueryDeployment(ctx context.Context) (workflows.DeploymentState, error)
 	// Mint sends the owner's mint Update to the project's workflow
 	// (FR-9 AC1, work plan #158 D1).
-	Mint(ctx context.Context, project string) (workflows.MintReply, error)
+	Mint(ctx context.Context, project string, req workflows.MintRequest) (workflows.MintReply, error)
 	// PlanAbandon sends the owner's abandon Update to the plan's workflow
 	// (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(ctx context.Context, project, plan string) (workflows.PlanAbandonReply, error)
 	// Pinned lists the open item, mint and materialise workflows with the
 	// build each is pinned to, for the build wait (TECHNICAL-SPEC §6.4).
 	Pinned(ctx context.Context) ([]PinnedWorkflow, error)
+	// Run describes the latest run of a workflow, and End terminates one
+	// run, for the restart of a stuck workflow (restart.go).
+	Run(ctx context.Context, workflowID string) (Run, error)
+	End(ctx context.Context, workflowID, runID, reason string) error
 }
 
 // Projection is the read model the API reads; *projection.DB implements
@@ -53,6 +57,8 @@ type Projection interface {
 	ItemLog(ctx context.Context, project, item string) ([]projection.LogEntry, error)
 	Hosts(ctx context.Context) ([]projection.Host, error)
 	RunQueued(ctx context.Context, project, runID string) (projection.RunQueue, error)
+	RefusedRuns(ctx context.Context, to string) (map[projection.WorkflowRun]string, error)
+	RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -93,7 +99,7 @@ func (s *Service) now() time.Time {
 // Board lists every claimed item of each project, with the project's and
 // deployment's waits that have no label: a pause and the daily limit
 // (FR-11 AC1), a stage waiting for a capable host, and a workflow waiting
-// for a worker of its build. A project the server couldn't load is listed
+// for its build. A project the server couldn't load is listed
 // too, with the error (FR-15 AC5). It also lists the hosts with their
 // capabilities and health (FR-11 AC4).
 func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.BoardReply, error) {
@@ -123,7 +129,10 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 		}
 		out.Hosts = append(out.Hosts, &apiv1.BoardHost{Name: h.Name, Capabilities: h.Capabilities, Healthy: h.Healthy(now), LastSeenSecondsAgo: ago})
 	}
-	builds := s.buildWaits(ctx, hosts, now)
+	builds, err := s.buildWaits(ctx)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "board: %v", err)
+	}
 	for _, p := range names {
 		proj := projects[p]
 		pb := &apiv1.ProjectBoard{Name: p, NotLoaded: proj.NotLoaded, NoHost: true}
@@ -187,9 +196,12 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 				}
 			}
 			if b, ok := builds[r.WorkflowID]; ok {
-				// It waits for a worker of its build, which replaces
-				// every other wait (TECHNICAL-SPEC §6.4 "Build wait").
-				r.WaitReason = BuildWait(b)
+				// It waits for its build, which replaces every other
+				// wait (TECHNICAL-SPEC §6.4 "Build wait").
+				r.WaitReason = BuildWait(b.BuildID)
+				if b.Refused {
+					r.NextAction = "run " + RestartCommand(r.WorkflowID)
+				}
 			}
 			pb.Items = append(pb.Items, &apiv1.BoardItem{
 				Item: r.Item, State: string(r.State), Round: int64(r.Round), RoundsAllowed: int64(r.RoundsAllowed),
@@ -202,26 +214,29 @@ func (s *Service) Board(ctx context.Context, req *apiv1.BoardRequest) (*apiv1.Bo
 	return out, nil
 }
 
-// buildWaits are the builds that the workflows pinned to a build no
-// healthy host runs wait for, by workflow ID (TECHNICAL-SPEC §6.4). When
-// Temporal can't list them, the board shows no build waits (work plan #529
-// D5).
-func (s *Service) buildWaits(ctx context.Context, hosts []projection.Host, now time.Time) map[string]string {
+// buildWaits are the workflows that wait for a build, by workflow ID
+// (TECHNICAL-SPEC §6.4). When Temporal can't list them, the board shows no
+// build waits (work plan #529 D5).
+func (s *Service) buildWaits(ctx context.Context) (map[string]Waiting, error) {
 	pinned, err := s.Workflows.Pinned(ctx)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	out := map[string]string{}
-	for _, w := range Stranded(pinned, hosts, s.BuildID, now) {
-		out[w.WorkflowID] = w.BuildID
+	refused, err := s.Projection.RefusedRuns(ctx, s.BuildID)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := map[string]Waiting{}
+	for _, w := range Stranded(pinned, refused, s.BuildID) {
+		out[w.WorkflowID] = w
+	}
+	return out, nil
 }
 
 // setPlanBuildWaits puts the build wait on the minting row, for the
 // project's mint workflow, and on each plan row whose materialise workflow
 // waits (work plan #529 D6).
-func setPlanBuildWaits(plans []*apiv1.BoardPlan, project string, builds map[string]string) {
+func setPlanBuildWaits(plans []*apiv1.BoardPlan, project string, builds map[string]Waiting) {
 	for _, bp := range plans {
 		var id string
 		switch {
@@ -233,7 +248,10 @@ func setPlanBuildWaits(plans []*apiv1.BoardPlan, project string, builds map[stri
 			continue
 		}
 		if b, ok := builds[id]; ok {
-			bp.Reason = BuildWait(b)
+			bp.Reason = BuildWait(b.BuildID)
+			if b.Refused {
+				bp.NextAction = "run " + RestartCommand(id)
+			}
 		}
 	}
 }
@@ -289,6 +307,7 @@ var MintRefusal = map[core.Reason]string{
 	core.ReasonMinterRunning:         "a mint is already running for the project",
 	core.ReasonOpenProposal:          "the project has an open plan proposal: merge or close it first",
 	core.ReasonMaterialiseUnfinished: "a materialise run hasn't finished: fix the plan, or abandon it with agent-loop plan abandon",
+	workflows.ReasonMintStopping:     "the last mint was stopped and its agent may still run: try again in 2 minutes",
 	core.ReasonDailyLimit:            "the project's daily limit (agent runs or spend) is reached: try again after 00:00",
 }
 
@@ -298,7 +317,22 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 	if err := s.known(req.GetProject()); err != nil {
 		return nil, err
 	}
-	r, err := s.Workflows.Mint(ctx, req.GetProject())
+	// A restart that stopped after it ended the mint's run told the project
+	// nothing, or is still waiting to be read, so the mint brings it.
+	var mint workflows.MintRequest
+	switch last, err := s.Workflows.Run(ctx, workflows.MintWorkflowID(req.GetProject())); {
+	case err != nil && !errors.Is(err, ErrNotRunning):
+		return nil, status.Errorf(codes.Unavailable, "mint: reading the last mint: %v", err)
+	case err == nil && last.Terminated:
+		mint.Ended = &workflows.EndedMint{RunID: last.RunID, At: last.Closed}
+	}
+	r, err := s.Workflows.Mint(ctx, req.GetProject(), mint)
+	if err == nil && r.Refused == core.ReasonMinterRunning {
+		// A stuck mint never ends by itself.
+		if err := s.refuseStuck(ctx, r.WorkflowID); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case errors.Is(err, ErrNotRunning), errors.Is(err, ErrStarting):
 		p, _ := s.projects.get(req.GetProject())
@@ -313,6 +347,9 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 		why := MintRefusal[r.Refused]
 		if why == "" {
 			why = string(r.Refused)
+		}
+		if r.Proposal != "" {
+			why = "the mint that was stopped had already opened plan proposal " + r.Proposal + ": close it first"
 		}
 		return nil, status.Errorf(codes.FailedPrecondition, "mint refused (%s): %s", r.Refused, why)
 	}
@@ -337,6 +374,10 @@ func (s *Service) PlanAbandon(ctx context.Context, req *apiv1.PlanAbandonRequest
 		if err := s.known(project); err != nil {
 			return nil, err
 		}
+	}
+	// Nothing answers an Update to a stuck workflow.
+	if err := s.refuseStuck(ctx, workflows.PlanWorkflowID(project, req.GetPlan())); err != nil {
+		return nil, err
 	}
 	r, err := s.Workflows.PlanAbandon(ctx, project, req.GetPlan())
 	switch {
@@ -443,11 +484,26 @@ func (s *Service) ItemCommand(ctx context.Context, req *apiv1.ItemCommandRequest
 		}
 		return nil, status.Errorf(codes.FailedPrecondition, "item %s is on the board of %s: name one with --project", req.GetItem(), strings.Join(ps, ", "))
 	}
-	sig := workflows.MustSignal(core.OwnerCommand{At: core.At{Time: s.now()}, Command: cmd})
-	if err := s.signal(ctx, found[0].WorkflowID, workflows.SignalEvent, sig); err != nil {
+	id := found[0].WorkflowID
+	if cmd == core.CommandAbort {
+		st, err := s.stuck(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if st != nil {
+			if err := s.endStuck(ctx, found[0].Project, *st, true); err != nil {
+				return nil, err
+			}
+			return &apiv1.CommandReply{WorkflowId: id, EndedStuck: true}, nil
+		}
+	} else if err := s.refuseStuck(ctx, id); err != nil {
 		return nil, err
 	}
-	return &apiv1.CommandReply{WorkflowId: found[0].WorkflowID}, nil
+	sig := workflows.MustSignal(core.OwnerCommand{At: core.At{Time: s.now()}, Command: cmd})
+	if err := s.signal(ctx, id, workflows.SignalEvent, sig); err != nil {
+		return nil, err
+	}
+	return &apiv1.CommandReply{WorkflowId: id}, nil
 }
 
 func pauseOf(k apiv1.PauseCommandKind) (workflows.PauseSignal, error) {
