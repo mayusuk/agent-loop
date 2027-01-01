@@ -162,6 +162,18 @@ func TestFR6AC11_FR3AC6_AFixThatALimitStopsIsCountedOnce(t *testing.T) {
 	}
 }
 
+// TestFR3AC6_AResumeBeforeAnUntrustedHeadKeepsTheCountAtZero: the trust check
+// refuses an environment fix as a limit does.
+func TestFR3AC6_AResumeBeforeAnUntrustedHeadKeepsTheCountAtZero(t *testing.T) {
+	k := fixKinds()[1]
+	h := k.start(t, k.policy)
+	pauseAndResume(h)
+	h.refuse(untrusted("x1"))
+	if h.escalation(ReasonUntrustedCommit); h.s.EnvironmentFixes != 0 {
+		t.Errorf("%d fixes, want 0", h.s.EnvironmentFixes)
+	}
+}
+
 // TestFR6AC11_FR3AC6_AResumeBeforeARefusalGivesNoExtraFix is the pause case of
 // issue #688 to its end: a pause and a resume while a fix's first run waits,
 // then a refusal. One fix is allowed, so one runs, with a record, before the

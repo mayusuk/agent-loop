@@ -448,10 +448,12 @@ func TestFR16AC5_AHoldThatRefusesAMintsSecondRequest(t *testing.T) {
 // holdAt starts a provider hold of an hour, as another item's run of the
 // stage reports it.
 func holdAt(w *wfHarness, stage contract.Stage, at time.Duration) {
-	w.env.RegisterDelayedCallback(func() {
-		w.env.SignalWorkflow(SignalProviderWait, ProviderWaitSignal{WorkflowID: "fake/other", Item: "other",
-			Stage: stage, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
-	}, at)
+	w.env.RegisterDelayedCallback(func() { w.holdNow(stage) }, at)
+}
+
+func (w *wfHarness) holdNow(stage contract.Stage) {
+	w.env.SignalWorkflow(SignalProviderWait, ProviderWaitSignal{WorkflowID: "fake/other", Item: "other",
+		Stage: stage, Scope: "claude:me", Until: w.env.Now().Add(time.Hour)})
 }
 
 // FR-15 AC2: an item that is closed while its run waits for a host, or for a

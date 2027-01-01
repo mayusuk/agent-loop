@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -53,6 +54,13 @@ const coderPushReadVersion = "coder-push-read"
 // read before every run would keep a workflow that moved from 0.6.0 from ever
 // taking a hand-back (work plan #650 D1).
 const handBackVersion = "docker-hand-back"
+
+// fixCountVersion guards how a gate or environment fix that a limit stops is
+// counted (TECHNICAL-SPEC §8.4 "The record", §8.5 "Counting", issue #688).
+// Histories from before it, those of 0.7.0 included, hold decisions of the
+// older count. It is read only at a decision that the two counts make
+// differently, for the reason given for handBackVersion (work plan #688 D1).
+const fixCountVersion = "fix-count-at-limit"
 
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
@@ -337,7 +345,7 @@ func (w *itemWF) decide(e core.Event) {
 		}
 		e = m
 	}
-	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
+	s, actions := w.coreDecide(e)
 	signalBypass := w.oldBypass(&s, actions)
 	changed := s.State != w.s.State
 	w.s = s
@@ -378,6 +386,20 @@ func (w *itemWF) decide(e core.Event) {
 	if w.s.State == core.StateMerged && !w.ended {
 		w.mergedByLoop()
 	}
+}
+
+// coreDecide is core.Decide, with the older count of fixes where this run's
+// history has it (fixCountVersion).
+func (w *itemWF) coreDecide(e core.Event) (core.ItemState, []core.Action) {
+	p := w.in.Settings.Policy
+	s, actions := core.Decide(w.s, e, p)
+	p.OldFixCount = true
+	old, oldActions := core.Decide(w.s, e, p)
+	if reflect.DeepEqual(s, old) && reflect.DeepEqual(actions, oldActions) ||
+		workflow.GetVersion(w.ctx, fixCountVersion, workflow.DefaultVersion, 1) >= 1 {
+		return s, actions
+	}
+	return old, oldActions
 }
 
 // oldBypass reports whether this decision signals the owner's bypass of a

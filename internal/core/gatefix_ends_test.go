@@ -215,7 +215,8 @@ func (m *fixModel) refused() {
 	}
 }
 
-// resumed is a pause and its end while the fix's run is in progress.
+// resumed is a pause and its end while the fix's run is in progress. The core
+// doesn't count a record that is posted after it (#719).
 func (m *fixModel) resumed() { m.fixes, m.turns, m.before = 0, 0, true }
 
 type fixStep struct {
