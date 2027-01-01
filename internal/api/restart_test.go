@@ -287,16 +287,18 @@ func TestFR12AC5_RestartBringsBackAStoppedPlan(t *testing.T) {
 		run    Run
 		states []core.State // the plan's rows, oldest first
 		want   bool
+		closed bool // the last row's log says that every task was closed
 	}{
-		"terminated while it materialises":    {terminated, []core.State{core.StateMaterialising}, true},
-		"terminated while it watches tasks":   {terminated, []core.State{core.StateMaterialised}, true},
-		"terminated, and no row":              {terminated, nil, true},
-		"cancelled while it materialises":     {completed, []core.State{core.StateMaterialising}, true},
-		"cancelled while it waits for a fix":  {completed, []core.State{core.StateMaterialiseEscalated}, true},
-		"all its tasks are closed":            {completed, []core.State{core.StateMaterialised}, false},
-		"abandoned":                           {completed, []core.State{core.StatePlanAbandoned}, false},
-		"the latest row counts":               {completed, []core.State{core.StateMaterialising, core.StatePlanAbandoned}, false},
-		"ended by itself, and no row is left": {completed, nil, false},
+		"terminated while it materialises":    {run: terminated, states: []core.State{core.StateMaterialising}, want: true},
+		"terminated while it watches tasks":   {run: terminated, states: []core.State{core.StateMaterialised}, want: true},
+		"terminated, and no row":              {run: terminated, want: true},
+		"cancelled while it materialises":     {run: completed, states: []core.State{core.StateMaterialising}, want: true},
+		"cancelled while it waits for a fix":  {run: completed, states: []core.State{core.StateMaterialiseEscalated}, want: true},
+		"cancelled while it watches tasks":    {run: completed, states: []core.State{core.StateMaterialised}, want: true},
+		"all its tasks are closed":            {run: completed, states: []core.State{core.StateMaterialised}, closed: true},
+		"abandoned":                           {run: completed, states: []core.State{core.StatePlanAbandoned}},
+		"the latest row counts":               {run: completed, states: []core.State{core.StateMaterialising, core.StatePlanAbandoned}},
+		"ended by itself, and no row is left": {run: completed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, wf := stuckService(t)
@@ -306,6 +308,16 @@ func TestFR12AC5_RestartBringsBackAStoppedPlan(t *testing.T) {
 					WorkflowID: workflows.MintWorkflowID("p"), MintNumber: i + 1,
 					Record: core.DecisionRecord{Seq: 1, At: hostsNow, Event: "stage_result", To: st},
 					Plan:   projection.PlanRow{Project: "p", MintID: fmt.Sprintf("mint-%d", i+1), PlanKey: "009-stopped", State: st, Proposal: "12"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.closed {
+				n := len(tc.states)
+				if err := s.Projection.(*projection.DB).RecordPlanDecision(context.Background(), projection.PlanDecision{
+					WorkflowID: workflows.MintWorkflowID("p"), MintNumber: n,
+					Record: core.DecisionRecord{Seq: 2, At: hostsNow, Event: "plan_tasks_closed", From: tc.states[n-1], To: tc.states[n-1]},
+					Plan:   projection.PlanRow{Project: "p", MintID: fmt.Sprintf("mint-%d", n), PlanKey: "009-stopped", State: tc.states[n-1], Proposal: "12"},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -328,15 +340,32 @@ func TestFR12AC5_RestartBringsBackAStoppedPlan(t *testing.T) {
 	}
 }
 
+// noLog is a projection whose decision logs can't be read.
+type noLog struct{ *projection.DB }
+
+func (noLog) Decisions(context.Context, string, string) ([]projection.DecisionRow, error) {
+	return nil, errUnavailable
+}
+
 // TestFR12AC5_RestartNeedsWhatItAsks (#717): when the recorded moves, the
-// plan's row or the way the run ended can't be read, nothing is ended and the
+// plan's row or log, or the way the run ended can't be read, nothing is ended and the
 // project isn't told.
 func TestFR12AC5_RestartNeedsWhatItAsks(t *testing.T) {
 	s, wf := stuckService(t)
 	wf.runs["item/p/7"] = Run{RunID: "r7", Terminated: true}
 	wf.reasonErr = errUnavailable
 	wantErr(t, restart(s, "item/p/7"), codes.Unavailable, "how the last run of item/p/7 ended")
-	if err := s.Projection.(*projection.DB).Close(); err != nil {
+	db := s.Projection.(*projection.DB)
+	if err := db.RecordPlanDecision(context.Background(), projection.PlanDecision{WorkflowID: workflows.MintWorkflowID("p"), MintNumber: 9,
+		Record: core.DecisionRecord{Seq: 1, At: hostsNow, Event: "stage_result", To: core.StateMaterialised},
+		Plan:   projection.PlanRow{Project: "p", MintID: "mint-9", PlanKey: "009-done", State: core.StateMaterialised}}); err != nil {
+		t.Fatal(err)
+	}
+	wf.runs["plan/p/009-done"] = Run{RunID: "r9"}
+	s.Projection = noLog{db}
+	wantErr(t, restart(s, "plan/p/009-done"), codes.Internal, errUnavailable.Error())
+	s.Projection = db
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, restart(s, "item/p/42"), codes.Internal, "refused move")

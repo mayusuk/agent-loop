@@ -312,7 +312,7 @@ func runItem(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		if r.GetEndedStuck() {
-			fmt.Fprintf(stdout, "%s The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n", endedText(r.GetWorkflowId(), r.GetAlreadyEnded()))
+			fmt.Fprintf(stdout, "%s If the loop still has the item, it is set to aborted in about 2 minutes, once no agent of that run can still act.\n", endedText(r.GetWorkflowId(), r.GetAlreadyEnded()))
 			return nil
 		}
 		fmt.Fprintf(stdout, "Sent %s to %s\n", args[0], r.GetWorkflowId())
@@ -349,12 +349,13 @@ func runRestart(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "To mint again, wait 2 minutes, close its plan proposal if it opened one, and run agent-loop mint %s.\n", project)
 			return nil
 		}
-		if strings.HasPrefix(id, "plan/") && r.GetAlreadyEnded() {
-			// What else stopped it can have done so after the plan was finished.
-			fmt.Fprintln(stdout, "If the plan isn't finished, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.")
-			return nil
+		// The project starts nothing for a plan that is finished, or for an item
+		// whose claim ended while its run was stuck.
+		cond := "the loop still has the item"
+		if strings.HasPrefix(id, "plan/") {
+			cond = "the plan isn't finished"
 		}
-		fmt.Fprintln(stdout, "It starts again now, and continues in about 2 minutes, once no agent of that run can still act.")
+		fmt.Fprintln(stdout, "If "+cond+", it starts again now, and continues in about 2 minutes, once no agent of that run can still act.")
 		return nil
 	})
 }

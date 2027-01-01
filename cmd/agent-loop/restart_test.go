@@ -33,8 +33,8 @@ func TestFR12AC5_RestartCommand(t *testing.T) {
 	cfg, wf, db := testServer(t, "p", "q")
 	stuckOn(t, wf, db, "item/p/42", "item/q/42", "mint/p", "plan/p/003-auth")
 	for _, tc := range []struct{ id, says string }{
-		{"item/p/42", "Ended the stuck run of item/p/42. It starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
-		{"plan/p/003-auth", "Ended the stuck run of plan/p/003-auth. It starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
+		{"item/p/42", "Ended the stuck run of item/p/42. If the loop still has the item, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
+		{"plan/p/003-auth", "Ended the stuck run of plan/p/003-auth. If the plan isn't finished, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
 		{"mint/p", "Ended the stuck run of mint/p. To mint again, wait 2 minutes, close its plan proposal if it opened one, and run agent-loop mint p.\n"},
 	} {
 		code, out, errOut := cli(t, "restart", "--config", cfg, tc.id)
@@ -83,9 +83,9 @@ func TestFR12AC5_RestartSaysThatTheRunHadEnded(t *testing.T) {
 		says string
 	}{
 		{[]string{"restart"}, "plan/p/003-auth", "The run of plan/p/003-auth had already ended. If the plan isn't finished, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
-		{[]string{"restart"}, "item/p/42", "The run of item/p/42 had already ended. It starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
+		{[]string{"restart"}, "item/p/42", "The run of item/p/42 had already ended. If the loop still has the item, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.\n"},
 		{[]string{"restart"}, "mint/p", "The run of mint/p had already ended. To mint again, wait 2 minutes, close its plan proposal if it opened one, and run agent-loop mint p.\n"},
-		{[]string{"item", "abort"}, "42", "The run of item/p/42 had already ended. The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n"},
+		{[]string{"item", "abort"}, "42", "The run of item/p/42 had already ended. If the loop still has the item, it is set to aborted in about 2 minutes, once no agent of that run can still act.\n"},
 	} {
 		code, out, errOut := cli(t, append(tc.args, "--config", cfg, tc.id)...)
 		if code != 0 || out != tc.says {
@@ -110,7 +110,7 @@ func TestFR10AC7_AbortCommandOnAStuckItem(t *testing.T) {
 	}
 	stuckOn(t, wf, db, "item/p/42", "item/q/42")
 	code, out, errOut := cli(t, "item", "abort", "--config", cfg, "--project", "q", "42")
-	if want := "Ended the stuck run of item/q/42. The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n"; code != 0 || out != want {
+	if want := "Ended the stuck run of item/q/42. If the loop still has the item, it is set to aborted in about 2 minutes, once no agent of that run can still act.\n"; code != 0 || out != want {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if want := []signalled{{"project/q", workflows.SignalRestart, workflows.RestartSignal{WorkflowID: "item/q/42", RunID: "run1", Abort: true}}}; !reflect.DeepEqual(wf.take(), want) {

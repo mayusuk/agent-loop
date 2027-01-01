@@ -11,6 +11,7 @@ import (
 
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -97,8 +98,9 @@ func (s *Service) restartable(ctx context.Context, id string) (*endedRun, error)
 }
 
 // planStopped reports whether a plan's run, which is over, was stopped from
-// outside: it was terminated, or the plan's row still has work that a run
-// leaves only when it is cancelled. The project decides what is left to do.
+// outside: it was terminated, or it was cancelled, which completes it with the
+// plan unfinished. A materialised plan is finished once its log has that every
+// task is closed (FR-17 AC10). The project decides what is left to do.
 func (s *Service) planStopped(ctx context.Context, id string, r *Run) (bool, error) {
 	if r.Terminated {
 		return true, nil
@@ -110,10 +112,29 @@ func (s *Service) planStopped(ctx context.Context, id string, r *Run) (bool, err
 	}
 	for _, row := range slices.Backward(rows) {
 		if workflows.PlanWorkflowID(project, row.PlanKey) == id {
-			return row.State == core.StateMaterialising || row.State == core.StateMaterialiseEscalated, nil
+			switch row.State {
+			case core.StateMaterialising, core.StateMaterialiseEscalated:
+				return true, nil
+			case core.StateMaterialised:
+				closed, err := s.tasksClosed(ctx, project, row.MintID)
+				return !closed, err
+			}
+			return false, nil
 		}
 	}
 	return false, nil
+}
+
+// tasksClosed reports whether the decision log of a plan's mint has that every
+// task of the plan is closed, which its run records before it ends.
+func (s *Service) tasksClosed(ctx context.Context, project, mintID string) (bool, error) {
+	ds, err := s.Projection.Decisions(ctx, project, mintID)
+	if err != nil {
+		return false, status.Errorf(codes.Internal, "%v", err)
+	}
+	return slices.ContainsFunc(ds, func(d projection.DecisionRow) bool {
+		return d.Record.Event == core.PlanTasksClosed{}.Name()
+	}), nil
 }
 
 // refuseStuck is an error for a workflow that is stuck, for the commands that

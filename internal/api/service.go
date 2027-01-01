@@ -63,6 +63,7 @@ type Projection interface {
 	RefusedRuns(ctx context.Context, to string) (map[projection.WorkflowRun]string, error)
 	RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error)
 	Plans(ctx context.Context, project string) ([]projection.PlanRow, error)
+	Decisions(ctx context.Context, project, item string) ([]projection.DecisionRow, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
