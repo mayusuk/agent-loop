@@ -85,7 +85,7 @@ func TestFR9AC3_MintNamesTheProposalOfARestartedMint(t *testing.T) {
 	cfg, wf, _ := testServer(t, "p")
 	wf.mints = map[string]workflows.MintReply{"p": {WorkflowID: "mint/p", Refused: core.ReasonOpenProposal, Proposal: "12"}}
 	code, _, errOut := cli(t, "mint", "--config", cfg, "p")
-	if want := "agent-loop mint: mint refused (open_proposal): the mint you restarted had already opened plan proposal 12: close it first\n"; code != 1 || errOut != want {
+	if want := "agent-loop mint: mint refused (open_proposal): the mint that was stopped had already opened plan proposal 12: close it first\n"; code != 1 || errOut != want {
 		t.Fatalf("code %d, stderr %q", code, errOut)
 	}
 }
