@@ -332,8 +332,11 @@ func TestFR12AC2_LoadMissingReadsTheLastChange(t *testing.T) {
 	}
 }
 
-// FR-2 AC3, AC2, FR-12 AC1: every claimed item comes back, also above the
-// WIP limit, in pick order, and no new item is claimed until they left room.
+// FR-2 AC3, AC2, FR-12 AC1, FR-16 AC2: every claimed item comes back, also
+// above the WIP limit, and no new item is claimed until they left room. Of the
+// taken-up items that wait for a slot, the first in pick order gets it. Which
+// of them asks first isn't fixed, and the first to ask takes a free slot, so
+// the project is paused until both have asked.
 func TestFR2AC3_MissingRunsComeBeforeNewPicks(t *testing.T) {
 	w := newWF(t)
 	w.cfg.Pick.WIP = 1
@@ -357,6 +360,13 @@ func TestFR2AC3_MissingRunsComeBeforeNewPicks(t *testing.T) {
 		w.must(w.f.CloseItem(fake.Owner, ports.ItemRef(in.Item.Ref), ports.CloseNotDone)) // frees its WIP slot
 		return implementer("agent/"+in.Item.Ref)(h, in, out)
 	})
+	w.signalAt(time.Minute, SignalPause, PauseSignal{Paused: true})
+	w.env.RegisterDelayedCallback(func() {
+		if st := w.projectView(t).State; len(st.Held) != 2 || len(order) != 0 {
+			t.Errorf("held %+v, implemented %v, want both taken-up items held", st.Held, order)
+		}
+		w.env.SignalWorkflow(SignalPause, PauseSignal{Paused: false})
+	}, 10*time.Minute)
 	w.runProject()
 	if want := []string{string(bug), string(feature), string(ready)}; !slices.Equal(order, want) {
 		t.Fatalf("implemented in order %v, want %v (bug first, then the new pick)", order, want)
