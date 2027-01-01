@@ -434,9 +434,18 @@ func TestFR3AC7_AnAbortDuringTheCheck(t *testing.T) {
 // runner removes the container, and nothing is posted.
 func TestFR12AC4_AClosedItemStopsItsCheck(t *testing.T) {
 	w, item, _ := envWF(t)
-	w.a.HeartbeatEvery = time.Millisecond
+	beats := make(chan struct{})
+	send := w.a.Heartbeat
+	w.a.HeartbeatEvery, w.a.Heartbeat = time.Millisecond, func(ctx context.Context) {
+		send(ctx)
+		select {
+		case beats <- struct{}{}:
+		default:
+		}
+	}
 	stopped := make(chan bool, 1)
 	w.check = func(ctx context.Context, _ ports.RunSpec) (ports.RunOutcome, error) {
+		<-beats // one was due before the close
 		if err := w.env.SignalWorkflowByID("item/p/"+string(item), SignalEvent, MustSignal(core.ItemClosed{At: core.At{Time: w.env.Now()}})); err != nil {
 			t.Error(err)
 		}
