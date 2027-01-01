@@ -23,7 +23,7 @@ Check each upgrade statement by running it before writing it: the real 0.6.0 and
 
 - [x] Changelogs, `Release` and its tests, `handlers/README.md`
 - [x] Guide: version, §3, §5, §6, §7
-- [x] Guide §8 and §9: upgrading from 0.6.0, an item that can't be moved, going back to 0.6.0
+- [x] Guide §8 and §9: upgrading from 0.6.0, work that can't be moved, going back to 0.6.0
 - [x] README.md and the diagrams: check, and change what is out of date
 - [x] Run the changed commands and TOML examples as written
 
@@ -37,10 +37,10 @@ Check each upgrade statement by running it before writing it: the real 0.6.0 and
 
 ## Decisions
 
-- **D1** [open] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 (work a new version can't take over): both say to run a worker of the old version until the item ends, or to abort it. Neither works, because a worker never runs workflow code and nothing polls the old build's workflow tasks (#704). The guide and the changelog say so and give what works: remove the project, set it up again, and label its issues `ready` again. The specs and the server's message stay as they are until #704 is decided. Why: #672 asks for the 0.6.0 worker as the way out, and an owner who follows that waits for good.
-- **D2** [open] PRODUCT-SPEC FR-12 AC1, TECHNICAL-SPEC §6.2 step 3 (missing runs): the supervisor doesn't start a run for an issue that has `in-progress` and no workflow, so setting up a removed project again doesn't adopt its items (#705). The guide's §6 now says to replace `in-progress` with `ready`. Why: the guide promised something that doesn't happen.
-- **D3** [gap] TECHNICAL-SPEC §6.3 (going back a release): the guide goes back to 0.6.0 by removing every project with 0.7.0 first, then setting up one with 0.6.0. Why: 0.6.0 refuses a config with two projects, and its server refuses to start while work waits in 0.7.0's queues. Both were seen, and the steps were run.
-- **D4** [gap] #672 (known issues): the changelog lists #688, #704 and #705, and not #703. Why: #703 is about the release gate in GitHub Actions, which only someone who releases agent-loop runs.
+- **D1** [conflict] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 (work a new version can't take over): both specs, the 0.7.0 plan (T9, Risks) and #672 said to run a worker of the old version or to abort the item, and neither worked, because no worker runs workflows. Owner: fix #704 in 0.7.0 before the release (2026-12-31). #704 (PR #715) added `agent-loop restart <workflow>`, made `item abort` work on a stuck item, and corrected both specs (PRODUCT-SPEC D55; its decisions are in #714). The guide has that text, and this PR corrects T9 and the Risks line of the plan. Why: an owner who followed the old advice waited for good.
+- **D2** [conflict] PRODUCT-SPEC FR-12 AC1, TECHNICAL-SPEC §6.2 step 3 (missing runs): both said that the supervisor starts missing runs, and it didn't, so a removed project that was set up again left its items stopped. Owner: fix #705 in 0.7.0 before the release (2026-12-31). #705 (PR #710) built it, and the specs say how (its decisions are in #709). The guide's §6 has that text, with no label change. Why: the specs were right and the code wasn't.
+- **D3** [gap] TECHNICAL-SPEC §6.3 (going back a release): the guide goes back to 0.6.0 by removing every project with 0.7.0 first, then setting up one with 0.6.0, and putting `ready` back on its items. Why: 0.6.0 refuses a config with two projects, its server refuses to start while work waits in 0.7.0's queues, and it doesn't take up a removed project's items as 0.7.0 does (#705). All three were seen, and the steps were run.
+- **D4** [gap] #672 (known issues): the changelog lists #688, and not #703 or #717. Why: #703 is about the release gate in GitHub Actions, which only someone who releases agent-loop runs. #717 is about `agent-loop restart` on a run that was ended from outside agent-loop: it answers as if the run had been stuck, and no work is harmed, so an owner won't notice it.
 - **D5** [gap] docs/RELEASING.md step 4, #672: the PR references #672 and doesn't close it. Why: the 0.7.0 history corpus can only be recorded after the tag.
 - **D6** [gap] #672 (first criterion), 0.7.0 plan T9: these commands of the guide weren't run for this PR. `agent-loop sign`, `brew install`, `brew upgrade` and `agent-loop server init` would change the agent-loop or the Temporal that is installed and running on this machine. `gh api` for a dependency needs an issue on real GitHub. `plan abandon` was run only on a plan that it refuses. The CI step was run with 0.6.0, because it downloads a published release. Why: none of them can be run before the release without touching a running installation or a real repository. This PR doesn't change them, except the version that `brew upgrade` installs.
 
@@ -52,11 +52,14 @@ Beyond the repository's checks, on the setup described under Approach:
 - A second project added to the running server and worker with `agent-loop init`, and with `project reload` after a profile with errors was fixed.
 - Two projects: `board`, `item pause|resume` and `log` with and without `--project`, `project pause|resume|validate|reload|remove`, a shared repository, `mint` without a minter, `host check`.
 - Back to 0.6.0: refused with two projects, refused while work waits, and working after both projects were removed with 0.7.0.
-- The guide's new §3 steps, answered by hand, and the steps for an item that can't be moved, on a fresh setup.
+- The guide's new §3 steps, answered by hand, on a fresh setup.
 - Every TOML example in the guide, README.md and `handlers/README.md`, loaded with `project validate`: the only errors were the test machine's missing Docker, Dockerfile and secrets.
 - The guide's Docker steps (§7) with Docker 29.5.2 and a base image built from this commit, tagged locally as `ghcr.io/mayusuk/agent-loop-base:0.7.0`: `check-environment`, `project validate`, both `docker build` commands, the label (`0.7.0`), the reload and the worker restart, the `PACKAGES_FROM` and here-document examples, and the CI step. No agent run was started in the container. The images were removed afterwards.
 - `secrets set` with a made-up value, `mint` with a fake handler, and installing both programs from source.
-- An item that 0.7.0 can't take over, with a 0.7.0 build changed so that 0.6.0's items don't replay.
+- After #704 and #705 were merged, on the merged code: the upgrade with queued runs, the second project, the refusals and the steps for going back, and the upgrade after it, again.
+- Items and a mint that 0.7.0 can't take over, with the real 0.6.0 and a 0.7.0 build changed so that they don't replay: the server's message, the board, `host check`, the refused `item pause` and `mint`, then `agent-loop restart` for an item and the mint and `item abort` for the other item. The restarted item ran again after about 2 minutes, the other got `aborted`, and the mint could be run again.
+- `project remove` and `init` for that project: with no label change the item went on, and the aborted one stayed aborted.
+- `TestLiveFR12AC5_RestartOfWorkThatCantMove` with `AGENT_LOOP_LIVE=1`, on a Temporal dev server of its own: `agent-loop restart` for a stuck plan, which created only the issue that was missing, and for an item in review. Its older build is this code with a changed workflow, not 0.6.0.
 
 ## Risks and open questions
 
@@ -66,8 +69,8 @@ Beyond the repository's checks, on the setup described under Approach:
 ## Outcome
 
 - The changelogs, the starter handlers' version, `handlers/README.md`, the guide and README.md are ready for 0.7.0. README.md's "Where it stands today" was already right and now links to the guide. Both `docs/assets/loop-*.svg` show only the stages, which didn't change, so they stay as they are.
-- Not done as #672 says: the way out for an item that can't be moved is not a 0.6.0 worker, because that doesn't work (D1).
-- Filed: #704 and #705.
-- Not run: the commands in D6. The runs used a stand-in GitHub and a fake handler, not real ones. That an issue with `needs-owner` or `paused` needs those labels removed too was read in `internal/core/pick.go`, not run.
-- Still open in #672: the release gate, the tag, and the 0.7.0 history corpus in a follow-up PR after the tag. The corpus recorder was tried on this code in a scratch directory and works.
-- Review round 1 (PR #707): R2 to R5 led to changes. R2: the guide says what a handler of your own can read under each runner. R3: the Docker steps were run, and D6 records the commands that weren't. R4: the changelog names both ways the count of #688 can be wrong. R5: two general paragraphs moved above the steps for an item that can't be moved.
+- Not done as #672 says: the way out for work that can't be moved is `agent-loop restart`, not a 0.6.0 worker (D1).
+- Filed: #704 and #705, both fixed before this PR.
+- Not run: the commands in D6. The runs used a stand-in GitHub and a fake handler, not real ones. That an issue with `needs-owner` or `paused` needs those labels removed too when going back to 0.6.0 was read in `internal/core/pick.go`, not run.
+- Still open in #672: the release gate, the tag, and the 0.7.0 history corpus in a follow-up PR after the tag. The corpus recorder was tried in a scratch directory before #704 and #705 were merged, and worked.
+- Review round 1 (PR #707): every finding led to a change, none pushed back. R1: the owner had #704 and #705 fixed first, D1 and D2 carry the ruling, and the plan's T9 and Risks are corrected. R2: the guide says what a handler of your own can read under each runner. R3: the Docker steps were run, and D6 records the commands that weren't. R4: the changelog names both ways the count of #688 can be wrong. R5: the two general paragraphs are out of the steps for stuck work, whose text now comes from #704.
