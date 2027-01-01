@@ -3,7 +3,7 @@
 **Issue:** [#688](https://github.com/mayusuk/agent-loop/issues/688) (bug)
 **Branch:** `issue/688-a-gate-fix-that-a-limit-stops-is`
 **Base:** `origin/main @ 952c42b` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -25,10 +25,10 @@ A gate fix that a limit stops is counted once, whichever limit it is and whichev
 
 ## Steps
 
-- [ ] 1. Core tests that fail because of the bug: each row of the issue, the pause for both kinds of fix, and the pause in the every-order model.
-- [ ] 2. Record the histories of the code from before the change.
-- [ ] 3. The fix in the core, the version guard in the item workflow, the replay tests, and the specs.
-- [ ] 4. Workflow tests of the issue's scenarios, and the history of the new code.
+- [x] 1. Core tests that fail because of the bug: each row of the issue, the pause for both kinds of fix, and the pause in the every-order model.
+- [x] 2. Record the histories of the code from before the change.
+- [x] 3. The fix in the core, the version guard in the item workflow, the replay tests, and the specs.
+- [x] 4. Workflow tests of the issue's scenarios, and the history of the new code.
 
 ## Acceptance criteria
 
@@ -56,4 +56,20 @@ None for the owner. This merges only after `v0.7.0` is tagged, because 0.7.0 is 
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. A limit that stops a gate or environment fix never makes it a second fix, and never takes back a count that a resume has already started again.
+
+| Case of the issue | Core test (`TestFR6AC11_FR3AC6_AFixThatALimitStopsIsCountedOnce`, for both kinds of fix) | Workflow test |
+|---|---|---|
+| The provider's limit, on the first try, a retry or a crash rerun | `its provider's limit, on …` | `TestFR6AC11_TheOnlyGateFixOutlastsALimit` |
+| A hold on the first request | `a hold on its first request` | the same |
+| A hold on the first request of a retry | `a hold on the first request of its retry` | the same |
+| The daily limit on a retry | `the daily limit, on its retry` | the same |
+| A pause, then the daily limit | `a pause, then the daily limit`, and `…AResumeBeforeARefusalGivesNoExtraFix` | the recorded scenes |
+| A pause, then a hold before the record, with the missing record | the same two | `TestFR6AC11_FR3AC6_APauseBeforeARefusalGivesNoExtraFix` |
+| Environment fixes | every row above runs for them too | the same |
+
+- `TestFR6AC11_TheGateFixCountInEveryOrder` has the pause of a waiting run and every limit in its model, up to 6 steps instead of 7, because there are more steps to choose from now.
+- **The guard.** Eight histories, recorded by the code of 952c42b, replay. With the guard taken out, all eight fail to replay. `OldFixCount` was also compared with the core of 952c42b in 6,000 random runs of up to 90 events, environments and pauses included: each state and action was the same. That comparison needed a copy of the old core and isn't committed.
+- The new code ran every scene on a Temporal dev server too.
+- **Follow-up:** #719, a fix that is admitted after a resume isn't counted. It is older than this issue, and no limit is part of it.
+- **No changelog entry and no change to the guide:** release PR #707 is changing both. The guide doesn't say how fixes are counted, so it needs none.
