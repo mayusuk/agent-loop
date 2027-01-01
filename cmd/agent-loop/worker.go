@@ -104,10 +104,10 @@ type projectLoad struct{ reason, settings string }
 // heartbeat at now, keeping the host's last check (FR-11 AC4, FR-14 AC1). The build
 // is this binary's release version. It refuses, writing nothing, when a
 // healthy host already uses the name with other capabilities: one name is
-// one host (plan D3), so two workers with it must poll the same queues, or the board would switch between their
-// capability sets (work plan #162 D7). The check and the write are one
-// conditional write, so two workers that start at the same moment can't
-// both pass it.
+// one host (plan D3), so two workers with it must poll the same queues, or
+// the board would switch between their capability sets (work plan #162 D7).
+// The check and the write are one conditional write, so two workers that
+// start at the same moment can't both pass it.
 func recordHost(ctx context.Context, db hostStore, name string, caps []string, loads projectLoads, now time.Time) error {
 	h := projection.Host{Name: name, Capabilities: caps, BuildID: resolvedVersion(), LastSeen: now, Worker: workerID, Projects: map[string]projection.HostProject{}}
 	for project, l := range loads {
