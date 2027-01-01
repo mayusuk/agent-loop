@@ -7,7 +7,9 @@
 
 ## Summary
 
-A gate fix that a limit stops is counted once, whichever limit it is and whichever of its runs it stops, so `max_gate_fixes` allows the fixes it says. A count that an owner's resume has already started again isn't taken back a second time, for gate fixes and environment fixes. Items whose history already holds such a limit go on as they were recorded.
+A gate fix that a limit stops is counted once, whichever limit it is and whichever of its runs it stops, so `max_gate_fixes` allows the fixes it says. A count that an owner's resume has already started again isn't taken back a second time, for gate fixes and environment fixes. Items whose history already holds a limit that was counted the older way go on as they were recorded.
+
+**Merge only after `v0.7.0` is tagged:** `main` is frozen for that release, which goes out without this fix.
 
 ## Context
 
