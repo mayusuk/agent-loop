@@ -3,7 +3,7 @@
 **Issue:** [#717](https://github.com/mayusuk/agent-loop/issues/717) (bug)
 **Branch:** `issue/717-agent-loop-restart-accepts-a-terminated`
 **Base:** `origin/main @ 0ea58cf` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -52,4 +52,10 @@ Nothing beyond the repository's checks. The live test of #704 (`TestLiveFR12AC5_
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned, in two steps. `restart` and `item abort` take up a run that runs when the server's build refused it, and a terminated one when any build did. Every other run that is over gets `<workflow> isn't running, so there is nothing to restart` (for the abort, `workflow <workflow> isn't running`), and the project isn't told.
+
+One addition to the approach: a run that ended by itself is refused too, also when an older server finished it after the server's build had refused it (D1).
+
+Tests: `TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused` and the rows for `WasRefused` in `TestFR12AC5_RefusedRunsAreTheStuckOnes` are new, and `TestFR12AC5_RestartCommand` has the command's output. The first one fails without the fix. With the lookup limited to the server's own build, `TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade` fails.
+
+The guide needs no change: §8 already says that `restart` refuses work that isn't stuck. The changelog has no section for the next release yet, so the entry for it isn't written here. No follow-up issues.
