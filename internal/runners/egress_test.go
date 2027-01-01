@@ -238,3 +238,14 @@ func nonLoopbackIP(t *testing.T) string {
 	t.Skip("no address but loopback")
 	return ""
 }
+
+// TestIssue708_AnEgressProxyThatStartsSlowlyIsWaitedFor: on a busy machine
+// node took over 5 s to start, and the tests that use the proxy failed.
+func TestIssue708_AnEgressProxyThatStartsSlowlyIsWaitedFor(t *testing.T) {
+	hook := filepath.Join(t.TempDir(), "slow.js")
+	os.WriteFile(hook, []byte("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);\n"), 0o600)
+	addr := startEgress(t, []string{}, LoopbackDomains, "--require", hook)
+	if got, body := proxyStatus(t, addr, "CONNECT other.invalid:443 HTTP/1.1"); got != "403" {
+		t.Errorf("status %s %q, want 403", got, body)
+	}
+}

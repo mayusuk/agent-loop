@@ -27,7 +27,7 @@ The tests that run the egress proxy failed when Node took more than about 5 seco
 
 ## Steps
 
-- [ ] A test with a proxy that takes 6 s to start, which fails because of the bug
+- [x] A test with a proxy that takes 6 s to start, which fails because of the bug
 - [ ] Wait up to a minute, end early when the proxy exits, and report its stderr, with a test for the exit
 
 ## Acceptance criteria
