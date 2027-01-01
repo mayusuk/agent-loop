@@ -3,6 +3,7 @@ package workflows
 import (
 	"bytes"
 	"context"
+	stdlog "log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,13 +19,18 @@ import (
 )
 
 // captureLogs makes slog's default logger write to the buffer it returns,
-// every level included, until the test ends.
+// every level included, until the test ends. SetDefault also points the log
+// package at the buffer, and setting the old default again doesn't undo that.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logs bytes.Buffer
-	old := slog.Default()
+	old, out, flags := slog.Default(), stdlog.Writer(), stdlog.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	t.Cleanup(func() {
+		slog.SetDefault(old)
+		stdlog.SetOutput(out)
+		stdlog.SetFlags(flags)
+	})
 	return &logs
 }
 
@@ -58,33 +64,51 @@ func (o oneListed) ListPinned(context.Context) ([]PinnedWorkflow, []PinnedFailur
 	return []PinnedWorkflow{o.w}, nil, nil
 }
 
+// renamedActivity is a recorded history whose activity scheduled at event id
+// has another name, so this code doesn't replay it.
+func renamedActivity(t *testing.T, name string, id int64) []*historypb.HistoryEvent {
+	t.Helper()
+	h := loadHistory(t, name)
+	at := h.Events[id-1].GetActivityTaskScheduledEventAttributes()
+	if at == nil {
+		t.Fatalf("event %d of %s is %v, want an activity scheduled", id, name, h.Events[id-1].GetEventType())
+	}
+	at.ActivityType.Name = "Renamed"
+	return h.Events
+}
+
 // TestFR12AC5_AMovePrintsOnlyItsOwnMessage (#720): server start's message
-// about a workflow is all that reaches the terminal, whether it moves or its
-// history doesn't replay. The Temporal SDK's report of a failed replay, with
-// its stack trace, is a debug message in agent-loop's log.
+// about an item, mint or plan is all that reaches the terminal, whether it
+// moves or its history doesn't replay. The Temporal SDK's report of a failed
+// replay, with its stack trace, is a debug message in agent-loop's log.
 func TestFR12AC5_AMovePrintsOnlyItsOwnMessage(t *testing.T) {
-	renamed := loadHistory(t, "item_claim_to_merge.json")
-	renamed.Events = renamed.Events[:40]
-	renamed.Events[10].GetActivityTaskScheduledEventAttributes().ActivityType.Name = "Renamed"
 	whole := loadHistory(t, "item_claim_to_merge.json")
 	for _, c := range []struct {
 		name   string
+		id     string
+		typ    string
 		events []*historypb.HistoryEvent
 		out    string
 		logged []string // at debug level
 	}{
-		{"another command", renamed.Events,
+		{"another command", "item/p/42", "ItemWorkflow", renamedActivity(t, "item_claim_to_merge.json", 11),
 			"can't move item/p/42 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: history event ActivityTaskScheduled (activity Renamed), replay command ScheduleActivityTask (activity RecordDecision). ",
 			[]string{"Workflow panic", "item/p/42", "nondeterministic workflow"}},
-		{"an event with no command", missingGateCheck(t).Events,
+		{"an event with no command", "item/p/42", "ItemWorkflow", missingGateCheck(t).Events,
 			"can't move item/p/42 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: history event ActivityTaskScheduled (activity CheckGates), event 64, which the replay doesn't produce. ",
 			[]string{"Workflow panic", "item/p/42", "lookup failed for scheduledEventID", "StackTrace", "ReplayCheck"}},
-		{"replays", whole.Events[:cutAtTask(t, whole, 4)], "moved item/p/42 from 0.4.0 to 0.5.0\n", nil},
+		{"a mint", "mint/p", "MintWorkflow", renamedActivity(t, "mint_run_id_per_execution.json", 5),
+			"can't move mint/p from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: history event ActivityTaskScheduled (activity RunStarted), event 30, which the replay doesn't produce. To end the mint, ",
+			[]string{"Workflow panic", "mint/p", "lookup failed for scheduledEventID", "StackTrace"}},
+		{"a plan", "plan/p/003-auth", "MaterialiseWorkflow", renamedActivity(t, "plan_fix_to_done.json", 12),
+			"can't move plan/p/003-auth from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: history event ActivityTaskScheduled (activity Renamed), replay command ScheduleActivityTask (activity PlanTasks). To continue the plan ",
+			[]string{"Workflow panic", "plan/p/003-auth", "nondeterministic workflow"}},
+		{"replays", "item/p/42", "ItemWorkflow", whole.Events[:cutAtTask(t, whole, 4)], "moved item/p/42 from 0.4.0 to 0.5.0\n", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logs := captureLogs(t)
 			tc := &mocks.Client{}
-			w := pinnedOn("item/p/42", "ItemWorkflow", "0.4.0")
+			w := pinnedOn(c.id, c.typ, "0.4.0")
 			last := c.events[len(c.events)-1].GetEventId()
 			tc.On("GetWorkflowHistory", mock.Anything, w.WorkflowID, w.RunID, false, mock.Anything).Return(iterator(c.events)).Once()
 			tc.On("UpdateWorkflowExecutionOptions", mock.Anything, mock.Anything).Return(client.WorkflowExecutionOptions{}, nil).Maybe()
