@@ -47,6 +47,9 @@ type Started struct {
 	// EnvironmentFixes counts its environment_fix records the same way
 	// (TECHNICAL-SPEC §8.5).
 	EnvironmentFixes int `json:",omitempty"`
+	// Missing is set for an item that was claimed before and whose workflow
+	// is gone (FR-12 AC1, missing.go).
+	Missing *Missing `json:",omitempty"`
 }
 
 // ReviewRecord is one structured review record (INTEGRATION-SPEC §6.3).

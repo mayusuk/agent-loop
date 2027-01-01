@@ -184,6 +184,9 @@ type PostStatus struct {
 	// LateHost is for the text of a time_limit escalation of a run that
 	// waited for the code host. The record doesn't have it.
 	LateHost *LateHost `json:",omitempty"`
+	// Hold is, in the claim of an item taken up again, the state it stays
+	// in, for the text (ReasonTakenUp). The record doesn't have it.
+	Hold State `json:",omitempty"`
 }
 
 // Notify notifies the owner (FR-11 AC3).
