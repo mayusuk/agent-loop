@@ -118,6 +118,9 @@ type ProjectState struct {
 	// board shows both.
 	ConfigHash    string    `json:",omitempty"`
 	ConfigApplied time.Time `json:",omitzero"`
+	// Fresh: the project started with no state and hasn't read its claimed
+	// items and unfinished plans yet (missing.go).
+	Fresh bool `json:",omitempty"`
 }
 
 // ConfigSignal is the config signal's payload: the whole ProjectConfig as
@@ -375,6 +378,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		}
 	}
 	if in.State == nil {
+		p.st.Fresh = true
 		p.pass(false)
 	}
 	for {
@@ -629,7 +633,9 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 }
 
 // pass is one supervisor pass (TECHNICAL-SPEC §6.2): poll and route, on a
-// full pass reconcile, then pick and claim.
+// full pass reconcile, then pick and claim. A full pass, and the first pass
+// of a project with no state, also starts the runs that are missing, before
+// the pick so that the items already claimed come first.
 func (p *projectWF) pass(full bool) {
 	ctx := p.coreCtx()
 	var rep PollReport
@@ -658,6 +664,13 @@ func (p *projectWF) pass(full bool) {
 			}
 		}
 	}
+	if (full || p.st.Fresh) && workflow.GetVersion(p.ctx, startMissingVersion, workflow.DefaultVersion, 1) >= 1 {
+		ok := p.startMissing()
+		if p.st.Fresh && (!ok || !p.startPlans()) {
+			return // the WIP in use isn't known yet: the next pass tries again
+		}
+	}
+	p.st.Fresh = false
 	p.pick()
 }
 
@@ -719,14 +732,20 @@ var ErrItemRunning = errors.New("workflows: the item's workflow is already runni
 // (TECHNICAL-SPEC §6.1): a running workflow with that ID refuses the start,
 // and a closed one doesn't. The item workflow outlives the project's run
 // (continue-as-new), so it is abandoned, not cancelled, when that run ends.
-func (p *projectWF) startItem(plan ClaimPlanReport) error {
+func (p *projectWF) startItem(plan ClaimPlanReport) error { return p.startWorkflow(p.itemInput(plan)) }
+
+func (p *projectWF) itemInput(plan ClaimPlanReport) ItemInput {
 	in := ItemInput{
 		Settings: p.cfg.Item, WorkflowID: plan.Plan.WorkflowID, Item: plan.Plan.Item,
 		ItemURL: plan.URL, ItemType: plan.ItemType, Claim: plan.Plan.Claim,
 	}
 	in.Settings.Project = p.cfg.Name
+	return in
+}
+
+func (p *projectWF) startWorkflow(in ItemInput) error {
 	cctx := workflow.WithChildOptions(p.ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:            plan.Plan.WorkflowID,
+		WorkflowID:            in.WorkflowID,
 		TaskQueue:             CoreQueue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
 		ParentClosePolicy:     enumspb.PARENT_CLOSE_POLICY_ABANDON,
@@ -736,19 +755,19 @@ func (p *projectWF) startItem(plan ClaimPlanReport) error {
 		var started *temporal.ChildWorkflowExecutionAlreadyStartedError
 		var running *serviceerror.WorkflowExecutionAlreadyStarted
 		if errors.As(err, &started) || errors.As(err, &running) {
-			return fmt.Errorf("%w: %s", ErrItemRunning, plan.Plan.WorkflowID)
+			return fmt.Errorf("%w: %s", ErrItemRunning, in.WorkflowID)
 		}
 		return err
 	}
-	p.st.Items[plan.Plan.Item] = RunningItem{WorkflowID: plan.Plan.WorkflowID, Claim: plan.Plan.Claim}
+	p.st.Items[in.Item] = RunningItem{WorkflowID: in.WorkflowID, Claim: in.Claim}
 	// An item workflow that ends without item_ended (it failed or was
 	// terminated) frees its agent-run slots when this run sees it end
 	// (work plan #161 D12).
 	workflow.Go(p.ctx, func(ctx workflow.Context) {
 		if err := f.Get(ctx, nil); err != nil {
-			workflow.GetLogger(ctx).Error("item workflow failed", "item", plan.Plan.Item, "error", err)
+			workflow.GetLogger(ctx).Error("item workflow failed", "item", in.Item, "error", err)
 		}
-		p.childEnded.Send(ctx, plan.Plan.WorkflowID)
+		p.childEnded.Send(ctx, in.WorkflowID)
 	})
 	return nil
 }

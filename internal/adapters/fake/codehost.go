@@ -36,6 +36,7 @@ type change struct {
 	state       ports.ChangeState
 	mergedBy    *ports.Actor
 	mergedAt    time.Time
+	closedAt    time.Time // also set by a merge
 	mergedHead  ports.Commit
 	mergeCommit ports.Commit // the commit the merge made on the base
 	openedAt    time.Time
@@ -128,6 +129,7 @@ func (f *Fake) view(c *change) ports.Change {
 		Fork:     c.fork(),
 		Author:   c.author,
 		MergedAt: c.mergedAt,
+		ClosedAt: c.closedAt,
 		Markers:  sortedMarkers(c.labels),
 		Plan:     f.proposalPlan(c),
 	}
@@ -158,6 +160,23 @@ func (h *Host) ChangeForItem(ctx context.Context, item ports.ItemRef) (*ports.Ch
 	for _, ref := range f.changeOrder {
 		c := f.changes[ref]
 		if c.state == ports.ChangeStateOpen && c.linkedTo(f, item) {
+			v := f.view(c)
+			return &v, nil
+		}
+	}
+	return nil, nil
+}
+
+// LastChange returns the newest change on the item's loop branches, in any
+// state, or nil.
+func (h *Host) LastChange(ctx context.Context, item ports.ItemRef) (*ports.Change, error) {
+	f := (*Fake)(h)
+	if err := f.begin(ctx); err != nil {
+		return nil, err
+	}
+	defer f.mu.Unlock()
+	for _, ref := range slices.Backward(f.changeOrder) {
+		if c := f.changes[ref]; c.byRecord && c.linkedTo(f, item) {
 			v := f.view(c)
 			return &v, nil
 		}
@@ -712,7 +731,7 @@ func (f *Fake) merge(c *change, by ports.Actor, m ports.MergeMethod) {
 	}
 	f.branches[f.cfg.BaseBranch] = mc.sha
 	a := by
-	c.state, c.mergedBy, c.mergedAt, c.mergedHead = ports.ChangeStateMerged, &a, f.now, head
+	c.state, c.mergedBy, c.mergedAt, c.closedAt, c.mergedHead = ports.ChangeStateMerged, &a, f.now, f.now, head
 	c.mergeCommit = mc.sha
 	f.hostEvent(c.ref, ports.Merged{Actor: by})
 }

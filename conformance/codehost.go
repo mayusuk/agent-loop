@@ -595,3 +595,53 @@ func c28(s *suite) {
 		s.t.Errorf("a job of an older head: %v, reruns %v, want ErrHeadMoved and none sent", err, e.Jobs.Reruns())
 	}
 }
+
+// c30: LastChange is the newest change on the item's loop branches in any
+// state, with who merged it and when it closed, and nil for an item with
+// none (INTEGRATION-SPEC §6.2, #705).
+func c30(s *suite) {
+	e := s.env()
+	last := func(it ports.ItemRef) *ports.Change {
+		s.t.Helper()
+		c, err := e.Host.LastChange(s.ctx(), it)
+		s.must(err)
+		return c
+	}
+	it, other := s.item(), s.item()
+	if c := last(it); c != nil {
+		s.t.Fatalf("an item with no change: %+v, want nil", c)
+	}
+	first, _ := s.loopChange(it)
+	if c := last(it); c == nil || c.Ref != first || c.State != ports.ChangeStateOpen || !c.ClosedAt.IsZero() {
+		s.t.Fatalf("open change: %+v, want %s, open", c, first)
+	}
+	s.must(e.Driver.CloseChange(e.Owner, first))
+	if c := last(it); c == nil || c.Ref != first || c.State != ports.ChangeStateClosed || c.ClosedAt.IsZero() || c.MergedBy != nil {
+		s.t.Fatalf("closed change: %+v, want %s, closed with its time", c, first)
+	}
+	// The item's second change is on the next branch (§3.3).
+	branch := e.BranchPrefix + string(it) + "-2"
+	var head ports.Commit
+	s.coderRun(it, func() {
+		var err error
+		head, err = e.Driver.Push(e.Coder, branch)
+		s.must(err)
+	})
+	k := s.key("open-2")
+	second, err := e.Host.OpenChange(s.ctx(), ports.NewChange{
+		Item: it, Branch: branch, Base: e.BaseBranch, Record: rec(ports.RecordChange, k),
+	}, ports.IdentityCoder, k)
+	s.must(err)
+	s.passGates(head)
+	if out, err := e.Host.Merge(s.ctx(), second, head, ports.MergeMethodSquash, s.key("merge")); err != nil || out != ports.MergeMerged {
+		s.t.Fatalf("Merge: %v, %v", out, err)
+	}
+	c := last(it)
+	if c == nil || c.Ref != second || c.State != ports.ChangeStateMerged || c.MergedAt.IsZero() || c.ClosedAt.IsZero() ||
+		c.MergedBy == nil || c.MergedBy.ID != e.Loop.ID || c.Item != it {
+		s.t.Fatalf("merged change: %+v, want %s, merged by the loop", c, second)
+	}
+	if c := last(other); c != nil {
+		s.t.Errorf("another item: %+v, want nil", c)
+	}
+}

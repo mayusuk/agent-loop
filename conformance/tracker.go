@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
@@ -396,5 +397,42 @@ func c12(s *suite) {
 		if got[i] != heads[i] {
 			s.t.Fatalf("host event %d = %s, want %s", i, got[i], heads[i])
 		}
+	}
+}
+
+// c29: Claimed lists the open items with the in_progress marker, whoever
+// set it, and no others (TECHNICAL-SPEC §6.2 step 3, #705).
+func c29(s *suite) {
+	e := s.env()
+	ready, claimed, labelled, closed := s.item(ports.MarkerReady), s.item(ports.MarkerReady), s.item(), s.item(ports.MarkerInProgress)
+	_, err := e.Tracker.Claim(s.ctx(), claimed, s.getItem(claimed).Version, s.key("claim"))
+	s.must(err)
+	s.must(e.Driver.SetMarker(e.Human, labelled, ports.MarkerInProgress, true))
+	s.must(e.Driver.CloseItem(e.Owner, closed, ports.CloseCompleted))
+	want := map[ports.ItemRef]bool{ready: false, claimed: true, labelled: true, closed: false}
+	// A list can lag a write on a real tracker, so it is read again.
+	for i := 0; ; i++ {
+		its, err := e.Tracker.Claimed(s.ctx())
+		s.must(err)
+		got := map[ports.ItemRef]bool{}
+		for _, it := range its {
+			got[it.Ref] = true
+			if it.CloseReason != ports.CloseOpen || !hasMarker(it.Markers, ports.MarkerInProgress) {
+				s.t.Errorf("Claimed returned %+v, want only open items with in_progress", it)
+			}
+		}
+		wrong := ""
+		for ref, w := range want {
+			if got[ref] != w {
+				wrong = fmt.Sprintf("item %s listed %t, want %t", ref, got[ref], w)
+			}
+		}
+		if wrong == "" {
+			return
+		}
+		if e.Settle == 0 || i >= settleTries {
+			s.t.Fatalf("Claimed: %s", wrong)
+		}
+		time.Sleep(e.Settle)
 	}
 }

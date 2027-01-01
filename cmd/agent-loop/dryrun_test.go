@@ -315,3 +315,59 @@ func TestFR1AC6_BoardReasonIsServerUnavailable(t *testing.T) {
 		t.Error("boardReason matches an unrelated error")
 	}
 }
+
+// FR-1 AC6, FR-12 AC1, work plan #705 D12: the dry run lists the claimed
+// items that have no run, counts them in the WIP, and leaves out one that
+// runs and one that only has the label. Without a server it lists every
+// claimed item and starts none of them in its answer.
+func TestFR1AC6_DryRunShowsItemsToTakeUp(t *testing.T) {
+	tp := newTestProject(t, cleanProfile)
+	ctx := context.Background()
+	item := func(marker ports.Marker) ports.ItemRef {
+		r, err := tp.f.NewItem(fake.Owner, "t", "b", marker, ports.MarkerTypeFeature)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	claimed := func() string {
+		r := item(ports.MarkerReady)
+		it, err := tp.f.Tracker().Item(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tp.f.Tracker().Claim(ctx, r, it.Version, ports.IdemKey("item/widgets/"+string(r)+"#1:claim")); err != nil {
+			t.Fatal(err)
+		}
+		return string(r)
+	}
+	lost, running := claimed(), claimed()
+	labelled := string(item(ports.MarkerInProgress))
+	// Closed, or without the label, while nothing ran: only the board still
+	// has them (D13).
+	closed, unlabelled := claimed(), claimed()
+	if err := tp.f.CloseItem(fake.Owner, ports.ItemRef(closed), ports.CloseNotDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := tp.f.SetMarker(fake.Owner, ports.ItemRef(unlabelled), ports.MarkerInProgress, false); err != nil {
+		t.Fatal(err)
+	}
+	old := serverState
+	t.Cleanup(func() { serverState = old })
+	serverState = func(context.Context, *localProject) (*serverView, error) {
+		return &serverView{Project: core.ProjectView{Claimed: 1}, Running: []string{running},
+			Items: []claimedItem{{Key: running}, {Key: lost}, {Key: closed}, {Key: unlabelled}}}, nil
+	}
+	_, out, errOut := runCLI("run", "--dry-run", "--config", tp.cfg, "widgets")
+	if want := "Claimed items with no run, which it would take up again:\n  " + lost + "\n  " + closed + "\n  " + unlabelled + "\n\n"; !strings.Contains(out, want) {
+		t.Errorf("no %q in\n%s%s", want, out, errOut)
+	}
+	if !strings.Contains(out, "workflow item/widgets/"+lost+"\n") || strings.Contains(out, "item/widgets/"+running) || strings.Contains(out, "item/widgets/"+labelled) {
+		t.Errorf("would start the wrong workflows:\n%s", out)
+	}
+	serverState = func(context.Context, *localProject) (*serverView, error) { return nil, errServerUnavailable }
+	_, out, _ = runCLI("run", "--dry-run", "--config", tp.cfg, "widgets")
+	if want := "each one that has no run:\n  " + lost + "\n  " + running + "\n\n"; !strings.Contains(out, want) || strings.Contains(out, "workflow item/") {
+		t.Errorf("no %q, or a start, in\n%s", want, out)
+	}
+}

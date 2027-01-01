@@ -159,7 +159,7 @@ const settleTries = 15
 // Factory returns a fresh Env for each case.
 type Factory func(t *testing.T) Env
 
-// Run runs every conformance case, C1 to C28 of INTEGRATION-SPEC §11 (C17
+// Run runs every conformance case, C1 to C30 of INTEGRATION-SPEC §11 (C17
 // is recorded in work plan #101 D5), each
 // as a subtest on a fresh Env. The Env needs both ports.
 func Run(t *testing.T, f Factory) {
@@ -185,10 +185,11 @@ var trackerCases = map[string]bool{
 	"TestC11_HumanTextOnlyAsUntrustedText":      true,
 	"TestC12_ChangesNeverSkipAcrossPages":       true,
 	"TestC21_CreateItemFindsTaskAndPlanRecords": true,
+	"TestC29_ClaimedListsOpenItemsInProgress":   true,
 }
 
 // RunTracker runs the tracker cases for a WorkTracker with no CodeHost yet
-// (Env.Host nil): C1 to C5, C11, C12 and C21, without their code-host parts.
+// (Env.Host nil): C1 to C5, C11, C12, C21 and C29, without their code-host parts.
 func RunTracker(t *testing.T, f Factory) {
 	for _, c := range cases {
 		if !trackerCases[c.name] {
@@ -259,6 +260,8 @@ var cases = []struct {
 	{"TestC26_FindingLinksToItsThread", c26},
 	{"TestC27_ConflictsWithTheBase", c27},
 	{"TestC28_NeverStartedGateIsRerunOnce", c28},
+	{"TestC29_ClaimedListsOpenItemsInProgress", c29},
+	{"TestC30_LastChangeInAnyState", c30},
 }
 
 // suite is one case's state.

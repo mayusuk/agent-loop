@@ -140,6 +140,15 @@ func (t *Tracker) Item(ctx context.Context, ref ports.ItemRef) (ports.Item, erro
 
 // Candidates returns the open items with the ready marker, oldest first.
 func (t *Tracker) Candidates(ctx context.Context) ([]ports.Item, error) {
+	return t.openWith(ctx, ports.MarkerReady)
+}
+
+// Claimed returns the open items with the in_progress marker, oldest first.
+func (t *Tracker) Claimed(ctx context.Context) ([]ports.Item, error) {
+	return t.openWith(ctx, ports.MarkerInProgress)
+}
+
+func (t *Tracker) openWith(ctx context.Context, m ports.Marker) ([]ports.Item, error) {
 	f := (*Fake)(t)
 	if err := f.begin(ctx); err != nil {
 		return nil, err
@@ -148,7 +157,7 @@ func (t *Tracker) Candidates(ctx context.Context) ([]ports.Item, error) {
 	var out []ports.Item
 	for _, ref := range f.itemOrder {
 		it := f.items[ref]
-		if it.closeReason == ports.CloseOpen && it.markers[ports.MarkerReady] {
+		if it.closeReason == ports.CloseOpen && it.markers[m] {
 			out = append(out, it.view(f.itemURL(ref)))
 		}
 	}

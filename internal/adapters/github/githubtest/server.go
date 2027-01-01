@@ -53,7 +53,8 @@ type issue struct {
 	pull     bool
 	head     string
 	mergedAt *time.Time
-	closes   []int // closing issue references
+	closedAt *time.Time // a pull request's, also set by a merge
+	closes   []int      // closing issue references
 	pr       *pullState
 }
 
@@ -273,7 +274,7 @@ func (s *Server) MergePull(by *User, number int, closeIssues bool) {
 	s.tick()
 	pr := s.issues[number]
 	t := s.now
-	pr.mergedAt, pr.state, pr.updatedAt = &t, "closed", t
+	pr.mergedAt, pr.closedAt, pr.state, pr.updatedAt = &t, &t, "closed", t
 	s.event(pr, "closed", by, "", nil, "")
 	if closeIssues {
 		for _, n := range pr.closes {
