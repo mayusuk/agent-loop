@@ -2,7 +2,9 @@ package runners
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -28,16 +30,24 @@ func startEgress(t *testing.T, allow, deny []string, nodeArgs ...string) string 
 // proxy's stdout in the file out when it isn't "".
 func startEgressWith(t *testing.T, conf map[string]any, out string, nodeArgs ...string) string {
 	t.Helper()
+	addr, err := runEgress(t, conf, out, nodeArgs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// runEgress starts the proxy for startEgressWith and waits until it listens.
+// Node can take many seconds to start on a busy machine (#708), so the time
+// limit is long, and a proxy that exits ends the wait at once. The error
+// carries the proxy's stderr.
+func runEgress(t *testing.T, conf map[string]any, out string, nodeArgs ...string) (string, error) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	port := freePort(t)
 	dir := t.TempDir()
 	src, _ := dockerFiles.ReadFile("dockerfiles/egress.js")
 	os.WriteFile(filepath.Join(dir, "egress.js"), src, 0o600)
@@ -46,7 +56,8 @@ func startEgressWith(t *testing.T, conf map[string]any, out string, nodeArgs ...
 	cfg, _ := json.Marshal(conf)
 	os.WriteFile(filepath.Join(dir, "egress.json"), cfg, 0o600)
 	cmd := exec.Command(node, append(nodeArgs, filepath.Join(dir, "egress.js"), filepath.Join(dir, "egress.json"))...)
-	cmd.Stderr = os.Stderr
+	var stderr bytes.Buffer // read only after exited is closed
+	cmd.Stderr = &stderr
 	if out != "" {
 		f, err := os.Create(out)
 		if err != nil {
@@ -58,17 +69,31 @@ func startEgressWith(t *testing.T, conf map[string]any, out string, nodeArgs ...
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	for i := 0; ; i++ {
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	stop := func() { cmd.Process.Kill(); <-exited }
+	const limit = time.Minute
+	timeout := time.After(limit)
+	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
-		if i > 200 {
-			t.Fatal("the egress proxy didn't start")
+		select {
+		case <-exited:
+			return "", fmt.Errorf("the egress proxy exited before it listened (%v), stderr:\n%s", cmd.ProcessState, &stderr)
+		case <-timeout:
+			stop()
+			return "", fmt.Errorf("the egress proxy didn't start within %v, stderr:\n%s", limit, &stderr)
+		case <-time.After(25 * time.Millisecond):
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	t.Cleanup(func() {
+		stop()
+		if t.Failed() && stderr.Len() > 0 {
+			t.Logf("the egress proxy's stderr:\n%s", &stderr)
+		}
+	})
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
 }
 
 // proxyStatus sends one raw request line to the proxy and returns the
@@ -237,4 +262,30 @@ func nonLoopbackIP(t *testing.T) string {
 	}
 	t.Skip("no address but loopback")
 	return ""
+}
+
+// TestIssue708_AnEgressProxyThatStartsSlowlyIsWaitedFor: on a busy machine
+// node took over 5 s to start, and the tests that use the proxy failed.
+func TestIssue708_AnEgressProxyThatStartsSlowlyIsWaitedFor(t *testing.T) {
+	hook := filepath.Join(t.TempDir(), "slow.js")
+	os.WriteFile(hook, []byte("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);\n"), 0o600)
+	addr := startEgress(t, []string{}, LoopbackDomains, "--require", hook)
+	if got, body := proxyStatus(t, addr, "CONNECT other.invalid:443 HTTP/1.1"); got != "403" {
+		t.Errorf("status %s %q, want 403", got, body)
+	}
+}
+
+// TestIssue708_AnEgressProxyThatExitsIsReportedAtOnce: a proxy that can't
+// start isn't waited for, and the error says why it ended.
+func TestIssue708_AnEgressProxyThatExitsIsReportedAtOnce(t *testing.T) {
+	// 192.0.2.1 (TEST-NET-1) is no address of this machine, so listen fails.
+	_, err := runEgress(t, map[string]any{"listen": "192.0.2.1", "allow": []string{}, "deny": LoopbackDomains}, "")
+	if err == nil {
+		t.Fatal("the proxy started")
+	}
+	for _, want := range []string{"exited before it listened (exit status 1)", "EADDRNOTAVAIL"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
 }
