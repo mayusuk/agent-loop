@@ -49,11 +49,11 @@ func Stranded(pinned []PinnedWorkflow, refused map[projection.WorkflowRun]string
 	var out []Waiting
 	for _, w := range pinned {
 		from, ok := refused[projection.WorkflowRun{WorkflowID: w.WorkflowID, RunID: w.RunID}]
-		switch {
-		case ok:
+		if w.BuildID == current {
+			if !ok {
+				continue
+			}
 			w.BuildID = from
-		case w.BuildID == current:
-			continue
 		}
 		out = append(out, Waiting{PinnedWorkflow: w, Refused: ok})
 	}

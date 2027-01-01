@@ -11,9 +11,9 @@ import (
 
 // TestFR12AC5_RecordMoveLogsEachMoveOnce: a move or refused move is
 // recorded with its run, builds, time and diverging event. Recording the
-// same run, builds and outcome again reports it isn't new and keeps the
-// first row; another run, server build or outcome is a new row (work plan
-// #530 D1, D2).
+// same run, builds and outcome again reports it isn't new and only updates
+// that row's time and event, so the last move stays known (#704 D1); another
+// run, server build or outcome is a new row (work plan #530 D1, D2).
 func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	p := openTest(t)
 	ctx := context.Background()
@@ -55,7 +55,7 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Move{failed, moved, next, otherRun}
+	want := []Move{moved, next, otherRun, again}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("moves:\n got %+v\nwant %+v", got, want)
 	}
@@ -187,13 +187,19 @@ func TestFR12AC5_RefusedRunsAreTheStuckOnes(t *testing.T) {
 	rec("item/p/1", "0.5.0", "0.7.0", time.Minute, MoveMoved)
 	rec("item/p/2", "0.6.0", "0.7.0", 0, MoveReplayFailed)
 	rec("item/p/2", "0.6.0", "0.7.0", time.Minute, MoveMoved)
+	rec("item/p/3", "0.6.0", "0.7.0", 0, MoveReplayFailed) // refused again after a move that worked
+	rec("item/p/3", "0.6.0", "0.7.0", time.Hour, MoveMoved)
+	rec("item/p/3", "0.6.0", "0.7.0", 2*time.Hour, MoveReplayFailed)
+	rec("item/p/4", "0.5.0", "0.7.0", 0, MoveReplayFailed) // moved to 0.6.0, and refused from there
+	rec("item/p/4", "0.5.0", "0.6.0", time.Hour, MoveMoved)
+	rec("item/p/4", "0.6.0", "0.7.0", 2*time.Hour, MoveReplayFailed)
 	got, err := p.RefusedRuns(ctx, "0.7.0")
-	if want := map[WorkflowRun]string{{"item/p/42", "r1"}: "0.5.0"}; err != nil || !reflect.DeepEqual(got, want) {
+	if want := map[WorkflowRun]string{{"item/p/42", "r1"}: "0.5.0", {"item/p/3", "r1"}: "0.6.0", {"item/p/4", "r1"}: "0.6.0"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("refused runs %v, %v, want %v", got, err, want)
 	}
-	for id, want := range map[string]bool{"item/p/42": true, "item/p/1": false, "item/p/2": false} {
-		if _, ok, err := p.RefusedFrom(ctx, id, "r1", "0.7.0"); err != nil || ok != want {
-			t.Errorf("%s: refused %v, %v, want %v", id, ok, err, want)
+	for id, want := range map[string]string{"item/p/42": "0.5.0", "item/p/1": "", "item/p/2": "", "item/p/3": "0.6.0", "item/p/4": "0.6.0"} {
+		if from, ok, err := p.RefusedFrom(ctx, id, "r1", "0.7.0"); err != nil || from != want || ok != (want != "") {
+			t.Errorf("%s: refused from %q, %v, %v, want %q", id, from, ok, err, want)
 		}
 	}
 }

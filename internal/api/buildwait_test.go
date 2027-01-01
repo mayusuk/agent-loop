@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/mayusuk/agent-loop/contract"
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
@@ -72,6 +74,28 @@ func TestFR12AC5_AnOldWorkerDoesntHideTheBuildWait(t *testing.T) {
 			t.Errorf("refused: wait %q, next %q", r.GetWaitReason(), r.GetNextAction())
 		}
 	}
+}
+
+// TestFR12AC5_TheBuildWaitNamesThePinnedBuild (#704): an item that was refused
+// from two builds waits with the one it is on, and every other command names
+// that one too.
+func TestFR12AC5_TheBuildWaitNamesThePinnedBuild(t *testing.T) {
+	s, db, wf := buildWaitService(t)
+	wf.pinned[0].RunID, wf.pinned[0].BuildID = "run-item/p/42", "0.4.5"
+	wf.runs = map[string]Run{"item/p/42": {RunID: "run-item/p/42", Running: true, BuildID: "0.4.5"}}
+	refuse(t, db, "item/p/42") // from 0.4.0
+	if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.5" {
+		t.Errorf("one refusal, from another build: wait %q, want build 0.4.5", r.GetWaitReason())
+	}
+	if _, err := db.RecordMove(context.Background(), projection.Move{WorkflowID: "item/p/42", RunID: "run-item/p/42", From: "0.4.5", To: "0.5.0",
+		At: hostsNow.Add(time.Hour), Outcome: projection.MoveReplayFailed, Event: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.5" {
+		t.Errorf("wait %q, want build 0.4.5", r.GetWaitReason())
+	}
+	_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_PAUSE, "42")
+	wantErr(t, err, codes.FailedPrecondition, "stuck on build 0.4.5")
 }
 
 // TestFR12AC5_BoardShowsAnItemThatCouldntMoveBack (#704): an item whose move
