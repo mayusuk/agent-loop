@@ -223,6 +223,9 @@ message CommandReply {
   // ended_stuck: the item couldn't move to the server's build, so the abort
   // ended its run, and a new run sets the item aborted.
   bool ended_stuck = 2;
+  // already_ended, with ended_stuck: an earlier restart or abort had ended the
+  // run, so this one only told the project.
+  bool already_ended = 3;
 }
 
 message RestartRequest {
@@ -234,6 +237,9 @@ message RestartRequest {
 message RestartReply {
   // workflow_id is the workflow whose stuck run was ended.
   string workflow_id = 1;
+  // already_ended: the run was over before the command, which only had the
+  // project take the work up again.
+  bool already_ended = 2;
 }
 
 message MintRequest {

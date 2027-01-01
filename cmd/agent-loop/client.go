@@ -312,7 +312,7 @@ func runItem(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		if r.GetEndedStuck() {
-			fmt.Fprintf(stdout, "Ended the stuck run of %s. The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n", r.GetWorkflowId())
+			fmt.Fprintf(stdout, "%s The item is set to aborted in about 2 minutes, once no agent of that run can still act.\n", endedText(r.GetWorkflowId(), r.GetAlreadyEnded()))
 			return nil
 		}
 		fmt.Fprintf(stdout, "Sent %s to %s\n", args[0], r.GetWorkflowId())
@@ -320,9 +320,19 @@ func runItem(args []string, stdout, stderr io.Writer) int {
 	})
 }
 
+// endedText says what a restart or an abort did with the workflow's run. It
+// never claims to have ended a run that was over before (#717 D2).
+func endedText(id string, already bool) string {
+	if already {
+		return fmt.Sprintf("The run of %s had already ended.", id)
+	}
+	return fmt.Sprintf("Ended the stuck run of %s.", id)
+}
+
 // runRestart is `agent-loop restart <workflow>`: it ends the run of an item,
 // mint or plan that the server couldn't move to its build, and the project
-// starts the work again (FR-12 AC5, TECHNICAL-SPEC §11, #704).
+// starts the work again (FR-12 AC5, TECHNICAL-SPEC §11, #704). A plan whose run
+// was stopped by something else is started again too (#717 D2).
 func runRestart(args []string, stdout, stderr io.Writer) int {
 	fs, cfg := newFlags("restart", stderr)
 	if fs.Parse(args) != nil || fs.NArg() != 1 {
@@ -334,9 +344,14 @@ func runRestart(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		id := r.GetWorkflowId()
-		fmt.Fprintf(stdout, "Ended the stuck run of %s. ", id)
+		fmt.Fprint(stdout, endedText(id, r.GetAlreadyEnded()), " ")
 		if project, ok := strings.CutPrefix(id, "mint/"); ok {
 			fmt.Fprintf(stdout, "To mint again, wait 2 minutes, close its plan proposal if it opened one, and run agent-loop mint %s.\n", project)
+			return nil
+		}
+		if strings.HasPrefix(id, "plan/") && r.GetAlreadyEnded() {
+			// What else stopped it can have done so after the plan was finished.
+			fmt.Fprintln(stdout, "If the plan isn't finished, it starts again now, and continues in about 2 minutes, once no agent of that run can still act.")
 			return nil
 		}
 		fmt.Fprintln(stdout, "It starts again now, and continues in about 2 minutes, once no agent of that run can still act.")

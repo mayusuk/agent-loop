@@ -43,9 +43,10 @@ type fakeWorkflows struct {
 	// pinned answers Pinned (work plan #529).
 	pinned []api.PinnedWorkflow
 	// runs answers Run; a workflow not listed has none. ended records the
-	// runs End terminated.
-	runs  map[string]api.Run
-	ended []string
+	// runs End terminated. reasons answers TerminationReason by run ID.
+	runs    map[string]api.Run
+	ended   []string
+	reasons map[string]string
 }
 
 func (f *fakeWorkflows) Run(_ context.Context, id string) (api.Run, error) {
@@ -63,6 +64,12 @@ func (f *fakeWorkflows) End(_ context.Context, id, run, _ string) error {
 	defer f.mu.Unlock()
 	f.ended = append(f.ended, id+"@"+run)
 	return nil
+}
+
+func (f *fakeWorkflows) TerminationReason(_ context.Context, _, run string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reasons[run], nil
 }
 
 func (f *fakeWorkflows) Pinned(context.Context) ([]api.PinnedWorkflow, error) {

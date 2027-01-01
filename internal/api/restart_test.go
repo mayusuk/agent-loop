@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -57,8 +58,9 @@ func wantErr(t *testing.T, err error, code codes.Code, parts ...string) {
 func TestFR12AC5_RestartEndsAStuckWorkflow(t *testing.T) {
 	for _, id := range []string{"item/p/42", "mint/p", "plan/p/003-auth"} {
 		s, wf := stuckService(t)
-		if err := restart(s, id); err != nil {
-			t.Fatalf("%s: %v", id, err)
+		r, err := s.Restart(context.Background(), &apiv1.RestartRequest{Workflow: id})
+		if err != nil || r.GetAlreadyEnded() {
+			t.Fatalf("%s: %v, %v, want its run ended now", id, r, err)
 		}
 		if want := []string{id + "@run-" + id}; !reflect.DeepEqual(wf.ended, want) {
 			t.Errorf("ended %v, want %v", wf.ended, want)
@@ -140,7 +142,7 @@ func TestFR10AC7_AbortEndsAStuckItem(t *testing.T) {
 	wantErr(t, err, codes.Unavailable, "Run the same command again")
 	wf.signalErr = nil
 	r, err := item(s, abort, "42")
-	if err != nil || !r.GetEndedStuck() || r.GetWorkflowId() != "item/p/42" {
+	if err != nil || !r.GetEndedStuck() || !r.GetAlreadyEnded() || r.GetWorkflowId() != "item/p/42" {
 		t.Fatalf("reply %v, %v", r, err)
 	}
 	if want := []workflows.RestartSignal{{WorkflowID: "item/p/42", RunID: "run-item/p/42", Abort: true}}; !reflect.DeepEqual(wf.restarts, want) || len(wf.ended) != 1 {
@@ -196,80 +198,158 @@ func TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade(t *testing.T) {
 	}
 }
 
-// TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused (#717): a run that was
-// terminated, for example by project remove, but that no build ever refused
-// wasn't stuck, so restart and abort say that it doesn't run, and the project
-// isn't told. The refusal of an earlier run of the same workflow doesn't count,
-// and neither does that of a run which ended by itself on an older server.
-func TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused(t *testing.T) {
-	s, wf := stuckService(t)
-	ids := []string{"item/p/7", "item/p/42", "mint/p", "plan/p/003-auth", "plan/p/009-done"}
-	for _, id := range ids {
-		wf.runs[id] = Run{RunID: "another run", Terminated: true, Closed: hostsNow}
-		wantErr(t, restart(s, id), codes.FailedPrecondition, id+" isn't running, so there is nothing to restart")
+// TestFR12AC5_AnEndedItemOrMintIsRefused (#717): an item or mint whose run is
+// over, and that no restart or abort ended, isn't restarted, whatever builds
+// refused it before: the command says that it doesn't run, and the project
+// isn't told. The next full pass takes the item up, and the next mint the mint.
+func TestFR12AC5_AnEndedItemOrMintIsRefused(t *testing.T) {
+	over := func(reason string) func(*stubWorkflows, string) {
+		return func(wf *stubWorkflows, id string) {
+			wf.runs[id] = Run{RunID: "run-" + id, Terminated: true, Closed: hostsNow}
+			wf.reasons = map[string]string{"run-" + id: reason}
+		}
 	}
-	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Closed: hostsNow}
-	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "item/p/42 isn't running, so there is nothing to restart")
-	wf.signalErr = ErrNotRunning // as Temporal answers for a run that is over
-	for _, r := range []Run{{RunID: "run-item/p/42"}, {RunID: "another run", Terminated: true}} {
-		wf.runs["item/p/42"] = r
-		_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT, "42")
-		wantErr(t, err, codes.FailedPrecondition, "item/p/42 isn't running")
-	}
-	if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
-		t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
-	}
-}
-
-// TestFR12AC5_ATerminatedRunThatALaterBuildTookOverIsRefused (#717, review
-// R1): a run that one release refused and a later one moved ran normally after
-// that, so once something else terminated it, restart and abort say that it
-// doesn't run.
-func TestFR12AC5_ATerminatedRunThatALaterBuildTookOverIsRefused(t *testing.T) {
-	s, wf := stuckService(t)
-	record(t, s, "item/p/42", "0.4.0", "0.6.0", time.Hour, projection.MoveMoved)
-	s.BuildID = "0.6.0"
-	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Running: true, BuildID: "0.6.0"}
-	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "isn't stuck")
-	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Terminated: true, Closed: hostsNow}
-	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "item/p/42 isn't running, so there is nothing to restart")
-	wf.signalErr = ErrNotRunning
-	_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT, "42")
-	wantErr(t, err, codes.FailedPrecondition, "item/p/42 isn't running")
-	if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
-		t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
-	}
-}
-
-// TestFR12AC5_ARepeatFinishesARestartAfterGoingBackABuild (#717): the owner
-// went back to an older build, which took the run over, and then to the build
-// that had refused it, which couldn't check it again. The run is stuck on that
-// build, so a restart that stopped halfway is finished by the same command.
-func TestFR12AC5_ARepeatFinishesARestartAfterGoingBackABuild(t *testing.T) {
-	s, wf := stuckService(t)
-	record(t, s, "plan/p/003-auth", "0.4.0", "0.4.5", time.Hour, projection.MoveMoved)
-	wf.signalErr = errUnavailable
-	wantErr(t, restart(s, "plan/p/003-auth"), codes.Unavailable, "is ended", "Run the same command again")
-	wf.signalErr = nil
-	if err := restart(s, "plan/p/003-auth"); err != nil {
-		t.Fatal(err)
-	}
-	if len(wf.ended) != 1 || len(wf.restarts) != 1 {
-		t.Fatalf("ended %v, restarts %v, want one of each", wf.ended, wf.restarts)
+	for name, tc := range map[string]struct {
+		id, build string
+		prepare   func(*testing.T, *Service, string)
+		end       func(*stubWorkflows, string)
+	}{
+		"never refused, ended by project remove":   {id: "item/p/7", build: "0.5.0", end: over("agent-loop project remove")},
+		"refused, ended with Temporal's tools":     {id: "item/p/42", build: "0.5.0", end: over("")},
+		"a stuck mint ended with Temporal's tools": {id: "mint/p", build: "0.5.0", end: over("by hand")},
+		"a later build took it over (review R1)": {id: "item/p/42", build: "0.6.0", end: over("by hand"),
+			prepare: func(t *testing.T, s *Service, id string) {
+				record(t, s, id, "0.4.0", "0.6.0", time.Hour, projection.MoveMoved)
+			}},
+		// Going back to the build that the run is pinned to records no move.
+		"back on the older build (review R3)": {id: "item/p/42", build: "0.4.0", end: over("by hand")},
+		"ended by itself on an older server": {id: "item/p/42", build: "0.5.0", end: func(wf *stubWorkflows, id string) {
+			wf.runs[id] = Run{RunID: "run-" + id, Closed: hostsNow}
+		}},
+		"a newer run than the one refused": {id: "item/p/42", build: "0.5.0", end: func(wf *stubWorkflows, id string) {
+			wf.runs[id] = Run{RunID: "another run", Terminated: true, Closed: hostsNow}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, wf := stuckService(t)
+			s.BuildID = tc.build
+			if tc.prepare != nil {
+				tc.prepare(t, s, tc.id)
+			}
+			tc.end(wf, tc.id)
+			wantErr(t, restart(s, tc.id), codes.FailedPrecondition, tc.id+" isn't running, so there is nothing to restart")
+			if key, ok := strings.CutPrefix(tc.id, "item/p/"); ok {
+				wf.signalErr = ErrNotRunning // as Temporal answers for a run that is over
+				_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT, key)
+				wantErr(t, err, codes.FailedPrecondition, tc.id+" isn't running")
+			}
+			if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
+				t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
+			}
+		})
 	}
 }
 
-// TestFR12AC5_RestartNeedsTheRecord (#717): when the recorded moves can't be
-// read, nothing is ended and the project isn't told, whether or not the run is
-// over.
-func TestFR12AC5_RestartNeedsTheRecord(t *testing.T) {
+// TestFR12AC5_ARepeatFinishesARestartWhateverBuildsRan (#717, review R3): the
+// owner went back to an older build, which took the run over, and then to the
+// build that had refused it. A restart there stopped halfway. The same command
+// finishes it, also after another upgrade, and says that the run had ended.
+func TestFR12AC5_ARepeatFinishesARestartWhateverBuildsRan(t *testing.T) {
+	for _, id := range []string{"item/p/42", "mint/p", "plan/p/003-auth"} {
+		for _, build := range []string{"0.5.0", "0.6.0", "0.4.0"} {
+			s, wf := stuckService(t)
+			record(t, s, id, "0.4.0", "0.4.5", time.Hour, projection.MoveMoved)
+			wf.signalErr = errUnavailable
+			wantErr(t, restart(s, id), codes.Unavailable, "is ended", "Run the same command again")
+			wf.signalErr = nil
+			s.BuildID = build
+			r, err := s.Restart(context.Background(), &apiv1.RestartRequest{Workflow: id})
+			if err != nil || !r.GetAlreadyEnded() {
+				t.Fatalf("%s on %s: %v, %v, want it taken up as ended before", id, build, r, err)
+			}
+			if want := []workflows.RestartSignal{{WorkflowID: id, RunID: "run-" + id}}; !reflect.DeepEqual(wf.restarts, want) || len(wf.ended) != 1 {
+				t.Errorf("%s on %s: restarts %+v, ended %v", id, build, wf.restarts, wf.ended)
+			}
+		}
+	}
+}
+
+// TestFR12AC5_RestartBringsBackAStoppedPlan (#717 D2, owner ruling 2027-01-01):
+// a plan whose run something else stopped is taken up again, since nothing else
+// does it. The reply says that the run had ended, and none is ended. A plan
+// whose run ended by itself has nothing to restart.
+func TestFR12AC5_RestartBringsBackAStoppedPlan(t *testing.T) {
+	const id = "plan/p/009-stopped"
+	terminated := Run{RunID: "r9", Terminated: true, Closed: hostsNow}
+	// A cancelled plan workflow completes, and leaves its row as it was.
+	completed := Run{RunID: "r9", Closed: hostsNow}
+	for name, tc := range map[string]struct {
+		run    Run
+		states []core.State // the plan's rows, oldest first
+		want   bool
+	}{
+		"terminated while it materialises":    {terminated, []core.State{core.StateMaterialising}, true},
+		"terminated while it watches tasks":   {terminated, []core.State{core.StateMaterialised}, true},
+		"terminated, and no row":              {terminated, nil, true},
+		"cancelled while it materialises":     {completed, []core.State{core.StateMaterialising}, true},
+		"cancelled while it waits for a fix":  {completed, []core.State{core.StateMaterialiseEscalated}, true},
+		"all its tasks are closed":            {completed, []core.State{core.StateMaterialised}, false},
+		"abandoned":                           {completed, []core.State{core.StatePlanAbandoned}, false},
+		"the latest row counts":               {completed, []core.State{core.StateMaterialising, core.StatePlanAbandoned}, false},
+		"ended by itself, and no row is left": {completed, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, wf := stuckService(t)
+			wf.runs[id] = tc.run
+			for i, st := range tc.states {
+				if err := s.Projection.(*projection.DB).RecordPlanDecision(context.Background(), projection.PlanDecision{
+					WorkflowID: workflows.MintWorkflowID("p"), MintNumber: i + 1,
+					Record: core.DecisionRecord{Seq: 1, At: hostsNow, Event: "stage_result", To: st},
+					Plan:   projection.PlanRow{Project: "p", MintID: fmt.Sprintf("mint-%d", i+1), PlanKey: "009-stopped", State: st, Proposal: "12"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := s.Restart(context.Background(), &apiv1.RestartRequest{Workflow: id})
+			if !tc.want {
+				wantErr(t, err, codes.FailedPrecondition, id+" isn't running, so there is nothing to restart")
+				if len(wf.signals) != 0 {
+					t.Fatalf("signals %v, want none", wf.signals)
+				}
+				return
+			}
+			if err != nil || !r.GetAlreadyEnded() || r.GetWorkflowId() != id {
+				t.Fatalf("reply %v, %v, want the plan taken up as ended before", r, err)
+			}
+			if want := []workflows.RestartSignal{{WorkflowID: id, RunID: "r9"}}; !reflect.DeepEqual(wf.restarts, want) || len(wf.ended) != 0 {
+				t.Fatalf("restarts %+v, ended %v, want %+v and none ended", wf.restarts, wf.ended, want)
+			}
+		})
+	}
+}
+
+// TestFR12AC5_RestartNeedsWhatItAsks (#717): when the recorded moves, the
+// plan's row or the way the run ended can't be read, nothing is ended and the
+// project isn't told.
+func TestFR12AC5_RestartNeedsWhatItAsks(t *testing.T) {
 	s, wf := stuckService(t)
+	wf.runs["item/p/7"] = Run{RunID: "r7", Terminated: true}
+	wf.reasonErr = errUnavailable
+	wantErr(t, restart(s, "item/p/7"), codes.Unavailable, "how the last run of item/p/7 ended")
 	if err := s.Projection.(*projection.DB).Close(); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, restart(s, "item/p/42"), codes.Internal, "refused move")
-	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Terminated: true}
-	wantErr(t, restart(s, "item/p/42"), codes.Internal, "refused move")
+	abandon := func() error {
+		_, err := s.PlanAbandon(context.Background(), &apiv1.PlanAbandonRequest{Plan: "003-auth"})
+		return err
+	}
+	wantErr(t, abandon(), codes.Internal, "refused move")
+	wf.runErr = errUnavailable
+	wantErr(t, abandon(), codes.Unavailable, "reading workflow plan/p/003-auth")
+	wf.runErr = nil
+	wf.runs["plan/p/003-auth"] = Run{RunID: "r3"}
+	wantErr(t, restart(s, "plan/p/003-auth"), codes.Internal, "plans")
 	if len(wf.ended) != 0 || len(wf.signals) != 0 {
 		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
 	}

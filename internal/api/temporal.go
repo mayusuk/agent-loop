@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 
@@ -56,6 +57,21 @@ func (t TemporalWorkflows) End(ctx context.Context, id, runID, reason string) er
 		return nil
 	}
 	return err
+}
+
+// TerminationReason reads the reason in the close event of a terminated run.
+// For a run that ended in another way it is empty.
+func (t TemporalWorkflows) TerminationReason(ctx context.Context, id, runID string) (string, error) {
+	it := t.Client.GetWorkflowHistory(ctx, id, runID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
+	var reason string
+	for it.HasNext() {
+		e, err := it.Next()
+		if err != nil {
+			return "", err
+		}
+		reason = e.GetWorkflowExecutionTerminatedEventAttributes().GetReason()
+	}
+	return reason, nil
 }
 
 // QueryProject queries the project workflow's state.

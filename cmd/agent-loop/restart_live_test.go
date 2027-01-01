@@ -118,8 +118,9 @@ func (two *twoRepos) runOld(t *testing.T, c client.Client, dep *profile.Deployme
 // any of them, and its server says what to run for each.
 //
 // The restarted item is reviewed and merged on the same pull request, and the
-// restarted plan creates only what was missing. The commands for gadgets had
-// stopped after they ended the runs: running them again finishes them.
+// restarted plan creates only what was missing. The abort of gadgets' item had
+// stopped after it ended the run, and its plan was stopped by something else:
+// running the commands finishes both.
 func TestLiveFR12AC5_RestartOfWorkThatCantMove(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
 		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
@@ -211,17 +212,19 @@ func TestLiveFR12AC5_RestartOfWorkThatCantMove(t *testing.T) {
 	at := time.Now()
 	command(0, "Ended the stuck run of item/widgets/2.", "restart", "--config", two.cfg, "item/widgets/2")
 	listed("item/gadgets/2", "plan/gadgets/003-auth") // the other project isn't touched
-	// As if the server had stopped after it ended the runs.
-	for _, id := range []string{"plan/gadgets/003-auth", "item/gadgets/2"} {
-		if err := c.TerminateWorkflow(ctx, id, "", "agent-loop restart"); err != nil {
+	// As if the server had stopped after it ended the item's run.
+	// The plan is stopped with Temporal's own tools, which give another reason
+	// (#717 D2).
+	for id, reason := range map[string]string{"plan/gadgets/003-auth": "by hand", "item/gadgets/2": "agent-loop restart"} {
+		if err := c.TerminateWorkflow(ctx, id, "", reason); err != nil {
 			t.Fatal(err)
 		}
 		if r, err := workflows.DescribeRun(ctx, c, id); err != nil || r.Running || !r.Terminated || time.Since(r.Closed) > time.Minute {
 			t.Errorf("%s reads as %+v, %v", id, r, err)
 		}
 	}
-	command(0, "Ended the stuck run of plan/gadgets/003-auth.", "restart", "--config", two.cfg, "plan/gadgets/003-auth")
-	command(0, "Ended the stuck run of item/gadgets/2.", "item", "abort", "--config", two.cfg, "--project", "gadgets", "2")
+	command(0, "The run of plan/gadgets/003-auth had already ended.", "restart", "--config", two.cfg, "plan/gadgets/003-auth")
+	command(0, "The run of item/gadgets/2 had already ended.", "item", "abort", "--config", two.cfg, "--project", "gadgets", "2")
 	eventually(t, "widgets' item has its new run", time.Minute, func() bool {
 		d, err := c.DescribeWorkflowExecution(ctx, "item/widgets/2", "")
 		return err == nil && d.GetWorkflowExecutionInfo().GetCloseTime() == nil

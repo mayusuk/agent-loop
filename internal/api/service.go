@@ -45,8 +45,11 @@ type Workflows interface {
 	Pinned(ctx context.Context) ([]PinnedWorkflow, error)
 	// Run describes the latest run of a workflow, and End terminates one
 	// run, for the restart of a stuck workflow (restart.go).
+	// TerminationReason is the reason that End, or whatever else terminated
+	// the run, gave.
 	Run(ctx context.Context, workflowID string) (Run, error)
 	End(ctx context.Context, workflowID, runID, reason string) error
+	TerminationReason(ctx context.Context, workflowID, runID string) (string, error)
 }
 
 // Projection is the read model the API reads; *projection.DB implements
@@ -59,7 +62,7 @@ type Projection interface {
 	RunQueued(ctx context.Context, project, runID string) (projection.RunQueue, error)
 	RefusedRuns(ctx context.Context, to string) (map[projection.WorkflowRun]string, error)
 	RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error)
-	LastMoveRefused(ctx context.Context, workflowID, runID string) (bool, error)
+	Plans(ctx context.Context, project string) ([]projection.PlanRow, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -487,15 +490,15 @@ func (s *Service) ItemCommand(ctx context.Context, req *apiv1.ItemCommandRequest
 	}
 	id := found[0].WorkflowID
 	if cmd == core.CommandAbort {
-		st, err := s.stuck(ctx, id)
+		st, err := s.restartable(ctx, id)
 		if err != nil {
 			return nil, err
 		}
 		if st != nil {
-			if err := s.endStuck(ctx, found[0].Project, *st, true); err != nil {
+			if err := s.takeUp(ctx, found[0].Project, *st, true); err != nil {
 				return nil, err
 			}
-			return &apiv1.CommandReply{WorkflowId: id, EndedStuck: true}, nil
+			return &apiv1.CommandReply{WorkflowId: id, EndedStuck: true, AlreadyEnded: !st.running}, nil
 		}
 	} else if err := s.refuseStuck(ctx, id); err != nil {
 		return nil, err

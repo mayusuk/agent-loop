@@ -33,7 +33,7 @@ var commands = []command{
 	{name: "worker", usage: "worker --capabilities <list> [--name <name>]", summary: "Start a worker with the given capabilities, named on the board", run: runWorker},
 	{name: "board", usage: "board [project]", summary: "Show every claimed item, its state and what it waits on (FR-11 AC1)", run: runBoard},
 	{name: "item", usage: "item pause|resume|abort <item>", summary: "Pause, resume or abort one item", run: runItem},
-	{name: "restart", usage: "restart <workflow>", summary: "Start an item or plan again, or end a mint, that a new version can't take over, as the server's message says (FR-12 AC5)", run: runRestart},
+	{name: "restart", usage: "restart <workflow>", summary: "Start an item or plan again, or end a mint, that a new version can't take over, as the server's message says, or a plan whose run was stopped outside agent-loop (FR-12 AC5)", run: runRestart},
 	{name: "pause", usage: "pause", summary: "Pause the whole deployment", run: runDeploymentCommand("pause")},
 	{name: "resume", usage: "resume", summary: "Resume the whole deployment", run: runDeploymentCommand("resume")},
 	{name: "log", usage: "log <item>", summary: "Show an item's stage runs, logs and decisions (FR-11 AC2)", run: runLog},

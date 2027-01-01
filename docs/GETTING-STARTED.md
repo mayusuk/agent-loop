@@ -832,7 +832,7 @@ An issue that was paused, aborted or waiting for you stays that way after the re
 its label while it was stuck. The loop's comment on it says which label to remove.
 
 Nothing else of the project stops. `restart` refuses work that isn't stuck, and if it reports a failure,
-run the same command again. To list everything that waits for another version, without the server:
+run the same command again. It also starts a plan again whose run was stopped outside agent-loop (§9). To list everything that waits for another version, without the server:
 
 ```bash
 agent-loop host check   # exits 1 while anything waits for another version
@@ -961,4 +961,5 @@ proposal you merged on 0.6.0 gets its issues then. The upgrade alone doesn't con
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
 | `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |
 | An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It started on an older version, and the new version can't take it over. Run the command that `agent-loop host check` lists for it: `agent-loop restart <workflow>`, or for an item you don't want any more `agent-loop item abort <issue>` (§8, "Upgrading") |
+| A plan's issues are no longer created, or a merged fix changes nothing, after its workflow was stopped with Temporal's own tools | Nothing starts a plan's run again by itself. Run `agent-loop restart plan/<project>/<plan>`. It says that the run had already ended, and the plan goes on after about 2 minutes |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |
