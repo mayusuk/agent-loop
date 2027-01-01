@@ -63,7 +63,7 @@ When a project is set up again after `agent-loop project remove`, the supervisor
 - **D14** [ambiguity] PRODUCT-SPEC FR-12 AC4 (owner push), D47, FR-6 AC6: when an item is held as it is taken up and its head isn't the one last reviewed, the push counts as the owner's and its review is an `owner_push` review, which uses no round. Why: nothing recorded who pushed while nothing ran, and D47 goes by the item's state when the move is seen, which is stopped. If it was the coder's last push before the hold, one review isn't counted; the other reading would charge the owner's push, which the table forbids. The head of an item that isn't held stays the coder's.
 - **D15** [ambiguity] PRODUCT-SPEC FR-12 AC4 (`ready` on a claimed item): the loop leaves the label alone when it takes an item up. Why: the table says ignored. After a later release the item is then picked again, as in a run that was never lost.
 
-### FR-12 AC4 and the other holds, for an item or plan that is taken up
+## FR-12 AC4 and the other holds, for an item or plan that is taken up
 
 Each row is an action made, or a record written, before or while nothing ran. C is `internal/core/missing_test.go`, W is `internal/workflows/missing_test.go`.
 
