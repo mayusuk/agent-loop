@@ -3,11 +3,13 @@
 **Issue:** [#720](https://github.com/mayusuk/agent-loop/issues/720) (bug)
 **Branch:** `issue/720-server-start-prints-a-stack-trace-above`
 **Base:** `origin/main @ 0ea58cf` (checked before branching)
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
 When a new version can't take over an item, mint or plan, `agent-loop server start` printed the Temporal SDK's `ERROR Workflow panic` line, mostly with a long Go stack trace, above its own `can't move ...` message. The replay check now gives the SDK a logger, so what the SDK says about a failed replay is a debug message, and the terminal shows only the message that names the command to run. The SDK's other warnings and errors still show.
+
+The guide (§8) and the 0.7.0 changelog name #720 as a known issue. That stays true for 0.7.0, which this isn't part of, so neither changes here: the next release's docs take the two sentences about the trace out of the guide and add the changelog entry.
 
 ## Context
 
@@ -42,7 +44,9 @@ When a new version can't take over an item, mint or plan, `agent-loop server sta
 
 ## Verification
 
-_Filled in with the results._
+- `TestFR12AC5_AMovePrintsOnlyItsOwnMessage` replays three histories through `MovePinned` and the Temporal mover: one where the replay starts another command, one with an event that no command matches, and one that replays. Without the fix all three fail: the SDK's lines, with the stack trace in the second, are on `os.Stdout`. With it, each prints one line, its own.
+- `TestFR12AC5_AReplayChecksOtherErrorsAreLogged`: a warning and another error keep their level.
+- `TestLiveFR12AC5_RestartOfWorkThatCantMove` (`AGENT_LOOP_LIVE=1`, its own Temporal dev server) passes before and after. It runs the real `serveProjects` with two items and a plan that the new build can't replay. Before, its output had three `Workflow panic` lines with stack traces. After, it has none, and the server's three messages are the same.
 
 ## Risks and open questions
 
@@ -50,4 +54,4 @@ _Filled in with the results._
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned, with one sentence added to TECHNICAL-SPEC §6.3. The issue's guess was right about the source, the SDK's logger during the replay check. The cause is that the check gave the SDK no logger, and its default one writes everything to stdout. The SDK's two other lines per check (`INFO No DataConverter ...` and a `DEBUG` line) are gone from the terminal too. No follow-up issues besides the spec one.
