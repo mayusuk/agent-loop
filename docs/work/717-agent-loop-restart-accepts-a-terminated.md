@@ -20,27 +20,27 @@
 
 ## Approach
 
-- `internal/projection/moves.go`: `WasRefused(workflow, run)` says whether the last move of that run to any build was refused. It shares its SQL with `RefusedRuns` and `RefusedFrom`.
-- `internal/api/restart.go`: `stuck` asks `RefusedFrom` for a run that runs, as before, and `WasRefused` for a terminated one. A terminated run without a refusal gets the existing answer `<workflow> isn't running, so there is nothing to restart`.
+- `internal/projection/moves.go`: `WasRefused(workflow, run)` says whether any build refused that run, with no later move to that build that worked. It shares its SQL with `RefusedRuns` and `RefusedFrom`.
+- `internal/api/restart.go`: `stuck` asks `RefusedFrom` for a run that runs, as before, and `WasRefused` for a terminated one. A run that ended by itself is never stuck. Such a run, and a terminated one without a refusal, get the existing answer `<workflow> isn't running, so there is nothing to restart`.
 - `internal/projection/runs.go`, `cmd/agent-loop/worker.go`: the comments on the build. The two methods go; the tests that used them get helpers of their own.
 - `specs/TECHNICAL-SPEC.md`: one sentence in §6.3 "Restart", and a clause less in the `hosts` row of §10. PR #718 changes that row too, so the edit is as small as it can be.
 - No workflow code changes, so no version guard and no replay history are needed.
 
 ## Steps
 
-- [ ] 1. A test that fails because of R9, `WasRefused`, the fix, and §6.3.
+- [x] 1. A test that fails because of R9, `WasRefused`, the fix, and §6.3.
 - [ ] 2. R10: §10, the comments and the two methods.
 
 ## Acceptance criteria
 
-- `restart` refuses a terminated run that no build refused, with the message for a workflow that doesn't run, and tells the project nothing.
+- `restart` refuses a terminated run that no build refused, and a run that ended by itself, with the message for a workflow that doesn't run, and tells the project nothing.
 - A repeat of a restart or abort that stopped halfway still finishes it, also after another upgrade (#714 D4).
 - `mint` after a mint that was ended still names that run to the project (#714 D9).
 - §10 no longer ties the hosts' build IDs to the build wait, and no code that only tests call is left for it.
 
 ## Decisions
 
-None.
+- **D1** [ambiguity] TECHNICAL-SPEC §6.3 "Restart", §11, #714 D1: a run that is over is taken up by `restart` and by `item abort` only when it was terminated and some build, not only the server's, refused it with no later move to that build that worked. Any other is refused as a workflow that doesn't run: a terminated run that no build refused, and one that ended by itself. #714 D1's "whatever build refused it" is read as "some build refused it", not as "any terminated run". Why: `restart` ends only runs with a recorded refusal, and that record is never deleted, so every repeat still works, and the command no longer says that it ended a stuck run when there was none. An item whose run was terminated in another way is taken up by the next full pass (§6.2 "Missing runs"), and a mint by the next `mint` (#714 D9). A plan whose run was terminated with Temporal's own tools isn't taken up by a command; 0.7.0's `restart` does that by accident.
 
 ## Verification
 

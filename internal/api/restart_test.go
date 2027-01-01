@@ -194,6 +194,31 @@ func TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade(t *testing.T) {
 	}
 }
 
+// TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused (#717): a run that was
+// terminated, for example by project remove, but that no build ever refused
+// wasn't stuck, so restart and abort say that it doesn't run, and the project
+// isn't told. The refusal of an earlier run of the same workflow doesn't count,
+// and neither does that of a run which ended by itself on an older server.
+func TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused(t *testing.T) {
+	s, wf := stuckService(t)
+	ids := []string{"item/p/7", "item/p/42", "mint/p", "plan/p/003-auth", "plan/p/009-done"}
+	for _, id := range ids {
+		wf.runs[id] = Run{RunID: "another run", Terminated: true, Closed: hostsNow}
+		wantErr(t, restart(s, id), codes.FailedPrecondition, id+" isn't running, so there is nothing to restart")
+	}
+	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Closed: hostsNow}
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "item/p/42 isn't running, so there is nothing to restart")
+	wf.signalErr = ErrNotRunning // as Temporal answers for a run that is over
+	for _, r := range []Run{{RunID: "run-item/p/42"}, {RunID: "another run", Terminated: true}} {
+		wf.runs["item/p/42"] = r
+		_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT, "42")
+		wantErr(t, err, codes.FailedPrecondition, "item/p/42 isn't running")
+	}
+	if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
+		t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
+	}
+}
+
 // askedMint records what each mint brings.
 type askedMint struct {
 	*stubWorkflows

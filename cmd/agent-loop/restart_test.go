@@ -52,6 +52,14 @@ func TestFR12AC5_RestartCommand(t *testing.T) {
 	if code != 1 || out != "" || errOut != "agent-loop restart: item/p/7 isn't running, so there is nothing to restart\n" {
 		t.Errorf("no such workflow: code %d, stdout %q, stderr %q", code, out, errOut)
 	}
+	wf.runs["item/p/8"] = api.Run{RunID: "run1", Terminated: true} // by project remove
+	code, out, errOut = cli(t, "restart", "--config", cfg, "item/p/8")
+	if code != 1 || out != "" || errOut != "agent-loop restart: item/p/8 isn't running, so there is nothing to restart\n" {
+		t.Errorf("never stuck: code %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if s := wf.take(); len(s) != 0 {
+		t.Errorf("signals %+v, want none", s)
+	}
 	for _, args := range [][]string{{"restart"}, {"restart", "item/p/42", "item/p/43"}} {
 		if code, _, errOut := cli(t, args...); code != 2 || !strings.Contains(errOut, "usage: agent-loop restart") {
 			t.Errorf("%v: code %d, stderr %q, want a usage error", args, code, errOut)

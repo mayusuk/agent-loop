@@ -24,18 +24,21 @@ type Run = workflows.RunInfo
 // endReason is the termination reason Temporal records.
 const endReason = "agent-loop restart"
 
-// stuckRun is a run that is recorded as unable to move to the server's build.
+// stuckRun is a run that is recorded as unable to move to the server's build,
+// or a terminated one that was refused by any build.
 type stuckRun struct {
 	id, runID string
-	// from is the build it came from.
+	// from is the build that a run that still runs came from.
 	from    string
 	running bool
 }
 
 // stuck returns the workflow's latest run when server start recorded that it
 // couldn't move it to this server's build, or nil. A run that was terminated
-// counts too, whatever build refused it, so that repeating a command that
-// stopped halfway finishes it, also after another upgrade (#704 D4).
+// counts too when any build refused it, so that repeating a command that
+// stopped halfway finishes it, also after another upgrade (#704 D4). One that
+// no build refused, as project remove leaves behind, was never stuck, and one
+// that ended by itself isn't any more (#717 D1).
 func (s *Service) stuck(ctx context.Context, id string) (*stuckRun, error) {
 	r, err := s.Workflows.Run(ctx, id)
 	if errors.Is(err, ErrNotRunning) {
@@ -44,11 +47,18 @@ func (s *Service) stuck(ctx context.Context, id string) (*stuckRun, error) {
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "reading workflow %s: %v", id, err)
 	}
-	from, refused, err := s.Projection.RefusedFrom(ctx, id, r.RunID, s.BuildID)
+	var from string
+	var refused bool
+	switch {
+	case r.Running:
+		from, refused, err = s.Projection.RefusedFrom(ctx, id, r.RunID, s.BuildID)
+	case r.Terminated:
+		refused, err = s.Projection.WasRefused(ctx, id, r.RunID)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	if !refused && !r.Terminated {
+	if !refused {
 		return nil, nil
 	}
 	return &stuckRun{id: id, runID: r.RunID, from: from, running: r.Running}, nil

@@ -59,6 +59,7 @@ type Projection interface {
 	RunQueued(ctx context.Context, project, runID string) (projection.RunQueue, error)
 	RefusedRuns(ctx context.Context, to string) (map[projection.WorkflowRun]string, error)
 	RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error)
+	WasRefused(ctx context.Context, workflowID, runID string) (bool, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
