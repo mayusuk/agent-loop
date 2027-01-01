@@ -177,6 +177,10 @@ func (d *decision) started(e Started) {
 	d.s.ApprovedCommits = slices.Clone(e.ApprovedCommits)
 	d.s.ClosedChanges = e.ClosedChanges
 	d.s.GateFixes, d.s.EnvironmentFixes = e.GateFixes, e.EnvironmentFixes
+	if e.Missing != nil {
+		d.takeUp(*e.Missing)
+		return
+	}
 	d.nextStage(false)
 }
 

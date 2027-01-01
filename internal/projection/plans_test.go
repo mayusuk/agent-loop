@@ -2,6 +2,9 @@ package projection
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"testing"
@@ -31,7 +34,7 @@ func TestFR9AC3_PlansTableRecordsTheMint(t *testing.T) {
 	ctx := context.Background()
 	first := planDecision(1, t0, "mint-3", 3, core.StateMinting, PlanRow{State: core.StateMinting})
 	second := planDecision(2, t0.Add(time.Minute), "mint-3", 3, core.StatePlanProposed,
-		PlanRow{State: core.StatePlanProposed, PlanKey: "003-auth", Proposal: "12"})
+		PlanRow{State: core.StatePlanProposed, PlanKey: "003-auth", Proposal: "12", Labelled: []string{"21"}, Seen: `{"Change":"12"}`})
 	for _, d := range []PlanDecision{first, second, second, first} {
 		if err := db.RecordPlanDecision(ctx, d); err != nil {
 			t.Fatal(err)
@@ -46,8 +49,8 @@ func TestFR9AC3_PlansTableRecordsTheMint(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PlanRow{
-		{Project: "p", MintID: "mint-3", PlanKey: "003-auth", State: core.StatePlanProposed, Proposal: "12", UpdatedAt: t0.Add(time.Minute)},
-		{Project: "p", MintID: "mint-4", State: core.StateMintEscalated, Reason: "needs_owner", UpdatedAt: t0},
+		{Project: "p", MintID: "mint-3", PlanKey: "003-auth", State: core.StatePlanProposed, Proposal: "12", Labelled: []string{"21"}, Seen: `{"Change":"12"}`, UpdatedAt: t0.Add(time.Minute), Seq: 2},
+		{Project: "p", MintID: "mint-4", State: core.StateMintEscalated, Reason: "needs_owner", UpdatedAt: t0, Seq: 1},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("plans = %+v\nwant %+v", got, want)
@@ -148,5 +151,58 @@ func TestFR17AC9_PlansRowFollowsAnAbandonAndADone(t *testing.T) {
 	log, err = db.Decisions(ctx, "p", "mint-2")
 	if err != nil || len(log) != 2 || log[1].Record.Event != "plan_tasks_closed" {
 		t.Fatalf("log = %+v, %v", log, err)
+	}
+}
+
+// FR-17 AC8 (#705, work plan D10): a 0.6.0 projection's plans table has no
+// labelled and seen columns. Opening it adds them, and keeps the row and the
+// schema version. A second open adds nothing, and a 0.6.0 worker can still
+// write its row.
+func TestFR17AC8_OpenAddsWhatAPlansWorkflowKnewToA060Table(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "projection.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := `INSERT INTO plans (project, mint_id, plan_key, state, proposal, items, reason, seq, updated_at) VALUES ('p', '%s', '003-auth', 'materialised', '12', '["21"]', '', 4, %d)`
+	for _, s := range []string{
+		`CREATE TABLE schema_version (version BIGINT NOT NULL)`,
+		`INSERT INTO schema_version (version) VALUES (1)`,
+		`CREATE TABLE plans (project TEXT NOT NULL, mint_id TEXT NOT NULL, plan_key TEXT NOT NULL, state TEXT NOT NULL,
+			proposal TEXT NOT NULL, items TEXT NOT NULL, reason TEXT NOT NULL, seq BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+			PRIMARY KEY (project, mint_id))`,
+		fmt.Sprintf(insert, "mint-1", t0.UnixNano()),
+	} {
+		if _, err := old.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old.Close()
+	for range 2 {
+		p, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.db.Exec(`DELETE FROM plans WHERE mint_id = 'mint-2'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.db.Exec(fmt.Sprintf(insert, "mint-2", t0.UnixNano())); err != nil {
+			t.Fatalf("a 0.6.0 worker's write: %v", err)
+		}
+		got, err := p.Plans(ctx, "p")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("plans %+v, %v", got, err)
+		}
+		for _, r := range got {
+			if r.State != core.StateMaterialised || !reflect.DeepEqual(r.Items, []string{"21"}) || r.Labelled != nil || r.Seen != "" {
+				t.Errorf("row %+v, want it kept, with nothing in the new columns", r)
+			}
+		}
+		var v int
+		if err := p.db.QueryRow(`SELECT version FROM schema_version`).Scan(&v); err != nil || v != SchemaVersion {
+			t.Fatalf("schema version %d (%v), want %d", v, err, SchemaVersion)
+		}
+		p.Close()
 	}
 }

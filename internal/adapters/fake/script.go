@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mayusuk/agent-loop/internal/ports"
 	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
@@ -327,7 +328,7 @@ func (f *Fake) CloseChange(as ports.Actor, ref ports.ChangeRef) error {
 		return fmt.Errorf("fake: change %s is %s: %w", ref, c.state, ports.ErrConflict)
 	}
 	f.tick()
-	c.state = ports.ChangeStateClosed
+	c.state, c.closedAt = ports.ChangeStateClosed, f.now
 	f.hostEvent(ref, ports.ChangeClosed{Actor: as})
 	return nil
 }
@@ -344,7 +345,7 @@ func (f *Fake) ReopenChange(as ports.Actor, ref ports.ChangeRef) error {
 		return fmt.Errorf("fake: change %s is %s: %w", ref, c.state, ports.ErrConflict)
 	}
 	f.tick()
-	c.state = ports.ChangeStateOpen
+	c.state, c.closedAt = ports.ChangeStateOpen, time.Time{}
 	f.hostEvent(ref, ports.ChangeReopened{})
 	return nil
 }

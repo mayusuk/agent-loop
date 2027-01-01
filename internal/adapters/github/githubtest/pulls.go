@@ -77,7 +77,7 @@ func (s *Server) pullJSON(it *issue) map[string]any {
 		"user": it.user.json(), "state": it.state, "labels": s.labelsJSON(it),
 		"created_at": it.createdAt.Format(time.RFC3339), "updated_at": it.updatedAt.Format(time.RFC3339),
 		"html_url": fmt.Sprintf("https://github.com/%s/%s/pull/%d", s.Owner, s.Name, it.number),
-		"merged":   it.mergedAt != nil, "merged_at": nil, "merged_by": nil,
+		"merged":   it.mergedAt != nil, "merged_at": nil, "merged_by": nil, "closed_at": nil,
 	}
 	repo := map[string]any{"full_name": s.Owner + "/" + s.Name}
 	base := "main"
@@ -102,6 +102,9 @@ func (s *Server) pullJSON(it *issue) map[string]any {
 	m["base"] = map[string]any{"ref": base, "sha": s.branches[base], "repo": repo}
 	if it.mergedAt != nil {
 		m["merged_at"] = it.mergedAt.Format(time.RFC3339)
+	}
+	if it.closedAt != nil {
+		m["closed_at"] = it.closedAt.Format(time.RFC3339)
 	}
 	return m
 }
@@ -176,12 +179,13 @@ func (s *Server) patchPull(u *User, m []string, _ url.Values, in map[string]any)
 	switch {
 	case st == "closed" && it.state == "open":
 		s.tick()
-		it.state, it.updatedAt = "closed", s.now
+		t := s.now
+		it.state, it.updatedAt, it.closedAt = "closed", t, &t
 		it.pr.timeline = append(it.pr.timeline, &tlItem{kind: "ClosedEvent", at: s.now, actor: u})
 		s.event(it, "closed", u, "", nil, "")
 	case st == "open" && it.state == "closed" && it.mergedAt == nil:
 		s.tick()
-		it.state, it.updatedAt = "open", s.now
+		it.state, it.updatedAt, it.closedAt = "open", s.now, nil
 		it.pr.timeline = append(it.pr.timeline, &tlItem{kind: "ReopenedEvent", at: s.now, actor: u})
 		s.event(it, "reopened", u, "", nil, "")
 		if tip := s.branches[it.head]; tip != it.pr.headSHA {
@@ -265,7 +269,7 @@ func (s *Server) mergePull(u *User, m []string, _ url.Values, in map[string]any)
 	c := s.newCommit(parents, files, u)
 	s.branches[base] = c.sha
 	t := s.now
-	it.mergedAt, it.state, it.updatedAt = &t, "closed", t
+	it.mergedAt, it.closedAt, it.state, it.updatedAt = &t, &t, "closed", t
 	it.pr.mergedBy, it.pr.mergedSHA = u, c.sha
 	it.pr.timeline = append(it.pr.timeline,
 		&tlItem{kind: "MergedEvent", at: t, actor: u, commit: c.sha},

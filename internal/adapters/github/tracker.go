@@ -259,7 +259,17 @@ func (t *Tracker) Item(ctx context.Context, ref ports.ItemRef) (ports.Item, erro
 
 // Candidates returns the open issues with the ready label, oldest first.
 func (t *Tracker) Candidates(ctx context.Context) ([]ports.Item, error) {
-	q := url.Values{"state": {"open"}, "labels": {t.labels[ports.MarkerReady]}, "sort": {"created"}, "direction": {"asc"}}
+	return t.openWith(ctx, ports.MarkerReady)
+}
+
+// Claimed lists the open issues with the in-progress label, oldest first.
+// The label alone doesn't say who set it (TECHNICAL-SPEC §6.2 step 3).
+func (t *Tracker) Claimed(ctx context.Context) ([]ports.Item, error) {
+	return t.openWith(ctx, ports.MarkerInProgress)
+}
+
+func (t *Tracker) openWith(ctx context.Context, m ports.Marker) ([]ports.Item, error) {
+	q := url.Values{"state": {"open"}, "labels": {t.labels[m]}, "sort": {"created"}, "direction": {"asc"}}
 	its, err := List[issue](ctx, t.c, asLoop, t.c.RepoPath("/issues"), q)
 	if err != nil {
 		return nil, err
