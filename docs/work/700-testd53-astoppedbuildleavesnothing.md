@@ -38,7 +38,7 @@ Test code only.
 ## Steps
 
 - [x] Stop the build only when the fake is ready, and don't time its reaction
-- [ ] `startTunnel` waits for Node as `startEgressWith` does, with a test for an exit (R1 of #711)
+- [x] `startTunnel` waits for Node as `startEgressWith` does, with a test for an exit (R1 of #711)
 
 ## Acceptance criteria
 

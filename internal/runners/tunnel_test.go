@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 
 // tunnelSide is one tunnel.js process run with node.
 type tunnelSide struct {
-	cmd  *exec.Cmd
-	done chan error
+	cmd    *exec.Cmd
+	done   chan error
+	stderr bytes.Buffer // read only after done has the exit
 }
 
 // startTunnelSide runs `node tunnel.js args...` with the given stdin and
@@ -44,14 +47,25 @@ func startTunnelSideWith(t *testing.T, preload string, stdin io.Reader, stdout i
 		nodeArgs = []string{"-r", preload, path}
 	}
 	cmd := exec.Command(node, append(nodeArgs, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, os.Stderr
+	s := &tunnelSide{cmd: cmd, done: make(chan error, 1)}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, &s.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	s := &tunnelSide{cmd: cmd, done: make(chan error, 1)}
 	go func() { s.done <- cmd.Wait() }()
-	t.Cleanup(func() { cmd.Process.Kill(); <-s.done; s.done <- nil })
+	t.Cleanup(func() {
+		s.stop()
+		if t.Failed() && s.stderr.Len() > 0 {
+			t.Logf("the stderr of tunnel.js %s:\n%s", args[0], &s.stderr)
+		}
+	})
 	return s
+}
+
+// stop kills the side if it still runs and waits for its exit.
+func (s *tunnelSide) stop() {
+	s.cmd.Process.Kill()
+	s.done <- <-s.done
 }
 
 // wait returns the side's exit error, or fails the test if it doesn't end.
@@ -82,11 +96,23 @@ func freePort(t *testing.T) int {
 // address, the listen side and the write end of its stdin.
 func startTunnel(t *testing.T, dialPort int) (string, *tunnelSide, *os.File) {
 	t.Helper()
+	addr, listen, in, err := runTunnel(t, dialPort, freePort(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr, listen, in
+}
+
+// runTunnel starts the tunnel for startTunnel and waits until it listens on
+// port, in the way runEgress waits for the proxy: for a long time, because
+// node can take many seconds to start on a busy machine, but not once a side
+// has exited. The error carries both sides' stderr.
+func runTunnel(t *testing.T, dialPort, port int) (string, *tunnelSide, *os.File, error) {
+	t.Helper()
 	upR, upW, _ := os.Pipe()
 	downR, downW, _ := os.Pipe()
-	port := freePort(t)
 	ready := filepath.Join(t.TempDir(), "ready")
-	startTunnelSide(t, upR, downW, "dial", strconv.Itoa(dialPort))
+	dial := startTunnelSide(t, upR, downW, "dial", strconv.Itoa(dialPort))
 	// The test keeps the listen side's stdin to end the run by closing it.
 	inR, inW, _ := os.Pipe()
 	go func() { io.Copy(inW, downR); inW.Close() }()
@@ -95,16 +121,47 @@ func startTunnel(t *testing.T, dialPort int) (string, *tunnelSide, *os.File) {
 	upW.Close()
 	downW.Close()
 	inR.Close()
-	for i := 0; ; i++ {
+	// One side's exit ends the other, so the error shows how both ended.
+	failed := func(why string) error {
+		dial.stop()
+		listen.stop()
+		return fmt.Errorf("%s\ndial side: %v, stderr:\n%s\nlisten side: %v, stderr:\n%s",
+			why, dial.cmd.ProcessState, &dial.stderr, listen.cmd.ProcessState, &listen.stderr)
+	}
+	const limit = time.Minute
+	timeout := time.After(limit)
+	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
-		if i > 400 {
-			t.Fatal("the tunnel didn't listen")
+		select {
+		case err := <-dial.done:
+			dial.done <- err
+			return "", nil, nil, failed("the tunnel exited before it listened")
+		case err := <-listen.done:
+			listen.done <- err
+			return "", nil, nil, failed("the tunnel exited before it listened")
+		case <-timeout:
+			return "", nil, nil, failed(fmt.Sprintf("the tunnel didn't listen within %v", limit))
+		case <-time.After(25 * time.Millisecond):
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), listen, inW
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), listen, inW, nil
+}
+
+// TestIssue700_ATunnelThatExitsIsReportedAtOnce: a tunnel that can't listen
+// isn't waited for, and the error says why it ended.
+func TestIssue700_ATunnelThatExitsIsReportedAtOnce(t *testing.T) {
+	taken, _ := echoServer(t)
+	_, _, _, err := runTunnel(t, taken, taken)
+	if err == nil {
+		t.Fatal("the tunnel listened on a port in use")
+	}
+	for _, want := range []string{"exited before it listened", "listen side: exit status 1", "EADDRINUSE"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
 }
 
 // echoServer echoes each connection until its client half-closes.
