@@ -3,7 +3,7 @@
 **Issue:** [#694](https://github.com/mayusuk/agent-loop/issues/694) (bug)
 **Branch:** `issue/694-testfr12ac4-acloseditemstopsitscheck`
 **Base:** `origin/main @ d04dfb1` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -50,12 +50,15 @@
 
 ## Verification
 
-- The changed tests repeated with `-race`, and the waits that changed checked with a temporary delay longer than the old limit.
+- The new order without the fix: 3 of 3 runs failed with the issue's message, `the check went on after the item was closed`. With the fix: 30 of 30 passed with `-race`, and 10 of 10 at background priority (`taskpolicy -b`).
+- A check that is never cancelled still fails the test: with every heartbeat held back, it ended after 10 s with `test timeout: 10s` and the workflow's stack.
+- With a temporary delay, the old versions of two of the other tests failed: `TestFR16AC4_LoweredLimitDoesntStopARunningStage` with the config signal 1 s late, and `TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded` with the slot back after 3 s. The second passes now with the same delay. The first no longer depends on time: its read is queued behind the signal.
+- The five changed tests passed 10 times each with `-race`.
 
 ## Risks and open questions
 
-- None for the owner.
+- A check that never stops now ends the whole package's test run with a panic, as every stuck workflow test does, and not with this test's own message. The issue asked for that.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. Only tests changed, so no user docs or changelog entry are needed. The cause was the order of the first heartbeat and the cancel, not slowness alone, so the issue's suggested fix (no 5 s limit) was needed but not enough. No follow-up issues besides the spec one for D1.
