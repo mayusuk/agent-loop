@@ -250,7 +250,7 @@ func (d *decision) gateFailed(e GatesChecked, failed []string) {
 	pl := plan{stage: contract.StageAddress, mode: contract.ModeGateFailed, gates: gates, gatesHead: e.Head, goesOn: kept != nil}
 	if kept != nil {
 		d.run(pl, kept.Attempt, kept.Crashes)
-		d.rule = "TECHNICAL-SPEC §8.4 rule 4: a required gate still fails after a provider hold: the same gate fix goes on"
+		d.rule = "TECHNICAL-SPEC §8.4 rule 4: a required gate still fails after a limit stopped the gate fix: the same one goes on"
 		return
 	}
 	d.s.GateFixes++
@@ -272,19 +272,36 @@ type KeptGateFix struct {
 
 // stopGateFix takes note of a gate fix whose run a limit stops. One refused
 // before its gate_fix record was posted isn't a gate fix yet: its count is taken
-// back, and the next read of the gates starts it again. One that a hold refused
-// after it, or that went on after such a hold, is kept: the next read goes on
-// with it (TECHNICAL-SPEC §6.3, §8.4). Only a limit keeps a fix. A run that ends
-// in any other way has had its turn, so the next failed read counts a new fix.
-func (d *decision) stopGateFix(fix FixRecord) {
+// back, and the next read of the gates starts it again. Any other, a retry or a
+// crash rerun included, is kept: the next read goes on with it (TECHNICAL-SPEC
+// §6.3, §8.4). Only a limit keeps a fix. A run that ends in any other way has
+// had its turn, so the next failed read counts a new fix. admitted: the run got
+// its slot, so its record is posted.
+func (d *decision) stopGateFix(admitted bool, fix FixRecord) {
 	r := d.s.Run
+	if r == nil || r.Address == nil || r.Address.Mode != contract.ModeGateFailed {
+		return
+	}
+	first := r.GateFix > 0 // the run that posts the record
+	kept, refused := admitted || !first, first && !admitted
+	if d.p.OldFixCount { // neither: the next failed read counts it again
+		kept, refused = r.GateFixGoesOn || fix == FixPosted, first && fix == FixNotPosted
+	}
 	switch {
-	case r == nil || r.Address == nil || r.Address.Mode != contract.ModeGateFailed:
-	case r.GateFixGoesOn || fix == FixPosted:
+	case kept:
 		d.s.GateFixKept = &KeptGateFix{FixRun{r.Attempt, r.Crashes}, r.Address.GatesHead}
-	case r.GateFix > 0 && fix == FixNotPosted:
-		d.s.GateFixes--
+	case refused:
+		d.uncountFix(&d.s.GateFixes)
 		r.GateFix, r.GateFixKey = 0, ""
+	}
+}
+
+// uncountFix takes back the count of a fix that a limit refused before its
+// record. An owner's resume since the fix was counted has done so already, and
+// a count below 0 would give the item one more fix, with no record (#688).
+func (d *decision) uncountFix(n *int) {
+	if *n > 0 || d.p.OldFixCount {
+		*n--
 	}
 }
 

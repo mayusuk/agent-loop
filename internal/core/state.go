@@ -121,8 +121,8 @@ type ItemState struct {
 	// GateFixes counts the gate fixes since the item's last resume
 	// (FR-6 AC11, TECHNICAL-SPEC §10).
 	GateFixes int `json:",omitempty"`
-	// GateFixKept is a gate fix that a provider hold refused after its
-	// record was posted, until any run starts (stopGateFix).
+	// GateFixKept is a gate fix that a limit stopped after its record was
+	// posted, until any run starts (stopGateFix).
 	GateFixKept *KeptGateFix `json:",omitempty"`
 	// EnvironmentFixes counts the environment fixes since the item's last
 	// resume, for both coder stages (FR-3 AC6, TECHNICAL-SPEC §8.5).
@@ -245,7 +245,7 @@ type Run struct {
 	// run is admitted (TECHNICAL-SPEC §8.4 rule 4).
 	GateFix    int    `json:",omitempty"`
 	GateFixKey string `json:",omitempty"`
-	// GateFixGoesOn: the run is of a gate fix that went on after a hold, so
+	// GateFixGoesOn: the run is of a gate fix that went on after a limit, so
 	// its record is posted and the fix is counted already. Its retries and
 	// crash reruns have it too.
 	GateFixGoesOn bool `json:",omitempty"`

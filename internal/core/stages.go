@@ -377,7 +377,7 @@ func (d *decision) dailyLimit(e DailyLimitReached) {
 	}
 	d.seenHead(e.Pushed)
 	d.returnBypass(r)
-	d.stopGateFix(FixNotPosted)
+	d.stopGateFix(false, FixNotPosted)
 	d.keepFix(false)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit

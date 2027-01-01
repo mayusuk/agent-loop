@@ -385,7 +385,7 @@ func TestFR6AC11_TheGateFixCountInEveryOrder(t *testing.T) {
 			}
 		}
 		h, m := first()
-		every(h, m, 7)
+		every(h, m, 6)
 
 		rnd := rand.New(rand.NewPCG(668, uint64(max)))
 		for range 500 {
