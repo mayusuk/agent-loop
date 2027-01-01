@@ -412,7 +412,7 @@ The merger is deterministic and runs as the loop identity. It merges only when a
 
 ### FR-12 Reconciliation and recovery
 
-- **AC1:** A periodic supervisor (default every 10 minutes) compares the tracker with running work. It starts missing runs, adopts changes and reviews that already exist, and stops runs for items that were closed or merged by hand. An item's run is missing when the loop's own records show that it claimed the item and nothing has ended that claim. `in-progress` alone doesn't count, because anyone with write access can set it (#705 D1).
+- **AC1:** A periodic supervisor (default every 10 minutes) compares the tracker with running work. It starts missing runs, adopts changes and reviews that already exist, and stops runs for items that were closed or merged by hand. An item's run is missing when no run exists for it, the loop's own records show that it claimed the item, and nothing has ended that claim. `in-progress` alone doesn't count, because anyone with write access can set it (#705 D1).
 - **AC2:** After a crash or restart of any component, every item continues from its last completed stage, with no duplicate implement, review, merge, follow-up or created item.
 - **AC3:** Manual actions by the owner are detected and respected, not overwritten, as in AC4.
 - **AC4:** The loop handles each manual action as follows. The rows for merging, closing or reopening the change or the item, assigning the item and opening a change apply to any human, because they change tracker facts (FR-13 AC7). Merging or closing stops a running handler, and other actions let it finish first (§6). A merge of a plan proposal or plan change counts only from an owner account (FR-13 AC7).
