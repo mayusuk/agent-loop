@@ -343,13 +343,23 @@ func TestFR1AC6_DryRunShowsItemsToTakeUp(t *testing.T) {
 	}
 	lost, running := claimed(), claimed()
 	labelled := string(item(ports.MarkerInProgress))
+	// Closed, or without the label, while nothing ran: only the board still
+	// has them (D13).
+	closed, unlabelled := claimed(), claimed()
+	if err := tp.f.CloseItem(fake.Owner, ports.ItemRef(closed), ports.CloseNotDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := tp.f.SetMarker(fake.Owner, ports.ItemRef(unlabelled), ports.MarkerInProgress, false); err != nil {
+		t.Fatal(err)
+	}
 	old := serverState
 	t.Cleanup(func() { serverState = old })
 	serverState = func(context.Context, *localProject) (*serverView, error) {
-		return &serverView{Project: core.ProjectView{Claimed: 1}, Running: []string{running}}, nil
+		return &serverView{Project: core.ProjectView{Claimed: 1}, Running: []string{running},
+			Items: []claimedItem{{Key: running}, {Key: lost}, {Key: closed}, {Key: unlabelled}}}, nil
 	}
 	_, out, errOut := runCLI("run", "--dry-run", "--config", tp.cfg, "widgets")
-	if want := "Claimed items with no run, which it would take up again:\n  " + lost + "\n\n"; !strings.Contains(out, want) {
+	if want := "Claimed items with no run, which it would take up again:\n  " + lost + "\n  " + closed + "\n  " + unlabelled + "\n\n"; !strings.Contains(out, want) {
 		t.Errorf("no %q in\n%s%s", want, out, errOut)
 	}
 	if !strings.Contains(out, "workflow item/widgets/"+lost+"\n") || strings.Contains(out, "item/widgets/"+running) || strings.Contains(out, "item/widgets/"+labelled) {

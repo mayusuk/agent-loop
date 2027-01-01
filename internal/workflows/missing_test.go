@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -766,6 +767,11 @@ func TestFR12AC4_AClaimThatHadToEndMeanwhileEnds(t *testing.T) {
 			w.must(w.f.CloseItem(fake.Owner, item, ports.CloseCompleted))
 		}, core.StateMerged, []string{"2:manual_action:merged_by_hand"}, "change was merged meanwhile", 0, false},
 		{"closed by the loop's merge", mergeByLoop, core.StateMerged, nil, "change was merged meanwhile", 1, false},
+		{"merged by the loop, not closed yet", func(w *wfHarness, item ports.ItemRef, ch ports.Change) {
+			mergeByLoop(w, item, ch)
+			w.must(w.f.SetMarker(fake.Loop, item, ports.MarkerInProgress, false))
+			w.must(w.f.ReopenItem(fake.Owner, item))
+		}, core.StateMerged, nil, "change was merged meanwhile", 1, false},
 		{"in-progress removed", func(w *wfHarness, item ports.ItemRef, _ ports.Change) {
 			w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerInProgress, false))
 		}, core.StateReleased, []string{"2:release:released"}, "lost `in-progress`", 0, true},
@@ -819,19 +825,23 @@ func TestFR12AC4_AClaimThatHadToEndMeanwhileEnds(t *testing.T) {
 func TestFR11AC1_AnEndedClaimLeavesTheBoard(t *testing.T) {
 	w := newWF(t)
 	ctx := context.Background()
-	released := w.item()
-	w.claimed(released)
-	_, err := w.a.PostStatus(ctx, StatusRequest{Item: string(released), Claim: 1, Action: core.PostStatus{
-		Key: "item/p/" + string(released) + "#1:release:2", Event: contract.EventRelease, Reason: core.ReasonReleased}})
-	w.must(err)
-	w.must(w.f.SetMarker(fake.Loop, released, ports.MarkerInProgress, false))
-	w.onBoard(released, core.StateInReview)
+	// labelled has in-progress from a person, so the tracker lists it.
+	released, labelled := w.item(), w.item()
+	for _, item := range []ports.ItemRef{released, labelled} {
+		w.claimed(item)
+		_, err := w.a.PostStatus(ctx, StatusRequest{Item: string(item), Claim: 1, Action: core.PostStatus{
+			Key: "item/p/" + string(item) + "#1:release:2", Event: contract.EventRelease, Reason: core.ReasonReleased}})
+		w.must(err)
+		w.must(w.f.SetMarker(fake.Loop, item, ports.MarkerInProgress, false))
+		w.onBoard(item, core.StateInReview)
+	}
+	w.must(w.f.SetMarker(fake.Owner, labelled, ports.MarkerInProgress, true))
 	w.onBoard("999", core.StateInReview)
-	before := w.itemState(released)
+	before, beforeLabelled := w.itemState(released), w.itemState(labelled)
 	for _, tc := range []struct {
 		known []string
 		want  []string
-	}{{[]string{string(released)}, []string{string(released), "999"}}, {nil, []string{"999"}}} {
+	}{{[]string{string(released), string(labelled)}, []string{string(released), string(labelled), "999"}}, {nil, []string{"999"}}} {
 		its, err := w.a.ClaimedItems(ctx, ClaimedRequest{Known: tc.known})
 		if err != nil || len(its) != 0 {
 			t.Fatalf("claimed items %v, %v, want none", its, err)
@@ -840,8 +850,66 @@ func TestFR11AC1_AnEndedClaimLeavesTheBoard(t *testing.T) {
 			t.Errorf("known %v: board %v, want %v", tc.known, got, tc.want)
 		}
 	}
-	if a := w.itemState(released); a.Version != before.Version {
+	if a, b := w.itemState(released), w.itemState(labelled); a.Version != before.Version || b.Version != beforeLabelled.Version {
+		t.Errorf("an item was written: %+v, %+v", a, b)
+	}
+}
+
+// staleList is a tracker whose first list of claimed items was read before the
+// loop finished one.
+type staleList struct {
+	ports.WorkTracker
+	first atomic.Pointer[[]ports.Item]
+}
+
+func (s *staleList) Claimed(ctx context.Context) ([]ports.Item, error) {
+	if its := s.first.Swap(nil); its != nil {
+		return *its, nil
+	}
+	return s.WorkTracker.Claimed(ctx)
+}
+
+// FR-12 AC2, FR-11 AC1 (#705, work plan D13): the loop's own merge leaves no
+// record that ends the claim. An item it merged, closed and took in-progress
+// off is finished all the same: one that a full pass still saw as claimed is
+// left without a write, and a board row that stayed goes without a run.
+func TestFR12AC2_AnItemTheLoopFinishedIsNotTakenUp(t *testing.T) {
+	w := newWF(t)
+	ctx := context.Background()
+	item := w.item()
+	w.claimed(item)
+	ch := w.reviewedChange(item)
+	stale := w.itemState(item)
+	out, err := w.f.Host().Merge(ctx, ch.Ref, ch.Head, ports.MergeMethodSquash, "m")
+	if err != nil || out != ports.MergeMerged {
+		t.Fatalf("merge: %v %v", out, err)
+	}
+	w.must(w.f.SetMarker(fake.Loop, item, ports.MarkerInProgress, false))
+	w.must(w.f.CloseItem(fake.Loop, item, ports.CloseCompleted))
+	before, items := w.itemState(item), len(w.f.CreatedItems())
+	list := &staleList{WorkTracker: w.a.Tracker}
+	list.first.Store(&[]ports.Item{stale})
+	w.a.Tracker = list
+
+	st := w.runProject()
+
+	if got := w.status(item); !slices.Equal(got, []string{"1:claim"}) {
+		t.Errorf("records %v, want the first claim alone", got)
+	}
+	if a := w.itemState(item); a.Version != before.Version {
 		t.Errorf("the item was written: %+v", a)
+	}
+	if n := len(w.f.CreatedItems()); n != items || len(st.Items) != 0 {
+		t.Errorf("%d follow-ups, project items %v, want none", n-items, st.Items)
+	}
+
+	if list.first.Load() != nil {
+		t.Error("the list of claimed items wasn't read")
+	}
+	w.onBoard(item, core.StateMerging)
+	its, err := w.a.ClaimedItems(ctx, ClaimedRequest{})
+	if err != nil || len(its) != 0 || len(w.board()) != 0 {
+		t.Errorf("claimed items %v, %v, board %v, want none", its, err, w.board())
 	}
 }
 

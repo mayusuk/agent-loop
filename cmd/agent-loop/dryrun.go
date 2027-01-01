@@ -180,7 +180,7 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 	// tracker, so the dry run decides and writes exactly as a real pass
 	// would (TECHNICAL-SPEC §6.2 step 4).
 	acts := &workflows.Activities{Config: workflows.Config{Project: lp.name, Owners: portOwners(p),
-		Identities: core.Identities{Coder: ad.ids.Coder, Reviewer: ad.ids.Reviewer, Loop: ad.ids.Loop}}, Tracker: tr}
+		Identities: core.Identities{Coder: ad.ids.Coder, Reviewer: ad.ids.Reviewer, Loop: ad.ids.Loop}}, Tracker: tr, Host: ad.host}
 	missing, err := missingRuns(ctx, acts, sv)
 	if err != nil {
 		return fmt.Errorf("reading the claimed items: %w", err)
@@ -256,10 +256,17 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 
 // missingRuns are the items the loop claimed that have no workflow as far as
 // the server knows, which a pass starts again before it picks (TECHNICAL-SPEC
-// §6.2 step 3, work plan #705 D12). Without a server it is every claimed
-// item.
+// §6.2 step 3, work plan #705 D12). Items that
+// were closed or lost the label count too, when the server's board still has
+// them. Without a server it is every open claimed item with the label.
 func missingRuns(ctx context.Context, acts *workflows.Activities, sv *serverView) ([]core.ClaimPlan, error) {
-	its, err := acts.ClaimedItems(ctx, workflows.ClaimedRequest{})
+	var req workflows.ClaimedRequest
+	if sv != nil {
+		for _, it := range sv.Items {
+			req.Board = append(req.Board, it.Key)
+		}
+	}
+	its, err := acts.ClaimedItems(ctx, req)
 	if err != nil {
 		return nil, err
 	}

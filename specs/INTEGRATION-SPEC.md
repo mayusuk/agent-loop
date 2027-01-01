@@ -844,7 +844,7 @@ Runs one supervisor pass (TECHNICAL-SPEC §6.2) with **write-recording adapters*
 - each candidate in pick order, marked "would pick" or with the FR-2 AC1 rule that excludes it (for example "has human assignee" or "dependency #17 not done");
 - the WIP, daily-limit and pause state that limits picking;
 - for each claimed item, its state and the next action, with the rule from TECHNICAL-SPEC §8 that chose it;
-- each claimed item that has no run, which the pass would take up again (TECHNICAL-SPEC §6.2, "Missing runs"); without a running server, every claimed item, since only the server knows which ones run;
+- each claimed item that has no run, which the pass would take up again (TECHNICAL-SPEC §6.2, "Missing runs"), also one that was closed or lost `in-progress` and is still on the server's board; without a running server, every open claimed item with the label, since only the server knows which ones run and has the board;
 - the tracker writes the pass would have made.
 
 It needs only the loop identity's read access, and is safe to run at any time, including while the loop is running.

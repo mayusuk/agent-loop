@@ -41,9 +41,12 @@ type ClaimedItem struct {
 }
 
 // ClaimedRequest asks for the project's claimed items. Known are the items the
-// project has a workflow for, as far as it knows.
+// project has a workflow for, as far as it knows. Board are items to look at
+// besides the tracker's list: the dry run passes the server's board, because it
+// has no projection.
 type ClaimedRequest struct {
 	Known []string `json:",omitempty"`
+	Board []string `json:",omitempty"`
 }
 
 // ClaimedItems lists the items that this project claimed by the loop's own
@@ -58,30 +61,33 @@ func (a *Activities) ClaimedItems(ctx context.Context, req ClaimedRequest) ([]Cl
 	if err != nil {
 		return nil, err
 	}
-	onBoard := map[ports.ItemRef]int{} // the claim of each row that isn't in its
+	board, rowClaim := req.Board, map[string]int{}
 	if a.Projection != nil {
 		rows, err := a.Projection.Board(ctx, a.Project, a.now())
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			ref := ports.ItemRef(r.Item)
-			if slices.ContainsFunc(its, func(it ports.Item) bool { return it.Ref == ref }) {
-				continue
-			}
-			it, err := a.Tracker.Item(ctx, ref)
-			if errors.Is(err, ports.ErrNotFound) {
-				continue // deleted, moved, or not readable now
-			}
-			if err != nil {
-				return nil, err
-			}
-			its, onBoard[ref] = append(its, it), r.Claim
+			board = append(board, r.Item)
+			rowClaim[r.Item] = r.Claim
 		}
+	}
+	for _, item := range board {
+		if slices.ContainsFunc(its, func(it ports.Item) bool { return string(it.Ref) == item }) {
+			continue
+		}
+		it, err := a.Tracker.Item(ctx, ports.ItemRef(item))
+		if errors.Is(err, ports.ErrNotFound) {
+			continue // deleted, moved, or not readable now
+		}
+		if err != nil {
+			return nil, err
+		}
+		its = append(its, it)
 	}
 	var out []ClaimedItem
 	for _, it := range its {
-		claim, n, err := a.standingClaim(ctx, it.Ref)
+		claim, n, err := a.standingClaim(ctx, it)
 		if errors.Is(err, ports.ErrNotFound) {
 			continue
 		}
@@ -89,7 +95,7 @@ func (a *Activities) ClaimedItems(ctx context.Context, req ClaimedRequest) ([]Cl
 			return nil, err
 		}
 		if !claim.Stands {
-			if c := onBoard[it.Ref]; c > 0 && !slices.Contains(req.Known, string(it.Ref)) {
+			if c := rowClaim[string(it.Ref)]; c > 0 && !slices.Contains(req.Known, string(it.Ref)) {
 				if err := a.Projection.RecordRelease(ctx, projection.Release{Project: a.Project, Item: string(it.Ref), Claim: c, At: a.now()}); err != nil {
 					return nil, err
 				}
@@ -108,9 +114,9 @@ func (a *Activities) ClaimedItems(ctx context.Context, req ClaimedRequest) ([]Cl
 }
 
 // standingClaim reads the project's claim on the item, and the number of its
-// claim records.
-func (a *Activities) standingClaim(ctx context.Context, ref ports.ItemRef) (core.StandingClaim, int, error) {
-	recs, err := a.Tracker.FindRecords(ctx, ref, ports.RecordStatus)
+// claim records. The claim of an item the loop finished doesn't stand.
+func (a *Activities) standingClaim(ctx context.Context, it ports.Item) (core.StandingClaim, int, error) {
+	recs, err := a.Tracker.FindRecords(ctx, it.Ref, ports.RecordStatus)
 	if err != nil {
 		return core.StandingClaim{}, 0, err
 	}
@@ -124,7 +130,30 @@ func (a *Activities) standingClaim(ctx context.Context, ref ports.ItemRef) (core
 			}
 		}
 	}
-	return core.ReadClaim(core.ClaimFor(a.Project, string(ref), 0).WorkflowID, srs), n, nil
+	claim := core.ReadClaim(core.ClaimFor(a.Project, string(it.Ref), 0).WorkflowID, srs)
+	if claim.Stands {
+		done, err := a.finished(ctx, it, claim)
+		if err != nil {
+			return core.StandingClaim{}, 0, err
+		}
+		claim.Stands = !done
+	}
+	return claim, n, nil
+}
+
+// finished reports whether the loop merged the item's change during the claim
+// and finished the item. No record says so, but its workflow removes the
+// in_progress marker and closes the item last, after the follow-up.
+func (a *Activities) finished(ctx context.Context, it ports.Item, claim core.StandingClaim) (bool, error) {
+	if !closed(it) || slices.Contains(it.Markers, ports.MarkerInProgress) {
+		return false, nil
+	}
+	ch, err := a.Host.LastChange(ctx, it.Ref)
+	if err != nil || ch == nil {
+		return false, err
+	}
+	return ch.State == ports.ChangeStateMerged && !ch.MergedAt.Before(claim.Since) &&
+		ch.MergedBy != nil && a.role(*ch.MergedBy) == core.RoleLoop, nil
 }
 
 // MissingReport is LoadMissing's answer: whether the project's claim on the
@@ -147,7 +176,7 @@ func (a *Activities) LoadMissing(ctx context.Context, req LoadRequest) (MissingR
 	if err != nil {
 		return MissingReport{}, err
 	}
-	claim, n, err := a.standingClaim(ctx, ref)
+	claim, n, err := a.standingClaim(ctx, it)
 	if err != nil || !claim.Stands {
 		return MissingReport{}, err
 	}
