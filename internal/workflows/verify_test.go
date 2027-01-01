@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.temporal.io/sdk/activity"
 
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
@@ -432,26 +435,38 @@ func TestFR3AC7_AnAbortDuringTheCheck(t *testing.T) {
 
 // TestFR12AC4_AClosedItemStopsItsCheck: the check's context ends, so the
 // runner removes the container, and nothing is posted.
+//
+// An activity hears that it is cancelled from the answer to a heartbeat, and
+// the SDK holds every heartbeat for 60 s after one it has sent. So one sent
+// before the cancel would hide it: the test sends none until then (#694).
 func TestFR12AC4_AClosedItemStopsItsCheck(t *testing.T) {
 	w, item, _ := envWF(t)
-	w.a.HeartbeatEvery = time.Millisecond
-	stopped := make(chan bool, 1)
+	var cancelled atomic.Bool
+	w.env.SetOnActivityCanceledListener(func(*activity.Info) { cancelled.Store(true) })
+	beats := make(chan struct{})
+	send := w.a.Heartbeat
+	w.a.HeartbeatEvery, w.a.Heartbeat = time.Millisecond, func(ctx context.Context) {
+		if cancelled.Load() {
+			send(ctx)
+		}
+		select {
+		case beats <- struct{}{}:
+		default:
+		}
+	}
+	stopped := make(chan struct{}, 1)
 	w.check = func(ctx context.Context, _ ports.RunSpec) (ports.RunOutcome, error) {
+		<-beats // one was due before the close
 		if err := w.env.SignalWorkflowByID("item/p/"+string(item), SignalEvent, MustSignal(core.ItemClosed{At: core.At{Time: w.env.Now()}})); err != nil {
 			t.Error(err)
 		}
-		select {
-		case <-ctx.Done():
-			stopped <- true
-			return ports.RunOutcome{}, ctx.Err()
-		case <-time.After(5 * time.Second):
-			stopped <- false
-			return ports.RunOutcome{}, nil
-		}
+		<-ctx.Done() // a check that goes on ends the test at its time-out
+		stopped <- struct{}{}
+		return ports.RunOutcome{}, ctx.Err()
 	}
 	w.runProject()
-	if !<-stopped {
-		t.Error("the check went on after the item was closed")
+	if len(stopped) != 1 {
+		t.Error("no check was stopped")
 	}
 	if st := w.rec.states(); st[len(st)-1] != core.StateClosed || w.openChange(item) != nil {
 		t.Errorf("states %v", st)
