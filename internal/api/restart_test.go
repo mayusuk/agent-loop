@@ -1,0 +1,176 @@
+package api
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
+	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/workflows"
+)
+
+// stuckService is buildWaitService with item 42, the mint and plan 003-auth of
+// project p stuck on 0.4.0, and item 7 healthy on the server's build 0.5.0.
+func stuckService(t *testing.T) (*Service, *stubWorkflows) {
+	t.Helper()
+	s, db, wf := buildWaitService(t)
+	wf.runs = map[string]Run{"project/p": {RunID: "r", Running: true}, "item/p/7": {RunID: "run-item/p/7", Running: true, BuildID: "0.5.0"}}
+	for _, id := range []string{"item/p/42", "mint/p", "plan/p/003-auth"} {
+		refuse(t, db, id)
+		wf.runs[id] = Run{RunID: "run-" + id, Running: true, BuildID: "0.4.0"}
+	}
+	return s, wf
+}
+
+func restart(s *Service, id string) error {
+	_, err := s.Restart(context.Background(), &apiv1.RestartRequest{Workflow: id})
+	return err
+}
+
+func item(s *Service, kind apiv1.ItemCommandKind, key string) (*apiv1.CommandReply, error) {
+	return s.ItemCommand(context.Background(), &apiv1.ItemCommandRequest{Item: key, Command: kind})
+}
+
+// wantErr checks an error's code, and that its message has every part.
+func wantErr(t *testing.T, err error, code codes.Code, parts ...string) {
+	t.Helper()
+	if status.Code(err) != code {
+		t.Fatalf("error %v, want %s", err, code)
+	}
+	for _, p := range parts {
+		if !strings.Contains(err.Error(), p) {
+			t.Errorf("error %q doesn't say %q", err, p)
+		}
+	}
+}
+
+// TestFR12AC5_RestartEndsAStuckWorkflow (#704): restart ends the run of an
+// item, mint or plan that can't move to the server's build, by its run ID,
+// and then tells its project which run that was.
+func TestFR12AC5_RestartEndsAStuckWorkflow(t *testing.T) {
+	for _, id := range []string{"item/p/42", "mint/p", "plan/p/003-auth"} {
+		s, wf := stuckService(t)
+		if err := restart(s, id); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if want := []string{id + "@run-" + id}; !reflect.DeepEqual(wf.ended, want) {
+			t.Errorf("ended %v, want %v", wf.ended, want)
+		}
+		if want := []string{"project/p restart"}; !reflect.DeepEqual(wf.signals, want) {
+			t.Errorf("signals %v, want %v", wf.signals, want)
+		}
+		if want := []workflows.RestartSignal{{WorkflowID: id, RunID: "run-" + id}}; !reflect.DeepEqual(wf.restarts, want) {
+			t.Errorf("restarts %+v, want %+v", wf.restarts, want)
+		}
+	}
+}
+
+// TestFR12AC5_RestartLeavesHealthyWorkAlone (#704): only a run recorded as
+// unable to move to this server's build is ended. A healthy one, one that the
+// server hasn't checked, a newer run of an item that was stuck, one of an
+// unknown project, and a project's own workflow are refused.
+func TestFR12AC5_RestartLeavesHealthyWorkAlone(t *testing.T) {
+	s, wf := stuckService(t)
+	wf.runs["item/p/8"] = Run{RunID: "r8", Running: true, BuildID: "0.4.0"}
+	wf.runs["item/p/42"] = Run{RunID: "a new run", Running: true, BuildID: "0.5.0"}
+	wantErr(t, restart(s, "item/p/7"), codes.FailedPrecondition, "nothing was ended", "isn't stuck")
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "nothing was ended", "isn't stuck")
+	wantErr(t, restart(s, "item/p/8"), codes.FailedPrecondition, "nothing was ended", "build 0.4.0", "Start the server again")
+	wantErr(t, restart(s, "item/p/99"), codes.FailedPrecondition, "item/p/99 isn't running")
+	wantErr(t, restart(s, "item/q/42"), codes.NotFound, `"q"`)
+	for _, id := range []string{"", "42", "project/p", "deployment", "item/p"} {
+		wantErr(t, restart(s, id), codes.InvalidArgument, "item/my-project/42")
+	}
+	if len(wf.ended) != 0 || len(wf.signals) != 0 {
+		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
+	}
+}
+
+// TestFR12AC5_RestartEndsNothingWithoutAProjectToTakeItUp (#704): when the
+// project isn't loaded, doesn't run, or can't be read, the stuck run is kept.
+func TestFR12AC5_RestartEndsNothingWithoutAProjectToTakeItUp(t *testing.T) {
+	s, wf := stuckService(t)
+	delete(wf.runs, "project/p")
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "nothing was ended", "project p isn't running")
+	wf.runs["project/p"] = Run{RunID: "r"}
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "nothing was ended", "project p isn't running")
+	wf.runErr = errUnavailable
+	wantErr(t, restart(s, "item/p/42"), codes.Unavailable, "unavailable")
+	wf.runErr = nil
+	s.SetProject("p", Project{NotLoaded: "bad profile"})
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "nothing was ended", "bad profile")
+	if len(wf.ended) != 0 || len(wf.signals) != 0 {
+		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
+	}
+}
+
+// TestFR12AC5_ARepeatFinishesARestart (#704): a restart that failed at either
+// step is finished by the same command. The run that is ended already isn't
+// ended again.
+func TestFR12AC5_ARepeatFinishesARestart(t *testing.T) {
+	s, wf := stuckService(t)
+	wf.endErr = errUnavailable
+	wantErr(t, restart(s, "item/p/42"), codes.Unavailable, "ending the stuck run of item/p/42")
+	wf.endErr, wf.signalErr = nil, errUnavailable
+	wantErr(t, restart(s, "item/p/42"), codes.Unavailable, "is ended", "Run the same command again")
+	wf.signalErr = nil
+	if err := restart(s, "item/p/42"); err != nil {
+		t.Fatal(err)
+	}
+	if len(wf.ended) != 1 || len(wf.restarts) != 1 {
+		t.Fatalf("ended %v, restarts %v, want one of each", wf.ended, wf.restarts)
+	}
+}
+
+// TestFR10AC7_AbortEndsAStuckItem (#704): the owner's abort of a stuck item
+// ends its run and has the project set it aborted, and a repeat after a
+// failure still aborts it. A healthy item gets the abort as before.
+func TestFR10AC7_AbortEndsAStuckItem(t *testing.T) {
+	s, wf := stuckService(t)
+	abort := apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT
+	wf.signalErr = errUnavailable
+	_, err := item(s, abort, "42")
+	wantErr(t, err, codes.Unavailable, "Run the same command again")
+	wf.signalErr = nil
+	r, err := item(s, abort, "42")
+	if err != nil || !r.GetEndedStuck() || r.GetWorkflowId() != "item/p/42" {
+		t.Fatalf("reply %v, %v", r, err)
+	}
+	if want := []workflows.RestartSignal{{WorkflowID: "item/p/42", RunID: "run-item/p/42", Abort: true}}; !reflect.DeepEqual(wf.restarts, want) || len(wf.ended) != 1 {
+		t.Fatalf("restarts %+v, ended %v", wf.restarts, wf.ended)
+	}
+	r, err = item(s, abort, "7")
+	if err != nil || r.GetEndedStuck() || wf.signals[len(wf.signals)-1] != "item/p/7 event" || len(wf.ended) != 1 {
+		t.Fatalf("healthy item: reply %v, %v, signals %v, ended %v", r, err, wf.signals, wf.ended)
+	}
+}
+
+// stuckMint is stuckService's Temporal with a project that says its mint runs.
+type stuckMint struct{ *stubWorkflows }
+
+func (stuckMint) Mint(context.Context, string) (workflows.MintReply, error) {
+	return workflows.MintReply{WorkflowID: "mint/p", Refused: core.ReasonMinterRunning}, nil
+}
+
+// TestFR12AC5_CommandsNameTheRestartOfAStuckWorkflow (#704): a command that
+// would wait unread in a stuck workflow is refused, and says what to run.
+func TestFR12AC5_CommandsNameTheRestartOfAStuckWorkflow(t *testing.T) {
+	s, wf := stuckService(t)
+	s.Workflows = stuckMint{wf}
+	for _, k := range []apiv1.ItemCommandKind{apiv1.ItemCommandKind_ITEM_COMMAND_KIND_PAUSE, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_RESUME} {
+		_, err := item(s, k, "42")
+		wantErr(t, err, codes.FailedPrecondition, "stuck on build 0.4.0", "agent-loop restart item/p/42", "agent-loop item abort --project p 42")
+	}
+	_, err := s.PlanAbandon(context.Background(), &apiv1.PlanAbandonRequest{Plan: "003-auth"})
+	wantErr(t, err, codes.FailedPrecondition, "stuck on build 0.4.0", "agent-loop restart plan/p/003-auth")
+	_, err = s.Mint(context.Background(), &apiv1.MintRequest{Project: "p"})
+	wantErr(t, err, codes.FailedPrecondition, "stuck on build 0.4.0", "agent-loop restart mint/p")
+	if len(wf.ended) != 0 || len(wf.signals) != 0 {
+		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
+	}
+}

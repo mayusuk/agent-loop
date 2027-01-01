@@ -27,15 +27,25 @@ func buildWaitService(t *testing.T) (*Service, *projection.DB, *stubWorkflows) {
 	return s, db, wf
 }
 
-// TestFR11AC4_BoardShowsBuildWait: with item 42 pinned to 0.4.0 and only
-// 0.5.0 hosts healthy, item 42's row waits for build 0.4.0, with its next
-// action unchanged. Item 7, pinned to the server's build, shows no such
-// wait. Once a healthy host runs 0.4.0, item 42 shows none either
-// (TECHNICAL-SPEC §6.4 "Build wait", work plan #529 D1).
+// refuse records that the workflow's run run-<id> couldn't move from 0.4.0 to
+// 0.5.0.
+func refuse(t *testing.T, db *projection.DB, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, err := db.RecordMove(context.Background(), projection.Move{WorkflowID: id, RunID: "run-" + id, From: "0.4.0", To: "0.5.0",
+			At: hostsNow, Outcome: projection.MoveReplayFailed, Event: "e"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestFR11AC4_BoardShowsBuildWait: item 42, pinned to 0.4.0, waits for build
+// 0.4.0, with its next action unchanged while the server hasn't found that it
+// can't move it. Item 7, pinned to the server's build, shows no such wait
+// (TECHNICAL-SPEC §6.4 "Build wait").
 func TestFR11AC4_BoardShowsBuildWait(t *testing.T) {
 	s, db, _ := buildWaitService(t)
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent", "x"}, BuildID: "0.5.0", LastSeen: hostsNow})
-	upsertHost(t, db, projection.Host{Name: "old", Capabilities: []string{"agent", "x"}, BuildID: "0.4.0", LastSeen: hostsNow.Add(-2 * time.Minute)})
 	r := boardRow(t, s, "42")
 	if r.GetWaitReason() != "build 0.4.0" || r.GetNextAction() != "run_stage" {
 		t.Fatalf("item 42: wait %q next %q, want build 0.4.0 and run_stage", r.GetWaitReason(), r.GetNextAction())
@@ -43,14 +53,41 @@ func TestFR11AC4_BoardShowsBuildWait(t *testing.T) {
 	if r := boardRow(t, s, "7"); r.GetWaitReason() != "" {
 		t.Fatalf("item 7 is pinned to the server's build: wait %q, want none", r.GetWaitReason())
 	}
-	upsertHost(t, db, projection.Host{Name: "old", Capabilities: []string{"agent"}, BuildID: "0.4.0", LastSeen: hostsNow})
-	if r := boardRow(t, s, "42"); r.GetWaitReason() != "" {
-		t.Fatalf("a healthy host runs 0.4.0: wait %q, want none", r.GetWaitReason())
+}
+
+// TestFR12AC5_AnOldWorkerDoesntHideTheBuildWait (#704): no worker runs
+// workflows, so neither a healthy worker of build 0.4.0 nor one that records
+// no build gets item 42 going, and the board keeps showing that it waits.
+// Once the move was refused, the next action is the command that helps.
+func TestFR12AC5_AnOldWorkerDoesntHideTheBuildWait(t *testing.T) {
+	for _, build := range []string{"0.4.0", ""} {
+		s, db, wf := buildWaitService(t)
+		wf.pinned[0].RunID = "run-item/p/42"
+		upsertHost(t, db, projection.Host{Name: "old", Capabilities: []string{"agent", "x"}, BuildID: build, LastSeen: hostsNow})
+		if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.0" {
+			t.Errorf("a worker of build %q runs: wait %q, want build 0.4.0", build, r.GetWaitReason())
+		}
+		refuse(t, db, "item/p/42")
+		if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.0" || r.GetNextAction() != "run agent-loop restart item/p/42" {
+			t.Errorf("refused: wait %q, next %q", r.GetWaitReason(), r.GetNextAction())
+		}
+	}
+}
+
+// TestFR12AC5_BoardShowsAnItemThatCouldntMoveBack (#704): an item whose move
+// back to its build failed is pinned to the server's build, which can't
+// replay it, so it waits as the others do.
+func TestFR12AC5_BoardShowsAnItemThatCouldntMoveBack(t *testing.T) {
+	s, db, wf := buildWaitService(t)
+	wf.pinned[1].RunID = "run-item/p/7"
+	refuse(t, db, "item/p/7")
+	if r := boardRow(t, s, "7"); r.GetWaitReason() != "build 0.4.0" || r.GetNextAction() != "run agent-loop restart item/p/7" {
+		t.Fatalf("wait %q, next %q", r.GetWaitReason(), r.GetNextAction())
 	}
 }
 
 // TestFR11AC4_BuildWaitReplacesTheCapableHostWait: a stage that waits for
-// a capable host on an item pinned to a build no healthy host runs shows
+// a capable host on an item pinned to another build shows
 // the build wait instead, and the other item keeps its capable-host wait
 // (TECHNICAL-SPEC §6.4).
 func TestFR11AC4_BuildWaitReplacesTheCapableHostWait(t *testing.T) {
@@ -88,10 +125,11 @@ func TestFR11AC4_BuildWaitOnMintPlanAndSlotWaits(t *testing.T) {
 	s, db, wf := buildWaitService(t)
 	upsertHost(t, db, projection.Host{Name: "mac", Capabilities: []string{"agent", "x"}, BuildID: "0.5.0", LastSeen: hostsNow})
 	wf.pinned = append(wf.pinned,
-		PinnedWorkflow{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.4.0"},
+		PinnedWorkflow{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.4.0", RunID: "run-mint/p"},
 		PinnedWorkflow{WorkflowID: "plan/p/003-auth", Type: "MaterialiseWorkflow", BuildID: "0.4.0"},
 		PinnedWorkflow{WorkflowID: "plan/p/004-ok", Type: "MaterialiseWorkflow", BuildID: "0.5.0"},
 	)
+	refuse(t, db, "mint/p")
 	waiting := func(item string) workflows.SlotWaiter {
 		return workflows.SlotWaiter{AdmitRequest: workflows.AdmitRequest{Item: item}}
 	}
@@ -116,6 +154,9 @@ func TestFR11AC4_BuildWaitOnMintPlanAndSlotWaits(t *testing.T) {
 	got := map[string]string{}
 	for _, pl := range b.GetProjects()[0].GetPlans() {
 		got[pl.GetState()+" "+pl.GetPlanKey()] = pl.GetReason()
+		if want := "run agent-loop restart mint/p"; (pl.GetState() == "minting") != (pl.GetNextAction() == want) {
+			t.Errorf("plan row %s: next action %q, want %q on the refused mint only", pl.GetState(), pl.GetNextAction(), want)
+		}
 	}
 	want := map[string]string{"minting ": "build 0.4.0", "materialising 003-auth": "build 0.4.0", "materialising 004-ok": ""}
 	for k, w := range want {
@@ -133,31 +174,5 @@ func TestFR11AC4_BoardWithoutTemporalShowsNoBuildWait(t *testing.T) {
 	wf.pinnedErr = errors.New("unavailable")
 	if r := boardRow(t, s, "42"); r.GetWaitReason() != "" {
 		t.Fatalf("wait %q, want none", r.GetWaitReason())
-	}
-}
-
-// TestFR11AC4_NoBuildWaitWhileAnOldWorkerSharesTheName: review R1. A
-// 0.5.0 worker and a worker that records no build (0.4.0) heartbeat under
-// one name, the 0.5.0 one last. Item 42, pinned to 0.4.0, shows no build
-// wait, since the old worker may run it (work plan #529 D2, D9).
-func TestFR11AC4_NoBuildWaitWhileAnOldWorkerSharesTheName(t *testing.T) {
-	s, db, _ := buildWaitService(t)
-	ctx := context.Background()
-	claim := func(build string, at time.Time) {
-		t.Helper()
-		if ok, _, err := db.ClaimHost(ctx, projection.Host{Name: "mac", Capabilities: []string{"agent", "x"}, BuildID: build, LastSeen: at}, at); !ok || err != nil {
-			t.Fatalf("claim %q: ok=%v err=%v", build, ok, err)
-		}
-	}
-	claim("0.5.0", hostsNow.Add(-20*time.Second))
-	claim("", hostsNow.Add(-10*time.Second))
-	claim("0.5.0", hostsNow.Add(-5*time.Second))
-	if r := boardRow(t, s, "42"); r.GetWaitReason() != "" {
-		t.Fatalf("item 42: wait %q, want none while the old worker heartbeats", r.GetWaitReason())
-	}
-	s.Now = func() time.Time { return hostsNow.Add(55 * time.Second) }
-	claim("0.5.0", hostsNow.Add(50*time.Second))
-	if r := boardRow(t, s, "42"); r.GetWaitReason() != "build 0.4.0" {
-		t.Fatalf("item 42 after the old worker stopped: wait %q, want build 0.4.0", r.GetWaitReason())
 	}
 }

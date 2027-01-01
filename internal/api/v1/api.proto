@@ -31,6 +31,11 @@ service AgentLoop {
   // is loaded to its workflow (FR-12 AC5, FR-15 AC6, TECHNICAL-SPEC §11). A
   // profile with errors is refused in the reply.
   rpc ProjectReload(ProjectReloadRequest) returns (ProjectReloadReply);
+  // Restart ends the run of an item, mint or plan workflow that the server
+  // couldn't move to its build, and has the project start the work again from
+  // what is recorded. Any other workflow is refused with FAILED_PRECONDITION
+  // and left alone (FR-12 AC5, TECHNICAL-SPEC §11).
+  rpc Restart(RestartRequest) returns (RestartReply);
 }
 
 message BoardRequest {
@@ -214,6 +219,20 @@ message DeploymentCommandRequest {
 
 message CommandReply {
   // workflow_id is the workflow the command was signalled to.
+  string workflow_id = 1;
+  // ended_stuck: the item couldn't move to the server's build, so the abort
+  // ended its run, and a new run sets the item aborted.
+  bool ended_stuck = 2;
+}
+
+message RestartRequest {
+  // workflow is the workflow ID that the server's message names, for example
+  // item/my-project/42.
+  string workflow = 1;
+}
+
+message RestartReply {
+  // workflow_id is the workflow whose stuck run was ended.
   string workflow_id = 1;
 }
 

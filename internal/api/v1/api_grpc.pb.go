@@ -31,6 +31,7 @@ const (
 	AgentLoop_Mint_FullMethodName              = "/agentloop.api.v1.AgentLoop/Mint"
 	AgentLoop_PlanAbandon_FullMethodName       = "/agentloop.api.v1.AgentLoop/PlanAbandon"
 	AgentLoop_ProjectReload_FullMethodName     = "/agentloop.api.v1.AgentLoop/ProjectReload"
+	AgentLoop_Restart_FullMethodName           = "/agentloop.api.v1.AgentLoop/Restart"
 )
 
 // AgentLoopClient is the client API for AgentLoop service.
@@ -60,6 +61,11 @@ type AgentLoopClient interface {
 	// is loaded to its workflow (FR-12 AC5, FR-15 AC6, TECHNICAL-SPEC §11). A
 	// profile with errors is refused in the reply.
 	ProjectReload(ctx context.Context, in *ProjectReloadRequest, opts ...grpc.CallOption) (*ProjectReloadReply, error)
+	// Restart ends the run of an item, mint or plan workflow that the server
+	// couldn't move to its build, and has the project start the work again from
+	// what is recorded. Any other workflow is refused with FAILED_PRECONDITION
+	// and left alone (FR-12 AC5, TECHNICAL-SPEC §11).
+	Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartReply, error)
 }
 
 type agentLoopClient struct {
@@ -150,6 +156,16 @@ func (c *agentLoopClient) ProjectReload(ctx context.Context, in *ProjectReloadRe
 	return out, nil
 }
 
+func (c *agentLoopClient) Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RestartReply)
+	err := c.cc.Invoke(ctx, AgentLoop_Restart_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentLoopServer is the server API for AgentLoop service.
 // All implementations must embed UnimplementedAgentLoopServer
 // for forward compatibility.
@@ -177,6 +193,11 @@ type AgentLoopServer interface {
 	// is loaded to its workflow (FR-12 AC5, FR-15 AC6, TECHNICAL-SPEC §11). A
 	// profile with errors is refused in the reply.
 	ProjectReload(context.Context, *ProjectReloadRequest) (*ProjectReloadReply, error)
+	// Restart ends the run of an item, mint or plan workflow that the server
+	// couldn't move to its build, and has the project start the work again from
+	// what is recorded. Any other workflow is refused with FAILED_PRECONDITION
+	// and left alone (FR-12 AC5, TECHNICAL-SPEC §11).
+	Restart(context.Context, *RestartRequest) (*RestartReply, error)
 	mustEmbedUnimplementedAgentLoopServer()
 }
 
@@ -210,6 +231,9 @@ func (UnimplementedAgentLoopServer) PlanAbandon(context.Context, *PlanAbandonReq
 }
 func (UnimplementedAgentLoopServer) ProjectReload(context.Context, *ProjectReloadRequest) (*ProjectReloadReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method ProjectReload not implemented")
+}
+func (UnimplementedAgentLoopServer) Restart(context.Context, *RestartRequest) (*RestartReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method Restart not implemented")
 }
 func (UnimplementedAgentLoopServer) mustEmbedUnimplementedAgentLoopServer() {}
 func (UnimplementedAgentLoopServer) testEmbeddedByValue()                   {}
@@ -376,6 +400,24 @@ func _AgentLoop_ProjectReload_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentLoop_Restart_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RestartRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentLoopServer).Restart(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentLoop_Restart_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentLoopServer).Restart(ctx, req.(*RestartRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentLoop_ServiceDesc is the grpc.ServiceDesc for AgentLoop service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -414,6 +456,10 @@ var AgentLoop_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ProjectReload",
 			Handler:    _AgentLoop_ProjectReload_Handler,
+		},
+		{
+			MethodName: "Restart",
+			Handler:    _AgentLoop_Restart_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

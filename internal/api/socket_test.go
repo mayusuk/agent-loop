@@ -97,13 +97,47 @@ type stubWorkflows struct {
 	// pinned and pinnedErr answer Pinned (work plan #529).
 	pinned    []PinnedWorkflow
 	pinnedErr error
+	// runs answers Run; a workflow not listed has none. ended records the
+	// runs End terminated, and the errors fail each call (#704).
+	runs                      map[string]Run
+	ended                     []string
+	restarts                  []workflows.RestartSignal
+	runErr, endErr, signalErr error
+}
+
+func (s *stubWorkflows) Run(_ context.Context, id string) (Run, error) {
+	r, ok := s.runs[id]
+	switch {
+	case s.runErr != nil:
+		return Run{}, s.runErr
+	case !ok:
+		return Run{}, ErrNotRunning
+	}
+	return r, nil
+}
+
+func (s *stubWorkflows) End(_ context.Context, id, run, _ string) error {
+	if s.endErr != nil {
+		return s.endErr
+	}
+	s.ended = append(s.ended, id+"@"+run)
+	r := s.runs[id]
+	r.Running = false
+	s.runs[id] = r
+	return nil
 }
 
 func (s *stubWorkflows) Pinned(context.Context) ([]PinnedWorkflow, error) {
 	return s.pinned, s.pinnedErr
 }
 
-func (s *stubWorkflows) Signal(_ context.Context, id, name string, _ any) error {
+func (s *stubWorkflows) Signal(_ context.Context, id, name string, arg any) error {
+	if s.signalErr != nil {
+		return s.signalErr
+	}
+	if r, ok := arg.(workflows.RestartSignal); ok {
+		s.restarts = append(s.restarts, r)
+	}
 	s.signals = append(s.signals, id+" "+name)
 	return nil
 }

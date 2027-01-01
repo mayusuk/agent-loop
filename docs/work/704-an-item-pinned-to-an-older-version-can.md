@@ -3,7 +3,7 @@
 **Issue:** [#704](https://github.com/mayusuk/agent-loop/issues/704) (bug)
 **Branch:** `issue/704-an-item-pinned-to-an-older-version-can`
 **Base:** `origin/main @ daa75f7` (checked before branching)
-**Status:** In progress
+**Status:** In progress (steps 6 and 7 wait for #710)
 
 ## Summary
 
@@ -30,11 +30,11 @@ An item, mint or plan that a new version can't take over can be got going again,
 
 ## Steps
 
-- [ ] 1. Tests that fail because of the bug, and the fix, for the build wait on the board and in `host check`.
-- [ ] 2. The refusal's text and notification.
-- [ ] 3. The API call and the command, `item abort` on a stuck item, and the other commands that a stuck workflow would leave waiting.
-- [ ] 4. The project's side for a mint, with the guard for a proposal that is already open.
-- [ ] 5. Specs and guide.
+- [x] 1. Tests that fail because of the bug, and the fix, for the build wait on the board and in `host check`.
+- [x] 2. The refusal's text and notification.
+- [x] 3. The API call and the command, `item abort` on a stuck item, and the other commands that a stuck workflow would leave waiting.
+- [x] 4. The project's side for a mint, with the guard for a proposal that is already open.
+- [x] 5. Specs and guide.
 - [ ] 6. After #710: merge `origin/main`; the project's side for items and plans.
 - [ ] 7. After #710: a live test on a Temporal dev server of its own with two projects and two builds.
 
@@ -50,7 +50,12 @@ An item, mint or plan that a new version can't take over can be got going again,
 
 ## Decisions
 
-None.
+- **D1** [gap] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 "Restart": a run is stuck when the last move recorded from it to the server's build is a refusal, and only such a run is ended. A later move to the same build that worked ends the refusal, which also stops `server start` from moving that run back. Why: the refusal is the only proof that the run can't go on, and a development build can have the same ID with other code.
+- **D2** [gap] PRODUCT-SPEC FR-11 AC4, TECHNICAL-SPEC §6.4 "Build wait", §11: every workflow on another build than the server's shows the build wait, whatever workers run, and so does a stuck one that couldn't be moved back. This replaces #529 D2 and D9 for the wait. A stuck row's next action, and `host check`'s last column, name the restart command; a workflow that wasn't found stuck is left to the next server start. `host check` still judges against its own build, so between an upgrade of the program and the server's restart it lists everything that the restart will move. Why: no worker runs workflows. Workers still record their builds, and nothing reads them for this any more.
+- **D3** [gap] TECHNICAL-SPEC §11: `item pause`, `item resume`, `plan abandon` and, for a stuck mint, `mint` are refused on a stuck workflow and name the command that helps. Why: they said "Sent" or timed out, and nothing would ever read them.
+- **D4** [gap] TECHNICAL-SPEC §6.3 "Restart", §11: the server checks the record and the project first, ends the run by its run ID, and then signals the project. A project that isn't loaded or doesn't run refuses the command with nothing ended. A repeat of a command that stopped halfway goes on from there. Why: the run ID keeps a newer run safe, and no work is ended that nobody would take up.
+- **D5** [gap] PRODUCT-SPEC FR-9 AC1, AC3, TECHNICAL-SPEC §6.3 "Restart": after a mint was restarted, `mint` is refused for 2 minutes (`mint_stopping`), and then while a plan proposal is open that the project doesn't know (`open_proposal`, naming it). When GitHub can't be asked within 20 seconds it fails and starts nothing. Why: the ended mint's agent can still open its proposal until its worker's next heartbeat, and the next mint has other keys, so it would open a twin.
+- **D6** [gap] TECHNICAL-SPEC §6.3 "The refusal": the texts of the refusal, of the commands' output and of `host check`, as the specs now have them. The abort in the refusal names the project. Why: an item key can be on two boards.
 
 ## Verification
 

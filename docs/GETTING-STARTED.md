@@ -258,7 +258,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 - **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
-Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
+Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels. After an upgrade, `agent-loop restart <workflow>` gets work going that the new version couldn't take over (§8).
 
 ### Removing a project
 
@@ -768,25 +768,32 @@ new version. It prints each move, and `agent-loop log <issue>` records it:
 moved item/my-project/42 from 0.4.0 to 0.5.0
 ```
 
-One the new version can't take over stays on its old version. The server prints it on every start,
-with the step that didn't replay and what to do, and notifies you once:
+One the new version can't take over stays on its old version and gets no further. This is rare. The
+server prints it on every start, with the step that didn't replay and the command that gets it going, and
+notifies you once:
 
 ```text
-can't move item/my-project/42 from build 0.4.0 to 0.5.0: its history doesn't replay on 0.5.0: <event>. Run an agent-loop 0.4.0 worker until it ends, or abort it (agent-loop item abort 42).
+can't move item/my-project/42 from build 0.6.0 to 0.7.0: its history doesn't replay on 0.7.0: <event>. To continue the item from its last completed stage, run agent-loop restart item/my-project/42. To abort it, run agent-loop item abort --project my-project 42.
 ```
 
-Such an item waits on the board as `build 0.4.0`, in place of any other wait, because only a
-worker of that version can run it. Either run a worker of the old version until the item ends
-(the server and the other items keep running on the new one), or abort it with
-`agent-loop item abort <issue>`. A mint or plan can't be aborted: run the old worker until it ends.
-To list everything waiting for a version no healthy worker runs, without the server:
+It also waits on the board as `build 0.6.0`, in place of any other wait. A worker of the old version
+can't help, because only the server moves work forward. The server never restarts it by itself, because an
+agent run in progress at that moment is lost and done again. With the server and a worker running, run the
+command that the message names:
+
+| What is stuck | Command | What happens |
+|---|---|---|
+| An item | `agent-loop restart item/my-project/42` | After about 2 minutes the issue continues from its last completed stage, on the pull request it has. Its review rounds and approvals are kept |
+| An item you don't want any more | `agent-loop item abort --project my-project 42` | After about 2 minutes the issue gets the label `aborted`, as with any abort (§6) |
+| A plan whose issues are being created | `agent-loop restart plan/my-project/<plan>` | After about 2 minutes it goes on. Issues it already created aren't created again |
+| A mint | `agent-loop restart mint/my-project` | The mint ends. Wait 2 minutes, then run `agent-loop mint my-project` again. If the ended mint had already opened its plan pull request, `mint` names it: close that first |
+
+Nothing else of the project stops. `restart` refuses work that isn't stuck, and if it reports a failure,
+run the same command again. To list everything that waits for another version, without the server:
 
 ```bash
-agent-loop host check   # exits 1 while anything waits for an old build
+agent-loop host check   # exits 1 while anything waits for another version
 ```
-
-A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
-`build` waits.
 
 Running a second `server start` moves nothing twice and notifies nothing again.
 
@@ -823,7 +830,8 @@ doesn't accept:
    `agent-loop sign`. Then start the server and the workers.
 
 0.5.0 checks the items the newer version left running in the same way as an upgrade does. One it
-can't take over waits as `build <newer version>` until a worker of that version runs it or you abort it.
+can't take over waits as `build <newer version>`, and 0.5.0 has no command that gets it going: start the
+newer version again.
 
 ## 9. Troubleshooting
 
@@ -844,5 +852,5 @@ can't take over waits as `build <newer version>` until a worker of that version 
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
 | `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |
-| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It is pinned to an older version that no worker runs, and the new version can't take it over. Run a worker of that version until it ends, or, for an item, abort it; a mint or plan can't be aborted (§8, "Upgrading") |
+| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It started on an older version, and the new version can't take it over. Run the command that `agent-loop host check` lists for it: `agent-loop restart <workflow>`, or for an item you don't want any more `agent-loop item abort <issue>` (§8, "Upgrading") |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |

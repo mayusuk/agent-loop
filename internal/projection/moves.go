@@ -137,15 +137,49 @@ func moveDecision(ctx context.Context, tx *sql.Tx, m Move) error {
 	return err
 }
 
+// refusedRuns selects the runs that can't move to a build: the last move
+// recorded to it was refused. A later move that worked, which a development
+// build with the same ID can make, ends the refusal (work plan #704 D1).
+const refusedRuns = `SELECT workflow_id, run_id, from_build FROM workflow_moves AS m
+	WHERE to_build = ? AND outcome = ? AND NOT EXISTS (SELECT 1 FROM workflow_moves AS n
+		WHERE n.workflow_id = m.workflow_id AND n.run_id = m.run_id AND n.to_build = m.to_build
+		AND n.outcome = ? AND n.at > m.at)`
+
+// WorkflowRun is one run of a workflow.
+type WorkflowRun struct{ WorkflowID, RunID string }
+
+// RefusedRuns returns every run that is recorded as unable to move to the
+// server build to, with the build it was refused from: the work that is
+// stuck on that server (TECHNICAL-SPEC §6.3 "Upgrades", work plan #704 D1).
+func (p *DB) RefusedRuns(ctx context.Context, to string) (map[WorkflowRun]string, error) {
+	rows, err := p.db.QueryContext(ctx, refusedRuns+` ORDER BY at DESC`, to, string(MoveReplayFailed), string(MoveMoved))
+	if err != nil {
+		return nil, fmt.Errorf("projection: refused moves: %w", err)
+	}
+	defer rows.Close()
+	out := map[WorkflowRun]string{}
+	for rows.Next() {
+		var r WorkflowRun
+		var from string
+		if err := rows.Scan(&r.WorkflowID, &r.RunID, &from); err != nil {
+			return nil, fmt.Errorf("projection: refused moves: %w", err)
+		}
+		out[r] = from // the oldest refusal wins, as in RefusedFrom
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("projection: refused moves: %w", err)
+	}
+	return out, nil
+}
+
 // RefusedFrom returns the build a refused move of the run named it was
 // refused from, when it was refused for the server build to: a run of
 // that workflow listed on to with such a refusal is one server start
 // couldn't move back (work plan #530 D8).
 func (p *DB) RefusedFrom(ctx context.Context, workflowID, runID, to string) (string, bool, error) {
 	var from string
-	err := p.db.QueryRowContext(ctx, `SELECT from_build FROM workflow_moves
-		WHERE workflow_id = ? AND run_id = ? AND to_build = ? AND outcome = ? ORDER BY at LIMIT 1`,
-		workflowID, runID, to, string(MoveReplayFailed)).Scan(&from)
+	err := p.db.QueryRowContext(ctx, `SELECT from_build FROM (`+refusedRuns+` AND workflow_id = ? AND run_id = ? ORDER BY at LIMIT 1)`,
+		to, string(MoveReplayFailed), string(MoveMoved), workflowID, runID).Scan(&from)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", false, nil

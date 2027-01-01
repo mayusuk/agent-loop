@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"text/tabwriter"
-	"time"
 
 	"github.com/mayusuk/agent-loop/internal/api"
 	"github.com/mayusuk/agent-loop/internal/projection"
@@ -16,13 +15,12 @@ type pinnedLister interface {
 	Pinned(ctx context.Context) ([]api.PinnedWorkflow, error)
 }
 
-// hostLister is the projection's hosts table.
-type hostLister interface {
-	Hosts(ctx context.Context) ([]projection.Host, error)
+// refusedLister is the projection's record of refused moves.
+type refusedLister interface {
+	RefusedRuns(ctx context.Context, to string) (map[projection.WorkflowRun]string, error)
 }
 
-// runHostCheck lists the workflows pinned to a build that no healthy host
-// runs, and exits 1 when there are any (TECHNICAL-SPEC §6.4 "Build wait",
+// runHostCheck lists the workflows that wait for a build, and exits 1 when there are any (TECHNICAL-SPEC §6.4 "Build wait",
 // §11). The rest of host check, the host bootstrap, is v0.3 (FR-14 AC4).
 // It runs locally, like the board's reading of Temporal and the
 // projection, so it works without the server.
@@ -55,35 +53,39 @@ func runHostCheck(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer c.Close()
-	code, err := hostCheck(ctx, api.TemporalWorkflows{Client: c}, db, resolvedVersion(), time.Now(), stdout)
+	code, err := hostCheck(ctx, api.TemporalWorkflows{Client: c}, db, resolvedVersion(), stdout)
 	if err != nil {
 		return fail(err)
 	}
 	return code
 }
 
-// hostCheck prints the workflows that wait for a build no healthy host
-// runs, one per line sorted by workflow ID, and returns 1; or says that
-// none waits and returns 0. current is this build, whose workflows never
-// wait (work plan #529 D1, D7).
-func hostCheck(ctx context.Context, wf pinnedLister, db hostLister, current string, now time.Time, stdout io.Writer) (int, error) {
+// hostCheck prints the workflows that wait for a build, one per line sorted by
+// workflow ID with what gets each going, and returns 1; or says that none
+// waits and returns 0. current is this build, the one the server runs once
+// it is started (work plans #529 D7, #704 D2).
+func hostCheck(ctx context.Context, wf pinnedLister, db refusedLister, current string, stdout io.Writer) (int, error) {
 	pinned, err := wf.Pinned(ctx)
 	if err != nil {
 		return 1, err
 	}
-	hosts, err := db.Hosts(ctx)
+	refused, err := db.RefusedRuns(ctx, current)
 	if err != nil {
 		return 1, err
 	}
-	stranded := api.Stranded(pinned, hosts, current, now)
+	stranded := api.Stranded(pinned, refused, current)
 	if len(stranded) == 0 {
-		fmt.Fprintln(stdout, "No workflow waits for a build: every pinned workflow's build has a healthy host.")
+		fmt.Fprintln(stdout, "No workflow waits for a build.")
 		return 0, nil
 	}
-	fmt.Fprintln(stdout, "Waiting for a build no healthy host runs:")
+	fmt.Fprintf(stdout, "Waiting for another build than %s, which no worker can help with:\n", current)
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	for _, w := range stranded {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\n", w.WorkflowID, w.Type, api.BuildWait(w.BuildID))
+		next := "start the server: it moves it, or says that it can't"
+		if w.Refused {
+			next = "run " + api.RestartCommand(w.WorkflowID)
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", w.WorkflowID, w.Type, api.BuildWait(w.BuildID), next)
 	}
 	return 1, tw.Flush()
 }

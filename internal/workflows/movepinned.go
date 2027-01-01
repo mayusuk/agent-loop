@@ -81,6 +81,25 @@ func ListPinned(ctx context.Context, c client.Client) ([]PinnedWorkflow, []Pinne
 	}
 }
 
+// RunInfo is a workflow's latest run.
+type RunInfo struct {
+	RunID   string
+	Running bool
+	// BuildID is the build it is pinned to, as in PinnedWorkflow, or empty.
+	BuildID string
+}
+
+// DescribeRun reads the latest run of a workflow.
+func DescribeRun(ctx context.Context, c client.Client, id string) (RunInfo, error) {
+	d, err := c.DescribeWorkflowExecution(ctx, id, "")
+	if err != nil {
+		return RunInfo{}, err
+	}
+	info := d.GetWorkflowExecutionInfo()
+	build, _ := pinnedBuild(info.GetVersioningInfo())
+	return RunInfo{RunID: info.GetExecution().GetRunId(), Running: info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, BuildID: build}, nil
+}
+
 // pinnedBuild is the build a workflow is pinned to in the agent-loop
 // deployment: a pinned override's version first, then the version of a
 // workflow whose own behaviour is pinned. An auto-upgrade override, an
@@ -276,17 +295,24 @@ func moveBack(ctx context.Context, m Mover, db MoveLog, w PinnedWorkflow, stdout
 		fmt.Fprintf(stderr, warnPrefix+"can't move %s back to build %s: %v. It stays pinned to build %s, which can't replay it; the next start tries again.\n", w.WorkflowID, from, err, w.BuildID)
 		return
 	}
-	fmt.Fprintf(stdout, "moved %s back from %s to %s, since its history doesn't replay on %s. %s\n", w.WorkflowID, w.BuildID, from, w.BuildID, ownerOptions(w.WorkflowID, from))
+	fmt.Fprintf(stdout, "moved %s back from %s to %s, since its history doesn't replay on %s. %s\n", w.WorkflowID, w.BuildID, from, w.BuildID, OwnerOptions(w.WorkflowID))
 }
 
-// ownerOptions is the owner's options for a workflow that stays on build
-// (work plan #530 D4).
-func ownerOptions(id, build string) string {
-	msg := fmt.Sprintf("Run an agent-loop %s worker until it ends", build)
-	if _, item := workflowOwner(id); item != "" {
-		msg += fmt.Sprintf(", or abort it (agent-loop item abort %s)", item)
+// OwnerOptions is what the owner can do about a workflow that can't move to
+// the server's build: nothing else gets it going, because only the server
+// runs workflows, and only those of its own build (TECHNICAL-SPEC §6.3 "The
+// refusal", #704).
+func OwnerOptions(id string) string {
+	restart := "agent-loop restart " + id
+	project, _ := ProjectOfWorkflow(id)
+	switch kind, _, _ := strings.Cut(id, "/"); kind {
+	case "item":
+		return fmt.Sprintf("To continue the item from its last completed stage, run %s. To abort it, run agent-loop item abort --project %s %s.",
+			restart, project, id[strings.LastIndex(id, "/")+1:])
+	case "mint":
+		return fmt.Sprintf("To end the mint, run %s. To mint again after that, close its plan proposal if it opened one, and run agent-loop mint %s.", restart, project)
 	}
-	return msg + "."
+	return fmt.Sprintf("To continue the plan from its saved state, run %s.", restart)
 }
 
 // moveOne checks, moves and records one workflow (MovePinned).
@@ -352,7 +378,7 @@ func refuseMove(ctx context.Context, w PinnedWorkflow, ck Checked, re *ReplayErr
 	if backErr != nil {
 		msg += fmt.Sprintf("It is still pinned to %s, because moving it back to %s failed (%v); the next start tries again. ", build, w.BuildID, backErr)
 	}
-	msg += ownerOptions(w.WorkflowID, w.BuildID)
+	msg += OwnerOptions(w.WorkflowID)
 	fmt.Fprintln(stdout, msg)
 	mv := projection.Move{WorkflowID: w.WorkflowID, RunID: w.RunID, From: w.BuildID, To: build, At: at, Outcome: projection.MoveReplayFailed, Event: re.Event}
 	if backErr != nil {

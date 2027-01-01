@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
@@ -31,25 +30,34 @@ func (t TemporalWorkflows) Pinned(ctx context.Context) ([]PinnedWorkflow, error)
 	return out, nil
 }
 
-// Stranded returns the pinned workflows that wait for their build, sorted
-// by workflow ID: the build isn't current (the server's own) and no worker
-// of it heartbeated within the health window under any host name. A worker
-// that records no build is older than 0.5.0 and may run any build, so
-// while one heartbeats nothing is stranded (TECHNICAL-SPEC §6.4 "Build
-// wait", work plan #529 D1, D2, D9).
-func Stranded(pinned []PinnedWorkflow, hosts []projection.Host, current string, now time.Time) []PinnedWorkflow {
-	for _, h := range hosts {
-		if h.UnknownBuild(now) {
-			return nil
-		}
-	}
-	var out []PinnedWorkflow
+// Waiting is a pinned workflow that gets no further on the server's build.
+type Waiting struct {
+	PinnedWorkflow
+	// Refused: server start couldn't move it, so only the owner's restart or
+	// abort gets it going (TECHNICAL-SPEC §6.3 "The refusal"). Without it,
+	// the next server start tries the move.
+	Refused bool
+}
+
+// Stranded returns the pinned workflows that wait for a build, sorted by
+// workflow ID: those on another build than current, the server's own, and
+// those whose move to current was refused and that couldn't be moved back,
+// which wait for the build they came from. No worker counts, whatever build
+// it runs: only the server runs workflows, and only those of its own build
+// (TECHNICAL-SPEC §6.4 "Build wait", work plan #704 D2).
+func Stranded(pinned []PinnedWorkflow, refused map[projection.WorkflowRun]string, current string) []Waiting {
+	var out []Waiting
 	for _, w := range pinned {
-		if w.BuildID != current && !slices.ContainsFunc(hosts, func(h projection.Host) bool { return h.RunsBuild(w.BuildID, now) }) {
-			out = append(out, w)
+		from, ok := refused[projection.WorkflowRun{WorkflowID: w.WorkflowID, RunID: w.RunID}]
+		switch {
+		case ok:
+			w.BuildID = from
+		case w.BuildID == current:
+			continue
 		}
+		out = append(out, Waiting{PinnedWorkflow: w, Refused: ok})
 	}
-	slices.SortFunc(out, func(a, b PinnedWorkflow) int { return cmp.Compare(a.WorkflowID, b.WorkflowID) })
+	slices.SortFunc(out, func(a, b Waiting) int { return cmp.Compare(a.WorkflowID, b.WorkflowID) })
 	return out
 }
 
@@ -57,3 +65,7 @@ func Stranded(pinned []PinnedWorkflow, hosts []projection.Host, current string, 
 // of its build: build and the build ID, for example build 0.4.0
 // (TECHNICAL-SPEC §6.4).
 func BuildWait(build string) string { return "build " + build }
+
+// RestartCommand is the command that gets a workflow going again whose move
+// was refused (TECHNICAL-SPEC §11).
+func RestartCommand(workflowID string) string { return "agent-loop restart " + workflowID }

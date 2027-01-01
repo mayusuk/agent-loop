@@ -108,6 +108,10 @@ type ProjectState struct {
 	// refuse, once (work plan #178 D7). Only an item on code before #637
 	// signals it; any other sends it with its request (AdmitRequest.Bypass).
 	HoldBypass []string `json:",omitempty"`
+	// LostMint is set when the owner ended a mint that couldn't move to the
+	// server's build, until the next mint is known to open no second
+	// proposal (restart.go).
+	LostMint *LostMint `json:",omitempty"`
 	// ConfigHash names the config the project runs with (ConfigHash), and
 	// ConfigApplied is when the project took it: at a start, or at a config
 	// signal that changed it (TECHNICAL-SPEC §10, work plan #532 D4). The
@@ -221,6 +225,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
 	providerWait := workflow.GetSignalChannel(ctx, SignalProviderWait)
 	config := workflow.GetSignalChannel(ctx, SignalConfig)
+	restart := workflow.GetSignalChannel(ctx, SignalRestart)
 	// rearm sets the timers whose settings a config signal changed; it is
 	// set once the timers exist.
 	var rearm func(old ProjectConfig)
@@ -333,10 +338,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			if p.configSignal(s) {
 				rearm(old)
 			}
+		case restart:
+			var s RestartSignal
+			if !recv(ctx, c, &s, async) {
+				return false
+			}
+			p.restart(s)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config, restart}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)

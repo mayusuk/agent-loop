@@ -23,6 +23,10 @@ func (p *projectWF) mint(ctx workflow.Context) (MintReply, error) {
 	if !p.cfg.MintEnabled {
 		return MintReply{WorkflowID: id, Refused: ReasonMinterDisabled}, nil
 	}
+	if r, err := p.afterLostMint(ctx); err != nil || r.Refused != "" {
+		r.WorkflowID = id
+		return r, err
+	}
 	pp := core.ProjectPlanning{
 		Plans:             slices.Clone(p.st.Plans),
 		MinterRunning:     p.st.Minting != nil,

@@ -46,6 +46,9 @@ type MintView struct {
 type MintReply struct {
 	WorkflowID string
 	Refused    core.Reason `json:",omitempty"`
+	// Proposal is, in a refusal for an open proposal of a mint that was
+	// ended by a restart, that proposal (restart.go).
+	Proposal string `json:",omitempty"`
 }
 
 // MintEnded tells the project a mint run ended, with its plan state (work
