@@ -68,6 +68,10 @@ func (s *tunnelSide) stop() {
 	s.done <- <-s.done
 }
 
+// nodeLimit is how long a test waits for something a side does first: node
+// can take many seconds to start on a busy machine.
+const nodeLimit = time.Minute
+
 // wait returns the side's exit error, or fails the test if it doesn't end.
 func (s *tunnelSide) wait(t *testing.T) error {
 	t.Helper()
@@ -75,10 +79,26 @@ func (s *tunnelSide) wait(t *testing.T) error {
 	case err := <-s.done:
 		s.done <- err
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(nodeLimit):
 		t.Fatal("the tunnel didn't end")
 		return nil
 	}
+}
+
+// nextConn returns what the server of the dial side s reports of the next
+// connection on conns. It fails the test at once if the side exits instead.
+func nextConn[T any](t *testing.T, s *tunnelSide, conns <-chan T, what string) T {
+	t.Helper()
+	select {
+	case c := <-conns:
+		return c
+	case err := <-s.done:
+		s.done <- err
+		t.Fatalf("the dial side exited before it opened %s (%v)", what, s.cmd.ProcessState)
+	case <-time.After(nodeLimit):
+		t.Fatalf("the dial side didn't open %s within %v", what, nodeLimit)
+	}
+	panic("unreachable")
 }
 
 func freePort(t *testing.T) int {
@@ -128,8 +148,7 @@ func runTunnel(t *testing.T, dialPort, port int) (string, *tunnelSide, *os.File,
 		return fmt.Errorf("%s\ndial side: %v, stderr:\n%s\nlisten side: %v, stderr:\n%s",
 			why, dial.cmd.ProcessState, &dial.stderr, listen.cmd.ProcessState, &listen.stderr)
 	}
-	const limit = time.Minute
-	timeout := time.After(limit)
+	timeout := time.After(nodeLimit)
 	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
@@ -142,7 +161,7 @@ func runTunnel(t *testing.T, dialPort, port int) (string, *tunnelSide, *os.File,
 			listen.done <- err
 			return "", nil, nil, failed("the tunnel exited before it listened")
 		case <-timeout:
-			return "", nil, nil, failed(fmt.Sprintf("the tunnel didn't listen within %v", limit))
+			return "", nil, nil, failed(fmt.Sprintf("the tunnel didn't listen within %v", nodeLimit))
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
@@ -279,11 +298,7 @@ func TestT9_EgressTunnelFramesCantNameAnotherDestination(t *testing.T) {
 	inW.Write(frame(1, 1, []byte("127.0.0.1:"+strconv.Itoa(decoy))))
 	inW.Write(frame(2, 1, []byte("ping")))
 	inW.Write(frame(3, 1, nil))
-	select {
-	case <-accepted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dial side didn't connect to its port")
-	}
+	nextConn(t, dial, accepted, "a connection to its port")
 	want := frame(2, 1, []byte("ping"))
 	for i := 0; ; i++ {
 		mu.Lock()
@@ -340,9 +355,9 @@ func TestT9_EgressTunnelEndsWithTheRun(t *testing.T) {
 // stubbedDial runs the dial side with a preload script that changes the
 // sockets it opens (net.connect returns the socket after wrap runs on it, a
 // JavaScript function body over `s`). It returns a server that accepts the
-// connections the tunnel makes, in order, the tunnel's stdin and the bytes it
-// wrote to stdout.
-func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, inW *os.File, out func() []byte) {
+// connections the tunnel makes, in order, the dial side, its stdin and the
+// bytes it wrote to stdout.
+func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, side *tunnelSide, inW *os.File, out func() []byte) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -382,22 +397,11 @@ func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, inW *os.File
 			}
 		}
 	}()
-	startTunnelSideWith(t, stub, inR, outW, "dial", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	side = startTunnelSideWith(t, stub, inR, outW, "dial", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	inR.Close()
 	outW.Close()
 	t.Cleanup(func() { inW.Close() })
-	return c, inW, func() []byte { mu.Lock(); defer mu.Unlock(); return append([]byte(nil), buf.Bytes()...) }
-}
-
-func nextConn(t *testing.T, conns <-chan net.Conn, what string) net.Conn {
-	t.Helper()
-	select {
-	case cn := <-conns:
-		return cn
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the tunnel never opened %s", what)
-		return nil
-	}
+	return c, side, inW, func() []byte { mu.Lock(); defer mu.Unlock(); return append([]byte(nil), buf.Bytes()...) }
 }
 
 // TestT9_EgressTunnelCloseFlushesQueuedData: a close frame handled while the
@@ -407,17 +411,17 @@ func nextConn(t *testing.T, conns <-chan net.Conn, what string) net.Conn {
 // sent first). Connection 2's open frame comes after the close frame on the
 // same stream: once the server accepts connection 2, the close was handled.
 func TestT9_EgressTunnelCloseFlushesQueuedData(t *testing.T) {
-	conns, inW, _ := stubbedDial(t, "s.cork();")
+	conns, dial, inW, _ := stubbedDial(t, "s.cork();")
 	tail := make([]byte, 10000) // under the 16 KiB mark: stdin is never paused
 	rand.Read(tail)
 	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
-	c1 := nextConn(t, conns, "connection 1")
+	c1 := nextConn(t, dial, conns, "connection 1")
 	if _, err := inW.Write(append(append(frame(2, 1, tail), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
 		t.Fatal(err)
 	}
-	nextConn(t, conns, "connection 2")
+	nextConn(t, dial, conns, "connection 2")
 	c1.SetReadDeadline(time.Now().Add(10 * time.Second))
 	got, err := io.ReadAll(c1)
 	if err != nil {
@@ -436,15 +440,15 @@ func TestT9_EgressTunnelCloseFlushesQueuedData(t *testing.T) {
 func TestT9_EgressTunnelCloseBoundsAHalfOpenSocket(t *testing.T) {
 	const flush = 1500 * time.Millisecond
 	t.Setenv("AGENT_LOOP_TUNNEL_FLUSH_MS", strconv.Itoa(int(flush.Milliseconds())))
-	conns, inW, out := stubbedDial(t, "s._write = function () {}; s._writev = function () {};")
+	conns, dial, inW, out := stubbedDial(t, "s._write = function () {}; s._writev = function () {};")
 	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
-	c1 := nextConn(t, conns, "connection 1")
+	c1 := nextConn(t, dial, conns, "connection 1")
 	if _, err := inW.Write(append(append(frame(2, 1, []byte("held")), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
 		t.Fatal(err)
 	}
-	nextConn(t, conns, "connection 2")
+	nextConn(t, dial, conns, "connection 2")
 	start := time.Now() // the close frame was handled just before this
 
 	// The peer's own writes: the marker must never be framed, and a peer that
