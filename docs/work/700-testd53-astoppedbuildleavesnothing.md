@@ -3,7 +3,7 @@
 **Issue:** [#700](https://github.com/mayusuk/agent-loop/issues/700) (bug)
 **Branch:** `issue/700-testd53-astoppedbuildleavesnothing`
 **Base:** `origin/main @ 0e8e45b` (checked before branching), rebased onto `51b85b7`
-**Status:** Draft
+**Status:** Done
 
 ## Summary
 
@@ -57,12 +57,19 @@ None.
 
 ## Verification
 
-_Filled in with the results._
+All with `-race`. The changed product code and delays below were temporary overlays (`go test -overlay`), never in the branch.
+
+- **The old test fails** with either 400 ms delay (see Context). **The new one passes** with the same two delays.
+- **It still catches a broken stop.** Without the SIGKILL to the group, "on SIGKILL" fails with `the plugin still runs`. Without the SIGTERM, "on SIGTERM" fails with `docker build got no SIGTERM`.
+- **50 passes in a row:** one process with `-test.count=50` at background priority (`taskpolicy -b`), 50 of 50, in 4 min 34 s. The full check suite ran beside it for about the first 2 min 45 s. A pass took 3.2 s to 19.3 s, against about 1.5 s normally. This load is lighter than the 48 side-by-side copies that made the old test fail. That load wasn't repeated with the new test, because live tests were running on the same laptop.
+- **Tunnel:** with Node held up for 13 s, the old helper fails after 10.7 s with "the tunnel didn't listen" and the new one passes. With the limit cut to 2 s by hand, the failure shows both sides' stderr. Neither has a permanent test, since a slow start would add over 10 s to the package. The exit test passed 10 times in a row, and the tunnel and egress tests 3 times.
+- **Late slot:** with `slot.release` moved after `RunFinished` in `item.go`, the old test panics after 10 s and the next test never runs. The new one fails with `slots held when each run's end was recorded = [1 1], want none`, and the next test passes. With the product as it is, it passed 10 times.
 
 ## Risks and open questions
 
 - If a stopped build gets no SIGTERM, the first case takes about two minutes to fail. It passes in about a second.
+- If a slot is released too late, the late-slot test takes about a minute to fail, 30 s for each of its two runs.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned. The two findings from other reviews were added on request, each as its own commit. Product behaviour doesn't change, so the user docs, the specs and the changelog don't either. No follow-up issues were filed.
