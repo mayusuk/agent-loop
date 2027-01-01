@@ -893,7 +893,11 @@ and `project reload` refuses the profile.
 Do this only if you must. 0.6.0 runs one project, and it can't take the work that 0.7.0 queued. With two projects
 its server and worker refuse to start, and with work waiting its `server start` stops with
 `proposed current version 'agent-loop:0.6.0' is missing active task queues`. So remove every project with 0.7.0
-first, then set up one again with 0.6.0:
+first, then set up one again with 0.6.0.
+
+**Finish your plans first.** 0.6.0 doesn't know the plans that 0.7.0 worked on. So while 0.7.0 still runs, merge or
+close each open plan proposal, and wait until `agent-loop board` no longer shows a plan on the project's line. A
+plan in `materialise_escalated` needs your fix, or `agent-loop plan abandon <plan-key>` (§6a). Then:
 
 1. With 0.7.0 still running, remove each project. Note the issues that are in progress first:
 
@@ -911,14 +915,31 @@ first, then set up one again with 0.6.0:
    agent-loop init
    ```
 
-5. Start the server and the workers, as in §5.
+5. Start the server and the workers, as in §5. If the server still stops with `missing active task queues`, 0.7.0 had
+   queued work less than about a minute before. Start it again.
 6. 0.6.0 doesn't continue the items that were in progress by itself. On each of those issues, remove the label
    `in-progress` (and `needs-owner` or `paused`, if it has one) and add `ready`. The ones you leave stay stopped
-   until you run 0.7.0 again.
+   while you run 0.6.0.
+
+A plan that you didn't finish on 0.7.0 does nothing on 0.6.0. If its issues weren't all created yet, the rest aren't
+created. If you merge its proposal, no issues are created and nothing tells you. `agent-loop mint` isn't refused
+either, and opens a second proposal. So leave the plan until you run 0.7.0 again. If its proposal is still open, you
+can also close it and mint again on 0.6.0. 0.6.0 doesn't close the tracking issue of a plan from 0.7.0 either: close
+it yourself when the plan's issues are done.
 
 If your Dockerfile starts from `ghcr.io/mayusuk/agent-loop-base:0.7.0`, change it to `0.6.0`, so that it has the
 `agent-loop-claude` of the version you run. When you upgrade to 0.7.0 again, do it with the same project: 0.7.0
-keeps the project it noted at its first start, and takes only that one's work from 0.6.0.
+keeps the project it noted at its first start, and takes only that one's work from 0.6.0. Then, with the server and a
+worker of 0.7.0 running, remove the project and set it up once more:
+
+```bash
+cd ~/code/my-project
+agent-loop project remove my-project
+agent-loop init
+```
+
+About 2 minutes later the items and plans that you left continue, as under "Removing a project" in §6. A plan whose
+proposal you merged on 0.6.0 gets its issues then. The upgrade alone doesn't continue the plans.
 
 ## 9. Troubleshooting
 

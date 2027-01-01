@@ -23,7 +23,8 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 - **Work that 0.6.0 left queued goes on.** The 0.7.0 server moves the items, mints and plans in progress to 0.7.0,
   and the workers also take the runs that 0.6.0 had queued. 0.8.0 won't take those, so let them finish on 0.7.x first.
 - **Going back to 0.6.0** needs every project removed with 0.7.0 first, because 0.6.0 runs only one project and
-  doesn't take the work that 0.7.0 queued. The steps are in the guide's §8, "Going back to 0.6.0".
+  doesn't take the work that 0.7.0 queued. Finish your open plans first, because 0.6.0 doesn't continue them. The steps
+  are in the guide's §8, "Going back to 0.6.0".
 
 ### Added
 
