@@ -48,7 +48,7 @@ type ProviderLimitReached struct {
 	// Fix is whether the record of the gate or environment fix that the run
 	// does is posted, for a run refused when it asked again for its slot.
 	// Empty is a refusal of its first request, as in every history before
-	// #668: a gate fix is then counted as it was before (#688).
+	// #668.
 	Fix FixRecord `json:",omitempty"`
 }
 
@@ -178,8 +178,9 @@ func (d *decision) providerLimit(scope string, retryAt time.Time, report bool, f
 	}
 	d.s.ProviderWaited += wait
 	until := d.at.Add(wait)
-	d.keepFix(report || fix == FixPosted) // a run that reported its limit was admitted
-	d.stopGateFix(fix)
+	admitted := report || fix == FixPosted // a run that reported its limit was admitted
+	d.keepFix(admitted)
+	d.stopGateFix(admitted, fix)
 	d.uncountBaseUpdate()
 	d.s.State = StateWaitingLimit
 	d.s.LimitWait = &LimitWait{Reason: WaitProviderLimit, Scope: scope, Until: until}

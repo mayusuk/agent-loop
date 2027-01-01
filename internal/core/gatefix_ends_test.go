@@ -56,7 +56,7 @@ func (h *harness) blockedOn(s DependencyState) *harness {
 	if s == "" {
 		b = nil
 	}
-	return h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: contract.StageAddress, Outcome: contract.OutcomeBlocked, Blocked: b})
+	return h.do(StageResult{At: h.at(), RunID: h.runID(), Stage: h.s.Run.Stage, Outcome: contract.OutcomeBlocked, Blocked: b})
 }
 
 // TestFR6AC11_EveryEndOfAGateFixThatGoesOn: each way the run can end. A fix
@@ -178,25 +178,46 @@ func (h *harness) repeat(step func()) {
 type fixModel struct {
 	fixes   int  // gate_fix records posted since the last resume
 	pending bool // the run's record isn't posted yet
-	held    bool // a hold refused this fix after its record, now or before
+	before  bool // the fix started before the last resume, which took its count back
 	kept    bool // a limit stopped the fix, which goes on
 	head    string
 	attempt int
 	crashes int
-	turns   int // fixes since the last resume that had their turn
+	turns   int // fixes started since the last resume that had their turn
 }
 
 func (m *fixModel) admitted() {
-	if m.pending {
-		m.fixes, m.pending = m.fixes+1, false
+	if m.pending && !m.before {
+		m.fixes++
 	}
+	m.pending = false
 }
 
 // ended is an end that isn't a limit's, a retry's or a crash rerun's.
-func (m *fixModel) ended() { m.admitted(); m.kept, m.held = false, false; m.turns++ }
+func (m *fixModel) ended() {
+	m.admitted()
+	m.kept = false
+	if !m.before {
+		m.turns++
+	}
+}
 
-// limited is a limit that stops the run, once its record is posted.
-func (m *fixModel) limited() { m.kept = true }
+// limited is a limit that stops the run once its record is posted.
+func (m *fixModel) limited() { m.admitted(); m.kept = true }
+
+// refused is a refusal of the run's first request for a slot: a fix with no
+// record isn't one yet, and any other goes on.
+func (m *fixModel) refused() {
+	if m.pending {
+		m.pending = false
+	} else {
+		m.limited()
+	}
+}
+
+// resumed is a pause and its end while the fix's run is in progress. The core
+// doesn't count a record that is posted after it (#719).
+func (m *fixModel) resumed() { m.fixes, m.turns, m.before = 0, 0, true }
 
 type fixStep struct {
 	name string
@@ -264,34 +285,27 @@ func fixSteps(h *harness) []fixStep {
 			h.do(StageCrashed{At: h.at(), RunID: h.runID(), Pushed: fresh})
 			again(m, m.attempt, m.crashes+1)
 		}},
-		{"hold after the record", func(h *harness, m *fixModel) { h.holdRefuses(FixPosted); m.admitted(); m.held = true; m.limited() }},
+		{"hold after the record", func(h *harness, m *fixModel) { h.holdRefuses(FixPosted); m.limited() }},
+		{"hold on the first request", func(h *harness, m *fixModel) { h.holdRefuses(""); m.refused() }},
+		{"daily limit", func(h *harness, m *fixModel) {
+			h.do(DailyLimitReached{At: h.at(), RunID: h.runID()})
+			m.refused()
+		}},
+		{"provider's limit", func(h *harness, m *fixModel) { h.reportsLimit(); m.limited() }},
+		{"pause and resume", func(h *harness, m *fixModel) {
+			h.cmd(CommandPause).cmd(CommandResume)
+			m.resumed()
+		}},
+		{"daily limit during a pause", func(h *harness, m *fixModel) {
+			run := h.runID()
+			h.cmd(CommandPause).do(DailyLimitReached{At: h.at(), RunID: run}).cmd(CommandResume)
+			*m = fixModel{}
+		}},
 	}
 	if h.s.Run.GateFix > 0 {
 		steps = append(steps, fixStep{"hold before the record", func(h *harness, m *fixModel) { h.holdRefuses(FixNotPosted); m.pending = false }})
 	}
 	return steps
-}
-
-// limits are the refusals and limits of a run whose fix a hold refused before,
-// and the daily limit of a first run. The others are #688.
-func (m *fixModel) limits() []fixStep {
-	daily := fixStep{"daily limit", func(h *harness, m *fixModel) {
-		h.do(DailyLimitReached{At: h.at(), RunID: h.runID()})
-		if m.pending {
-			m.pending = false
-		} else {
-			m.limited()
-		}
-	}}
-	switch {
-	case m.held:
-		return []fixStep{daily,
-			{"hold on the first request", func(h *harness, m *fixModel) { h.holdRefuses(""); m.limited() }},
-			{"provider's limit", func(h *harness, m *fixModel) { h.reportsLimit(); m.limited() }}}
-	case m.pending:
-		return []fixStep{daily}
-	}
-	return nil
 }
 
 // gatesFailed says what the read of failed gates that h just decided must start.
@@ -308,7 +322,7 @@ func (m *fixModel) gatesFailed(h *harness) {
 		h.escalation(ReasonGateFailed)
 	default:
 		h.gateFix(m.fixes+1, "test")
-		m.pending, m.held, m.head, m.attempt, m.crashes = true, false, head, 1, 0
+		m.pending, m.before, m.head, m.attempt, m.crashes = true, false, head, 1, 0
 	}
 	m.kept = false
 }
@@ -317,7 +331,7 @@ func (m *fixModel) gatesFailed(h *harness) {
 func (m *fixModel) check(h *harness) {
 	h.t.Helper()
 	want := m.fixes
-	if m.pending {
+	if m.pending && !m.before {
 		want++
 	}
 	if h.s.State != StateEscalated && h.s.GateFixes != want || h.s.GateFixes < 0 || h.s.GateFixes > h.p.maxGateFixes() {
@@ -357,20 +371,13 @@ func TestFR6AC11_TheGateFixCountInEveryOrder(t *testing.T) {
 				t.Logf("max_gate_fixes %d, after the first gate fix starts: %s", max, strings.Join(path, ", "))
 			}
 		})
-		steps := func(h *harness, m *fixModel) []fixStep {
-			s := fixSteps(h)
-			if h.s.State == StateAddressing {
-				s = append(s, m.limits()...)
-			}
-			return s
-		}
 		n := 0
 		var every func(h *harness, m fixModel, depth int)
 		every = func(h *harness, m fixModel, depth int) {
 			if depth == 0 {
 				return
 			}
-			for _, st := range steps(h, &m) {
+			for _, st := range fixSteps(h) {
 				path = append(path, st.name)
 				n++
 				next, nm := st.step(h, m)
@@ -379,14 +386,14 @@ func TestFR6AC11_TheGateFixCountInEveryOrder(t *testing.T) {
 			}
 		}
 		h, m := first()
-		every(h, m, 7)
+		every(h, m, 6)
 
 		rnd := rand.New(rand.NewPCG(668, uint64(max)))
 		for range 500 {
 			path = path[:0]
 			h, m := first()
 			for range 80 {
-				ss := steps(h, &m)
+				ss := fixSteps(h)
 				st := ss[rnd.IntN(len(ss))]
 				path = append(path, st.name)
 				h, m = st.step(h, m)

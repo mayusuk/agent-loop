@@ -556,7 +556,7 @@ func (d *decision) keepFix(admitted bool) {
 		return
 	}
 	if r.EnvironmentFix > 0 && !admitted {
-		d.s.EnvironmentFixes--
+		d.uncountFix(&d.s.EnvironmentFixes)
 		r.EnvironmentFix, r.EnvironmentFixKey = 0, ""
 		return
 	}

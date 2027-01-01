@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -53,6 +54,14 @@ const coderPushReadVersion = "coder-push-read"
 // read before every run would keep a workflow that moved from 0.6.0 from ever
 // taking a hand-back (work plan #650 D1).
 const handBackVersion = "docker-hand-back"
+
+// fixCountVersion guards how a gate or environment fix that a limit stops is
+// counted (TECHNICAL-SPEC §8.4 "The record", §8.5 "Counting", issue #688).
+// Histories from before it, those of 0.7.0 included, hold decisions of the
+// older count. It is read only at a decision that the two counts make
+// differently, for the reason given for handBackVersion (work plan #688 D1),
+// and at the start of a run that carries a count below 0 (D4).
+const fixCountVersion = "fix-count-at-limit"
 
 // Defaults (TECHNICAL-SPEC §6.2, §6.5).
 const (
@@ -217,6 +226,7 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 
 	if in.State != nil {
 		w.s = *in.State
+		w.raiseFixCounts()
 		// The board keeps a provider-limit wait's text across
 		// continue-as-new (FR-11 AC1).
 		if lw := w.s.LimitWait; w.s.State == core.StateWaitingLimit && lw != nil && lw.Reason == core.WaitProviderLimit {
@@ -337,7 +347,7 @@ func (w *itemWF) decide(e core.Event) {
 		}
 		e = m
 	}
-	s, actions := core.Decide(w.s, e, w.in.Settings.Policy)
+	s, actions := w.coreDecide(e)
 	signalBypass := w.oldBypass(&s, actions)
 	changed := s.State != w.s.State
 	w.s = s
@@ -378,6 +388,32 @@ func (w *itemWF) decide(e core.Event) {
 	if w.s.State == core.StateMerged && !w.ended {
 		w.mergedByLoop()
 	}
+}
+
+// coreDecide is core.Decide, with the older count of fixes where this run's
+// history has it (fixCountVersion).
+func (w *itemWF) coreDecide(e core.Event) (core.ItemState, []core.Action) {
+	p := w.in.Settings.Policy
+	s, actions := core.Decide(w.s, e, p)
+	p.OldFixCount = true
+	old, oldActions := core.Decide(w.s, e, p)
+	if reflect.DeepEqual(s, old) && reflect.DeepEqual(actions, oldActions) ||
+		workflow.GetVersion(w.ctx, fixCountVersion, workflow.DefaultVersion, 1) >= 1 {
+		return s, actions
+	}
+	return old, oldActions
+}
+
+// raiseFixCounts ends the older count of fixes for a run that continues one
+// which left a count below 0: from there the next fix would have no record, and
+// the item one fix too many (TECHNICAL-SPEC §8.4 "Older items", work plan #688
+// D4). A run that older code began so keeps the count its history has.
+func (w *itemWF) raiseFixCounts() {
+	if w.s.GateFixes >= 0 && w.s.EnvironmentFixes >= 0 ||
+		workflow.GetVersion(w.ctx, fixCountVersion, workflow.DefaultVersion, 1) < 1 {
+		return
+	}
+	w.s.GateFixes, w.s.EnvironmentFixes = max(w.s.GateFixes, 0), max(w.s.EnvironmentFixes, 0)
 }
 
 // oldBypass reports whether this decision signals the owner's bypass of a

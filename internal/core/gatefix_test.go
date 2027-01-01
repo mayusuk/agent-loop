@@ -359,11 +359,6 @@ func TestFR6AC11_AGateFixRefusedByAProviderHold(t *testing.T) {
 			t.Errorf("%d fixes, kept %+v", h.s.GateFixes, h.s.GateFixKept)
 		}
 	})
-	// A history from before the field: decided as it was then.
-	h := refused(t, Policy{}, "")
-	ended(h)
-	h.gates("h1", fail("test"))
-	h.gateFix(2, "test")
 }
 
 // TestFR13AC5_ApprovedTrustCheckKeepsTheGateFixRecord: a gate fix that the

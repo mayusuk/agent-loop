@@ -34,7 +34,7 @@ import (
 // grants the carried waiter when the first slot is released, and the
 // deployment run that grants and queues them up to its event-limit
 // continue-as-new.
-var histories = []string{
+var histories = append([]string{
 	"item_claim_to_merge.json", "project_first_run.json",
 	"project_slots_run.json", "project_slots_next_run.json", "deployment_slots_run.json",
 	planHistories[0], planHistories[1], planHistories[2], planHistories[3], planHistories[4],
@@ -43,7 +43,7 @@ var histories = []string{
 	cutShortHistories[0], cutShortHistories[1], handBackHistories[0], handBackHistories[1],
 	scopedItemHistory, configHistories[0], configHistories[1], limitRaiseHistories[0], limitRaiseHistories[1],
 	untakenRunHistory,
-}
+}, fixLimitHistories...)
 
 // itemResumeHeadHistory is an item that is paused, pushed to by the owner
 // and resumed by command, recorded after the resume began to read the head
