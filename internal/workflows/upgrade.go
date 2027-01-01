@@ -45,8 +45,8 @@ func ReplayCheck(h *historypb.History, exec workflow.Execution) error {
 // replayLogger passes what the SDK logs during a replay check to slog. With no
 // logger the SDK prints every level on stdout, so a failed replay's stack trace
 // came right above the message that the owner has to read (#720). ReplayCheck
-// returns that failure, so here it is a debug message, as the SDK's info
-// messages are. Warnings and other errors keep their level.
+// returns that failure, without the trace, so here it is a debug message, as the
+// SDK's info messages are. Warnings and other errors keep their level.
 type replayLogger struct{ log.Logger }
 
 func newReplayLogger() log.Logger {
