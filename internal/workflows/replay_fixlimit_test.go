@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	enums "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
@@ -46,6 +48,9 @@ type fixLimitScene struct {
 	// paused: the owner pauses and resumes the item while the fix's first run
 	// waits, and then the limit refuses that run. No fix helps.
 	paused bool
+	// events is the event limit. The refusal reaches it, so the item continues
+	// as new there. The history is that of the run which begins with its count.
+	events int
 	// What the code before #688 does: the fixes' handler runs. It escalates
 	// the item each time.
 	oldRuns int
@@ -60,6 +65,7 @@ var fixLimitScenes = []fixLimitScene{
 	{name: "pause_hold", limit: "hold", paused: true, oldRuns: 2},
 	{name: "environment_pause_daily", env: true, limit: "daily", paused: true, oldRuns: 2},
 	{name: "environment_pause_hold", env: true, limit: "hold", paused: true, oldRuns: 2},
+	{name: "pause_daily_continued", limit: "daily", paused: true, events: 7, oldRuns: 2},
 }
 
 func (sc fixLimitScene) file(pre bool) string {
@@ -174,6 +180,7 @@ func (sc fixLimitScene) record(t *testing.T, pre, save bool) {
 	cfg.AgentRuns, cfg.DailySpend = 1, 1
 	cfg.PollInterval, cfg.Item.PollInterval = time.Second, time.Second
 	cfg.SupervisorInterval = time.Hour
+	cfg.Item.EventLimit = sc.events
 	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: ProjectID("p"), TaskQueue: CoreQueue}, ProjectWorkflow, ProjectInput{Config: cfg}); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +216,20 @@ func (sc fixLimitScene) record(t *testing.T, pre, save bool) {
 			hold()
 		}
 	}
+	runID := "" // the latest run
 	if sc.limit == "daily" {
 		until("the daily limit refuses the fix", func(s core.ItemState) bool { return s.State == core.StateWaitingLimit })
+		if sc.events > 0 {
+			count := 0
+			if pre {
+				count = -1
+			}
+			eventually(t, time.Minute, "the item continues as new with the refusal's count", func() bool {
+				var in ItemInput
+				in, runID = firstInput(t, c, itemID)
+				return in.State != nil && in.State.State == core.StateWaitingLimit && in.State.GateFixes == count
+			})
+		}
 		next := cfg
 		next.DailySpend = 100
 		project(SignalConfig, ConfigSignal{Config: next})
@@ -234,10 +253,24 @@ func (sc fixLimitScene) record(t *testing.T, pre, save bool) {
 	}
 	time.Sleep(time.Second) // the last activities of the last decision
 	if save && !t.Failed() {
-		saveHistory(t, c, itemID, "", w.a.RunsDir, sc.file(pre))
+		saveHistory(t, c, itemID, runID, w.a.RunsDir, sc.file(pre))
 	}
 	c.TerminateWorkflow(ctx, itemID, "", "recorded")
 	c.TerminateWorkflow(ctx, ProjectID("p"), "", "recorded")
+}
+
+// firstInput is what the item's latest run began with, and that run's ID.
+func firstInput(t *testing.T, c client.Client, id string) (in ItemInput, runID string) {
+	t.Helper()
+	e, err := c.GetWorkflowHistory(context.Background(), id, "", false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := e.GetWorkflowExecutionStartedEventAttributes()
+	if err := converter.GetDefaultDataConverter().FromPayloads(a.GetInput(), &in); err != nil {
+		t.Fatal(err)
+	}
+	return in, a.GetOriginalExecutionRunId()
 }
 
 // fixLimitWorkers is historyWorkers for project p, with a fake host. With

@@ -45,6 +45,7 @@ A gate fix that a limit stops is counted once, whichever limit it is and whichev
 - **D1** [gap] TECHNICAL-SPEC §8.4 "The record", §8.5 "Counting": the older way to count is behind `workflow.GetVersion("fix-count-at-limit")`, for every path, the one through `FixNotPosted` included. It is read only at a decision that the two ways make differently. Why: 0.7.0 is released without this fix, so its histories can hold every path. Temporal keeps a version that was first read during a replay for the rest of the workflow run, so a read at the start, or at every limit, would leave running items with the bug that never met it (as in #650 D1).
 - **D2** [gap] TECHNICAL-SPEC §8.4 "The record", §8.5 "Counting": a fix that is refused before its record, after an owner's resume has started the count again, leaves the count at 0. The fix starts again as number 1 with its own record. Why: the resume has already taken its count back, and a number below 1 has no record, against rule 4.
 - **D3** [ambiguity] TECHNICAL-SPEC §8.4 "The record": a gate fix whose run a limit stops after its record is posted goes on after the wait also when a pause ended while that run was in progress. Why: an environment fix already does so, and so does a gate fix that a hold refuses on its second request (#668 D11). The other reading, a new fix, would post a second record for the same fix.
+- **D4** [gap] TECHNICAL-SPEC §8.4 "Older items": a run that continues an item with a count of fixes below 0 raises it to 0 at its start, behind the version of D1, which it reads there only for such a count. Why: the older count ends at a continue-as-new, but the carried -1 would still give the new run one more fix, with no record. A run that older code began at -1 has made decisions from there, so it keeps the older count to its end (review of PR #722, R1).
 
 ## Verification
 
@@ -71,7 +72,8 @@ Done as planned. A limit that stops a gate or environment fix never makes it a s
 | Environment fixes | every row above runs for them too | the same |
 
 - `TestFR6AC11_TheGateFixCountInEveryOrder` has the pause of a waiting run and every limit in its model, up to 6 steps instead of 7, because there are more steps to choose from now.
-- **The guard.** Eight histories, recorded by the code of 952c42b, replay. With the guard taken out, all eight fail to replay. `OldFixCount` was also compared with the core of 952c42b in 6,000 random runs of up to 90 events, environments and pauses included: each state and action was the same. That comparison needed a copy of the old core and isn't committed.
+- **The guard.** Nine histories, recorded by the code of 952c42b, replay. With the guard taken out, all nine fail to replay. The ninth is a run that began with a count of -1, for D4. `OldFixCount` was also compared with the core of 952c42b in 6,000 random runs of up to 90 events, environments and pauses included: each state and action was the same. That comparison needed a copy of the old core and isn't committed.
 - The new code ran every scene on a Temporal dev server too.
 - **Follow-up:** #719, a fix that is admitted after a resume isn't counted. It is older than this issue, and no limit is part of it.
 - **No changelog entry and no change to the guide:** release PR #707 is changing both. The guide doesn't say how fixes are counted, so it needs none.
+- **Review round 1 of PR #722:** R1 was right and led to D4, with `TestFR6AC11_FR3AC6_ACountBelowZeroEndsAtContinueAsNew` and the ninth history. Nothing was pushed back.
