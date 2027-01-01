@@ -54,6 +54,11 @@ type Policy struct {
 	// sets it, so its recorded history replays (TECHNICAL-SPEC §8.5, work
 	// plan #640 D6).
 	NoPushCheck bool `json:",omitempty"`
+	// OldFixCount counts a gate or environment fix that a limit stops as
+	// before #688. Only a decision that an item's history already holds sets
+	// it, so the history replays (TECHNICAL-SPEC §8.4 "The record", §8.5
+	// "Counting", work plan #688 D1).
+	OldFixCount bool `json:",omitempty"`
 }
 
 // StageLimits are a stage's time and attempt limits (FR-16 AC1).
