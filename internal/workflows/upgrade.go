@@ -3,12 +3,14 @@ package workflows
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 )
@@ -33,11 +35,33 @@ func (e *ReplayError) Unwrap() error { return e.Err }
 func ReplayCheck(h *historypb.History, exec workflow.Execution) error {
 	r := worker.NewWorkflowReplayer()
 	RegisterWorkflows(r)
-	err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: exec})
+	err := r.ReplayWorkflowHistoryWithOptions(newReplayLogger(), h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: exec})
 	if err == nil {
 		return nil
 	}
 	return &ReplayError{Event: divergedEventIn(h, err.Error()), Err: err}
+}
+
+// replayLogger passes what the SDK logs during a replay check to slog. With no
+// logger the SDK prints every level on stdout, so a failed replay's stack trace
+// came right above the message that the owner has to read (#720). ReplayCheck
+// returns that failure, so here it is a debug message, as the SDK's info
+// messages are. Warnings and other errors keep their level.
+type replayLogger struct{ log.Logger }
+
+func newReplayLogger() log.Logger {
+	return replayLogger{log.NewStructuredLogger(slog.Default())}
+}
+
+func (l replayLogger) Info(msg string, keyvals ...any) { l.Debug(msg, keyvals...) }
+
+func (l replayLogger) Error(msg string, keyvals ...any) {
+	// The SDK's message for a replay that fails, with or without a stack trace.
+	if msg == "Workflow panic" {
+		l.Debug(msg, keyvals...)
+		return
+	}
+	l.Logger.Error(msg, keyvals...)
 }
 
 var scheduledIDRe = regexp.MustCompile(`(?:scheduleEventID: |history event position )(\d+)`)

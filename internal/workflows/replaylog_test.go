@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/mocks"
 )
 
@@ -110,6 +111,39 @@ func TestFR12AC5_AMovePrintsOnlyItsOwnMessage(t *testing.T) {
 			for _, want := range c.logged {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("the log doesn't have %q:\n%s", want, logs)
+				}
+			}
+		})
+	}
+}
+
+// TestFR12AC5_AReplayChecksOtherErrorsAreLogged (#720): of what the SDK logs
+// during a replay check, only the failed replay and info messages are
+// lowered to debug. Warnings and other errors keep their level, also from a
+// logger that the SDK added fields to.
+func TestFR12AC5_AReplayChecksOtherErrorsAreLogged(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		log  func(l log.Logger)
+		want string
+	}{
+		{"a failed replay", func(l log.Logger) { l.Error("Workflow panic", "k", "v") }, "level=DEBUG"},
+		{"another error", func(l log.Logger) { l.Error("unknown event type", "k", "v") }, "level=ERROR"},
+		{"a warning", func(l log.Logger) { l.Warn("Workflow has unhandled signals", "k", "v") }, "level=WARN"},
+		{"info", func(l log.Logger) { l.Info("Use default one.", "k", "v") }, "level=DEBUG"},
+		{"debug", func(l log.Logger) { l.Debug("Cached state staled", "k", "v") }, "level=DEBUG"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			c.log(newReplayLogger())
+			c.log(log.With(newReplayLogger(), "WorkflowID", "item/p/42"))
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if len(lines) != 2 || !strings.Contains(lines[1], "WorkflowID=item/p/42") {
+				t.Fatalf("logged %q, want two lines, the second with the workflow", lines)
+			}
+			for _, line := range lines {
+				if !strings.Contains(line, c.want) || !strings.Contains(line, "k=v") {
+					t.Errorf("logged %q, want %s and the fields", line, c.want)
 				}
 			}
 		})
