@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -115,6 +116,25 @@ func (r *recorder) DailyCount(context.Context, string, time.Time, *time.Location
 	return r.daily, nil
 }
 
+// Plans returns each mint's row after its last decision, as the projection
+// keeps it.
+func (r *recorder) Plans(context.Context, string) ([]projection.PlanRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []projection.PlanRow
+	for _, d := range r.plans {
+		row := d.Plan
+		row.Seq = d.Record.Seq
+		i := slices.IndexFunc(out, func(x projection.PlanRow) bool { return x.MintID == row.MintID })
+		if i < 0 {
+			out = append(out, row)
+		} else if row.Seq > out[i].Seq {
+			out[i] = row
+		}
+	}
+	return out, nil
+}
+
 // stages returns the stages started, in order, and the results recorded.
 func (r *recorder) stages() (started []contract.Stage, results []string) {
 	r.mu.Lock()
@@ -210,6 +230,16 @@ func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 		SupervisorInterval: 2 * time.Hour,
 	}
 	w.suite.SetLogger(log.NewStructuredLogger(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+	w.newEnv()
+	return w
+}
+
+// newEnv gives w a fresh test environment over the same tracker, code host
+// and projection: no workflow of the earlier one runs any more, as after
+// `agent-loop project remove`.
+func (w *wfHarness) newEnv() {
+	h := w.harness
+	w.dep = nil
 	w.env = w.suite.NewTestWorkflowEnvironment()
 	w.env.SetStartTime(h.f.Now())
 	w.env.SetTestTimeout(10 * time.Second)
@@ -222,7 +252,6 @@ func newWFLogging(t *testing.T, logs io.Writer) *wfHarness {
 	// The fake's clock follows the workflow clock, so records and
 	// events carry the test environment's time.
 	h.a.Now = func() time.Time { return w.env.Now() }
-	return w
 }
 
 func (w *wfHarness) handle(st contract.Stage, hd handler) {

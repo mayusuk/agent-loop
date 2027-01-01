@@ -46,8 +46,8 @@ func TestFR9AC3_PlansTableRecordsTheMint(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []PlanRow{
-		{Project: "p", MintID: "mint-3", PlanKey: "003-auth", State: core.StatePlanProposed, Proposal: "12", UpdatedAt: t0.Add(time.Minute)},
-		{Project: "p", MintID: "mint-4", State: core.StateMintEscalated, Reason: "needs_owner", UpdatedAt: t0},
+		{Project: "p", MintID: "mint-3", PlanKey: "003-auth", State: core.StatePlanProposed, Proposal: "12", UpdatedAt: t0.Add(time.Minute), Seq: 2},
+		{Project: "p", MintID: "mint-4", State: core.StateMintEscalated, Reason: "needs_owner", UpdatedAt: t0, Seq: 1},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("plans = %+v\nwant %+v", got, want)

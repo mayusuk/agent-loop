@@ -73,6 +73,9 @@ func TestFR16AC2_ItemEndingWithoutItemEndedFreesItsSlot(t *testing.T) {
 			var mu sync.Mutex
 			var got []core.Admission
 			w.standIn("ItemWorkflow", func(ctx workflow.Context, in ItemInput) error {
+				if in.Missing {
+					return nil // the run the full pass starts again (#705)
+				}
 				return slotThenEnd(&got, &mu, end, func(workflow.Context) AdmitRequest {
 					return AdmitRequest{WorkflowID: in.WorkflowID, Item: in.Item, RunID: "r1", Agent: true, Slots: true}
 				})(ctx)

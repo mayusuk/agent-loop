@@ -3,7 +3,7 @@
 **Issue:** [#705](https://github.com/mayusuk/agent-loop/issues/705) (bug)
 **Branch:** `issue/705-items-in-progress-aren-t-adopted-when-a`
 **Base:** `origin/main @ daa75f7` (checked before branching)
-**Status:** Draft
+**Status:** In progress
 
 ## Summary
 
@@ -28,11 +28,11 @@ When a project is set up again after `agent-loop project remove`, the supervisor
 
 ## Steps
 
-- [ ] 1. A test that fails because of the bug: a fresh project with a claimed item and no workflow.
-- [ ] 2. Ports, adapters, conformance cases C29 and C30, INTEGRATION-SPEC.
-- [ ] 3. Core: read the claim, restore the hold, finish a merged item.
-- [ ] 4. Workflows: take up claimed items; the three cases from #704's design and the handler of the lost run.
-- [ ] 5. Plans and proposals of a removed project.
+- [x] 1. A test that fails because of the bug: a fresh project with a claimed item and no workflow.
+- [x] 2. Ports, adapters, conformance cases C29 and C30, INTEGRATION-SPEC.
+- [x] 3. Core: read the claim, restore the hold, finish a merged item.
+- [x] 4. Workflows: take up claimed items; the three cases from #704's design and the handler of the lost run.
+- [x] 5. Plans and proposals of a removed project.
 - [ ] 6. Dry run, TECHNICAL-SPEC, guide and changelog.
 - [ ] 7. Live test on a Temporal dev server of its own: remove, set up again, and a running item that refuses the start.
 
@@ -47,7 +47,17 @@ When a project is set up again after `agent-loop project remove`, the supervisor
 
 ## Decisions
 
-None yet.
+- **D1** [gap] PRODUCT-SPEC FR-12 AC1, FR-13 AC7, TECHNICAL-SPEC §6.2 step 3: an `in-progress` item is this loop's when the loop identity's own status records of this project (keys `item/<project>/<n>#…`) show a claim that stands: no release, close or merge by hand recorded after it, and no later claim by another project. The label alone is left alone and nothing is written. That includes an item whose server stopped between the label and the claim record; the owner puts `ready` back. A renamed project takes nothing over. Why: anyone with write access can set a label, but only the loop writes its records (FR-2 AC5). Known limit: a person who puts `in-progress` back on an item whose claim record stands is taken at their word.
+- **D2** [gap] INTEGRATION-SPEC §8.3, PRODUCT-SPEC FR-12 AC2: the code host gets `LastChange`, the change of the item's latest loop branch in any state, with `ClosedAt`. A merge or close counts when it happened during the standing claim and isn't recorded yet. Merged by the loop: the follow-up is filed once (its key holds the change) and the issue is closed. Merged by hand: recorded, no follow-up, as today. Closed by hand: escalated `change_closed`. Why: `ChangeForItem` sees only open changes, so a merged item would be implemented again. A change the owner opened from another branch and that ended meanwhile isn't noticed.
+- **D3** [gap] TECHNICAL-SPEC §6.1, INTEGRATION-SPEC §6.5: an item that is taken up gets the next claim number with a `claim` record of reason `taken_up`. That record continues the standing claim, so older holds still count; a claim without it starts anew. Why: keys from the lost run would otherwise suppress the new run's comments and runs.
+- **D4** [gap] TECHNICAL-SPEC §6.5: the new run waits 2 minutes, the heartbeat timeout, before it reads or writes anything. Then it reads the claim again, and ends without a write if it's gone. Why: a terminated workflow doesn't stop its handler at once; the worker stops it and revokes its tokens at a heartbeat. A crash rerun waits the same time. All taken-up items wait, because the project can't know whether a handler still runs.
+- **D5** [ambiguity] PRODUCT-SPEC FR-12 AC2, FR-10: an item stays paused, aborted or escalated when its marker or its last record says so, and the claim comment says which label to remove. A missing marker is set again. Why: who removed a label while nothing ran isn't known (as #550 reads it), and a wrong hold costs one click while a wrong start costs a run. `blocked` counts by the marker only, because the loop records no unblocking; blocked with no dependency left escalates `blocked_no_dependency`. The owner isn't notified again for an escalation that was already recorded.
+- **D6** [gap] TECHNICAL-SPEC §10, PRODUCT-SPEC FR-3, FR-6, FR-16: rounds, open findings, approvals and the gate-fix and environment-fix counts since the last resume come from the records, so `max_gate_fixes` isn't refilled. Attempts and time limits start again. The day's run count comes from `stage_runs`, and the daily limit applies when a stage asks to start. Why: §10 says what the records hold.
+- **D7** [ambiguity] PRODUCT-SPEC FR-2 AC2, AC3: all claimed items start, in pick order, also above the WIP limit, and nothing new is picked until fewer than the limit are left. Their agents start as slots allow, by priority. While the claimed items can't be read, a fresh project picks nothing. Why: every claimed item holds WIP until it is released, and leaving some out would only hide them.
+- **D8** [gap] PRODUCT-SPEC FR-8 AC4, FR-10, FR-13: when several things happened meanwhile, the order is merged, assigned to a person (released), closed change (escalated), then the holds of D5. Why: a merge can't be undone, and an assigned item is the person's.
+- **D9** [gap] TECHNICAL-SPEC §6.2 step 3: the step runs on a fresh project's first pass and on every full pass, so an item whose workflow failed or was terminated under a running project is started again too. The start comes before any write, and Temporal refuses it while the item's workflow runs on any build. A project that had lost only its own state learns of the item this way. The new commands are behind `GetVersion("start-missing-runs")`. Why: FR-12 AC1 says "starts missing runs" without limiting it to a setup.
+- **D10** [gap] PRODUCT-SPEC FR-9 AC1, FR-12 AC1, FR-17, TECHNICAL-SPEC §11 "Project remove": a fresh project reads its unfinished plans from the `plans` table. An open proposal blocks `mint` again and is watched; one merged or closed meanwhile is handled as if it had just happened; a stopped materialise runs again, creating each item once; an escalated one waits for its fix; a materialised one is watched until its tracking item closes. A mint that was stopped isn't started again: the owner runs `mint` again. Why: only the owner starts a mint. If the projection database was deleted too, the plans aren't found.
+- **D11** [gap] TECHNICAL-SPEC §11 "Project remove": the project's pause isn't kept over a removal. A project that is set up again starts unpaused, so its items continue. Why: the pause is the removed project's state, and setting it up again is the owner's act.
 
 ## Verification
 

@@ -29,6 +29,7 @@ type Projection interface {
 	FinishRun(ctx context.Context, runID string, ended time.Time, result, logPath string) error
 	RecordRelease(ctx context.Context, r projection.Release) error
 	DailyCount(ctx context.Context, project string, day time.Time, loc *time.Location) (int, error)
+	Plans(ctx context.Context, project string) ([]projection.PlanRow, error)
 }
 
 var _ Projection = (*projection.DB)(nil)
@@ -561,14 +562,7 @@ func (a *Activities) Candidates(ctx context.Context) ([]core.Candidate, error) {
 			return nil, err
 		}
 		for _, d := range deps {
-			st := core.DependencyNotDone
-			switch {
-			case d.ChangeMerged || (d.CloseReason == ports.CloseCompleted && a.isOwner(d.ClosedBy)):
-				st = core.DependencyDone
-			case d.CloseReason == ports.CloseOpen || d.CloseReason == "":
-				st = core.DependencyOpen
-			}
-			c.Dependencies = append(c.Dependencies, core.Dependency{Key: string(d.Ref), State: st})
+			c.Dependencies = append(c.Dependencies, core.Dependency{Key: string(d.Ref), State: a.dependencyState(d)})
 		}
 		if len(c.Dependencies) > 0 {
 			recs, err := a.Tracker.FindRecords(ctx, it.Ref, ports.RecordStatus)
@@ -584,6 +578,17 @@ func (a *Activities) Candidates(ctx context.Context) ([]core.Candidate, error) {
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// dependencyState is a dependency's state for the core (FR-2 AC6).
+func (a *Activities) dependencyState(d ports.Dependency) core.DependencyState {
+	switch {
+	case d.ChangeMerged || (d.CloseReason == ports.CloseCompleted && a.isOwner(d.ClosedBy)):
+		return core.DependencyDone
+	case d.CloseReason == ports.CloseOpen || d.CloseReason == "":
+		return core.DependencyOpen
+	}
+	return core.DependencyNotDone
 }
 
 // ClaimPlanReport is a planned claim: the item's version and claim number,
@@ -614,13 +619,16 @@ func (a *Activities) PlanClaim(ctx context.Context, item string) (ClaimPlanRepor
 			n++
 		}
 	}
-	rep := ClaimPlanReport{Plan: core.ClaimFor(a.Project, item, n), Version: it.Version, URL: it.URL, ItemType: "feature"}
-	for _, m := range it.Markers {
-		if m == ports.MarkerTypeBug {
-			rep.ItemType = "bug"
-		}
+	return a.claimPlan(it, n), nil
+}
+
+// claimPlan plans the claim of an item with n claim records.
+func (a *Activities) claimPlan(it ports.Item, n int) ClaimPlanReport {
+	rep := ClaimPlanReport{Plan: core.ClaimFor(a.Project, string(it.Ref), n), Version: it.Version, URL: it.URL, ItemType: "feature"}
+	if slices.Contains(it.Markers, ports.MarkerTypeBug) {
+		rep.ItemType = "bug"
 	}
-	return rep, nil
+	return rep
 }
 
 // Claim claims the item with compare-and-set (FR-2 AC5, INTEGRATION-SPEC

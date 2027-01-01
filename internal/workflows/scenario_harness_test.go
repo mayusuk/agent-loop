@@ -263,6 +263,10 @@ func (p teeProjection) DailyCount(ctx context.Context, project string, day time.
 	return p.db.DailyCount(ctx, project, day, loc)
 }
 
+func (p teeProjection) Plans(ctx context.Context, project string) ([]projection.PlanRow, error) {
+	return p.db.Plans(ctx, project)
+}
+
 // scen is one §11.1 run: a project with WIP 2 and the items a step names.
 type scen struct {
 	*wfHarness

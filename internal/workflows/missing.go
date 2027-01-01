@@ -1,0 +1,423 @@
+package workflows
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/mayusuk/agent-loop/contract"
+	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/ports"
+)
+
+// This file starts the runs that are missing (PRODUCT-SPEC FR-12 AC1,
+// TECHNICAL-SPEC §6.2 step 3, work plan #705): of the items the loop claimed
+// and whose workflow is gone, and, when a project starts with no state, of
+// its unfinished plans. `agent-loop project remove` leaves both behind.
+
+// startMissingVersion guards the step, so project histories recorded before
+// it replay (work plan #705 D9).
+const startMissingVersion = "start-missing-runs"
+
+// reasonNotClaimed ends the workflow of an item that turned out to have no
+// standing claim when the workflow looked itself.
+const reasonNotClaimed = "not_claimed"
+
+// ClaimedItem is an item whose claim by this project stands: what starting
+// its workflow needs, and its pick-priority fields.
+type ClaimedItem struct {
+	Plan    ClaimPlanReport
+	Types   []string  `json:",omitempty"`
+	Created time.Time `json:",omitzero"`
+}
+
+// ClaimedItems lists the open items with the in_progress marker that this
+// project claimed by the loop's own records (FR-12 AC1, FR-13 AC7). An item
+// that only carries the marker is left alone: anyone with write access can
+// set it. It writes nothing.
+func (a *Activities) ClaimedItems(ctx context.Context) ([]ClaimedItem, error) {
+	its, err := a.Tracker.Claimed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []ClaimedItem
+	for _, it := range its {
+		claim, n, err := a.standingClaim(ctx, it.Ref)
+		if errors.Is(err, ports.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !claim.Stands {
+			continue
+		}
+		c := ClaimedItem{Plan: a.claimPlan(it, n), Created: it.CreatedAt}
+		for _, m := range it.Markers {
+			if t, ok := strings.CutPrefix(string(m), "type:"); ok {
+				c.Types = append(c.Types, t)
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// standingClaim reads the project's claim on the item, and the number of its
+// claim records.
+func (a *Activities) standingClaim(ctx context.Context, ref ports.ItemRef) (core.StandingClaim, int, error) {
+	recs, err := a.Tracker.FindRecords(ctx, ref, ports.RecordStatus)
+	if err != nil {
+		return core.StandingClaim{}, 0, err
+	}
+	var srs []core.StatusRecord
+	n := 0
+	for _, r := range recs {
+		for _, rec := range decodeRecords([]ports.Record{r}) {
+			srs = append(srs, core.StatusRecord{At: r.At, Record: rec})
+			if rec.Event == contract.EventClaim {
+				n++
+			}
+		}
+	}
+	return core.ReadClaim(core.ClaimFor(a.Project, string(ref), 0).WorkflowID, srs), n, nil
+}
+
+// MissingReport is LoadMissing's answer: whether the project's claim on the
+// item still stands, and then what its workflow starts from.
+type MissingReport struct {
+	Claimed bool
+	Started core.Started
+}
+
+// LoadMissing reads what the workflow of an item claimed before starts from
+// (FR-12 AC2): what LoadItem reads, with the next claim number, and the
+// item's claim, markers, dependency, assignees and ended change. The item's
+// workflow calls it, so the workflow ID already keeps a second run away.
+func (a *Activities) LoadMissing(ctx context.Context, req LoadRequest) (MissingReport, error) {
+	ref := ports.ItemRef(req.Item)
+	it, err := a.Tracker.Item(ctx, ref)
+	if errors.Is(err, ports.ErrNotFound) {
+		return MissingReport{}, nil
+	}
+	if err != nil {
+		return MissingReport{}, err
+	}
+	if closed(it) || !slices.Contains(it.Markers, ports.MarkerInProgress) {
+		return MissingReport{}, nil
+	}
+	claim, n, err := a.standingClaim(ctx, ref)
+	if err != nil || !claim.Stands {
+		return MissingReport{}, err
+	}
+	req.Claim = n + 1
+	st, err := a.LoadItem(ctx, req)
+	if err != nil {
+		return MissingReport{}, err
+	}
+	m := core.Missing{Claim: claim, Assigned: slices.ContainsFunc(it.Assignees, a.humanAssignee)}
+	for _, mk := range it.Markers {
+		switch mk {
+		case ports.MarkerReady:
+			m.Ready = true
+		case ports.MarkerPaused:
+			m.Paused = true
+		case ports.MarkerAborted:
+			m.Aborted = true
+		case ports.MarkerNeedsOwner:
+			m.NeedsOwner = true
+		case ports.MarkerBlocked:
+			m.Blocked = true
+		}
+	}
+	if m.Blocked {
+		if m.Dependency, err = a.blockedOn(ctx, ref); err != nil {
+			return MissingReport{}, err
+		}
+	}
+	last, err := a.Host.LastChange(ctx, ref)
+	if err != nil {
+		return MissingReport{}, err
+	}
+	if last != nil && last.State != ports.ChangeStateOpen {
+		// Its branch is used, also when it was deleted since (D44).
+		st.ClosedChanges = max(st.ClosedChanges, branchNumber(a.BranchPrefix, req.Item, last.Branch))
+		if m.Ended, err = a.endedChange(ctx, *last, claim); err != nil {
+			return MissingReport{}, err
+		}
+	}
+	st.Missing = &m
+	return MissingReport{Claimed: true, Started: st}, nil
+}
+
+// endedChange is the item's last change when it was merged or closed during
+// the claim and the loop didn't record it, or nil. A change that ended
+// before the claim belongs to an earlier one.
+func (a *Activities) endedChange(ctx context.Context, ch ports.Change, claim core.StandingClaim) (*core.EndedChange, error) {
+	e := &core.EndedChange{Change: core.Change{Ref: string(ch.Ref), Head: string(ch.Head)}}
+	if ch.State != ports.ChangeStateMerged {
+		if ch.ClosedAt.Before(claim.Since) || !claim.ChangeClosed.Before(ch.ClosedAt) {
+			return nil, nil
+		}
+		return e, nil
+	}
+	if ch.MergedAt.Before(claim.Since) {
+		return nil, nil
+	}
+	e.Merged, e.By = true, core.RoleOther
+	if ch.MergedBy != nil {
+		e.By = a.role(*ch.MergedBy)
+	}
+	var err error
+	e.Reviews, err = a.reviewRecords(ctx, ch.Ref)
+	return e, err
+}
+
+// blockedOn is the dependency a blocked item waits for: its first open one,
+// or else one that closed without being done, or else a done one. The Key is
+// empty when it has none.
+func (a *Activities) blockedOn(ctx context.Context, ref ports.ItemRef) (core.Dependency, error) {
+	deps, err := a.Tracker.Dependencies(ctx, ref)
+	if err != nil {
+		return core.Dependency{}, err
+	}
+	var out core.Dependency
+	rank := map[core.DependencyState]int{"": 0, core.DependencyDone: 1, core.DependencyNotDone: 2, core.DependencyOpen: 3}
+	for _, d := range deps {
+		if st := a.dependencyState(d); rank[st] > rank[out.State] {
+			out = core.Dependency{Key: string(d.Ref), State: st}
+		}
+	}
+	return out, nil
+}
+
+// startMissing starts the workflow of every claimed item that has none
+// (FR-12 AC1). The start comes before any write: Temporal refuses it while a
+// workflow with the item's ID runs, on any build, so an item never gets a
+// second run (FR-2 AC4). The items come in pick order and all of them
+// start, also over the WIP limit, because each holds its claim's slot (FR-2
+// AC3); pick then claims nothing until the limit has room. It reports whether
+// the claimed items could be read.
+func (p *projectWF) startMissing() bool {
+	var items []ClaimedItem
+	if err := workflow.ExecuteActivity(p.coreCtx(), acts.ClaimedItems).Get(p.ctx, &items); err != nil {
+		p.logErr(err)
+		return false
+	}
+	slices.SortStableFunc(items, func(a, b ClaimedItem) int { return p.cfg.Pick.Compare(a.candidate(), b.candidate()) })
+	for _, it := range items {
+		item, id := it.Plan.Plan.Item, it.Plan.Plan.WorkflowID
+		_, known := p.st.Items[item]
+		in := p.itemInput(it.Plan)
+		in.Missing = true
+		err := p.startWorkflow(in)
+		switch {
+		case errors.Is(err, ErrItemRunning):
+			if known {
+				continue
+			}
+			// The project lost its state, not the item its workflow.
+			p.st.Items[item] = RunningItem{WorkflowID: id, Claim: it.Plan.Plan.Claim - 1}
+		case err != nil:
+			p.logErr(err)
+			continue
+		default:
+			workflow.GetLogger(p.ctx).Info("claimed item had no workflow: started again", "item", item)
+			if known {
+				// What the lost workflow held or waited for is free.
+				p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
+				delete(p.st.Waiting, item)
+				p.takeBypass(item)
+				p.workflowEnded(id)
+			}
+		}
+		ri := p.st.Items[item]
+		ri.Types, ri.Created = it.Types, it.Created
+		p.st.Items[item] = ri
+	}
+	return true
+}
+
+func (c ClaimedItem) candidate() core.Candidate {
+	return core.Candidate{Key: c.Plan.Plan.Item, Types: c.Types, Created: c.Created}
+}
+
+// loadMissing is the start of a claimed item whose workflow was gone. A
+// handler of the lost run can still be alive: its worker hears that the
+// workflow ended only at a heartbeat. So nothing is read or written until
+// heartbeatTimeout has passed, as before a crash rerun (TECHNICAL-SPEC §6.5,
+// work plan #705 D4). Then the item is read, its claim included.
+func (w *itemWF) loadMissing(req LoadRequest) (MissingReport, error) {
+	var rep MissingReport
+	if err := workflow.Sleep(w.ctx, heartbeatTimeout); err != nil {
+		return rep, err
+	}
+	err := workflow.ExecuteActivity(w.coreCtx(w.ctx), acts.LoadMissing, req).Get(w.ctx, &rep)
+	return rep, err
+}
+
+// UnfinishedPlan is a plan of a project that starts with no state, and what
+// happened to its proposal while no workflow watched it.
+type UnfinishedPlan struct {
+	Plan   core.PlanState
+	Merged *core.ChangeMerged `json:",omitempty"`
+	Closed *core.ChangeClosed `json:",omitempty"`
+}
+
+// UnfinishedPlans reads the project's plans that still need something from
+// the plans table, oldest first: a proposal that waits for the owner, a plan
+// that materialises or waits for a fix, and a materialised one whose tracking
+// item is open. A mint isn't one of them: only the owner starts a mint (FR-9
+// AC1).
+func (a *Activities) UnfinishedPlans(ctx context.Context) ([]UnfinishedPlan, error) {
+	if a.Projection == nil {
+		return nil, nil
+	}
+	rows, err := a.Projection.Plans(ctx, a.Project)
+	if err != nil {
+		return nil, err
+	}
+	var out []UnfinishedPlan
+	for _, r := range rows {
+		if r.PlanKey == "" || r.Proposal == "" {
+			continue
+		}
+		u := UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
+			PlanKey: r.PlanKey, Proposal: r.Proposal, Items: r.Items, Seq: r.Seq, Starts: r.Seq}}
+		switch r.State {
+		case core.StatePlanProposed:
+			ch, err := a.Host.Change(ctx, ports.ChangeRef(r.Proposal))
+			if errors.Is(err, ports.ErrNotFound) {
+				logMissingProposal(ctx, r.PlanKey, r.Proposal)
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			at := core.At{Time: a.now()}
+			switch ch.State {
+			case ports.ChangeStateMerged:
+				by := core.RoleOther
+				if ch.MergedBy != nil {
+					by = a.role(*ch.MergedBy)
+				}
+				u.Merged = &core.ChangeMerged{At: at, By: by, Change: r.Proposal}
+			case ports.ChangeStateClosed:
+				u.Closed = &core.ChangeClosed{At: at, By: core.RoleOther, Change: r.Proposal}
+			}
+		case core.StateMaterialiseEscalated:
+			u.Plan.Escalation = &core.PlanEscalation{Reason: r.Reason, Stage: core.StageMaterialise}
+		case core.StateMaterialising:
+		case core.StateMaterialised:
+			ref, err := a.trackingItem(ctx, PlanCommentRequest{Action: core.RecordPlan{Proposal: r.Proposal}, WorkflowID: PlanWorkflowID(a.Project, r.PlanKey)})
+			if errors.Is(err, ports.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if ref == "" {
+				continue
+			}
+			it, err := a.Tracker.Item(ctx, ports.ItemRef(ref))
+			if errors.Is(err, ports.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if closed(it) {
+				continue
+			}
+			u.Plan.Tracking = ref
+		default:
+			continue
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+func logMissingProposal(ctx context.Context, plan, proposal string) {
+	if activity.IsActivity(ctx) {
+		activity.GetLogger(ctx).Warn("plan proposal not found: the plan is left", "plan", plan, "proposal", proposal)
+	}
+}
+
+// startPlans puts the unfinished plans back in the project's planning state
+// and starts the plan workflows that are gone (FR-12 AC1, AC2, FR-17). It
+// reports whether the plans could be read.
+func (p *projectWF) startPlans() bool {
+	var plans []UnfinishedPlan
+	if err := workflow.ExecuteActivity(p.coreCtx(), acts.UnfinishedPlans).Get(p.ctx, &plans); err != nil {
+		p.logErr(err)
+		return false
+	}
+	for _, u := range plans {
+		s := u.Plan
+		if slices.ContainsFunc(p.st.Plans, func(x core.PlanState) bool { return x.PlanKey == s.PlanKey }) {
+			continue
+		}
+		switch s.State {
+		case core.StateMaterialised:
+			// Only its workflow watches it, until its tracking item closes
+			// (FR-17 AC10).
+			_, err := p.startPlan(s, nil)
+			p.logErr(err)
+		case core.StateMaterialiseEscalated:
+			p.st.Plans = append(p.st.Plans, s)
+			_, err := p.startPlan(s, nil)
+			p.logErr(err)
+		case core.StateMaterialising:
+			p.materialiseAgain(s)
+		default:
+			p.st.Plans = append(p.st.Plans, s)
+			if u.Merged != nil {
+				p.proposalMerged(*u.Merged)
+			}
+			if u.Closed != nil {
+				p.proposalClosed(*u.Closed)
+			}
+		}
+	}
+	return true
+}
+
+// materialiseAgain runs a materialise whose workflow is gone once more, as
+// after a crash (FR-16 AC1). Materialise creates each item once (FR-17 AC3).
+func (p *projectWF) materialiseAgain(s core.PlanState) {
+	lost := s
+	lost.Run = &core.PlanRun{Stage: core.StageMaterialise, Attempt: 1, RunID: "lost"}
+	next, actions := core.DecidePlan(lost, core.StageCrashed{At: core.At{Time: workflow.Now(p.ctx)}, RunID: lost.Run.RunID}, p.cfg.Item.Policy)
+	i := slices.IndexFunc(actions, func(a core.Action) bool { _, ok := a.(core.Materialise); return ok })
+	if i < 0 {
+		return
+	}
+	run := actions[i].(core.Materialise)
+	started, err := p.startPlan(next, &run)
+	p.logErr(err)
+	if !started {
+		next = s // its workflow runs: the next plan_state signal updates it
+	}
+	p.st.Plans = append(p.st.Plans, next)
+	if started {
+		planActions(p.ctx, p.cfg.Name, next, actions, "", PlanWorkflowID(p.cfg.Name, next.PlanKey))
+	}
+}
+
+// claimText is the comment of a claim that takes an item up again.
+func claimText(act core.PostStatus) string {
+	s := "agent-loop took this item up again, because its earlier run was gone"
+	return s + cmp.Or(map[core.State]string{
+		core.StatePaused:    ". It stays paused: remove `paused` to resume it",
+		core.StateAborted:   ". It stays aborted: remove `aborted` to release it",
+		core.StateEscalated: ". It still waits for you: when it is settled, remove `needs-owner` to resume it",
+		core.StateBlocked:   ". It is still blocked by " + act.Dependency,
+	}[act.Hold], " and continues from its last completed stage") + "."
+}

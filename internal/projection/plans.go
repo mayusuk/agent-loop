@@ -22,6 +22,9 @@ type PlanRow struct {
 	// Reason is the escalation or refusal reason, if any.
 	Reason    string
 	UpdatedAt time.Time
+	// Seq is the number of the decision that wrote the row. Plans sets it;
+	// RecordPlanDecision takes it from the decision.
+	Seq int
 }
 
 // PlanDecision is one DecidePlan decision and the mint's plan row after it.
@@ -124,7 +127,7 @@ func (p *DB) RecordPlanDecision(ctx context.Context, d PlanDecision) error {
 // Plans returns a project's plan rows, by mint number (mint-2 before
 // mint-10).
 func (p *DB) Plans(ctx context.Context, project string) ([]PlanRow, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT mint_id, plan_key, state, proposal, items, reason, updated_at
+	rows, err := p.db.QueryContext(ctx, `SELECT mint_id, plan_key, state, proposal, items, reason, updated_at, seq
 		FROM plans WHERE project = ? ORDER BY CAST(substr(mint_id, 6) AS INTEGER), mint_id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("projection: plans: %w", err)
@@ -135,7 +138,7 @@ func (p *DB) Plans(ctx context.Context, project string) ([]PlanRow, error) {
 		r := PlanRow{Project: project}
 		var state, items string
 		var at int64
-		if err := rows.Scan(&r.MintID, &r.PlanKey, &state, &r.Proposal, &items, &r.Reason, &at); err != nil {
+		if err := rows.Scan(&r.MintID, &r.PlanKey, &state, &r.Proposal, &items, &r.Reason, &at, &r.Seq); err != nil {
 			return nil, fmt.Errorf("projection: plans: %w", err)
 		}
 		r.State, r.UpdatedAt = core.State(state), fromNanos(at)
