@@ -34,7 +34,7 @@
 ## Steps
 
 - [x] The fake check closes the item after a heartbeat was due: the test fails every time
-- [ ] Hold the heartbeats until the cancel, and wait for the context with no limit
+- [x] Hold the heartbeats until the cancel, and wait for the context with no limit
 - [ ] The other fakes: no short real-time waits
 
 ## Acceptance criteria
