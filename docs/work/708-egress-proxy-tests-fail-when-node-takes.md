@@ -3,7 +3,7 @@
 **Issue:** [#708](https://github.com/mayusuk/agent-loop/issues/708) (bug)
 **Branch:** `issue/708-egress-proxy-tests-fail-when-node-takes`
 **Base:** `origin/main @ d04dfb1` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -28,7 +28,7 @@ The tests that run the egress proxy failed when Node took more than about 5 seco
 ## Steps
 
 - [x] A test with a proxy that takes 6 s to start, which fails because of the bug
-- [ ] Wait up to a minute, end early when the proxy exits, and report its stderr, with a test for the exit
+- [x] Wait up to a minute, end early when the proxy exits, and report its stderr, with a test for the exit
 
 ## Acceptance criteria
 
@@ -44,7 +44,9 @@ None.
 
 ## Verification
 
-- A short run of the tests that use the proxy, repeated a few times. No heavy load: live tests are running on the same laptop.
+- Before the fix, the slow-start test failed with the issue's error after 5.23 s. After it, the test passes in 6.1 s.
+- The tests that use the proxy or the tunnel passed 3 times in a row with `-race`. They were not run under heavy load, because live tests were running on the same laptop.
+- The time-limit branch has no test, since one would take a minute. It was checked once by hand with the limit cut to 2 s: the test failed with "the egress proxy didn't start within 2s" and the proxy's stderr, and no Node process was left.
 
 ## Risks and open questions
 
@@ -53,4 +55,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as planned, in `internal/runners/egress_test.go` only. Product behaviour doesn't change, so there is no change to the user docs, the specs or the changelog. No follow-up issues were filed.
