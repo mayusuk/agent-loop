@@ -89,7 +89,12 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 ### Known issues
 
 - **A gate fix that a limit stops can be counted wrongly towards `max_gate_fixes`** (#688). The item can come to
-  you with `gate_failed` one try early. After a pause and resume, the coder can also get one try more.
+  you with `gate_failed` one try early.
+- **After you pause and resume an item, the coder can get one try more** than `max_gate_fixes`, or `max_fixes` under
+  `[environment]`, allows (#688, #719). It happens when a fix was still waiting to start when you paused.
+- **`server start` can print a long stack trace above a `can't move ...` message** (#720), when it finds work that
+  0.7.0 can't take over. The trace is harmless and the server goes on. The message below it counts: it names
+  the command to run. See "Upgrading" in the guide's §8.
 
 ## 0.6.0
 

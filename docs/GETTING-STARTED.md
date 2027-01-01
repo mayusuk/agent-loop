@@ -809,7 +809,8 @@ moved item/my-project/42 from 0.6.0 to 0.7.0
 
 One the new version can't take over stays on its old version and gets no further. This is rare. The
 server prints it on every start, with the step that didn't replay and the command that gets it going, and
-notifies you once:
+notifies you once. Above each message, the server can also print `ERROR Workflow panic` with a long stack trace.
+The trace is harmless and the server goes on. The message below it is the one that counts:
 
 ```text
 can't move item/my-project/42 from build 0.6.0 to 0.7.0: its history doesn't replay on 0.7.0: <event>. To continue the item from its last completed stage, run agent-loop restart item/my-project/42. To abort it, run agent-loop item abort --project my-project 42.
