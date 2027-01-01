@@ -483,6 +483,7 @@ type WorkTracker interface {
 
     Item(ctx context.Context, ref ItemRef) (Item, error)               // markers, state, close reason, assignees, Version
     Candidates(ctx context.Context) ([]Item, error)                   // open items with the ready marker
+    Claimed(ctx context.Context) ([]Item, error)                      // open items with the in_progress marker, whoever set it
     Changes(ctx context.Context, since Cursor) ([]ItemEvent, Cursor, error) // ErrCursorLost if the feed can't continue from since
 
     Claim(ctx context.Context, ref ItemRef, expect Version, key IdemKey) (Version, error) // ErrConflict if the item changed
@@ -500,6 +501,7 @@ type WorkTracker interface {
 - `Item.CloseReason` is `Completed`, `NotDone` or `Open`, and `Item.ClosedBy` is the `Actor` who closed it. `Dependency` carries the same two fields, plus `ChangeMerged` (its linked change was merged). The core decides "closed as done" (FR-2 AC6): the change merged, or `Completed` by an owner account. A `Completed` close by anyone else counts as closed but not done.
 - `ItemEvent` is one of `MarkerChanged{Actor, Marker, On}`, `Closed{Actor, Reason}`, `Reopened`, `AssigneeChanged{Actor, Human bool}`, `Commented{Actor}` or `DependencyChanged`. Each carries the item ref, the time and the item's new `Version`.
 - `Claim` sets `in_progress`, clears `ready` and, when `Capabilities().Assign` is true, assigns the coder identity, all only if the item's version still equals `expect`.
+- `Claimed` lists the open items with the `in_progress` marker, oldest first. Anyone with write access can set that marker, so the list alone doesn't say which items the loop claimed: the loop reads its own claim records for that (TECHNICAL-SPEC §6.2 step 3). On GitHub: `GET /issues?state=open&labels=<in_progress>`.
 - `CreateItem` finds an earlier item with the same key in the place §6.1 names for its record type. `NewItem.Since` gives the time from which to look (the change's merge time for a follow-up, the plan's merge time for task and tracking items).
 - `FindItem` is the lookup `CreateItem` does before it writes, on its own: it returns the item an earlier `CreateItem` with the same record type and key made, looking from `since` (as `NewItem.Since`), or `ErrNotFound`, and creates nothing. The plan workflow uses it to find a tracking item a lost materialise run created (FR-17 AC9, work plan #160 D6).
 - `TrackerCaps` has `Assign`, `NativeDependencies`, `StatusMarkers` (markers can map to workflow statuses) and `MaxBody`.
@@ -512,6 +514,7 @@ type CodeHost interface {
     Validate(ctx context.Context, p ProfileCodeHost) []Problem
 
     ChangeForItem(ctx context.Context, item ItemRef) (*Change, error)   // §6.2, nil if none
+    LastChange(ctx context.Context, item ItemRef) (*Change, error)      // the newest change on the item's loop branches, in any state, nil if none
     Change(ctx context.Context, ref ChangeRef) (Change, error)          // state, head, base, fork?, merged by, labels
     Changes(ctx context.Context, since Cursor) ([]ChangeEvent, Cursor, error)
     OpenChange(ctx context.Context, n NewChange, as Identity, key IdemKey) (ChangeRef, error)
@@ -538,6 +541,8 @@ type CodeHost interface {
 }
 ```
 
+- `Change` also carries `MergedBy`, `MergedAt` and `ClosedAt`. `ClosedAt` is when the change was closed, by a merge or without one, and is zero while it is open.
+- `LastChange` returns the newest change that has a `change` record for the item and is on one of its loop branches (§3.3), whether it is open, closed or merged, or nil. The loop reads it when it takes up an item whose run is gone, to see a merge or a close that happened meanwhile (TECHNICAL-SPEC §6.2 step 3). On GitHub: `GET /pulls?state=all&head=<owner>:<branch>` for each branch, then the pull request by number, because the list leaves out `merged_by`.
 - `Change` also carries `Plan`. On a plan proposal (a change whose branch is under `<branch_prefix>plan/` and that has the coder's `proposal` record, §6.1) it is the record's plan key. A proposal has no `Item`.
 - `OpenChange` opens a plan proposal when `NewChange.Record` is a `proposal` record. Only the coder may open a proposal. The proposal has no `Item`, its branch must be under `<branch_prefix>plan/`, and the record must carry `plan`. Otherwise the call returns `ErrConflict`. A repeat with the same key finds the proposal as §6.1 says.
 - `CommentOnChange` posts a comment on the change itself (on GitHub: a conversation comment on the pull request) as the loop identity, with `rec` as its record. The loop uses it to record on a plan proposal that the plan was abandoned (FR-17 AC9). Its idempotency key is the plan decision's key (TECHNICAL-SPEC §9) with `:proposal` added, for example `<workflow id>#mint-1:record:abandoned:3:proposal`: the decision's key is `<workflow id>#<mint id>:record:abandoned:<decision number>`. The loop's comment on the plan's tracking item, if it has one, uses the same decision key with `:tracking`. A repeat with the same key from the loop identity posts nothing more. An unknown change is `ErrNotFound`.
@@ -775,6 +780,8 @@ Every `WorkTracker` and `CodeHost` adapter must pass `conformance/` (TECHNICAL-S
 | C26 | `ReviewRecords` links each finding that has a thread to that thread on the code host, not to the change and not by its thread ID. A finding with no thread has no link (§6.6, FR-8 AC1) |
 | C27 | `Conflicts` on a change whose head and base branch changed the same file differently is `Yes`. It is `No` when the base only moved in another file, and after the base is merged into the branch. For a commit that isn't the change's head it is `Unknown` (TECHNICAL-SPEC §8.4 rule 5) |
 | C28 | A gate whose job never started is `NotStarted`, not `Fail`, with a link and a `RerunRef`. Two `RerunGate` calls with that `RerunRef` run it again once, and the gate then reads `Pending`. If it never starts again, the `RerunRef` is another one. A job whose run was cancelled is `NotStarted` with no `RerunRef`. After a push, `RerunGate` for the old head's job is `ErrHeadMoved` and runs nothing (§8.3, §9.7). A real code host can't be made to script this, so there the case records that and checks nothing |
+| C29 | `Claimed` lists the open items with the `in_progress` marker: one the loop claimed and one a person labelled. An item without the marker and a closed item with it are not listed (TECHNICAL-SPEC §6.2 step 3) |
+| C30 | `LastChange` is nil for an item with no change. It returns an open change, the same change after it is closed without merging, with `ClosedAt`, and then the item's second change after it is merged, with `MergedBy` and `MergedAt` (§6.2) |
 
 The `fake` adapter passes the same suite, so scenario tests against it mean the same as they would against GitHub.
 

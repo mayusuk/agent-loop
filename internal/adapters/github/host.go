@@ -193,6 +193,7 @@ type pullRequest struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 	Merged    bool       `json:"merged"`
 	MergedAt  *time.Time `json:"merged_at"`
+	ClosedAt  *time.Time `json:"closed_at"`
 	MergedBy  *user      `json:"merged_by"`
 	// MergeCommitSHA is the commit the merge made on the base.
 	MergeCommitSHA string `json:"merge_commit_sha"`
@@ -344,6 +345,9 @@ func (h *Host) view(ctx context.Context, p pullRequest) (ports.Change, error) {
 	if p.MergedAt != nil {
 		v.MergedAt = *p.MergedAt
 	}
+	if p.ClosedAt != nil {
+		v.ClosedAt = *p.ClosedAt
+	}
 	for _, l := range p.Labels {
 		if m, ok := h.markers[strings.ToLower(l.Name)]; ok {
 			v.Markers = append(v.Markers, m)
@@ -388,6 +392,39 @@ func (h *Host) pullsOn(ctx context.Context, branch string) ([]pullRequest, error
 		}
 	}
 	return out, nil
+}
+
+// LastChange returns the newest pull request on the item's loop branches,
+// open, closed or merged, or nil (§6.2, work plan #705 D2). The list
+// leaves out merged_by, so the pull request is read again by number.
+func (h *Host) LastChange(ctx context.Context, item ports.ItemRef) (*ports.Change, error) {
+	n, err := number(item)
+	if err != nil {
+		return nil, err
+	}
+	ref, last := strconv.Itoa(n), 0
+	for i := 1; i <= maxBranches; i++ {
+		ps, err := h.pullsOn(ctx, h.branchFor(ref, i))
+		if err != nil {
+			return nil, err
+		}
+		if len(ps) == 0 {
+			break
+		}
+		for _, p := range ps {
+			if it, ok := h.recordItem(p); ok && it == ref {
+				last = max(last, p.Number)
+			}
+		}
+	}
+	if last == 0 {
+		return nil, nil
+	}
+	c, err := h.Change(ctx, ports.ChangeRef(strconv.Itoa(last)))
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 const closingRefsQuery = `query ClosingRefs($owner: String!, $name: String!, $number: Int!) {
