@@ -14,10 +14,10 @@ steps are under "Upgrading from 0.6.0" in `docs/GETTING-STARTED.md` §8. Before 
 
 - **Claude Code 2.1.126 or later** is needed on every machine that runs a worker with local stages. An
   older one isn't supported, and its runs can fail.
-- **Check whether your agents rely on your repository's own Claude Code files.** With `runner = "local"`, a run no
-  longer uses the hooks, `env`, plugins and helper commands (such as `apiKeyHelper`) in the repository's
+- **Check whether your agents rely on your repository's own Claude Code files.** With `runner = "local"`, a run
+  doesn't use the hooks, `env`, plugins and helper commands (such as `apiKeyHelper`) in the repository's
   `.claude/settings.json`, the servers in its `.mcp.json`, or skills and commands that declare hooks.
-  CLAUDE.md, rules, agents and the other skills and commands work as before. If your agents need one of these,
+  CLAUDE.md, rules, agents and the other skills and commands work. If your agents need one of these,
   put it in your own `~/.claude/settings.json`, or use `runner = "docker"`.
 - **Upgrade both programs together.** The rules for what a local run reads and uses need both at 0.7.0.
 - **Work that 0.6.0 left queued goes on.** The 0.7.0 server moves the items, mints and plans in progress to 0.7.0,

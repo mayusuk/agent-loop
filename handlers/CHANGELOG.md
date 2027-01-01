@@ -11,7 +11,7 @@ minor release, with agent-loop (see agent-loop's `CHANGELOG.md`), and upgrade bo
 **Check before you upgrade** if you run stages with `runner = "local"`:
 
 - Claude Code 2.1.126 or later is needed. An older one isn't supported, and its runs can fail.
-- A run no longer uses the hooks, `env`, plugins and helper commands in the repository's own
+- A run doesn't use the hooks, `env`, plugins and helper commands in the repository's own
   `.claude/settings.json`, the servers in its `.mcp.json`, or its skills and commands that declare hooks.
 
 Contract versions: 1.2
@@ -19,7 +19,7 @@ Contract versions: 1.2
 ### Changed
 
 - A sandboxed local run uses only some of the repository's own Claude Code files (#689, TECHNICAL-SPEC §7.2).
-  CLAUDE.md, rules, agents and skills and commands without hooks work as before, and the settings files keep
+  CLAUDE.md, rules, agents and skills and commands without hooks work, and the settings files keep
   their `deny` and `ask` permission rules, the model and a few other keys. What is left out is named in
   the run log, and Git doesn't show or commit the change. Runs with `--unsandboxed`, and runs in a
   container, use the files as they are.
