@@ -19,8 +19,8 @@ command  = ["agent-loop-claude", "review"]
 contract = "1.2"
 ```
 
-Release: **0.6.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
-version 1.2. It ships with agent-loop 0.6.0 and covers every stage: `implement`, `review`, `address`
+Release: **0.7.0** (see [CHANGELOG.md](CHANGELOG.md)), which speaks contract
+version 1.2. It ships with agent-loop 0.7.0 and covers every stage: `implement`, `review`, `address`
 and `mint`. This page is for contract version **1.2**. With 0.5.0 of either program, write `contract = "1.1"` in the profiles on this page.
 
 ## Install
@@ -38,11 +38,11 @@ Homebrew puts it on your `PATH`. It must be on the `PATH` of the agent-loop work
 agent-loop-claude` installs a newer release. `version` prints:
 
 ```text
-agent-loop-claude 0.6.0
+agent-loop-claude 0.7.0
 contract versions: 1.2
 ```
 
-`agent-loop-claude version --json` prints `{"version":"0.6.0","contracts":["1.2"]}`.
+`agent-loop-claude version --json` prints `{"version":"0.7.0","contracts":["1.2"]}`.
 
 To build from source instead, with Go 1.25:
 
