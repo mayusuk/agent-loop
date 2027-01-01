@@ -48,8 +48,7 @@ func limitedThen(n int, after time.Duration, scope string, next handler) handler
 // limit reaches the project. Without it, an item that asks for admission
 // after the first limit is refused by the hold and runs only after it,
 // where the limited-run count can start a second hold, a second notice
-// (issue #244). A run that waits more than 5 s goes on, and the test's own
-// assertions then fail.
+// (issue #244). If they never do, the test ends at its time-out (#694).
 func together(n int, next handler) handler {
 	var mu sync.Mutex
 	started := 0
@@ -61,10 +60,7 @@ func together(n int, next handler) handler {
 			close(all)
 		}
 		mu.Unlock()
-		select {
-		case <-all:
-		case <-time.After(5 * time.Second):
-		}
+		<-all
 		return next(h, in, out)
 	}
 }

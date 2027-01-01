@@ -70,11 +70,15 @@ func TestFR16AC2_StoppedStageReleasesItsSlot(t *testing.T) {
 					released = append(released, arg.(SlotReleased))
 					return nil
 				})
+			over := make(chan struct{})
+			defer close(over)
 			w.env.OnActivity("RunStage", mock.Anything, mock.Anything).Return(func(ctx context.Context, _ StageRequest) (StageReport, error) {
 				w.env.SignalWorkflow("stop", nil)
+				// The test environment doesn't cancel a mock's context, so the
+				// run goes on until the workflow has ended.
 				select {
 				case <-ctx.Done():
-				case <-time.After(5 * time.Second):
+				case <-over:
 				}
 				return StageReport{}, ctx.Err()
 			})
