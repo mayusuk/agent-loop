@@ -12,6 +12,7 @@ type CodeHost interface {
 	Validate(ctx context.Context, p ProfileCodeHost) []Problem
 
 	ChangeForItem(ctx context.Context, item ItemRef) (*Change, error) // §6.2, nil if none
+	LastChange(ctx context.Context, item ItemRef) (*Change, error)    // the newest change on the item's loop branches, in any state, nil if none
 	Change(ctx context.Context, ref ChangeRef) (Change, error)        // state, head, base, fork?, merged by, labels
 	Changes(ctx context.Context, since Cursor) ([]ChangeEvent, Cursor, error)
 	OpenChange(ctx context.Context, n NewChange, as Identity, key IdemKey) (ChangeRef, error)
@@ -46,6 +47,7 @@ type CodeHost interface {
 
 	PlanAt(ctx context.Context, dir string) (PlanVersion, error) // latest base commit that changed dir, its change, merger and files
 	Proposals(ctx context.Context) ([]Change, error)             // every plan proposal: open, closed or merged
+	OpenProposals(ctx context.Context) ([]Change, error)         // the open plan proposals
 }
 
 // HostCaps are the features a code host supports.
@@ -96,7 +98,8 @@ type Change struct {
 	Author   Actor
 	MergedBy *Actor
 	MergedAt time.Time
-	Markers  []Marker // labels mapped back to markers
+	ClosedAt time.Time // when it was closed, by a merge or without one; zero while open
+	Markers  []Marker  // labels mapped back to markers
 	// Plan is the plan key of a plan proposal: the coder's proposal record
 	// on a branch under <branch_prefix>plan/ (§6.1). Empty otherwise.
 	Plan string

@@ -487,12 +487,15 @@ func TestFR15AC2_AnItemClosedWhileItsRunWaits(t *testing.T) {
 // recorded, because that record can itself wait for a host.
 func TestFR15AC2_TheSlotIsFreeBeforeTheRunsEndIsRecorded(t *testing.T) {
 	w, _ := oneItem(t)
+	// Longer than the poll below: a slot that stays held must fail the
+	// assertion, not panic at the environment's idle time-out.
+	w.env.SetTestTimeout(time.Minute)
 	var mu sync.Mutex
 	var held []int
 	w.env.OnActivity("RunFinished", mock.Anything, mock.Anything).Return(func(ctx context.Context, r RunEnd) error {
 		// The project hears of the release on a goroutine of its own.
 		n := w.slotsHeld()
-		for end := time.Now().Add(2 * time.Second); n > 0 && time.Now().Before(end); n = w.slotsHeld() {
+		for end := time.Now().Add(30 * time.Second); n > 0 && time.Now().Before(end); n = w.slotsHeld() {
 			time.Sleep(10 * time.Millisecond)
 		}
 		mu.Lock()

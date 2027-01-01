@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/mock"
 	commonpb "go.temporal.io/api/common/v1"
@@ -135,44 +134,56 @@ func TestFR11AC4_TemporalPinnedFailsWhenTemporalFails(t *testing.T) {
 	}
 }
 
-// TestFR11AC4_StrandedWorkflows: a workflow waits for its build when the
-// build isn't the server's own and no worker of it heartbeated within a
-// minute, under any host name. A worker that records no build (older than
-// 0.5.0) may run any build, and a build last seen over a minute ago runs
-// nowhere (work plan #529 D1, D2, D9).
+// TestFR11AC4_StrandedWorkflows: a workflow waits for a build when it is
+// pinned to another one than the server's own, whatever workers run: none of
+// them runs workflows (#704). One whose move to the server's build was
+// refused needs the owner, and when it couldn't be moved back it waits all
+// the same, for the build it came from. A refusal of an earlier run says
+// nothing about the one that runs now.
 func TestFR11AC4_StrandedWorkflows(t *testing.T) {
-	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	recent, old := now.Add(-10*time.Second), now.Add(-2*time.Minute)
-	pinned := []PinnedWorkflow{
-		{WorkflowID: "item/p/9", Type: "ItemWorkflow", BuildID: "0.3.0"},
-		{WorkflowID: "item/p/42", Type: "ItemWorkflow", BuildID: "0.4.0"},
-		{WorkflowID: "item/p/7", Type: "ItemWorkflow", BuildID: "0.5.0"},
-		{WorkflowID: "mint/p", Type: "MintWorkflow", BuildID: "0.4.1"},
+	pin := func(id, build string) PinnedWorkflow {
+		return PinnedWorkflow{WorkflowID: id, Type: "ItemWorkflow", BuildID: build, RunID: "run-" + id}
 	}
-	host := func(name string, builds map[string]time.Time, unknown time.Time) projection.Host {
-		return projection.Host{Name: name, Capabilities: []string{"agent"}, LastSeen: recent, Builds: builds, UnknownBuildSeen: unknown}
+	pinned := []PinnedWorkflow{pin("item/p/9", "0.3.0"), pin("item/p/42", "0.4.0"), pin("item/p/7", "0.5.0"), pin("item/p/8", "0.5.0"), pin("item/p/1", "0.5.0")}
+	refused := map[projection.WorkflowRun]string{
+		{WorkflowID: "item/p/42", RunID: "run-item/p/42"}: "0.4.0",
+		{WorkflowID: "item/p/8", RunID: "run-item/p/8"}:   "0.4.1",
+		{WorkflowID: "item/p/1", RunID: "an earlier run"}: "0.4.0",
 	}
-	for _, tc := range []struct {
-		name  string
-		hosts []projection.Host
-		want  []string
-	}{
-		{"only current-build hosts", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent, "0.4.0": old}, time.Time{})}, []string{"item/p/42", "item/p/9", "mint/p"}},
-		{"no hosts", nil, []string{"item/p/42", "item/p/9", "mint/p"}},
-		{"a 0.4.1 worker on another host", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, time.Time{}), host("box", map[string]time.Time{"0.4.1": recent}, time.Time{})}, []string{"item/p/42", "item/p/9"}},
-		{"0.4.0 and 0.5.0 under one name", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent, "0.4.0": recent}, time.Time{})}, []string{"item/p/9", "mint/p"}},
-		{"a worker of unknown build", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, recent)}, nil},
-		{"a worker of unknown build that stopped", []projection.Host{host("mac", map[string]time.Time{"0.5.0": recent}, old)}, []string{"item/p/42", "item/p/9", "mint/p"}},
-	} {
-		var got []string
-		for _, w := range Stranded(pinned, tc.hosts, "0.5.0", now) {
-			got = append(got, w.WorkflowID)
-		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: stranded %v, want %v", tc.name, got, tc.want)
-		}
+	want := []Waiting{{pin("item/p/42", "0.4.0"), true}, {pin("item/p/8", "0.4.1"), true}, {pin("item/p/9", "0.3.0"), false}}
+	if got := Stranded(pinned, refused, "0.5.0"); !reflect.DeepEqual(got, want) {
+		t.Errorf("stranded\n got %+v\nwant %+v", got, want)
 	}
 	if got := BuildWait("0.4.0"); got != "build 0.4.0" {
 		t.Errorf("wait %q, want build 0.4.0", got)
 	}
 }
+
+// TestFR12AC5_TemporalRunAndEnd: Run reads the latest run, its status and the
+// build it is pinned to. End terminates exactly the run named, and one that
+// ended already is no error, so a repeat goes on (#704).
+func TestFR12AC5_TemporalRunAndEnd(t *testing.T) {
+	ctx := context.Background()
+	c := &mocks.Client{}
+	d := described(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, &workflowpb.WorkflowExecutionVersioningInfo{
+		Behavior: enumspb.VERSIONING_BEHAVIOR_PINNED, DeploymentVersion: version(workflows.DeploymentName, "0.4.0")})
+	d.WorkflowExecutionInfo.Execution = &commonpb.WorkflowExecution{WorkflowId: "item/p/42", RunId: "r1"}
+	c.On("DescribeWorkflowExecution", mock.Anything, "item/p/42", "").Return(d, nil).Once()
+	c.On("DescribeWorkflowExecution", mock.Anything, "item/p/43", "").Return(nil, serviceerror.NewNotFound("gone")).Once()
+	wf := TemporalWorkflows{Client: c}
+	if r, err := wf.Run(ctx, "item/p/42"); err != nil || r != (Run{RunID: "r1", Running: true, BuildID: "0.4.0"}) {
+		t.Errorf("run %+v, %v", r, err)
+	}
+	if _, err := wf.Run(ctx, "item/p/43"); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("missing workflow: %v, want ErrNotRunning", err)
+	}
+	for _, tc := range []struct{ err, want error }{{nil, nil}, {serviceerror.NewNotFound("already completed"), nil}, {errUnavailable, errUnavailable}} {
+		c.On("TerminateWorkflow", mock.Anything, "item/p/42", "r1", "why").Return(tc.err).Once()
+		if err := wf.End(ctx, "item/p/42", "r1", "why"); !errors.Is(err, tc.want) {
+			t.Errorf("end with %v: %v, want %v", tc.err, err, tc.want)
+		}
+	}
+	c.AssertExpectations(t)
+}
+
+var errUnavailable = errors.New("unavailable")

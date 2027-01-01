@@ -11,9 +11,9 @@ import (
 
 // TestFR12AC5_RecordMoveLogsEachMoveOnce: a move or refused move is
 // recorded with its run, builds, time and diverging event. Recording the
-// same run, builds and outcome again reports it isn't new and keeps the
-// first row; another run, server build or outcome is a new row (work plan
-// #530 D1, D2).
+// same run, builds and outcome again reports it isn't new and only updates
+// that row's time and event, so the last move stays known (#704 D1); another
+// run, server build or outcome is a new row (work plan #530 D1, D2).
 func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	p := openTest(t)
 	ctx := context.Background()
@@ -55,7 +55,7 @@ func TestFR12AC5_RecordMoveLogsEachMoveOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Move{failed, moved, next, otherRun}
+	want := []Move{moved, next, otherRun, again}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("moves:\n got %+v\nwant %+v", got, want)
 	}
@@ -165,5 +165,41 @@ func TestFR12AC5_RefusedFromFindsTheRefusedRun(t *testing.T) {
 	ds, err := p.Decisions(ctx, "p", "7")
 	if err != nil || len(ds) != 1 || !reflect.DeepEqual(ds[0].Record.Actions, []string{"still pinned to build 0.5.0, which can't replay it, until it is moved back to 0.4.0: e1"}) {
 		t.Fatalf("log %+v, %v", ds, err)
+	}
+}
+
+// TestFR12AC5_RefusedRunsAreTheStuckOnes (#704): a run counts as stuck on a
+// server build when the last move recorded to that build was refused. A
+// refusal for another build doesn't count, and a later move that worked ends
+// it, as with two development builds of one ID.
+func TestFR12AC5_RefusedRunsAreTheStuckOnes(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	rec := func(id, from, to string, after time.Duration, o MoveOutcome) {
+		t.Helper()
+		if _, err := p.RecordMove(ctx, Move{WorkflowID: id, RunID: "r1", From: from, To: to, At: t0.Add(after), Outcome: o}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec("item/p/42", "0.5.0", "0.6.0", 0, MoveReplayFailed) // stuck since an earlier upgrade
+	rec("item/p/42", "0.5.0", "0.7.0", time.Minute, MoveReplayFailed)
+	rec("item/p/1", "0.5.0", "0.6.0", 0, MoveReplayFailed) // 0.7.0 could take it
+	rec("item/p/1", "0.5.0", "0.7.0", time.Minute, MoveMoved)
+	rec("item/p/2", "0.6.0", "0.7.0", 0, MoveReplayFailed)
+	rec("item/p/2", "0.6.0", "0.7.0", time.Minute, MoveMoved)
+	rec("item/p/3", "0.6.0", "0.7.0", 0, MoveReplayFailed) // refused again after a move that worked
+	rec("item/p/3", "0.6.0", "0.7.0", time.Hour, MoveMoved)
+	rec("item/p/3", "0.6.0", "0.7.0", 2*time.Hour, MoveReplayFailed)
+	rec("item/p/4", "0.5.0", "0.7.0", 0, MoveReplayFailed) // moved to 0.6.0, and refused from there
+	rec("item/p/4", "0.5.0", "0.6.0", time.Hour, MoveMoved)
+	rec("item/p/4", "0.6.0", "0.7.0", 2*time.Hour, MoveReplayFailed)
+	got, err := p.RefusedRuns(ctx, "0.7.0")
+	if want := map[WorkflowRun]string{{"item/p/42", "r1"}: "0.5.0", {"item/p/3", "r1"}: "0.6.0", {"item/p/4", "r1"}: "0.6.0"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("refused runs %v, %v, want %v", got, err, want)
+	}
+	for id, want := range map[string]string{"item/p/42": "0.5.0", "item/p/1": "", "item/p/2": "", "item/p/3": "0.6.0", "item/p/4": "0.6.0"} {
+		if from, ok, err := p.RefusedFrom(ctx, id, "r1", "0.7.0"); err != nil || from != want || ok != (want != "") {
+			t.Errorf("%s: refused from %q, %v, %v, want %q", id, from, ok, err, want)
+		}
 	}
 }

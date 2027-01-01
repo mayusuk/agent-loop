@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 
 // tunnelSide is one tunnel.js process run with node.
 type tunnelSide struct {
-	cmd  *exec.Cmd
-	done chan error
+	cmd    *exec.Cmd
+	done   chan error
+	stderr bytes.Buffer // read only after done has the exit
 }
 
 // startTunnelSide runs `node tunnel.js args...` with the given stdin and
@@ -44,15 +47,30 @@ func startTunnelSideWith(t *testing.T, preload string, stdin io.Reader, stdout i
 		nodeArgs = []string{"-r", preload, path}
 	}
 	cmd := exec.Command(node, append(nodeArgs, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, os.Stderr
+	s := &tunnelSide{cmd: cmd, done: make(chan error, 1)}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, &s.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	s := &tunnelSide{cmd: cmd, done: make(chan error, 1)}
 	go func() { s.done <- cmd.Wait() }()
-	t.Cleanup(func() { cmd.Process.Kill(); <-s.done; s.done <- nil })
+	t.Cleanup(func() {
+		s.stop()
+		if t.Failed() && s.stderr.Len() > 0 {
+			t.Logf("the stderr of tunnel.js %s:\n%s", args[0], &s.stderr)
+		}
+	})
 	return s
 }
+
+// stop kills the side if it still runs and waits for its exit.
+func (s *tunnelSide) stop() {
+	s.cmd.Process.Kill()
+	s.done <- <-s.done
+}
+
+// nodeLimit is how long a test waits for something a side does first: node
+// can take many seconds to start on a busy machine.
+const nodeLimit = time.Minute
 
 // wait returns the side's exit error, or fails the test if it doesn't end.
 func (s *tunnelSide) wait(t *testing.T) error {
@@ -61,10 +79,26 @@ func (s *tunnelSide) wait(t *testing.T) error {
 	case err := <-s.done:
 		s.done <- err
 		return err
-	case <-time.After(10 * time.Second):
+	case <-time.After(nodeLimit):
 		t.Fatal("the tunnel didn't end")
 		return nil
 	}
+}
+
+// nextConn returns what the server of the dial side s reports of the next
+// connection on conns. It fails the test at once if the side exits instead.
+func nextConn[T any](t *testing.T, s *tunnelSide, conns <-chan T, what string) T {
+	t.Helper()
+	select {
+	case c := <-conns:
+		return c
+	case err := <-s.done:
+		s.done <- err
+		t.Fatalf("the dial side exited before it opened %s (%v)", what, s.cmd.ProcessState)
+	case <-time.After(nodeLimit):
+		t.Fatalf("the dial side didn't open %s within %v", what, nodeLimit)
+	}
+	panic("unreachable")
 }
 
 func freePort(t *testing.T) int {
@@ -82,11 +116,23 @@ func freePort(t *testing.T) int {
 // address, the listen side and the write end of its stdin.
 func startTunnel(t *testing.T, dialPort int) (string, *tunnelSide, *os.File) {
 	t.Helper()
+	addr, listen, in, err := runTunnel(t, dialPort, freePort(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr, listen, in
+}
+
+// runTunnel starts the tunnel for startTunnel and waits until it listens on
+// port, in the way runEgress waits for the proxy: for a long time, because
+// node can take many seconds to start on a busy machine, but not once a side
+// has exited. The error carries both sides' stderr.
+func runTunnel(t *testing.T, dialPort, port int) (string, *tunnelSide, *os.File, error) {
+	t.Helper()
 	upR, upW, _ := os.Pipe()
 	downR, downW, _ := os.Pipe()
-	port := freePort(t)
 	ready := filepath.Join(t.TempDir(), "ready")
-	startTunnelSide(t, upR, downW, "dial", strconv.Itoa(dialPort))
+	dial := startTunnelSide(t, upR, downW, "dial", strconv.Itoa(dialPort))
 	// The test keeps the listen side's stdin to end the run by closing it.
 	inR, inW, _ := os.Pipe()
 	go func() { io.Copy(inW, downR); inW.Close() }()
@@ -95,16 +141,46 @@ func startTunnel(t *testing.T, dialPort int) (string, *tunnelSide, *os.File) {
 	upW.Close()
 	downW.Close()
 	inR.Close()
-	for i := 0; ; i++ {
+	// One side's exit ends the other, so the error shows how both ended.
+	failed := func(why string) error {
+		dial.stop()
+		listen.stop()
+		return fmt.Errorf("%s\ndial side: %v, stderr:\n%s\nlisten side: %v, stderr:\n%s",
+			why, dial.cmd.ProcessState, &dial.stderr, listen.cmd.ProcessState, &listen.stderr)
+	}
+	timeout := time.After(nodeLimit)
+	for {
 		if _, err := os.Stat(ready); err == nil {
 			break
 		}
-		if i > 400 {
-			t.Fatal("the tunnel didn't listen")
+		select {
+		case err := <-dial.done:
+			dial.done <- err
+			return "", nil, nil, failed("the tunnel exited before it listened")
+		case err := <-listen.done:
+			listen.done <- err
+			return "", nil, nil, failed("the tunnel exited before it listened")
+		case <-timeout:
+			return "", nil, nil, failed(fmt.Sprintf("the tunnel didn't listen within %v", nodeLimit))
+		case <-time.After(25 * time.Millisecond):
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), listen, inW
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), listen, inW, nil
+}
+
+// TestIssue700_ATunnelThatExitsIsReportedAtOnce: a tunnel that can't listen
+// isn't waited for, and the error says why it ended.
+func TestIssue700_ATunnelThatExitsIsReportedAtOnce(t *testing.T) {
+	taken, _ := echoServer(t)
+	_, _, _, err := runTunnel(t, taken, taken)
+	if err == nil {
+		t.Fatal("the tunnel listened on a port in use")
+	}
+	for _, want := range []string{"exited before it listened", "listen side: exit status 1", "EADDRINUSE"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
 }
 
 // echoServer echoes each connection until its client half-closes.
@@ -222,11 +298,7 @@ func TestT9_EgressTunnelFramesCantNameAnotherDestination(t *testing.T) {
 	inW.Write(frame(1, 1, []byte("127.0.0.1:"+strconv.Itoa(decoy))))
 	inW.Write(frame(2, 1, []byte("ping")))
 	inW.Write(frame(3, 1, nil))
-	select {
-	case <-accepted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dial side didn't connect to its port")
-	}
+	nextConn(t, dial, accepted, "a connection to its port")
 	want := frame(2, 1, []byte("ping"))
 	for i := 0; ; i++ {
 		mu.Lock()
@@ -283,9 +355,9 @@ func TestT9_EgressTunnelEndsWithTheRun(t *testing.T) {
 // stubbedDial runs the dial side with a preload script that changes the
 // sockets it opens (net.connect returns the socket after wrap runs on it, a
 // JavaScript function body over `s`). It returns a server that accepts the
-// connections the tunnel makes, in order, the tunnel's stdin and the bytes it
-// wrote to stdout.
-func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, inW *os.File, out func() []byte) {
+// connections the tunnel makes, in order, the dial side, its stdin and the
+// bytes it wrote to stdout.
+func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, side *tunnelSide, inW *os.File, out func() []byte) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -325,22 +397,11 @@ func stubbedDial(t *testing.T, wrap string) (conns <-chan net.Conn, inW *os.File
 			}
 		}
 	}()
-	startTunnelSideWith(t, stub, inR, outW, "dial", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	side = startTunnelSideWith(t, stub, inR, outW, "dial", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	inR.Close()
 	outW.Close()
 	t.Cleanup(func() { inW.Close() })
-	return c, inW, func() []byte { mu.Lock(); defer mu.Unlock(); return append([]byte(nil), buf.Bytes()...) }
-}
-
-func nextConn(t *testing.T, conns <-chan net.Conn, what string) net.Conn {
-	t.Helper()
-	select {
-	case cn := <-conns:
-		return cn
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the tunnel never opened %s", what)
-		return nil
-	}
+	return c, side, inW, func() []byte { mu.Lock(); defer mu.Unlock(); return append([]byte(nil), buf.Bytes()...) }
 }
 
 // TestT9_EgressTunnelCloseFlushesQueuedData: a close frame handled while the
@@ -350,17 +411,17 @@ func nextConn(t *testing.T, conns <-chan net.Conn, what string) net.Conn {
 // sent first). Connection 2's open frame comes after the close frame on the
 // same stream: once the server accepts connection 2, the close was handled.
 func TestT9_EgressTunnelCloseFlushesQueuedData(t *testing.T) {
-	conns, inW, _ := stubbedDial(t, "s.cork();")
+	conns, dial, inW, _ := stubbedDial(t, "s.cork();")
 	tail := make([]byte, 10000) // under the 16 KiB mark: stdin is never paused
 	rand.Read(tail)
 	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
-	c1 := nextConn(t, conns, "connection 1")
+	c1 := nextConn(t, dial, conns, "connection 1")
 	if _, err := inW.Write(append(append(frame(2, 1, tail), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
 		t.Fatal(err)
 	}
-	nextConn(t, conns, "connection 2")
+	nextConn(t, dial, conns, "connection 2")
 	c1.SetReadDeadline(time.Now().Add(10 * time.Second))
 	got, err := io.ReadAll(c1)
 	if err != nil {
@@ -379,15 +440,15 @@ func TestT9_EgressTunnelCloseFlushesQueuedData(t *testing.T) {
 func TestT9_EgressTunnelCloseBoundsAHalfOpenSocket(t *testing.T) {
 	const flush = 1500 * time.Millisecond
 	t.Setenv("AGENT_LOOP_TUNNEL_FLUSH_MS", strconv.Itoa(int(flush.Milliseconds())))
-	conns, inW, out := stubbedDial(t, "s._write = function () {}; s._writev = function () {};")
+	conns, dial, inW, out := stubbedDial(t, "s._write = function () {}; s._writev = function () {};")
 	if _, err := inW.Write(frame(1, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
-	c1 := nextConn(t, conns, "connection 1")
+	c1 := nextConn(t, dial, conns, "connection 1")
 	if _, err := inW.Write(append(append(frame(2, 1, []byte("held")), frame(4, 1, nil)...), frame(1, 2, nil)...)); err != nil {
 		t.Fatal(err)
 	}
-	nextConn(t, conns, "connection 2")
+	nextConn(t, dial, conns, "connection 2")
 	start := time.Now() // the close frame was handled just before this
 
 	// The peer's own writes: the marker must never be framed, and a peer that

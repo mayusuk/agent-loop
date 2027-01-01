@@ -57,7 +57,8 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 	}
 	s, actions := core.DecidePlan(p.st.Plans[i], e, p.cfg.Item.Policy)
 	p.st.Plans[i] = s
-	planActions(p.ctx, p.cfg.Name, s, actions, "", PlanWorkflowID(p.cfg.Item.Project, s.PlanKey))
+	seen := PlanSeen{Change: s.Proposal}
+	planActions(p.ctx, p.cfg.Name, s, seen, actions, "", PlanWorkflowID(p.cfg.Item.Project, s.PlanKey))
 	var run *core.Materialise
 	for _, a := range actions {
 		if m, ok := a.(core.Materialise); ok {
@@ -65,19 +66,28 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 		}
 	}
 	if run != nil || s.State == core.StateMaterialiseEscalated {
-		p.logErr(p.startPlan(s, run))
+		_, err := p.startPlan(s, run, seen)
+		p.logErr(err)
 	}
 }
+
+// afterHeartbeat makes a plan workflow wait until a materialise run of a lost
+// workflow can't write any more.
+func afterHeartbeat(in *MaterialiseInput) { in.Wait = true }
 
 // startPlan starts the plan's MaterialiseWorkflow, plan/<project>/<plan
 // key>, which lives until the plan is done or abandoned (TECHNICAL-SPEC
 // §6.1). Like an item workflow it outlives the project's run, so it is
-// abandoned when that run ends. Until it reads the plan, the proposal is
-// the version it has seen (work plan #159 D2).
-func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise) error {
+// abandoned when that run ends. seen is the plan version seen so far: the
+// proposal, for a plan nothing has read yet (work plan #159 D2). started is false when the
+// plan's workflow already runs.
+func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise, seen PlanSeen, opts ...func(*MaterialiseInput)) (started bool, err error) {
 	id := PlanWorkflowID(p.cfg.Name, s.PlanKey)
-	in := MaterialiseInput{Settings: p.cfg.Item, WorkflowID: id, Plan: s, Run: run, Seen: PlanSeen{Change: s.Proposal}}
+	in := MaterialiseInput{Settings: p.cfg.Item, WorkflowID: id, Plan: s, Run: run, Seen: seen}
 	in.Settings.Project = p.cfg.Name
+	for _, o := range opts {
+		o(&in)
+	}
 	cctx := workflow.WithChildOptions(p.ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:            id,
 		TaskQueue:             CoreQueue,
@@ -86,19 +96,19 @@ func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise) error {
 	})
 	f := workflow.ExecuteChildWorkflow(cctx, MaterialiseWorkflow, in)
 	if err := f.GetChildWorkflowExecution().Get(p.ctx, nil); err != nil {
-		var started *temporal.ChildWorkflowExecutionAlreadyStartedError
+		var already *temporal.ChildWorkflowExecutionAlreadyStartedError
 		var running *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &started) || errors.As(err, &running) {
-			return nil // that workflow already owns the plan
+		if errors.As(err, &already) || errors.As(err, &running) {
+			return false, nil // that workflow already owns the plan
 		}
-		return err
+		return false, err
 	}
 	workflow.Go(p.ctx, func(ctx workflow.Context) {
 		if err := f.Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Error("plan workflow failed", "plan", s.PlanKey, "error", err)
 		}
 	})
-	return nil
+	return true, nil
 }
 
 // planState updates the project's copy of a plan from its workflow. A plan

@@ -294,6 +294,78 @@ func TestLiveFR15AC3_ARepeatedRemoveGivesTheSlotToTheOther(t *testing.T) {
 	}, state)
 }
 
+// TestLiveFR12AC1_ARemovedProjectsItemContinuesOnceItIsBack (#705): gadgets is
+// removed while its item's stage runs, and is added again with init. Its item, still
+// labelled in-progress, gets a new run with the next claim number, and no
+// earlier than the old handler can be gone. Then gadgets' project workflow alone
+// is lost: the next one learns of the running item and starts no second run.
+func TestLiveFR12AC1_ARemovedProjectsItemContinuesOnceItIsBack(t *testing.T) {
+	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
+		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
+	}
+	two := newTwoRepos(t, waits)
+	two.ready(t)
+	serverOut, workerOut := two.start(t)
+	state := two.lookAt(t, serverOut, workerOut)
+	eventually(t, "both stages run", 2*time.Minute, func() bool {
+		return two.starts("gadgets") == 1 && two.starts("widgets") == 1
+	}, state)
+
+	code, out, errs := cli(t, "project", "remove", "--config", two.cfg, "--yes", "gadgets")
+	if code != 0 || !strings.Contains(out, "The server dropped gadgets.") {
+		t.Fatalf("project remove: exit %d\n%s\n%s", code, out, errs)
+	}
+	eventually(t, "the worker closes gadgets", time.Minute, func() bool {
+		return strings.Contains(workerOut.String(), "closed project gadgets") && !two.alive(t, "gadgets")
+	}, state)
+	back := time.Now()
+	two.initGadgets(t)
+	eventually(t, "gadgets' item runs again", 4*time.Minute, func() bool { return two.starts("gadgets") == 2 }, state)
+	if d := time.Since(back); d < 2*time.Minute {
+		t.Errorf("the run started %v after the project was back, want 2 minutes or more", d)
+	}
+	runs, err := two.db.Runs(context.Background(), "gadgets", "2")
+	if err != nil || len(runs) != 2 || !strings.HasPrefix(runs[1].RunID, "item/gadgets/2#2:implement:") {
+		t.Errorf("runs of gadgets' item: %+v, %v, want the second one of claim 2", runs, err)
+	}
+
+	c, err := dialTemporal(loadDep(t, two.cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := c.TerminateWorkflow(ctx, workflows.ProjectID("gadgets"), "", "the test loses it"); err != nil {
+		t.Fatal(err)
+	}
+	lp, err := loadProject(two.cfg, "gadgets")
+	if err != nil || lp.prof == nil {
+		t.Fatalf("gadgets' profile: %v %v", err, lp.profErr)
+	}
+	if err := startProject(ctx, c, serverConfig("gadgets", lp.prof, 0)); err != nil { // as server start does
+		t.Fatal(err)
+	}
+	eventually(t, "gadgets learns of its running item", time.Minute, func() bool {
+		v, err := c.QueryWorkflow(ctx, workflows.ProjectID("gadgets"), "", workflows.QueryState)
+		if err != nil {
+			return false // not started yet
+		}
+		var view workflows.ProjectView
+		if err := v.Get(&view); err != nil {
+			t.Fatal(err)
+		}
+		_, ok := view.State.Items["2"]
+		return ok
+	}, state)
+	if two.starts("gadgets") != 2 || !two.alive(t, "gadgets") {
+		t.Errorf("gadgets' run was touched\n%s", state())
+	}
+	if two.starts("widgets") != 1 || !two.alive(t, "widgets") {
+		t.Errorf("widgets' run was touched\n%s", state())
+	}
+}
+
 // TestLiveFR15AC6_AnEntryDeletedByHandEndsItsRun (#665 D18): the worker ends the
 // project's stage, which counts as a crash. When the entry is back the worker
 // opens the project again, with no restart, and the item goes on.

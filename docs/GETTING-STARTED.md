@@ -293,7 +293,7 @@ You can also leave review comments on the pull request yourself. Each one blocks
 - **The daily limit.** When `limits.daily_agent_runs` (default 20) is reached, items that need an agent run go to `waiting_limit` until the day boundary in your `timezone`, then continue on their own. If you raise `limits.daily_agent_runs` or `limits.daily_spend` past what the day has used and restart the server or reload the profile (see [Changing the profile](#changing-the-profile)), they continue at once. Lowering a limit never stops a stage that is already running.
 - **Your AI provider's usage limit.** If a stage fails because the provider says its usage or rate limit is reached and when it resets, the run uses no retry. The item goes to `waiting_limit` with the reason `provider_limit`, and the board shows the scope and when the wait ends. The project starts no other run that uses the same scope until then, and you're notified once. At the reset the item carries on. `agent-loop item resume <issue>` ends that one item's wait early. If an item's waits add up to more than `limits.provider_wait` (default 7 days), it escalates with `provider_limit`.
 
-Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels.
+Other controls: `agent-loop item pause|resume|abort <issue>`, `agent-loop project pause|resume <project>`, `agent-loop pause|resume` for the whole deployment, or the `paused` and `aborted` labels. After an upgrade, `agent-loop restart <workflow>` gets work going that the new version couldn't take over (§8).
 
 ### Removing a project
 
@@ -303,7 +303,11 @@ To stop running a project, remove it with agent-loop rather than by editing `dep
 agent-loop project remove <project>
 ```
 
-It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments, and running `agent-loop init` in the repository again sets the project up with the same apps. It doesn't start the items that were in progress (#705): on each of those issues, remove `in-progress` (and `needs-owner` or `paused`, if it has one) and add `ready`. The loop then claims the issue again, and uses the pull request it already has. A mint or plan that was running isn't started again. After it stops the work, the command has the running server drop the project, and the workers close it within 15 seconds: they stop polling for it and revoke its GitHub tokens. Nothing needs a restart, and the other projects' runs go on. `--yes` skips the question.
+It lists the project's running workflows (the project, its items, its mint and its plans), asks, stops them and removes `[projects.<project>]` from the deployment config. It doesn't touch the project's issues, pull requests or branches: items keep their labels and comments. Then it has the running server drop the project, and the workers close it within 15 seconds: they stop polling for it and revoke its GitHub tokens. Nothing needs a restart, and the other projects' runs go on. `--yes` skips the question.
+
+To run the project again, run `agent-loop init` in its repository again, with the same project name, and let it load the project (§5, "Several projects"). About 2 minutes after the server has loaded it, each issue the loop had in progress continues from its last finished stage, with a comment that says so. You don't change any label. An issue that was paused, aborted, blocked or waiting for you stays that way until you act on it, and one whose pull request you merged or closed meanwhile is finished or handed to you. If you closed the issue, assigned it to someone or removed `in-progress` meanwhile, the loop ends its claim and removes its labels. An open plan proposal, or a plan whose issues weren't all created yet, continues too. A `mint` that was running doesn't: run it again. The project itself starts unpaused. An issue that only has the label `in-progress`, without the loop's own claim comment, is left alone: give it `ready` instead.
+
+A project that is running does the same for an issue whose own run failed or was stopped: it takes the issue up again at its next full check (every 10 minutes by default), with the same comment.
 
 If the server answers but can't drop the project, the command says so and exits 1. Run `agent-loop project reload <project>` to try that part again.
 
@@ -803,52 +807,37 @@ new version. It prints each move, and `agent-loop log <issue>` records it:
 moved item/my-project/42 from 0.6.0 to 0.7.0
 ```
 
-One the new version can't take over stays on its old version. The server prints it on every start,
-with the step that didn't replay, and notifies you once:
+One the new version can't take over stays on its old version and gets no further. This is rare. The
+server prints it on every start, with the step that didn't replay and the command that gets it going, and
+notifies you once:
 
 ```text
-can't move item/my-project/42 from build 0.6.0 to 0.7.0: its history doesn't replay on 0.7.0: <event>. Run an agent-loop 0.6.0 worker until it ends, or abort it (agent-loop item abort 42).
+can't move item/my-project/42 from build 0.6.0 to 0.7.0: its history doesn't replay on 0.7.0: <event>. To continue the item from its last completed stage, run agent-loop restart item/my-project/42. To abort it, run agent-loop item abort --project my-project 42.
 ```
 
-It then waits on the board as `build 0.6.0`, in place of any other wait, and the other items go on. To list
-everything that waits for a version no healthy worker runs, without the server:
+It also waits on the board as `build 0.6.0`, in place of any other wait. A worker of the old version
+can't help, because only the server moves work forward. The server never restarts it by itself, because an
+agent run in progress at that moment is lost and done again. With the server and a worker running, run the
+command that the message names:
+
+| What is stuck | Command | What happens |
+|---|---|---|
+| An item | `agent-loop restart item/my-project/42` | After about 2 minutes the issue continues from its last completed stage, on the pull request it has. Its review rounds and approvals are kept |
+| An item you don't want any more | `agent-loop item abort --project my-project 42` | After about 2 minutes the issue gets the label `aborted`, as with any abort (§6) |
+| A plan whose issues are being created | `agent-loop restart plan/my-project/<plan>` | After about 2 minutes it goes on. Issues it already created aren't created again |
+| A mint | `agent-loop restart mint/my-project` | The mint ends. Wait 2 minutes, then run `agent-loop mint my-project` again. If the ended mint had already opened its plan pull request, `mint` names it: close that first |
+
+An issue that was paused, aborted or waiting for you stays that way after the restart, even if you removed
+its label while it was stuck. The loop's comment on it says which label to remove.
+
+Nothing else of the project stops. `restart` refuses work that isn't stuck, and if it reports a failure,
+run the same command again. To list everything that waits for another version, without the server:
 
 ```bash
-agent-loop host check   # exits 1 while anything waits for an old build
+agent-loop host check   # exits 1 while anything waits for another version
 ```
 
-A worker from before 0.5.0 doesn't record its version, so while one runs, the board shows no
-`build` waits.
-
 Running a second `server start` moves nothing twice and notifies nothing again.
-
-#### An item that can't be moved
-
-**Don't follow the message's advice: neither part of it works** (#704). A worker of the old version doesn't
-take the item further, although `build 0.6.0` then leaves the board and `host check` finds nothing.
-`agent-loop item abort <issue>` prints `Sent abort`, and the item stays as it is.
-
-What works is to set the project up again. This stops all of its work at once, not only the stuck item, so let
-its other items finish first. To keep new ones from starting meanwhile, take `ready` off their issues.
-
-1. Remove the project, with the server and the workers running:
-
-   ```bash
-   agent-loop project remove my-project
-   ```
-
-2. Set it up again in its repository, and answer `y` when `init` asks to have the server load it:
-
-   ```bash
-   cd ~/code/my-project
-   agent-loop init
-   ```
-
-3. On each issue that was in progress, remove the label `in-progress` (and `needs-owner` or `paused`, if it has
-   one) and add `ready`. Until you do, the board keeps showing the item as it was, and nothing runs. The loop
-   then claims the issue again.
-
-A mint or plan that can't be moved is stopped in the same way. Start a mint again with `agent-loop mint my-project`.
 
 ### Upgrading from 0.6.0
 
@@ -933,7 +922,6 @@ keeps the project it noted at its first start, and takes only that one's work fr
 
 | Symptom | Check |
 |---|---|
-| Issues keep `in-progress` and nothing runs after you removed a project and set it up again | The loop doesn't start them by itself. On each one, remove `in-progress` and add `ready` (§6, "Removing a project") |
 | Nothing gets picked | Run `agent-loop run --dry-run <project>`: it gives the rule that excludes each issue |
 | `init` stops at rulesets | The repository's plan doesn't support rulesets on private repositories. agent-loop needs them to keep outside commits off the agent branches |
 | You get a `tracker_events_missed` notification | The server was away so long that GitHub no longer lists every issue change since its last poll. The loop read the running items again, so closed and assigned issues are handled. Any label change you made on a running issue in that time was missed: pause, resume, abort, release (`in-progress` or `aborted` removed), escalate (`needs-owner` added) and unblock (`blocked` removed). Check `agent-loop board`, and make the change again: undo it and repeat it on the issue, or use `agent-loop item pause\|resume\|abort <issue>`. Assigning the issue to a person also releases it |
@@ -949,5 +937,5 @@ keeps the project it noted at its first start, and takes only that one's work fr
 | Every change escalates as untrusted, or `project validate` reports `ruleset_bypass_unverified` | A ruleset changed since your login last read its bypass list, which the loop app can't see. Run `agent-loop project validate --owner-login <project>` (or `agent-loop init`) to check and record it, then resume the escalated issues |
 | macOS asks for your password to let agent-loop use a key, or `server start` says the Keychain items trust a different build | The build isn't signed, or the items trust an older one. Run `agent-loop sign`, then `agent-loop init` (see "Keychain trust" in §2) |
 | `server start` says workflows of projects that aren't registered are still running | A project was removed from `deployment.toml` while its work was running. Run the `agent-loop project remove <project>` it names, then start the server again (§6, "Removing a project") |
-| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It is pinned to an older version that no worker runs, and the new version can't take it over. Running a worker of that version or aborting the item doesn't help. Set the project up again (§8, "An item that can't be moved") |
+| An item, mint or plan waits with `build <id>` on the board, or `server start` says it can't move a workflow | It started on an older version, and the new version can't take it over. Run the command that `agent-loop host check` lists for it: `agent-loop restart <workflow>`, or for an item you don't want any more `agent-loop item abort <issue>` (§8, "Upgrading") |
 | Something drifted (labels, apps, ruleset) | `agent-loop init --check` reports it, and `agent-loop init` repairs it |

@@ -42,6 +42,22 @@ func (t TemporalWorkflows) Signal(ctx context.Context, id, name string, arg any)
 	return notFound(t.Client.SignalWorkflow(ctx, id, "", name, arg))
 }
 
+// Run describes the workflow's latest run.
+func (t TemporalWorkflows) Run(ctx context.Context, id string) (Run, error) {
+	r, err := workflows.DescribeRun(ctx, t.Client, id)
+	return r, notFound(err)
+}
+
+// End terminates one run of a workflow. A run that ended already is no
+// error, so an End can be repeated.
+func (t TemporalWorkflows) End(ctx context.Context, id, runID, reason string) error {
+	err := notFound(t.Client.TerminateWorkflow(ctx, id, runID, reason))
+	if errors.Is(err, ErrNotRunning) {
+		return nil
+	}
+	return err
+}
+
 // QueryProject queries the project workflow's state.
 func (t TemporalWorkflows) QueryProject(ctx context.Context, project string) (workflows.ProjectView, error) {
 	var v workflows.ProjectView
@@ -54,11 +70,12 @@ func (t TemporalWorkflows) QueryProject(ctx context.Context, project string) (wo
 
 // Mint sends the mint Update to the project's workflow and waits for its
 // answer (work plan #158 D1).
-func (t TemporalWorkflows) Mint(ctx context.Context, project string) (workflows.MintReply, error) {
+func (t TemporalWorkflows) Mint(ctx context.Context, project string, req workflows.MintRequest) (workflows.MintReply, error) {
 	var r workflows.MintReply
 	h, err := t.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   workflows.ProjectID(project),
 		UpdateName:   workflows.UpdateMint,
+		Args:         []any{req},
 		WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {

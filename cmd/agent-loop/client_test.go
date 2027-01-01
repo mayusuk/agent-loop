@@ -42,6 +42,27 @@ type fakeWorkflows struct {
 	abandoned []string
 	// pinned answers Pinned (work plan #529).
 	pinned []api.PinnedWorkflow
+	// runs answers Run; a workflow not listed has none. ended records the
+	// runs End terminated.
+	runs  map[string]api.Run
+	ended []string
+}
+
+func (f *fakeWorkflows) Run(_ context.Context, id string) (api.Run, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.runs[id]
+	if !ok {
+		return r, api.ErrNotRunning
+	}
+	return r, nil
+}
+
+func (f *fakeWorkflows) End(_ context.Context, id, run, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ended = append(f.ended, id+"@"+run)
+	return nil
 }
 
 func (f *fakeWorkflows) Pinned(context.Context) ([]api.PinnedWorkflow, error) {
@@ -63,7 +84,7 @@ func (f *fakeWorkflows) PlanAbandon(_ context.Context, project, plan string) (wo
 	return r, nil
 }
 
-func (f *fakeWorkflows) Mint(_ context.Context, p string) (workflows.MintReply, error) {
+func (f *fakeWorkflows) Mint(_ context.Context, p string, _ workflows.MintRequest) (workflows.MintReply, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.mints[p]
@@ -106,6 +127,9 @@ func (f *fakeWorkflows) take() []signalled {
 	return s
 }
 
+// testBuild is the test server's build.
+const testBuild = "0.7.0"
+
 var testNow = time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 
 // testServer serves the API on a socket in a short temp directory (Unix
@@ -136,7 +160,7 @@ func testServerCaps(t *testing.T, caps map[string]map[contract.Stage][]string, p
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &api.Service{Workflows: wf, Projection: db, Now: func() time.Time { return testNow }}
+	svc := &api.Service{Workflows: wf, Projection: db, BuildID: testBuild, Now: func() time.Time { return testNow }}
 	for _, p := range projects {
 		svc.SetProject(p, api.Project{Config: workflows.ProjectConfig{Item: workflows.ItemSettings{StageCaps: caps[p]}}})
 	}

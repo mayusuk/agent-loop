@@ -17,6 +17,8 @@ type BoardRow struct {
 	// WorkflowID is the workflow that runs the item's claim, to match the
 	// row to the workflow's pinned build (TECHNICAL-SPEC §6.4 "Build wait").
 	WorkflowID string
+	// Claim is the number of that claim.
+	Claim int
 	// TimeInState is how long the item has been in State at the board's
 	// time, never negative.
 	TimeInState time.Duration
@@ -47,7 +49,7 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 			ORDER BY r.started_at DESC LIMIT 1), ''),
 		(SELECT CASE WHEN r.host = '' THEN r.caps END FROM stage_runs r
 			WHERE r.project = items.project AND r.item = items.item AND r.ended_at = 0
-			ORDER BY r.started_at DESC LIMIT 1), workflow_id FROM items
+			ORDER BY r.started_at DESC LIMIT 1), workflow_id, claim FROM items
 		WHERE (? = '' OR project = ?) AND state NOT IN (?, ?) AND released = 0
 		ORDER BY project, entered_at, item`,
 		project, project, string(core.StateMerged), string(core.StateClosed))
@@ -65,7 +67,7 @@ func (p *DB) Board(ctx context.Context, project string, now time.Time) ([]BoardR
 			caps    sql.NullString
 		)
 		if err := rows.Scan(&r.Project, &r.Item, &state, &r.Round, &r.RoundsAllowed, &r.Blocking,
-			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued, &caps, &r.WorkflowID); err != nil {
+			&r.Host, &entered, &r.NextAction, &r.WaitReason, &queued, &caps, &r.WorkflowID, &r.Claim); err != nil {
 			return nil, fmt.Errorf("projection: board: %w", err)
 		}
 		var err error

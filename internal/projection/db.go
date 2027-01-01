@@ -136,6 +136,8 @@ var schema = []string{
 		reason     TEXT   NOT NULL,
 		seq        BIGINT NOT NULL,
 		updated_at BIGINT NOT NULL,
+		labelled   TEXT   NOT NULL DEFAULT '[]',
+		seen       TEXT   NOT NULL DEFAULT '',
 		PRIMARY KEY (project, mint_id)
 	)`,
 }
@@ -208,6 +210,13 @@ func (p *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := addColumn(ctx, tx, "stage_runs", "caps", "TEXT"); err != nil {
+		return err
+	}
+	// From 0.7.0 (work plan #705 D10).
+	if err := addColumn(ctx, tx, "plans", "labelled", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := addColumn(ctx, tx, "plans", "seen", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	var v int

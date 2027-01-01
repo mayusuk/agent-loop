@@ -162,6 +162,8 @@ func (a *Activities) statusText(item string, act core.PostStatus) string {
 		if act.Stage != "" {
 			b.WriteString(" Stage: " + string(act.Stage) + ".")
 		}
+	case contract.EventClaim:
+		b.WriteString(claimText(act))
 	case contract.EventBlocked:
 		b.WriteString("agent-loop is waiting: the item is blocked")
 		if act.Dependency != "" {

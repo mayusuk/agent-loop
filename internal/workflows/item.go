@@ -93,6 +93,13 @@ type ItemInput struct {
 	Claim      int
 	State      *core.ItemState `json:",omitempty"`
 	Pending    []ItemSignal    `json:",omitempty"`
+	// Missing: the item was claimed before and its workflow was gone, so the
+	// run takes it up again (missing.go). Claim is then set from the item's
+	// records.
+	Missing bool `json:",omitempty"`
+	// Abort: the owner aborted the item while its lost run was stuck
+	// (restart.go), so the run that takes it up aborts it.
+	Abort bool `json:",omitempty"`
 }
 
 // ItemView is the item query's answer, for the board (TECHNICAL-SPEC
@@ -218,7 +225,19 @@ func ItemWorkflow(ctx workflow.Context, in ItemInput) error {
 	} else {
 		var st core.Started
 		req := LoadRequest{WorkflowID: in.WorkflowID, Item: in.Item, Claim: in.Claim}
-		if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.LoadItem, req).Get(ctx, &st); err != nil {
+		if in.Missing {
+			rep, err := w.loadMissing(req)
+			if err != nil {
+				return err
+			}
+			if !rep.Claimed {
+				w.end(reasonNotClaimed)
+				return nil
+			}
+			st = rep.Started
+			st.Missing.Aborted = st.Missing.Aborted || in.Abort
+			w.in.Claim = st.Claim
+		} else if err := workflow.ExecuteActivity(w.coreCtx(ctx), acts.LoadItem, req).Get(ctx, &st); err != nil {
 			return err
 		}
 		st.Time = workflow.Now(ctx)

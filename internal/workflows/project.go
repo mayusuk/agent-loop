@@ -108,12 +108,24 @@ type ProjectState struct {
 	// refuse, once (work plan #178 D7). Only an item on code before #637
 	// signals it; any other sends it with its request (AdmitRequest.Bypass).
 	HoldBypass []string `json:",omitempty"`
+	// LostMint is set when the owner ended a mint that couldn't move to the
+	// server's build, until the next mint is known to open no second
+	// proposal (restart.go).
+	LostMint *LostMint `json:",omitempty"`
+	// MintSlots: what the lost mint held or waited for isn't freed yet.
+	MintSlots bool `json:",omitempty"`
+	// Restarts are the items and plans whose stuck run the owner ended and
+	// whose new run isn't started yet (restart.go).
+	Restarts []RestartSignal `json:",omitempty"`
 	// ConfigHash names the config the project runs with (ConfigHash), and
 	// ConfigApplied is when the project took it: at a start, or at a config
 	// signal that changed it (TECHNICAL-SPEC §10, work plan #532 D4). The
 	// board shows both.
 	ConfigHash    string    `json:",omitempty"`
 	ConfigApplied time.Time `json:",omitzero"`
+	// Fresh: the project started with no state and hasn't read its claimed
+	// items and unfinished plans yet (missing.go).
+	Fresh bool `json:",omitempty"`
 }
 
 // ConfigSignal is the config signal's payload: the whole ProjectConfig as
@@ -175,11 +187,11 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	// The mint Update handler is set before anything blocks, so a mint
 	// sent as the workflow starts is not rejected as unknown; it waits
 	// until the state is built (review R7).
-	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context) (MintReply, error) {
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context, req MintRequest) (MintReply, error) {
 		if err := workflow.Await(ctx, func() bool { return p.ready }); err != nil {
 			return MintReply{}, err
 		}
-		return p.mint(ctx)
+		return p.mint(ctx, req)
 	}); err != nil {
 		return err
 	}
@@ -221,6 +233,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	queued := workflow.GetSignalChannel(ctx, SignalSlotQueued)
 	providerWait := workflow.GetSignalChannel(ctx, SignalProviderWait)
 	config := workflow.GetSignalChannel(ctx, SignalConfig)
+	restart := workflow.GetSignalChannel(ctx, SignalRestart)
 	// rearm sets the timers whose settings a config signal changed; it is
 	// set once the timers exist.
 	var rearm func(old ProjectConfig)
@@ -250,6 +263,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				}
 				p.slotReleased(rel)
 			}
+			p.freeLostMint()
 			p.admit(r)
 		case spent:
 			var s SpendReport
@@ -333,10 +347,16 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			if p.configSignal(s) {
 				rearm(old)
 			}
+		case restart:
+			var s RestartSignal
+			if !recv(ctx, c, &s, async) {
+				return false
+			}
+			p.restart(s)
 		}
 		return true
 	}
-	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config}
+	channels := []workflow.ReceiveChannel{admit, spent, ended, pause, dpause, mintEnded, planState, released, granted, queued, providerWait, p.childEnded, config, restart}
 
 	pollEvery := orDuration(in.Config.PollInterval, DefaultPollInterval)
 	superEvery := orDuration(in.Config.SupervisorInterval, DefaultSupervisorInterval)
@@ -364,6 +384,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 		}
 	}
 	if in.State == nil {
+		p.st.Fresh = true
 		p.pass(false)
 	}
 	for {
@@ -383,6 +404,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, p.loc).Sub(now))
 		})
 		sel.Select(ctx)
+		p.freeLostMint()
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			if reconcile {
 				p.pass(true)
@@ -618,8 +640,13 @@ func (p *projectWF) signal(item string, s ItemSignal) {
 }
 
 // pass is one supervisor pass (TECHNICAL-SPEC §6.2): poll and route, on a
-// full pass reconcile, then pick and claim.
+// full pass reconcile, then pick and claim. A full pass, and the first pass
+// of a project with no state, also starts the runs that are missing, before
+// the pick so that the items already claimed come first.
 func (p *projectWF) pass(full bool) {
+	if len(p.st.Restarts) > 0 {
+		p.finishRestarts() // what failed when the signal came
+	}
 	ctx := p.coreCtx()
 	var rep PollReport
 	req := PollRequest{Cursors: p.st.Cursors, Items: p.itemIDs(), Proposals: p.openProposals(), Watch: p.watchedPlans()}
@@ -647,6 +674,13 @@ func (p *projectWF) pass(full bool) {
 			}
 		}
 	}
+	if (full || p.st.Fresh) && workflow.GetVersion(p.ctx, startMissingVersion, workflow.DefaultVersion, 1) >= 1 {
+		ok := p.startMissing()
+		if p.st.Fresh && (!ok || !p.startPlans()) {
+			return // the WIP in use isn't known yet: the next pass tries again
+		}
+	}
+	p.st.Fresh = false
 	p.pick()
 }
 
@@ -708,14 +742,20 @@ var ErrItemRunning = errors.New("workflows: the item's workflow is already runni
 // (TECHNICAL-SPEC §6.1): a running workflow with that ID refuses the start,
 // and a closed one doesn't. The item workflow outlives the project's run
 // (continue-as-new), so it is abandoned, not cancelled, when that run ends.
-func (p *projectWF) startItem(plan ClaimPlanReport) error {
+func (p *projectWF) startItem(plan ClaimPlanReport) error { return p.startWorkflow(p.itemInput(plan)) }
+
+func (p *projectWF) itemInput(plan ClaimPlanReport) ItemInput {
 	in := ItemInput{
 		Settings: p.cfg.Item, WorkflowID: plan.Plan.WorkflowID, Item: plan.Plan.Item,
 		ItemURL: plan.URL, ItemType: plan.ItemType, Claim: plan.Plan.Claim,
 	}
 	in.Settings.Project = p.cfg.Name
+	return in
+}
+
+func (p *projectWF) startWorkflow(in ItemInput) error {
 	cctx := workflow.WithChildOptions(p.ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:            plan.Plan.WorkflowID,
+		WorkflowID:            in.WorkflowID,
 		TaskQueue:             CoreQueue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
 		ParentClosePolicy:     enumspb.PARENT_CLOSE_POLICY_ABANDON,
@@ -725,19 +765,19 @@ func (p *projectWF) startItem(plan ClaimPlanReport) error {
 		var started *temporal.ChildWorkflowExecutionAlreadyStartedError
 		var running *serviceerror.WorkflowExecutionAlreadyStarted
 		if errors.As(err, &started) || errors.As(err, &running) {
-			return fmt.Errorf("%w: %s", ErrItemRunning, plan.Plan.WorkflowID)
+			return fmt.Errorf("%w: %s", ErrItemRunning, in.WorkflowID)
 		}
 		return err
 	}
-	p.st.Items[plan.Plan.Item] = RunningItem{WorkflowID: plan.Plan.WorkflowID, Claim: plan.Plan.Claim}
+	p.st.Items[in.Item] = RunningItem{WorkflowID: in.WorkflowID, Claim: in.Claim}
 	// An item workflow that ends without item_ended (it failed or was
 	// terminated) frees its agent-run slots when this run sees it end
 	// (work plan #161 D12).
 	workflow.Go(p.ctx, func(ctx workflow.Context) {
 		if err := f.Get(ctx, nil); err != nil {
-			workflow.GetLogger(ctx).Error("item workflow failed", "item", plan.Plan.Item, "error", err)
+			workflow.GetLogger(ctx).Error("item workflow failed", "item", in.Item, "error", err)
 		}
-		p.childEnded.Send(ctx, plan.Plan.WorkflowID)
+		p.childEnded.Send(ctx, in.WorkflowID)
 	})
 	return nil
 }
