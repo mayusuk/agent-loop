@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -102,6 +103,12 @@ func (h *Host) Proposals(ctx context.Context) ([]ports.Change, error) {
 		}
 	}
 	return out, nil
+}
+
+// OpenProposals returns the open plan proposals, oldest first (§8.3).
+func (h *Host) OpenProposals(ctx context.Context) ([]ports.Change, error) {
+	all, err := h.Proposals(ctx)
+	return slices.DeleteFunc(all, func(c ports.Change) bool { return c.State != ports.ChangeStateOpen }), err
 }
 
 // PlanAt reads the plan directory dir as of the latest base commit that

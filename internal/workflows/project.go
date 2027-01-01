@@ -112,6 +112,8 @@ type ProjectState struct {
 	// server's build, until the next mint is known to open no second
 	// proposal (restart.go).
 	LostMint *LostMint `json:",omitempty"`
+	// MintSlots: what the lost mint held or waited for isn't freed yet.
+	MintSlots bool `json:",omitempty"`
 	// Restarts are the items and plans whose stuck run the owner ended and
 	// whose new run isn't started yet (restart.go).
 	Restarts []RestartSignal `json:",omitempty"`
@@ -185,11 +187,11 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 	// The mint Update handler is set before anything blocks, so a mint
 	// sent as the workflow starts is not rejected as unknown; it waits
 	// until the state is built (review R7).
-	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context) (MintReply, error) {
+	if err := workflow.SetUpdateHandler(ctx, UpdateMint, func(ctx workflow.Context, req MintRequest) (MintReply, error) {
 		if err := workflow.Await(ctx, func() bool { return p.ready }); err != nil {
 			return MintReply{}, err
 		}
-		return p.mint(ctx)
+		return p.mint(ctx, req)
 	}); err != nil {
 		return err
 	}
@@ -261,6 +263,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 				}
 				p.slotReleased(rel)
 			}
+			p.freeLostMint()
 			p.admit(r)
 		case spent:
 			var s SpendReport
@@ -401,6 +404,7 @@ func ProjectWorkflow(ctx workflow.Context, in ProjectInput) error {
 			day = workflow.NewTimer(tctx, core.NextDayBoundary(now, p.loc).Sub(now))
 		})
 		sel.Select(ctx)
+		p.freeLostMint()
 		if reconcile || workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			if reconcile {
 				p.pass(true)

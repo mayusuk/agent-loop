@@ -415,6 +415,19 @@ type RestartSignal struct {
 	Abort      bool `json:",omitempty"`
 }
 
+// MintRequest is the owner's mint (UpdateMint). Ended is the last mint's run
+// when it was terminated: a restart that stopped after it ended the run told
+// the project nothing (#704 D9).
+type MintRequest struct {
+	Ended *EndedMint `json:",omitempty"`
+}
+
+// EndedMint is a mint run that was ended from outside, and when.
+type EndedMint struct {
+	RunID string
+	At    time.Time
+}
+
 // PauseSignal sets or clears a pause.
 type PauseSignal struct{ Paused bool }
 

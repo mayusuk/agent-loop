@@ -511,7 +511,8 @@ func (p *projectWF) startPlans() bool {
 			_, err := p.startPlan(s, nil, u.Seen)
 			p.logErr(err)
 		case core.StateMaterialising:
-			p.logErr(p.materialiseAgain(s, u.Seen))
+			_, err := p.materialiseAgain(s, u.Seen)
+			p.logErr(err)
 		default:
 			p.st.Plans = append(p.st.Plans, s)
 			if u.Merged != nil {
@@ -536,17 +537,18 @@ func (p *projectWF) keepPlan(s core.PlanState) {
 
 // materialiseAgain runs a materialise whose workflow is gone once more, as
 // after a crash (FR-16 AC1). Materialise creates each item once (FR-17 AC3);
-// the new workflow waits, so that two runs never create side by side.
-func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) error {
+// the new workflow waits, so that two runs never create side by side. started
+// is false when a workflow of the plan runs already.
+func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) (started bool, err error) {
 	lost := s
 	lost.Run = &core.PlanRun{Stage: core.StageMaterialise, Attempt: 1, RunID: "lost"}
 	next, actions := core.DecidePlan(lost, core.StageCrashed{At: core.At{Time: workflow.Now(p.ctx)}, RunID: lost.Run.RunID}, p.cfg.Item.Policy)
 	i := slices.IndexFunc(actions, func(a core.Action) bool { _, ok := a.(core.Materialise); return ok })
 	if i < 0 {
-		return nil
+		return false, nil
 	}
 	run := actions[i].(core.Materialise)
-	started, err := p.startPlan(next, &run, seen, afterHeartbeat)
+	started, err = p.startPlan(next, &run, seen, afterHeartbeat)
 	if !started {
 		next = s // its workflow runs: the next plan_state signal updates it
 	}
@@ -554,7 +556,7 @@ func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) error {
 	if started {
 		planActions(p.ctx, p.cfg.Name, next, seen, actions, "", PlanWorkflowID(p.cfg.Name, next.PlanKey))
 	}
-	return err
+	return started, err
 }
 
 // claimText is the comment of a claim that takes an item up again.

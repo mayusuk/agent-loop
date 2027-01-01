@@ -85,6 +85,9 @@ func ListPinned(ctx context.Context, c client.Client) ([]PinnedWorkflow, []Pinne
 type RunInfo struct {
 	RunID   string
 	Running bool
+	// Terminated: it was ended from outside, as a restart does, at Closed.
+	Terminated bool
+	Closed     time.Time
 	// BuildID is the build it is pinned to, as in PinnedWorkflow, or empty.
 	BuildID string
 }
@@ -97,7 +100,12 @@ func DescribeRun(ctx context.Context, c client.Client, id string) (RunInfo, erro
 	}
 	info := d.GetWorkflowExecutionInfo()
 	build, _ := pinnedBuild(info.GetVersioningInfo())
-	return RunInfo{RunID: info.GetExecution().GetRunId(), Running: info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, BuildID: build}, nil
+	r := RunInfo{RunID: info.GetExecution().GetRunId(), Running: info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, BuildID: build,
+		Terminated: info.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED}
+	if t := info.GetCloseTime(); t != nil {
+		r.Closed = t.AsTime()
+	}
+	return r, nil
 }
 
 // pinnedBuild is the build a workflow is pinned to in the agent-loop

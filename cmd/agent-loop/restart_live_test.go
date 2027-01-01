@@ -118,8 +118,8 @@ func (two *twoRepos) runOld(t *testing.T, c client.Client, dep *profile.Deployme
 // any of them, and its server says what to run for each.
 //
 // The restarted item is reviewed and merged on the same pull request, and the
-// restarted plan creates only what was missing. gadgets' item is aborted by a
-// command that had stopped after it ended the run: running it again finishes it.
+// restarted plan creates only what was missing. The commands for gadgets had
+// stopped after they ended the runs: running them again finishes them.
 func TestLiveFR12AC5_RestartOfWorkThatCantMove(t *testing.T) {
 	if os.Getenv("AGENT_LOOP_LIVE") != "1" {
 		t.Skip("live Temporal tests run only with AGENT_LOOP_LIVE=1")
@@ -211,11 +211,16 @@ func TestLiveFR12AC5_RestartOfWorkThatCantMove(t *testing.T) {
 	at := time.Now()
 	command(0, "Ended the stuck run of item/widgets/2.", "restart", "--config", two.cfg, "item/widgets/2")
 	listed("item/gadgets/2", "plan/gadgets/003-auth") // the other project isn't touched
-	command(0, "Ended the stuck run of plan/gadgets/003-auth.", "restart", "--config", two.cfg, "plan/gadgets/003-auth")
-	// As if the server had stopped after it ended the run.
-	if err := c.TerminateWorkflow(ctx, "item/gadgets/2", "", "agent-loop restart"); err != nil {
-		t.Fatal(err)
+	// As if the server had stopped after it ended the runs.
+	for _, id := range []string{"plan/gadgets/003-auth", "item/gadgets/2"} {
+		if err := c.TerminateWorkflow(ctx, id, "", "agent-loop restart"); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := workflows.DescribeRun(ctx, c, id); err != nil || r.Running || !r.Terminated || time.Since(r.Closed) > time.Minute {
+			t.Errorf("%s reads as %+v, %v", id, r, err)
+		}
 	}
+	command(0, "Ended the stuck run of plan/gadgets/003-auth.", "restart", "--config", two.cfg, "plan/gadgets/003-auth")
 	command(0, "Ended the stuck run of item/gadgets/2.", "item", "abort", "--config", two.cfg, "--project", "gadgets", "2")
 	eventually(t, "widgets' item has its new run", time.Minute, func() bool {
 		d, err := c.DescribeWorkflowExecution(ctx, "item/widgets/2", "")

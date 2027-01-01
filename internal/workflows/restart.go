@@ -11,7 +11,6 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/internal/core"
-	"github.com/mayusuk/agent-loop/internal/ports"
 )
 
 // This file is the project's side of `agent-loop restart` and of `item abort`
@@ -23,9 +22,11 @@ import (
 // the ended mint may still run and open a proposal.
 const ReasonMintStopping core.Reason = "mint_stopping"
 
-// LostMint is a mint whose run the owner ended.
+// LostMint is a mint whose run was ended from outside, until the next mint
+// starts.
 type LostMint struct {
-	// At is when the project heard of it.
+	RunID string
+	// At is when it ended, or when the project heard of it.
 	At time.Time
 }
 
@@ -132,18 +133,22 @@ func (p *projectWF) restartPlan(id, key string) {
 			}
 		}
 	}
-	p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
-	delete(p.planSent, key) // the new run has heard of no version yet
+	var started bool
 	var err error
 	switch u.Plan.State {
 	case core.StateMaterialising:
-		err = p.materialiseAgain(u.Plan, u.Seen)
+		started, err = p.materialiseAgain(u.Plan, u.Seen)
 	case core.StateMaterialiseEscalated:
-		if _, err = p.startPlan(u.Plan, nil, u.Seen); err == nil {
+		if started, err = p.startPlan(u.Plan, nil, u.Seen); err == nil {
 			p.keepPlan(u.Plan)
 		}
 	case core.StateMaterialised:
-		_, err = p.startPlan(u.Plan, nil, u.Seen)
+		// Only its tasks are left to close, which refuses no mint. The new run
+		// never tells the project that state, so a copy that was behind goes
+		// here (planState).
+		if started, err = p.startPlan(u.Plan, nil, u.Seen); err == nil {
+			p.st.Plans = slices.DeleteFunc(p.st.Plans, func(x core.PlanState) bool { return x.PlanKey == key })
+		}
 	default:
 		workflow.GetLogger(p.ctx).Info("restarted plan needs nothing more", "plan", key)
 	}
@@ -151,36 +156,60 @@ func (p *projectWF) restartPlan(id, key string) {
 		p.logErr(err)
 		return
 	}
+	if started {
+		// A newer run that a late signal finds keeps what it waits for.
+		p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
+		delete(p.planSent, key) // the new run has heard of no version yet
+	}
 	p.restarted(id)
 }
 
-// restartMint frees the minter and the agent-run slot of an ended mint. Only
-// the owner starts a mint (FR-9 AC1), so none is started here. A signal for
-// an older run than the one that runs now changes nothing.
+// restartMint hears of an ended mint by the signal.
 func (p *projectWF) restartMint(s RestartSignal) {
-	if m := p.st.Minting; m != nil && m.RunID != s.RunID {
+	p.lostMint(s.RunID, workflow.Now(p.ctx))
+	p.freeLostMint()
+}
+
+// lostMint frees the minter of a mint whose run was ended. It only sets state,
+// because the mint Update's handler calls it too: its slots are freed in the
+// main loop (freeLostMint). Only the owner starts a mint (FR-9 AC1), so none is started here. An
+// older run than the one that runs now changes nothing, and neither does a run
+// the project heard of before: its wait doesn't start again.
+func (p *projectWF) lostMint(runID string, at time.Time) {
+	if m := p.st.Minting; m != nil && m.RunID != runID {
+		return
+	}
+	if l := p.st.LostMint; l != nil && l.RunID == runID {
 		return
 	}
 	p.st.Minting = nil
-	p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == s.WorkflowID })
-	p.workflowEnded(s.WorkflowID)
-	p.st.LostMint = &LostMint{At: workflow.Now(p.ctx)}
+	p.st.MintSlots = true
+	p.st.LostMint = &LostMint{RunID: runID, At: at}
+}
+
+// freeLostMint frees what a lost mint held or waited for. The main loop calls
+// it before it admits anything, so the next mint's slot is never taken for the
+// lost one's.
+func (p *projectWF) freeLostMint() {
+	if !p.st.MintSlots {
+		return
+	}
+	p.st.MintSlots = false
+	id := MintWorkflowID(p.cfg.Name)
+	p.st.Held = slices.DeleteFunc(p.st.Held, func(r AdmitRequest) bool { return r.WorkflowID == id })
+	p.workflowEnded(id)
 }
 
 // lostMintCheck bounds the look for a proposal, so that the owner's command
 // gets an answer when GitHub or every worker is away.
 const lostMintCheck = 20 * time.Second
 
-// afterLostMint refuses a mint after a restart while the ended mint may
+// afterLostMint refuses a mint after a lost one while the ended mint may
 // still open a proposal, which its worker stops only at a heartbeat, and
 // then while a proposal is open that the project doesn't know: a new mint
 // has a branch and key of its own, so it would open a twin (FR-9 AC3).
 func (p *projectWF) afterLostMint(ctx workflow.Context) (MintReply, error) {
-	lost := p.st.LostMint
-	if lost == nil {
-		return MintReply{}, nil
-	}
-	if workflow.Now(ctx).Before(lost.At.Add(heartbeatTimeout)) {
+	if workflow.Now(ctx).Before(p.st.LostMint.At.Add(heartbeatTimeout)) {
 		return MintReply{Refused: ReasonMintStopping}, nil
 	}
 	var known []string
@@ -195,25 +224,22 @@ func (p *projectWF) afterLostMint(ctx workflow.Context) (MintReply, error) {
 	var stray string
 	if err := workflow.ExecuteActivity(actx, acts.StrayProposal, known).Get(ctx, &stray); err != nil {
 		return MintReply{}, temporal.NewApplicationError(
-			fmt.Sprintf("can't check whether the mint you restarted had opened a plan proposal, so nothing was started: %v. Try again", err), "restart")
+			fmt.Sprintf("can't check whether the mint that was stopped had opened a plan proposal, so nothing was started: %v. Try again", err), "restart")
 	}
 	if stray != "" {
 		return MintReply{Refused: core.ReasonOpenProposal, Proposal: stray}, nil
-	}
-	if p.st.LostMint == lost {
-		p.st.LostMint = nil
 	}
 	return MintReply{}, nil
 }
 
 // StrayProposal is an open plan proposal that isn't among known, or "".
 func (a *Activities) StrayProposal(ctx context.Context, known []string) (string, error) {
-	ps, err := a.Host.Proposals(ctx)
+	ps, err := a.Host.OpenProposals(ctx)
 	if err != nil {
 		return "", err
 	}
 	for _, c := range ps {
-		if c.State == ports.ChangeStateOpen && !slices.Contains(known, string(c.Ref)) {
+		if !slices.Contains(known, string(c.Ref)) {
 			return string(c.Ref), nil
 		}
 	}

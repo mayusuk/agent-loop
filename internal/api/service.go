@@ -36,7 +36,7 @@ type Workflows interface {
 	QueryDeployment(ctx context.Context) (workflows.DeploymentState, error)
 	// Mint sends the owner's mint Update to the project's workflow
 	// (FR-9 AC1, work plan #158 D1).
-	Mint(ctx context.Context, project string) (workflows.MintReply, error)
+	Mint(ctx context.Context, project string, req workflows.MintRequest) (workflows.MintReply, error)
 	// PlanAbandon sends the owner's abandon Update to the plan's workflow
 	// (FR-17 AC9, work plan #160 D1).
 	PlanAbandon(ctx context.Context, project, plan string) (workflows.PlanAbandonReply, error)
@@ -307,7 +307,7 @@ var MintRefusal = map[core.Reason]string{
 	core.ReasonMinterRunning:         "a mint is already running for the project",
 	core.ReasonOpenProposal:          "the project has an open plan proposal: merge or close it first",
 	core.ReasonMaterialiseUnfinished: "a materialise run hasn't finished: fix the plan, or abandon it with agent-loop plan abandon",
-	workflows.ReasonMintStopping:     "the mint you restarted may still be stopping: try again in 2 minutes",
+	workflows.ReasonMintStopping:     "the last mint was stopped and its agent may still run: try again in 2 minutes",
 	core.ReasonDailyLimit:            "the project's daily limit (agent runs or spend) is reached: try again after 00:00",
 }
 
@@ -317,7 +317,16 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 	if err := s.known(req.GetProject()); err != nil {
 		return nil, err
 	}
-	r, err := s.Workflows.Mint(ctx, req.GetProject())
+	// A restart that stopped after it ended the mint's run told the project
+	// nothing, or is still waiting to be read, so the mint brings it.
+	var mint workflows.MintRequest
+	switch last, err := s.Workflows.Run(ctx, workflows.MintWorkflowID(req.GetProject())); {
+	case err != nil && !errors.Is(err, ErrNotRunning):
+		return nil, status.Errorf(codes.Unavailable, "mint: reading the last mint: %v", err)
+	case err == nil && last.Terminated:
+		mint.Ended = &workflows.EndedMint{RunID: last.RunID, At: last.Closed}
+	}
+	r, err := s.Workflows.Mint(ctx, req.GetProject(), mint)
 	if err == nil && r.Refused == core.ReasonMinterRunning {
 		// A stuck mint never ends by itself.
 		if err := s.refuseStuck(ctx, r.WorkflowID); err != nil {
@@ -340,7 +349,7 @@ func (s *Service) Mint(ctx context.Context, req *apiv1.MintRequest) (*apiv1.Mint
 			why = string(r.Refused)
 		}
 		if r.Proposal != "" {
-			why = "the mint you restarted had already opened plan proposal " + r.Proposal + ": close it first"
+			why = "the mint that was stopped had already opened plan proposal " + r.Proposal + ": close it first"
 		}
 		return nil, status.Errorf(codes.FailedPrecondition, "mint refused (%s): %s", r.Refused, why)
 	}

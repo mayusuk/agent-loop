@@ -70,11 +70,12 @@ func (t TemporalWorkflows) QueryProject(ctx context.Context, project string) (wo
 
 // Mint sends the mint Update to the project's workflow and waits for its
 // answer (work plan #158 D1).
-func (t TemporalWorkflows) Mint(ctx context.Context, project string) (workflows.MintReply, error) {
+func (t TemporalWorkflows) Mint(ctx context.Context, project string, req workflows.MintRequest) (workflows.MintReply, error) {
 	var r workflows.MintReply
 	h, err := t.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   workflows.ProjectID(project),
 		UpdateName:   workflows.UpdateMint,
+		Args:         []any{req},
 		WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {

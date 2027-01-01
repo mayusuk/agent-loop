@@ -98,7 +98,17 @@ func (h *Host) openProposal(ctx context.Context, n ports.NewChange, key ports.Id
 // first: every pull request, kept to plan branches with the coder's
 // proposal record (§8.3, #157 D1).
 func (h *Host) Proposals(ctx context.Context) ([]ports.Change, error) {
-	q := url.Values{"state": {"all"}, "sort": {"created"}, "direction": {"asc"}}
+	return h.proposals(ctx, "all")
+}
+
+// OpenProposals returns the open plan proposals, oldest first (§8.3). Unlike
+// Proposals it doesn't page through every pull request there ever was.
+func (h *Host) OpenProposals(ctx context.Context) ([]ports.Change, error) {
+	return h.proposals(ctx, "open")
+}
+
+func (h *Host) proposals(ctx context.Context, state string) ([]ports.Change, error) {
+	q := url.Values{"state": {state}, "sort": {"created"}, "direction": {"asc"}}
 	ps, err := List[pullRequest](ctx, h.c, asLoop, h.c.RepoPath("/pulls"), q)
 	if err != nil {
 		return nil, err

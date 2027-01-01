@@ -33,8 +33,9 @@ type stuckRun struct {
 }
 
 // stuck returns the workflow's latest run when server start recorded that it
-// couldn't move it to this server's build, or nil. A run ended since counts
-// too, so that repeating a command that stopped halfway finishes it.
+// couldn't move it to this server's build, or nil. A run that was terminated
+// counts too, whatever build refused it, so that repeating a command that
+// stopped halfway finishes it, also after another upgrade (#704 D4).
 func (s *Service) stuck(ctx context.Context, id string) (*stuckRun, error) {
 	r, err := s.Workflows.Run(ctx, id)
 	if errors.Is(err, ErrNotRunning) {
@@ -47,7 +48,7 @@ func (s *Service) stuck(ctx context.Context, id string) (*stuckRun, error) {
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	if !refused {
+	if !refused && !r.Terminated {
 		return nil, nil
 	}
 	return &stuckRun{id: id, runID: r.RunID, from: from, running: r.Running}, nil

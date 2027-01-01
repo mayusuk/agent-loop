@@ -2,12 +2,14 @@ package workflows
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/mayusuk/agent-loop/contract"
@@ -297,31 +299,166 @@ func TestFR12AC5_ARestartedPlanHearsOfTheFix(t *testing.T) {
 	}
 }
 
-// What a restart does for a plan whose row and the project's copy differ: a
-// plan that ended without telling the project leaves the planning state, so
-// mint is allowed; a lost row is replaced by the copy.
+// What a restart does for each pair of a plan's row and the project's copy, of
+// which the one with the later decision counts (TECHNICAL-SPEC §6.3 "Restart",
+// work plan #704 D8). runs is how often materialise runs, and blocked whether
+// mint is refused an hour later: by a plan that still waits for the owner, and
+// by no other (FR-9 AC1).
 func TestFR12AC5_ARestartedPlanUsesWhatIsNewest(t *testing.T) {
-	t.Run("ended", func(t *testing.T) {
-		w, st, sig := stuckPlan(t, core.StatePlanAbandoned, "")
-		st.Plans[0].State = core.StateMaterialiseEscalated
-		at := w.recordMaterialise(nil)
-		w.signalAt(time.Minute, SignalRestart, sig)
-		end := w.runProjectFrom(st)
-		if len(at.list()) != 0 || len(end.Plans) != 0 || len(end.Restarts) != 0 {
-			t.Errorf("attempts %v, plans %v, restarts %v, want none", at.list(), planList(end), end.Restarts)
+	const (
+		none = core.State("")
+		mat  = core.StateMaterialising
+		esc  = core.StateMaterialiseEscalated
+		done = core.StateMaterialised
+		gone = core.StatePlanAbandoned
+	)
+	for _, tc := range []struct {
+		row, own  core.State
+		ownLater  bool
+		runs      int
+		blocked   bool
+		untracked bool // the row is done and its tracking item is closed
+	}{
+		// The row is later, or as late: the lost run records each decision
+		// before it tells the project.
+		{row: mat, own: mat, runs: 1},
+		{row: mat, own: esc, runs: 1}, // the fix was decided, the copy still waits
+		{row: esc, own: mat, blocked: true},
+		{row: esc, own: esc, blocked: true},
+		{row: done, own: mat},
+		{row: done, own: esc},
+		{row: done, own: mat, untracked: true},
+		{row: gone, own: mat},
+		{row: gone, own: esc},
+		// The project has no copy: a plan whose tasks are left, or a project
+		// that lost its state.
+		{row: mat, own: none, runs: 1},
+		{row: esc, own: none, blocked: true},
+		{row: done, own: none},
+		{row: gone, own: none},
+		// The row is behind, because a decision couldn't be written.
+		{row: mat, own: mat, ownLater: true, runs: 1},
+		{row: mat, own: esc, ownLater: true, blocked: true},
+		{row: esc, own: mat, ownLater: true, runs: 1},
+		{row: esc, own: esc, ownLater: true, blocked: true},
+		{row: done, own: mat, ownLater: true, runs: 1},
+		{row: gone, own: mat, ownLater: true, runs: 1},
+		{row: gone, own: esc, ownLater: true, blocked: true},
+		// The projection was deleted.
+		{row: none, own: mat, runs: 1},
+		{row: none, own: esc, blocked: true},
+		{row: none, own: none},
+	} {
+		name := fmt.Sprintf("row %q, copy %q, copy later %v, tracking closed %v", tc.row, tc.own, tc.ownLater, tc.untracked)
+		t.Run(name, func(t *testing.T) {
+			w, st, sig := stuckPlan(t, tc.row, core.ReasonInvalidTaskList)
+			prop := ports.ChangeRef(st.Plans[0].Proposal)
+			if tc.row == done {
+				rep, err := w.materialise("003-auth", prop)
+				w.must(err)
+				w.rec.mu.Lock()
+				w.rec.plans[len(w.rec.plans)-1].Plan.Items = rep.Items
+				w.rec.mu.Unlock()
+				if tc.untracked {
+					w.must(w.f.CloseItem(fake.Loop, ports.ItemRef(rep.Tracking), ports.CloseCompleted))
+				}
+			}
+			w.rec.mu.Lock()
+			last := w.rec.plans[len(w.rec.plans)-1].Record.Seq
+			if tc.row == none {
+				w.rec.plans = nil
+			}
+			w.rec.mu.Unlock()
+			st.Plans[0].State, st.Plans[0].Seq = tc.own, last-1
+			if tc.own == esc {
+				st.Plans[0].Escalation = &core.PlanEscalation{Reason: core.ReasonInvalidTaskList, Stage: core.StageMaterialise}
+			}
+			if tc.ownLater {
+				st.Plans[0].Seq = last + 1
+			}
+			if tc.own == none {
+				st.Plans = nil
+			}
+			w.newEnv()
+			w.env.SetDetachedChildWait(false)
+			at := w.recordMaterialise(nil)
+			w.handle(contract.StageMint, minter("004-billing", validPlan("plans/004-billing", "004-billing")))
+			w.signalAt(time.Minute, SignalRestart, sig)
+			mint := w.mintAt(time.Hour)
+			end := w.runProjectFrom(st)
+			if got := len(at.list()); got != tc.runs || len(end.Restarts) != 0 {
+				t.Errorf("materialise ran %d times, want %d; restarts left %v", got, tc.runs, end.Restarts)
+			}
+			want := core.Reason("")
+			if tc.blocked {
+				want = core.ReasonMaterialiseUnfinished
+			}
+			mint.want(t, want)
+			titles := map[string]int{}
+			for _, it := range w.loopItems() {
+				if titles[it.Title]++; titles[it.Title] > 1 {
+					t.Errorf("item %q was created twice", it.Title)
+				}
+			}
+			if len(titles) != 3 && tc.runs > 0 {
+				t.Errorf("items %v, want both tasks and the tracking item", titles)
+			}
+		})
+	}
+}
+
+// While the plan's row can't be read, the restart and the plan stay in the
+// project's state, and a later pass finishes it.
+func TestFR12AC5_ARestartedPlanOutlastsTheProjectionBeingAway(t *testing.T) {
+	w, st, sig := stuckPlan(t, core.StateMaterialising, "")
+	w.newEnv()
+	w.env.SetDetachedChildWait(false)
+	fails := 2
+	w.env.OnActivity(acts.PlanLeft, mock.Anything, mock.Anything).Return(func(ctx context.Context, key string) (PlanLeft, error) {
+		if fails--; fails >= 0 {
+			return PlanLeft{}, temporal.NewNonRetryableApplicationError("database is locked", "test", nil)
+		}
+		return w.a.PlanLeft(ctx, key)
+	})
+	at := w.recordMaterialise(nil)
+	w.signalAt(time.Second, SignalRestart, sig)
+	w.at(2*time.Second, func() {
+		if pv := w.projectView(t); len(pv.State.Restarts) != 1 || len(pv.State.Plans) != 1 {
+			t.Errorf("restarts %v, plans %v, want both kept", pv.State.Restarts, planList(pv.State))
 		}
 	})
-	t.Run("no row", func(t *testing.T) {
-		w, st, sig := stuckPlan(t, core.StateMaterialising, "")
-		w.rec.mu.Lock()
-		w.rec.plans = nil
-		w.rec.mu.Unlock()
-		w.signalAt(time.Minute, SignalRestart, sig)
-		w.runProjectFrom(st)
-		if n := len(w.loopItems()); n != 3 {
-			t.Errorf("loop items %d, want 3", n)
+	end := w.runProjectFrom(st)
+	if got := at.list(); len(got) != 1 || len(end.Restarts) != 0 || fails >= 0 {
+		t.Errorf("materialise attempts %v, restarts %v, failures left %d", got, end.Restarts, fails)
+	}
+}
+
+// A repeat of the signal that arrives once the plan's new run exists takes
+// nothing from it, such as the admission it waits for while the project is
+// paused.
+func TestFR12AC5_ALateRestartLeavesTheNewerPlanRunAlone(t *testing.T) {
+	w, st, sig := stuckPlan(t, core.StateMaterialising, "")
+	w.standIn("", nil)
+	w.env.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ MaterialiseInput) error {
+		return workflow.Sleep(ctx, time.Hour)
+	}, workflow.RegisterOptions{Name: "MaterialiseWorkflow"})
+	var after ProjectState
+	w.env.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
+		p := &projectWF{ctx: ctx, cfg: w.cfg, st: *st, childEnded: workflow.NewChannel(ctx)}
+		if started, err := p.startPlan(st.Plans[0], nil, PlanSeen{}); err != nil || !started {
+			t.Errorf("the newer run: %v, %v", started, err)
 		}
-	})
+		p.st.Held = []AdmitRequest{{WorkflowID: sig.WorkflowID}}
+		p.restart(sig)
+		after = p.st
+		return workflow.Sleep(ctx, 2*time.Hour)
+	}, workflow.RegisterOptions{Name: "late"})
+	w.deployment()
+	w.env.ExecuteWorkflow("late")
+	w.must(w.env.GetWorkflowError())
+	if len(after.Held) != 1 || len(after.Restarts) != 0 || len(after.Plans) != 1 {
+		t.Errorf("held %v, restarts %v, plans %v, want what the newer run has", after.Held, after.Restarts, planList(after))
+	}
 }
 
 // FR-7 AC9, FR-12 AC4 (manual review), FR-13 AC5: a person's comment left while

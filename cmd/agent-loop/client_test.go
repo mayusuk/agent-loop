@@ -84,7 +84,7 @@ func (f *fakeWorkflows) PlanAbandon(_ context.Context, project, plan string) (wo
 	return r, nil
 }
 
-func (f *fakeWorkflows) Mint(_ context.Context, p string) (workflows.MintReply, error) {
+func (f *fakeWorkflows) Mint(_ context.Context, p string, _ workflows.MintRequest) (workflows.MintReply, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.mints[p]

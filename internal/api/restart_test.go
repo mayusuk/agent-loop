@@ -153,7 +153,7 @@ func TestFR10AC7_AbortEndsAStuckItem(t *testing.T) {
 // stuckMint is stuckService's Temporal with a project that says its mint runs.
 type stuckMint struct{ *stubWorkflows }
 
-func (stuckMint) Mint(context.Context, string) (workflows.MintReply, error) {
+func (stuckMint) Mint(context.Context, string, workflows.MintRequest) (workflows.MintReply, error) {
 	return workflows.MintReply{WorkflowID: "mint/p", Refused: core.ReasonMinterRunning}, nil
 }
 
@@ -172,5 +172,67 @@ func TestFR12AC5_CommandsNameTheRestartOfAStuckWorkflow(t *testing.T) {
 	wantErr(t, err, codes.FailedPrecondition, "stuck on build 0.4.0", "agent-loop restart mint/p")
 	if len(wf.ended) != 0 || len(wf.signals) != 0 {
 		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
+	}
+}
+
+// TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade (#704): a restart that
+// stopped after it ended the run is finished by the same command also when the
+// server has another build by then, for which nothing was refused.
+func TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade(t *testing.T) {
+	for _, id := range []string{"item/p/42", "mint/p", "plan/p/003-auth"} {
+		s, wf := stuckService(t)
+		wf.signalErr = errUnavailable
+		wantErr(t, restart(s, id), codes.Unavailable, "is ended", "Run the same command again")
+		wf.signalErr = nil
+		s.BuildID = "0.6.0"
+		if err := restart(s, id); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if want := []workflows.RestartSignal{{WorkflowID: id, RunID: "run-" + id}}; !reflect.DeepEqual(wf.restarts, want) || len(wf.ended) != 1 {
+			t.Errorf("%s: restarts %+v, ended %v", id, wf.restarts, wf.ended)
+		}
+	}
+}
+
+// askedMint records what each mint brings.
+type askedMint struct {
+	*stubWorkflows
+	asked *[]workflows.MintRequest
+}
+
+func (m askedMint) Mint(_ context.Context, _ string, req workflows.MintRequest) (workflows.MintReply, error) {
+	*m.asked = append(*m.asked, req)
+	return workflows.MintReply{WorkflowID: "mint/p"}, nil
+}
+
+// TestFR9AC3_MintBringsTheLastRunThatWasEnded (#704): after a restart that
+// stopped halfway, the owner's mint tells the project which run was ended and
+// when. A mint that runs, ended by itself or never was is not one, and when
+// Temporal can't say, nothing is started.
+func TestFR9AC3_MintBringsTheLastRunThatWasEnded(t *testing.T) {
+	s, wf := stuckService(t)
+	var asked []workflows.MintRequest
+	s.Workflows = askedMint{wf, &asked}
+	mint := func() error {
+		_, err := s.Mint(context.Background(), &apiv1.MintRequest{Project: "p"})
+		return err
+	}
+	ended := Run{RunID: "stuck", Terminated: true, Closed: hostsNow}
+	for _, r := range []*Run{{RunID: "r", Running: true}, {RunID: "r", Closed: hostsNow}, nil, &ended} {
+		delete(wf.runs, "mint/p")
+		if r != nil {
+			wf.runs["mint/p"] = *r
+		}
+		if err := mint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []workflows.MintRequest{{}, {}, {}, {Ended: &workflows.EndedMint{RunID: "stuck", At: hostsNow}}}; !reflect.DeepEqual(asked, want) {
+		t.Errorf("mints brought %+v, want %+v", asked, want)
+	}
+	wf.runErr = errUnavailable
+	wantErr(t, mint(), codes.Unavailable, "reading the last mint")
+	if len(asked) != 4 {
+		t.Errorf("a mint was sent though the last one couldn't be read")
 	}
 }

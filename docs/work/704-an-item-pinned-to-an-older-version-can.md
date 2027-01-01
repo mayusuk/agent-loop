@@ -50,15 +50,69 @@ An item, mint or plan that a new version can't take over can be got going again,
 
 ## Decisions
 
-- **D1** [gap] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 "Restart": a run is stuck when the last move recorded from it to the server's build is a refusal, and only such a run is ended. A later move to the same build that worked ends the refusal, which also stops `server start` from moving that run back. Why: the refusal is the only proof that the run can't go on, and a development build can have the same ID with other code.
+- **D1** [gap] PRODUCT-SPEC FR-12 AC5, TECHNICAL-SPEC §6.3 "Restart": a run is stuck when the last move recorded from it to the server's build is a refusal, and only such a run is ended. A later move to the same build that worked ends the refusal, which also stops `server start` from moving that run back. Why: the refusal is the only proof that the run can't go on, and a development build can have the same ID with other code. When a run was refused more than once, the latest refusal counts, and its build is the one shown. A run that was terminated already is taken up by the command whatever build refused it: there is nothing left to throw away.
 - **D2** [gap] PRODUCT-SPEC FR-11 AC4, TECHNICAL-SPEC §6.4 "Build wait", §11: every workflow on another build than the server's shows the build wait, whatever workers run, and so does a stuck one that couldn't be moved back. This replaces #529 D2 and D9 for the wait. A stuck row's next action, and `host check`'s last column, name the restart command; a workflow that wasn't found stuck is left to the next server start. `host check` still judges against its own build, so between an upgrade of the program and the server's restart it lists everything that the restart will move. Why: no worker runs workflows. Workers still record their builds, and nothing reads them for this any more.
 - **D3** [gap] TECHNICAL-SPEC §11: `item pause`, `item resume`, `plan abandon` and, for a stuck mint, `mint` are refused on a stuck workflow and name the command that helps. Why: they said "Sent" or timed out, and nothing would ever read them.
 - **D4** [gap] TECHNICAL-SPEC §6.3 "Restart", §11: the server checks the record and the project first, ends the run by its run ID, and then signals the project. A project that isn't loaded or doesn't run refuses the command with nothing ended. A repeat of a command that stopped halfway goes on from there. Why: the run ID keeps a newer run safe, and no work is ended that nobody would take up.
-- **D5** [gap] PRODUCT-SPEC FR-9 AC1, AC3, TECHNICAL-SPEC §6.3 "Restart": after a mint was restarted, `mint` is refused for 2 minutes (`mint_stopping`), and then while a plan proposal is open that the project doesn't know (`open_proposal`, naming it). When GitHub can't be asked within 20 seconds it fails and starts nothing. Why: the ended mint's agent can still open its proposal until its worker's next heartbeat, and the next mint has other keys, so it would open a twin.
+- **D5** [gap] PRODUCT-SPEC FR-9 AC1, AC3, TECHNICAL-SPEC §6.3 "Restart": after a mint was restarted, `mint` is refused for 2 minutes (`mint_stopping`), and then while a plan proposal is open that the project doesn't know (`open_proposal`, naming it). When GitHub can't be asked within 20 seconds it fails and starts nothing. These checks come last in FR-9 AC1's order, after `daily_limit`, because the other refusals say what the owner has to do first. They read the open proposals only, through a new `OpenProposals` of the code host (INTEGRATION-SPEC §8.3). Why: the ended mint's agent can still open its proposal until its worker's next heartbeat, and the next mint has other keys, so it would open a twin.
 - **D6** [gap] TECHNICAL-SPEC §6.3 "The refusal": the texts of the refusal, of the commands' output and of `host check`, as the specs now have them. The abort in the refusal names the project. Why: an item key can be on two boards.
 
 - **D7** [gap] TECHNICAL-SPEC §6.3 "Restart": the project keeps a restarted item or plan in its state until the new run is started, and tries again at each pass. An item whose claim no longer stands starts nothing and gives back what it held. An abort for an item that a full pass already took up goes to the newer run. Why: the run is ended by then, so a start that GitHub or the projection refuses must not be lost, and the owner shouldn't have to repeat the command for it.
-- **D8** [gap] TECHNICAL-SPEC §6.2 "Missing runs", §6.3 "Restart": a plan restarts from its row in `plans` or the project's copy, whichever has the later decision, with the finished items of both. Every stopped materialise that is taken up waits 2 minutes first, also one that #705 takes up after `project remove`. A plan whose row ended starts nothing. Why: a row written by 0.6.0 has no finished items, the copy can be behind the row, and a materialise of the lost run can create issues until its worker's next heartbeat.
+- **D8** [gap] TECHNICAL-SPEC §6.2 "Missing runs", §6.3 "Restart": a plan restarts from its row in `plans` or the project's copy, whichever has the later decision, with the finished items of both. Every stopped materialise that is taken up waits 2 minutes first, also one that #705 takes up after `project remove`. A plan whose row ended starts nothing, and one whose row is `materialised` leaves the planning state, so neither refuses a mint. Why: a row written by 0.6.0 has no finished items, the copy can be behind the row, and a materialise of the lost run can create issues until its worker's next heartbeat.
+- **D9** [gap] PRODUCT-SPEC FR-9 AC1, TECHNICAL-SPEC §6.3 "Restart": `mint` names the last mint's run to the project when that run was terminated, with the time it ended. So D5's checks apply also when the restart stopped before its signal, when the signal isn't read yet, and after another upgrade. Why: the owner can run `mint` in place of the repeat that the message asks for.
+
+## Two places that hold the same state
+
+The project hears of an ended run by a signal, and keeps its own copy of what a plan's row in `plans` says. These are all pairs, and a failure between any two steps. RW is `internal/workflows/restart_work_test.go`, R is `internal/workflows/restart_test.go`, A is `internal/api/restart_test.go`.
+
+**A plan: its row and the project's copy.** PAIRS is RW `TestFR12AC5_ARestartedPlanUsesWhatIsNewest`. In each pair it checks how often materialise runs, that no item is created twice, and whether `mint` is refused afterwards.
+
+| Row in `plans` | Copy `materialising` | Copy `materialise_escalated` | No copy |
+|---|---|---|---|
+| `materialising`, row later | PAIRS: runs again | PAIRS: runs again | PAIRS: runs again |
+| `materialising`, copy later | PAIRS: runs again | PAIRS: waits for the owner | - |
+| `materialise_escalated`, row later | PAIRS: waits | PAIRS: waits | PAIRS: waits |
+| `materialise_escalated`, copy later | PAIRS: runs | PAIRS: waits | - |
+| `materialised`, tasks open, row later | PAIRS: the copy goes | PAIRS: the copy goes | PAIRS: only watches its tasks |
+| `materialised`, tracking item closed, row later | PAIRS: the copy goes | The same branch | The same branch |
+| `materialised`, copy later | PAIRS: runs, creates nothing | Can't happen: nothing escalates a materialised plan | - |
+| `plan_abandoned`, row later | PAIRS: the copy goes | PAIRS: the copy goes | PAIRS: nothing to do |
+| `plan_abandoned`, copy later | PAIRS: runs (can't happen, abandoning is final) | PAIRS: waits | - |
+| No row (the projection was deleted) | PAIRS: runs from the copy | PAIRS: waits | PAIRS: nothing to do, the plan is known nowhere |
+| `plan_proposed` | Only with the copy later: the project writes the merge to the row before it starts the plan's workflow, and that write can fail. Same branch as the other later copies | The same | Can't happen: a project with no state reads the row and handles the merge itself (#705 D10) |
+
+A copy is never `plan_proposed`, `materialised` or ended here: a proposed plan has no workflow to be stuck, and the other two leave the planning state.
+
+| Plan: failure between two steps | Test |
+|---|---|
+| Before the run is ended, or ending it fails | A `TestFR12AC5_ARepeatFinishesARestart`: nothing is signalled, the repeat ends it |
+| After the run is ended, before the signal | The same test, also live; A `TestFR12AC5_ARepeatFinishesARestartAfterAnotherUpgrade` |
+| The signal arrived, the row can't be read | RW `TestFR12AC5_ARestartedPlanOutlastsTheProjectionBeingAway` |
+| The new run can't be started | None: Temporal refuses a start only while the plan has a run, and repeats any other failure itself. The restart stays in the state until the start has an answer |
+| The new run is started, a second signal comes | RW `TestFR12AC5_ALateRestartLeavesTheNewerPlanRunAlone` |
+| The project continues as new in between | None of its own: `Restarts` is part of the state it carries over, as `LostMint` is |
+
+**A mint: its ended run and what the project heard.** NOTWIN is R `TestFR9AC3_AMintAfterALostOneOpensNoTwin`. Each case checks the 2 minutes, the open proposal, the freed slot and the next mint.
+
+| How the project hears | It still has the mint as running | It doesn't |
+|---|---|---|
+| The signal | NOTWIN | NOTWIN |
+| The signal, twice | NOTWIN | The same branch |
+| The signal, and the next `mint` | NOTWIN | NOTWIN |
+| Only the next `mint` (the restart stopped before its signal) | NOTWIN | NOTWIN |
+| The next `mint` first, the signal later | NOTWIN | NOTWIN |
+| Either, while a newer mint runs | R `TestFR12AC5_ALateRestartLeavesTheRunningMintAlone`, `TestFR9AC6_AMintAfterALostOneLeavesTheRunningMintAlone` | - |
+
+| Mint: other pairs and failures | Test |
+|---|---|
+| The ended run's result arrives after the restart | R `TestFR9AC1_ALostMintsResultStillCounts` |
+| The result arrived before the run was ended | None of its own: the project knows the proposal, and FR-9 AC1's `open_proposal` comes first |
+| The run ended long ago, and the new mint's slot | R `TestFR16AC2_ANewMintKeepsItsSlotWhenTheLostOnesIsFreed` |
+| What `mint` reads of the last run: running, ended by itself, none, terminated, unreadable | A `TestFR9AC3_MintBringsTheLastRunThatWasEnded` |
+| GitHub can't be asked | R `TestFR9AC3_AMintAfterARestartNeedsTheProposals` |
+| Paused, or another refusal, before or while GitHub is asked | R `TestFR9AC1_TheLostMintIsCheckedLast` |
+| `restart` and `mint` at the same moment, so that the run ends after `mint` read it | None: the owner would have to run both within the same few milliseconds |
+| `mint` after Temporal deleted the ended run (its retention), with the signal never sent | Not covered: the owner has to leave the failed command alone for longer than the retention, and then nothing is left that names the run |
 
 ## Holds and manual actions on a restarted item
 
@@ -104,3 +158,4 @@ None for the owner.
 - Live, on a Temporal dev server of the test's own (`TestLiveFR12AC5_RestartOfWorkThatCantMove`, `cmd/agent-loop`; GitHub and Claude are stand-ins): two projects, and an older build whose item and plan workflows don't replay on the new one. The new server names the command for each. One project's item is reviewed again and merged on the pull request it had, after one implement run in all. The other's plan, stopped between its two issues, ends with one of each. An abort whose run was already ended, as if the server had stopped halfway, is completed by running the command. Restarting one project's item leaves the other project's stuck work as it was.
 - The leftovers of #710 (R11 to R13) are done: tests for a merge that closed an item with `in-progress` removed and for an earlier claim's merge, a test for the WIP that the dry run counts, and C1 to C30 in `docs/LIVE-SCENARIO.md`.
 - `CHANGELOG.md` has no section for 0.7.0 yet: the release PR #707 writes it, and has to replace its text on #704.
+- Review round 1 of #715 (R1 to R7, all valid, no pushback): a plan whose row is `materialised` leaves the planning state (R1), the lost mint's checks come last and FR-9 AC1 lists them (R2), every pair of row and copy has a test (R3), `mint` brings a restart that stopped halfway (R4, D9), a repeated refusal updates its time (R5), the wait names the build the workflow is on (R6), and only open proposals are read (R7). Writing down the pairs found three more, fixed here: a repeated command did nothing after another upgrade, a late signal dropped the admission that a plan's newer run waits for, and a repeated signal for a mint started the 2 minutes again.

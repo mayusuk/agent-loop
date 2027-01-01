@@ -122,7 +122,7 @@ func (s *stubWorkflows) End(_ context.Context, id, run, _ string) error {
 	}
 	s.ended = append(s.ended, id+"@"+run)
 	r := s.runs[id]
-	r.Running = false
+	r.Running, r.Terminated = false, true
 	s.runs[id] = r
 	return nil
 }
@@ -144,7 +144,7 @@ func (s *stubWorkflows) Signal(_ context.Context, id, name string, arg any) erro
 func (s *stubWorkflows) QueryProject(context.Context, string) (workflows.ProjectView, error) {
 	return workflows.ProjectView{}, ErrNotRunning
 }
-func (s *stubWorkflows) Mint(context.Context, string) (workflows.MintReply, error) {
+func (s *stubWorkflows) Mint(context.Context, string, workflows.MintRequest) (workflows.MintReply, error) {
 	return workflows.MintReply{}, ErrNotRunning
 }
 func (s *stubWorkflows) PlanAbandon(context.Context, string, string) (workflows.PlanAbandonReply, error) {
