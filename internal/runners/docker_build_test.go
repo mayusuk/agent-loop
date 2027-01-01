@@ -81,12 +81,17 @@ func fakeImages(dir string, args []string) int {
 	case "daemon-dies":
 		os.WriteFile(filepath.Join(dir, "down"), nil, 0o600)
 		return 1
-	case "hang":
-		// The buildx plugin: a process of its own, which here ignores SIGTERM.
-		plugin := exec.Command("sh", "-c", `trap "" TERM; echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; while :; do sleep 0.05; done`, filepath.Join(dir, "plugin.pid"))
-		plugin.Start()
+	case "hang", "hang-plugin-ignores-term":
+		// The handler comes first: the plugin's PID file tells the test that
+		// this process is ready for SIGTERM too (#700).
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM)
+		// The buildx plugin: a process of its own.
+		script := `echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; while :; do sleep 0.05; done`
+		if read("build-mode") != "hang" {
+			script = `trap "" TERM; ` + script
+		}
+		exec.Command("sh", "-c", script, filepath.Join(dir, "plugin.pid")).Start()
 		<-ch
 		os.WriteFile(filepath.Join(dir, "build-term"), nil, 0o600)
 		return 1
@@ -703,35 +708,53 @@ func TestD53_HostFaultsAreNotTheChanges(t *testing.T) {
 }
 
 // TestD53_AStoppedBuildLeavesNothing: the end of the run's context, its time
-// limit included, ends the docker CLI and the plugin it started.
+// limit included, ends the docker CLI and the plugin it started: with
+// SIGTERM, and with SIGKILL after the grace.
 func TestD53_AStoppedBuildLeavesNothing(t *testing.T) {
-	f := newBuildFixture(t)
-	f.set("build-mode", "hang")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var pid int
-	go func() {
-		for pid == 0 {
-			b, _ := os.ReadFile(filepath.Join(f.fake, "plugin.pid"))
-			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
-			time.Sleep(5 * time.Millisecond)
-		}
-		cancel()
-	}()
-	_, err := f.d.BuildEnvironment(ctx, f.b)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v", err)
+	for _, tc := range []struct {
+		name, mode string
+		grace      time.Duration
+		term       bool // the CLI has the time to handle SIGTERM
+	}{
+		// Everything ends on SIGTERM, however slowly a busy machine runs it
+		// (#700), so the grace is never used up.
+		{"on SIGTERM", "hang", time.Minute, true},
+		// The plugin uses up the grace, so it is short. The CLI may get
+		// SIGKILL before it has handled SIGTERM.
+		{"on SIGKILL", "hang-plugin-ignores-term", 300 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBuildFixture(t)
+			f.set("build-mode", tc.mode)
+			f.d.KillGrace = tc.grace
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var pid int
+			go func() {
+				for pid == 0 {
+					b, _ := os.ReadFile(filepath.Join(f.fake, "plugin.pid"))
+					pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancel()
+			}()
+			_, err := f.d.BuildEnvironment(ctx, f.b)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.fake, "build-term")); tc.term && err != nil {
+				t.Error("docker build got no SIGTERM")
+			}
+			for end := time.Now().Add(30 * time.Second); syscall.Kill(pid, 0) == nil; {
+				if time.Now().After(end) {
+					syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the plugin still runs")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			f.clean()
+		})
 	}
-	if _, err := os.Stat(filepath.Join(f.fake, "build-term")); err != nil {
-		t.Error("docker build got no SIGTERM")
-	}
-	for i := 0; syscall.Kill(pid, 0) == nil; i++ {
-		if i > 200 {
-			t.Fatal("the plugin still runs")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	f.clean()
 }
 
 func TestD53_TheBuildsEgressProxy(t *testing.T) {
