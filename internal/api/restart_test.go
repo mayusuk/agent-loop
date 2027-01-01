@@ -5,12 +5,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	apiv1 "github.com/mayusuk/agent-loop/internal/api/v1"
 	"github.com/mayusuk/agent-loop/internal/core"
+	"github.com/mayusuk/agent-loop/internal/projection"
 	"github.com/mayusuk/agent-loop/internal/workflows"
 )
 
@@ -216,6 +218,70 @@ func TestFR12AC5_ATerminatedRunThatNoBuildRefusedIsRefused(t *testing.T) {
 	}
 	if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
 		t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
+	}
+}
+
+// TestFR12AC5_ATerminatedRunThatALaterBuildTookOverIsRefused (#717, review
+// R1): a run that one release refused and a later one moved ran normally after
+// that, so once something else terminated it, restart and abort say that it
+// doesn't run.
+func TestFR12AC5_ATerminatedRunThatALaterBuildTookOverIsRefused(t *testing.T) {
+	s, wf := stuckService(t)
+	record(t, s, "item/p/42", "0.4.0", "0.6.0", time.Hour, projection.MoveMoved)
+	s.BuildID = "0.6.0"
+	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Running: true, BuildID: "0.6.0"}
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "isn't stuck")
+	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Terminated: true, Closed: hostsNow}
+	wantErr(t, restart(s, "item/p/42"), codes.FailedPrecondition, "item/p/42 isn't running, so there is nothing to restart")
+	wf.signalErr = ErrNotRunning
+	_, err := item(s, apiv1.ItemCommandKind_ITEM_COMMAND_KIND_ABORT, "42")
+	wantErr(t, err, codes.FailedPrecondition, "item/p/42 isn't running")
+	if len(wf.ended) != 0 || len(wf.signals) != 0 || len(wf.restarts) != 0 {
+		t.Fatalf("ended %v, signals %v, restarts %v, want none", wf.ended, wf.signals, wf.restarts)
+	}
+}
+
+// TestFR12AC5_ARepeatFinishesARestartAfterGoingBackABuild (#717): the owner
+// went back to an older build, which took the run over, and then to the build
+// that had refused it, which couldn't check it again. The run is stuck on that
+// build, so a restart that stopped halfway is finished by the same command.
+func TestFR12AC5_ARepeatFinishesARestartAfterGoingBackABuild(t *testing.T) {
+	s, wf := stuckService(t)
+	record(t, s, "plan/p/003-auth", "0.4.0", "0.4.5", time.Hour, projection.MoveMoved)
+	wf.signalErr = errUnavailable
+	wantErr(t, restart(s, "plan/p/003-auth"), codes.Unavailable, "is ended", "Run the same command again")
+	wf.signalErr = nil
+	if err := restart(s, "plan/p/003-auth"); err != nil {
+		t.Fatal(err)
+	}
+	if len(wf.ended) != 1 || len(wf.restarts) != 1 {
+		t.Fatalf("ended %v, restarts %v, want one of each", wf.ended, wf.restarts)
+	}
+}
+
+// TestFR12AC5_RestartNeedsTheRecord (#717): when the recorded moves can't be
+// read, nothing is ended and the project isn't told, whether or not the run is
+// over.
+func TestFR12AC5_RestartNeedsTheRecord(t *testing.T) {
+	s, wf := stuckService(t)
+	if err := s.Projection.(*projection.DB).Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, restart(s, "item/p/42"), codes.Internal, "refused move")
+	wf.runs["item/p/42"] = Run{RunID: "run-item/p/42", Terminated: true}
+	wantErr(t, restart(s, "item/p/42"), codes.Internal, "refused move")
+	if len(wf.ended) != 0 || len(wf.signals) != 0 {
+		t.Fatalf("ended %v, signals %v, want none", wf.ended, wf.signals)
+	}
+}
+
+// record records a move of the workflow's run run-<id>, after the time at
+// which refuse records.
+func record(t *testing.T, s *Service, id, from, to string, after time.Duration, o projection.MoveOutcome) {
+	t.Helper()
+	if _, err := s.Projection.(*projection.DB).RecordMove(context.Background(), projection.Move{WorkflowID: id, RunID: "run-" + id,
+		From: from, To: to, At: hostsNow.Add(after), Outcome: o}); err != nil {
+		t.Fatal(err)
 	}
 }
 

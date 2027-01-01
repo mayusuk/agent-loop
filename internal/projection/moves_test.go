@@ -197,17 +197,21 @@ func TestFR12AC5_RefusedRunsAreTheStuckOnes(t *testing.T) {
 	if want := map[WorkflowRun]string{{"item/p/42", "r1"}: "0.5.0", {"item/p/3", "r1"}: "0.6.0", {"item/p/4", "r1"}: "0.6.0"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("refused runs %v, %v, want %v", got, err, want)
 	}
-	// WasRefused asks about every build (#717): 0.6.0 refused item 1, and the
-	// move to 0.7.0 doesn't change that. Another run was never refused.
-	for run, want := range map[WorkflowRun]bool{{"item/p/42", "r1"}: true, {"item/p/1", "r1"}: true, {"item/p/2", "r1"}: false,
+	// LastMoveRefused asks about every build (#717): 0.6.0 refused item 1, and
+	// 0.7.0 took it over after that. Another run was never refused.
+	for run, want := range map[WorkflowRun]bool{{"item/p/42", "r1"}: true, {"item/p/1", "r1"}: false, {"item/p/2", "r1"}: false,
 		{"item/p/3", "r1"}: true, {"item/p/4", "r1"}: true, {"item/p/42", "r2"}: false, {"item/p/9", "r1"}: false} {
-		if got, err := p.WasRefused(ctx, run.WorkflowID, run.RunID); err != nil || got != want {
-			t.Errorf("%v: was refused %v, %v, want %v", run, got, err, want)
+		if got, err := p.LastMoveRefused(ctx, run.WorkflowID, run.RunID); err != nil || got != want {
+			t.Errorf("%v: last move refused %v, %v, want %v", run, got, err, want)
 		}
 	}
 	for id, want := range map[string]string{"item/p/42": "0.5.0", "item/p/1": "", "item/p/2": "", "item/p/3": "0.6.0", "item/p/4": "0.6.0"} {
 		if from, ok, err := p.RefusedFrom(ctx, id, "r1", "0.7.0"); err != nil || from != want || ok != (want != "") {
 			t.Errorf("%s: refused from %q, %v, %v, want %q", id, from, ok, err, want)
 		}
+	}
+	p.Close()
+	if _, err := p.LastMoveRefused(ctx, "item/p/42", "r1"); err == nil {
+		t.Error("a closed projection gave an answer")
 	}
 }
