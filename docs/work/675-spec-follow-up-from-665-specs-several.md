@@ -3,7 +3,7 @@
 **Issue:** [#675](https://github.com/mayusuk/agent-loop/issues/675) (feature)
 **Branch:** `issue/675-spec-follow-up-from-665-specs-several`
 **Base:** `origin/main @ 952c42b` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -143,9 +143,9 @@ One decision isn't what the code does in every case. #686 D5 says that a Tempora
 
 ## Steps
 
-- [ ] TECHNICAL-SPEC
-- [ ] INTEGRATION-SPEC and PRODUCT-SPEC
-- [ ] Look for sentences that contradict a folded rule
+- [x] TECHNICAL-SPEC
+- [x] INTEGRATION-SPEC and PRODUCT-SPEC
+- [x] Look for sentences that contradict a folded rule
 
 ## Acceptance criteria
 
@@ -167,4 +167,4 @@ None.
 
 ## Outcome
 
-_Filled in before shipping._
+Done as in Approach. No decision contradicts PRODUCT-SPEC, and no ID changed. #712 stays open for D1. All other issues are settled, #681 together with PR #707. The user docs don't change here: nothing a user sees does.
