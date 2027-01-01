@@ -3,7 +3,7 @@
 **Issue:** [#705](https://github.com/mayusuk/agent-loop/issues/705) (bug)
 **Branch:** `issue/705-items-in-progress-aren-t-adopted-when-a`
 **Base:** `origin/main @ daa75f7` (checked before branching)
-**Status:** In progress
+**Status:** Done
 
 ## Summary
 
@@ -33,8 +33,8 @@ When a project is set up again after `agent-loop project remove`, the supervisor
 - [x] 3. Core: read the claim, restore the hold, finish a merged item.
 - [x] 4. Workflows: take up claimed items; the three cases from #704's design and the handler of the lost run.
 - [x] 5. Plans and proposals of a removed project.
-- [ ] 6. Dry run, TECHNICAL-SPEC, guide and changelog.
-- [ ] 7. Live test on a Temporal dev server of its own: remove, set up again, and a running item that refuses the start.
+- [x] 6. Dry run, TECHNICAL-SPEC, guide and changelog.
+- [x] 7. Live test on a Temporal dev server of its own: remove, set up again, and a running item that refuses the start.
 
 ## Acceptance criteria
 
@@ -71,4 +71,10 @@ None for the owner.
 
 ## Outcome
 
-_Filled in before shipping._
+- All steps and acceptance criteria are done, as in Approach.
+- `TestFR12AC1_AFreshProjectStartsAClaimedItemsMissingRun` failed on `main` (no stage started) and passes now.
+- Three cases from the design of #704, checked against the old code. (1) `Claim` already allowed a claim on an `in-progress` item; a taken-up item now gets a new number. (2) `LoadItem` ignored the labels, and (3) it saw only open changes: both were real, and are covered by `TestFR12AC2_AHeldItemStaysHeldWhenTakenUp` and `TestFR12AC2_TheItemsChangeEndedWhileNoWorkflowRan`. The old run's handler is waited out (D4).
+- Live, on a Temporal dev server of the test's own (`TestLiveFR12AC1_ARemovedProjectsItemContinuesOnceItIsBack`): a project is removed while its stage runs and set up again with `init`; its item runs again as claim 2, no earlier than 2 minutes later. Then only its project workflow is lost: the next one learns of the running item and starts nothing. GitHub and Claude are stand-ins.
+- The recorded 0.5.0 and 0.6.0 histories replay. Without the `GetVersion` guard eight of them fail.
+- An item whose workflow fails while the project runs is now started again at the next full pass (D9), which `TestFR16AC2_ItemEndingWithoutItemEndedFreesItsSlot` had to allow for.
+- `CHANGELOG.md` has no section for 0.7.0 yet: the release PR #707 writes it, and has to drop #705 from its known issues and its guide text.
