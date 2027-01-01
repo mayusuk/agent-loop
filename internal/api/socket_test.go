@@ -103,6 +103,9 @@ type stubWorkflows struct {
 	ended                     []string
 	restarts                  []workflows.RestartSignal
 	runErr, endErr, signalErr error
+	// reasons answers TerminationReason by run ID.
+	reasons   map[string]string
+	reasonErr error
 }
 
 func (s *stubWorkflows) Run(_ context.Context, id string) (Run, error) {
@@ -116,7 +119,7 @@ func (s *stubWorkflows) Run(_ context.Context, id string) (Run, error) {
 	return r, nil
 }
 
-func (s *stubWorkflows) End(_ context.Context, id, run, _ string) error {
+func (s *stubWorkflows) End(_ context.Context, id, run, reason string) error {
 	if s.endErr != nil {
 		return s.endErr
 	}
@@ -124,7 +127,15 @@ func (s *stubWorkflows) End(_ context.Context, id, run, _ string) error {
 	r := s.runs[id]
 	r.Running, r.Terminated = false, true
 	s.runs[id] = r
+	if s.reasons == nil {
+		s.reasons = map[string]string{}
+	}
+	s.reasons[run] = reason
 	return nil
+}
+
+func (s *stubWorkflows) TerminationReason(_ context.Context, _, run string) (string, error) {
+	return s.reasons[run], s.reasonErr
 }
 
 func (s *stubWorkflows) Pinned(context.Context) ([]PinnedWorkflow, error) {

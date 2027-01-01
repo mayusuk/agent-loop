@@ -284,8 +284,7 @@ type Host struct {
 	LastSeen     time.Time
 	LastCheck    string // the last host check's result
 	// BuildID is the release version of the worker that ClaimHost or
-	// UpsertHost records, for the build wait (TECHNICAL-SPEC §6.4). Hosts
-	// leaves it empty and fills Builds instead.
+	// UpsertHost records. Hosts leaves it empty and fills Builds instead.
 	BuildID string
 	// Builds is each build's last heartbeat under this name: workers of
 	// two builds can share a name (work plan #529 D9).
@@ -302,20 +301,6 @@ type Host struct {
 	// A heartbeat gives only the projects it has something to record of, and
 	// the others are kept.
 	Projects map[string]HostProject
-}
-
-// RunsBuild reports whether a worker of build b heartbeated under this
-// name within HostHealthWindow of now.
-func (h Host) RunsBuild(b string, now time.Time) bool {
-	seen, ok := h.Builds[b]
-	return ok && now.Sub(seen) <= HostHealthWindow
-}
-
-// UnknownBuild reports whether a worker that records no build heartbeated
-// under this name within HostHealthWindow of now. Such a worker may run any
-// build (work plan #529 D2).
-func (h Host) UnknownBuild(now time.Time) bool {
-	return !h.UnknownBuildSeen.IsZero() && now.Sub(h.UnknownBuildSeen) <= HostHealthWindow
 }
 
 // HostHealthWindow is how recently a host must have been seen to be

@@ -1168,7 +1168,10 @@ type CommandReply struct {
 	WorkflowId string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
 	// ended_stuck: the item couldn't move to the server's build, so the abort
 	// ended its run, and a new run sets the item aborted.
-	EndedStuck    bool `protobuf:"varint,2,opt,name=ended_stuck,json=endedStuck,proto3" json:"ended_stuck,omitempty"`
+	EndedStuck bool `protobuf:"varint,2,opt,name=ended_stuck,json=endedStuck,proto3" json:"ended_stuck,omitempty"`
+	// already_ended, with ended_stuck: an earlier restart or abort had ended the
+	// run, so this one only told the project.
+	AlreadyEnded  bool `protobuf:"varint,3,opt,name=already_ended,json=alreadyEnded,proto3" json:"already_ended,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1213,6 +1216,13 @@ func (x *CommandReply) GetWorkflowId() string {
 func (x *CommandReply) GetEndedStuck() bool {
 	if x != nil {
 		return x.EndedStuck
+	}
+	return false
+}
+
+func (x *CommandReply) GetAlreadyEnded() bool {
+	if x != nil {
+		return x.AlreadyEnded
 	}
 	return false
 }
@@ -1266,7 +1276,10 @@ func (x *RestartRequest) GetWorkflow() string {
 type RestartReply struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// workflow_id is the workflow whose stuck run was ended.
-	WorkflowId    string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	WorkflowId string `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	// already_ended: the run was over before the command, which only had the
+	// project take the work up again.
+	AlreadyEnded  bool `protobuf:"varint,2,opt,name=already_ended,json=alreadyEnded,proto3" json:"already_ended,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1306,6 +1319,13 @@ func (x *RestartReply) GetWorkflowId() string {
 		return x.WorkflowId
 	}
 	return ""
+}
+
+func (x *RestartReply) GetAlreadyEnded() bool {
+	if x != nil {
+		return x.AlreadyEnded
+	}
+	return false
 }
 
 type MintRequest struct {
@@ -1850,17 +1870,19 @@ const file_api_proto_rawDesc = "" +
 	"\volder_hosts\x18\t \x03(\tR\n" +
 	"olderHosts\"X\n" +
 	"\x18DeploymentCommandRequest\x12<\n" +
-	"\acommand\x18\x01 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"P\n" +
+	"\acommand\x18\x01 \x01(\x0e2\".agentloop.api.v1.PauseCommandKindR\acommand\"u\n" +
 	"\fCommandReply\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x1f\n" +
 	"\vended_stuck\x18\x02 \x01(\bR\n" +
-	"endedStuck\",\n" +
+	"endedStuck\x12#\n" +
+	"\ralready_ended\x18\x03 \x01(\bR\falreadyEnded\",\n" +
 	"\x0eRestartRequest\x12\x1a\n" +
-	"\bworkflow\x18\x01 \x01(\tR\bworkflow\"/\n" +
+	"\bworkflow\x18\x01 \x01(\tR\bworkflow\"T\n" +
 	"\fRestartReply\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
-	"workflowId\"'\n" +
+	"workflowId\x12#\n" +
+	"\ralready_ended\x18\x02 \x01(\bR\falreadyEnded\"'\n" +
 	"\vMintRequest\x12\x18\n" +
 	"\aproject\x18\x01 \x01(\tR\aproject\",\n" +
 	"\tMintReply\x12\x1f\n" +

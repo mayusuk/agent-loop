@@ -200,7 +200,7 @@ func TestFR11AC4_OpenAddsProjectsToA060HostsTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := hostNamed(t, p, "mac")
-		if h.LastCheck != "ok" || !h.RunsBuild("0.6.0", t0) || len(h.Projects) != 0 || h.Serves("a", t0) {
+		if h.LastCheck != "ok" || !runsBuild(h, "0.6.0", t0) || len(h.Projects) != 0 || h.Serves("a", t0) {
 			t.Errorf("host %+v: want mac kept, on 0.6.0, serving no project", h)
 		}
 		var v int
@@ -237,7 +237,7 @@ func TestFR11AC4_ABadProjectsValueIsLoggedAndRepaired(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				if h := hostNamed(t, p, "mac"); h.Serves("a", t0) || !h.RunsBuild("0.7.0", t0) {
+				if h := hostNamed(t, p, "mac"); h.Serves("a", t0) || !runsBuild(h, "0.7.0", t0) {
 					t.Errorf("host with a bad value: %+v, want no projects and the build kept", h)
 				}
 			}
