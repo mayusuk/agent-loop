@@ -71,7 +71,7 @@ PRODUCT-SPEC is "PRODUCT", INTEGRATION-SPEC "INT" and TECHNICAL-SPEC "TECH". The
 | #686 | D2 | folded | TECH §10 `hosts`. #692 D1 replaced its `failed` and `reason` by an entry for each worker |
 | #686 | D3 | folded | TECH §10 "A project that isn't loaded". Since #692 D1 the reason goes as soon as its own worker has loaded the project |
 | #686 | D4 | folded | TECH §10 "A project that isn't loaded" |
-| #686 | D5 | left open | The code differs for a project that is opened while the worker runs (D1 below). TECH §6.4 "Loading projects" says what it does today and that this is open. The rest of the entry is folded there and in the host paragraph |
+| #686 | D5 | folded | TECH §6.4 "Loading projects" and the host paragraph, with the owner's ruling on a project that is opened while the worker runs (D1 below) |
 | #686 | D6 | done by #689 |  |
 | #686 | D7 | folded | TECH §6.4 "A queue per project" |
 | #686 | D8 | covered | TECH §6.3 "A run that no worker takes", §10 `stage_runs` |
@@ -156,7 +156,7 @@ Every decision in the listed issues is in the specs, marked as covered or replac
 
 ## Decisions
 
-- **D1** [open] TECHNICAL-SPEC §6.4 "Loading projects" (#686 D5): #686 D5 says that a Temporal worker that can't start ends the whole worker process, whichever project it was for. The code does that only when the process starts. Since #669, a project that is opened while the worker runs is skipped instead, and tried again, when one of its queues can't be started (`liveProjects.open`), and no decision of #669 records the change. The owner hasn't ruled yet whether the code or the decision is right. Until then §6.4 says what the code does and that this is open, and #686 stays open. Why: the specs describe the merged code, and a recorded decision isn't replaced without the owner. A Temporal worker that stops with a fatal error always ends the process, as #686 D5 says.
+- **D1** [conflict] TECHNICAL-SPEC §6.4 "Loading projects" (#686 D5): #686 D5 says that a Temporal worker that can't start ends the whole worker process, whichever project it was for. Since #669 the code does that only when the process starts: a project that is opened while the worker runs is skipped instead, and tried again, when one of its queues can't be started (`liveProjects.open`), and no decision of #669 recorded the change. Owner: if one of a new project's queues can't start, a running worker skips that project and retries it, and does not stop (2027-01-01). Why: the code on `main` already does this, so §6.4 has it as the rule. A Temporal worker that stops with a fatal error still ends the process, as #686 D5 says.
 
 ## Verification
 
@@ -165,10 +165,9 @@ Every decision in the listed issues is in the specs, marked as covered or replac
 ## Risks and open questions
 
 - For the owner: how soon must a handler or check stop after its item closes (#712 D1)? #712 stays open.
-- For the owner: when a queue of a project that is opened while the worker runs can't be started, should the worker skip the project, as today, or end the process (D1, #686 D5)? #686 stays open.
 
 ## Outcome
 
-Done as in Approach. No decision contradicts PRODUCT-SPEC, and no ID changed. #712 stays open for D1, and #686 for D5 (D1 here), because the owner hasn't answered either. All other issues are settled. The user docs don't change here: nothing a user sees does.
+Done as in Approach. No decision contradicts PRODUCT-SPEC, and no ID changed. #712 stays open for D1, because the owner hasn't answered it. All other issues are settled. The user docs don't change here: nothing a user sees does.
 
-Review round 1: R1 recorded the #686 D5 question as D1 and keeps #686 open. R2 and R3 corrected the `run --dry-run` line (TECH §11) and the definition of a missing run (PRODUCT FR-12 AC1). Nothing was pushed back. #706 was added after the review.
+Review round 1: R1 recorded the #686 D5 question as D1, with the owner's ruling. R2 and R3 corrected the `run --dry-run` line (TECH §11) and the definition of a missing run (PRODUCT FR-12 AC1). Nothing was pushed back. #706 was added after the review.
