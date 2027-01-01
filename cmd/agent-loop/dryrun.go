@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,8 @@ type serverView struct {
 	// DailyRuns is today's agent-run count.
 	DailyRuns int64
 	Items     []claimedItem
+	// Running are the items the project has a workflow for.
+	Running []string
 }
 
 // claimedItem is one claimed item as the server's board shows it: its
@@ -91,7 +94,7 @@ func boardState(ctx context.Context, lp *localProject) (*serverView, error) {
 	sv := &serverView{Project: core.ProjectView{
 		Paused: pb.GetPaused(), DeploymentPaused: b.GetDeploymentPaused(),
 		DailyLimitReached: pb.GetDailyLimitReached(), Claimed: len(pb.GetRunningItems()),
-	}, DailyRuns: pb.GetDailyRuns()}
+	}, DailyRuns: pb.GetDailyRuns(), Running: pb.GetRunningItems()}
 	for _, it := range pb.GetItems() {
 		sv.Items = append(sv.Items, claimedItem{Key: it.GetItem(), State: it.GetState(), Next: it.GetNextAction(), Wait: it.GetWaitReason()})
 	}
@@ -178,6 +181,28 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 	// would (TECHNICAL-SPEC §6.2 step 4).
 	acts := &workflows.Activities{Config: workflows.Config{Project: lp.name, Owners: portOwners(p),
 		Identities: core.Identities{Coder: ad.ids.Coder, Reviewer: ad.ids.Reviewer, Loop: ad.ids.Loop}}, Tracker: tr}
+	missing, err := missingRuns(ctx, acts, sv)
+	if err != nil {
+		return fmt.Errorf("reading the claimed items: %w", err)
+	}
+	var starts []string
+	if len(missing) > 0 {
+		head := "Claimed items with no run, which it would take up again:"
+		if sv == nil {
+			head = "Items the loop claimed; the server takes up again each one that has no run:"
+		}
+		fmt.Fprintln(w, head)
+		for _, m := range missing {
+			fmt.Fprintf(w, "  %s\n", m.Item)
+			if sv != nil {
+				starts = append(starts, m.WorkflowID)
+			}
+		}
+		fmt.Fprintln(w)
+		if sv != nil {
+			view.Claimed += len(missing) // each holds its WIP slot (FR-2 AC3)
+		}
+	}
 	cands, err := acts.Candidates(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the candidates: %w", err)
@@ -200,7 +225,6 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 			return fmt.Errorf("escalating %s: %w", e.Item, err)
 		}
 	}
-	var starts []string
 	for _, item := range res.Picks {
 		plan, err := acts.PlanClaim(ctx, item)
 		if err != nil {
@@ -228,6 +252,24 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 		fmt.Fprintf(w, "  %s\n", wr)
 	}
 	return nil
+}
+
+// missingRuns are the items the loop claimed that have no workflow as far as
+// the server knows, which a pass starts again before it picks (TECHNICAL-SPEC
+// §6.2 step 3, work plan #705 D12). Without a server it is every claimed
+// item.
+func missingRuns(ctx context.Context, acts *workflows.Activities, sv *serverView) ([]core.ClaimPlan, error) {
+	its, err := acts.ClaimedItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []core.ClaimPlan
+	for _, it := range its {
+		if sv == nil || !slices.Contains(sv.Running, it.Plan.Plan.Item) {
+			out = append(out, it.Plan.Plan)
+		}
+	}
+	return out, nil
 }
 
 func yesNo(b bool, yes, no string) string {
