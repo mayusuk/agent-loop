@@ -43,6 +43,18 @@ func hostNamed(t *testing.T, p *DB, name string) Host {
 	return Host{}
 }
 
+// runsBuild reports whether a worker of build b heartbeated under h's name
+// within HostHealthWindow of now.
+func runsBuild(h Host, b string, now time.Time) bool {
+	seen, ok := h.Builds[b]
+	return ok && now.Sub(seen) <= HostHealthWindow
+}
+
+// unknownBuild reports whether a worker that records no build did.
+func unknownBuild(h Host, now time.Time) bool {
+	return !h.UnknownBuildSeen.IsZero() && now.Sub(h.UnknownBuildSeen) <= HostHealthWindow
+}
+
 func claimBuild(t *testing.T, p *DB, name, build string, at time.Time) {
 	t.Helper()
 	if ok, _, err := p.ClaimHost(context.Background(), Host{Name: name, Capabilities: []string{"agent"}, BuildID: build, LastSeen: at}, at); !ok || err != nil {
@@ -64,7 +76,7 @@ func TestFR11AC4_HostsRecordEachBuildUnderAName(t *testing.T) {
 	}
 	now := t0.Add(60 * time.Second)
 	h := hostNamed(t, p, "mac")
-	if !h.RunsBuild("0.5.0", now) || !h.RunsBuild("0.5.1", now) || h.RunsBuild("0.4.0", now) || h.UnknownBuild(now) {
+	if !runsBuild(h, "0.5.0", now) || !runsBuild(h, "0.5.1", now) || runsBuild(h, "0.4.0", now) || unknownBuild(h, now) {
 		t.Fatalf("host %+v at %v: want 0.5.0 and 0.5.1 running, no unknown build", h, now)
 	}
 	for i := range 6 { // the 0.5.0 worker stops; 0.5.1 goes on
@@ -72,7 +84,7 @@ func TestFR11AC4_HostsRecordEachBuildUnderAName(t *testing.T) {
 	}
 	later := now.Add(80 * time.Second)
 	h = hostNamed(t, p, "mac")
-	if h.RunsBuild("0.5.0", later) || !h.RunsBuild("0.5.1", later) {
+	if runsBuild(h, "0.5.0", later) || !runsBuild(h, "0.5.1", later) {
 		t.Fatalf("host %+v at %v: want only 0.5.1 running", h, later)
 	}
 	// The builds live in the hosts table's build ID column, as TECHNICAL-SPEC
@@ -87,7 +99,7 @@ func TestFR11AC4_HostsRecordEachBuildUnderAName(t *testing.T) {
 	if err := p.UpsertHost(context.Background(), Host{Name: "box", BuildID: "0.4.0", LastSeen: now}); err != nil {
 		t.Fatal(err)
 	}
-	if h := hostNamed(t, p, "box"); !h.RunsBuild("0.4.0", now) || h.UnknownBuild(now) {
+	if h := hostNamed(t, p, "box"); !runsBuild(h, "0.4.0", now) || unknownBuild(h, now) {
 		t.Fatalf("upserted host %+v: want 0.4.0 running", h)
 	}
 }
@@ -102,17 +114,17 @@ func TestFR11AC4_AnOldWorkerUnderTheSameNameIsAnUnknownBuild(t *testing.T) {
 	p := openTest(t)
 	claimBuild(t, p, "mac", "0.5.0", t0)
 	claim04(t, p, "mac", `["agent"]`, t0.Add(5*time.Second))
-	if h := hostNamed(t, p, "mac"); !h.UnknownBuild(t0.Add(10*time.Second)) || !h.RunsBuild("0.5.0", t0.Add(10*time.Second)) {
+	if h := hostNamed(t, p, "mac"); !unknownBuild(h, t0.Add(10*time.Second)) || !runsBuild(h, "0.5.0", t0.Add(10*time.Second)) {
 		t.Fatalf("after the 0.4.0 heartbeat: %+v, want an unknown build beside 0.5.0", h)
 	}
 	claimBuild(t, p, "mac", "0.5.0", t0.Add(15*time.Second))
-	if h := hostNamed(t, p, "mac"); !h.UnknownBuild(t0.Add(20 * time.Second)) {
+	if h := hostNamed(t, p, "mac"); !unknownBuild(h, t0.Add(20*time.Second)) {
 		t.Fatalf("a 0.5.0 heartbeat after the 0.4.0 one: %+v, want the unknown build kept", h)
 	}
 	for i := 2; i <= 6; i++ { // the 0.4.0 worker stopped at t0+5s
 		claimBuild(t, p, "mac", "0.5.0", t0.Add(time.Duration(i)*15*time.Second))
 	}
-	if h := hostNamed(t, p, "mac"); h.UnknownBuild(t0.Add(90 * time.Second)) {
+	if h := hostNamed(t, p, "mac"); unknownBuild(h, t0.Add(90*time.Second)) {
 		t.Fatalf("a minute after the 0.4.0 worker stopped: %+v, want no unknown build", h)
 	}
 }
@@ -146,7 +158,7 @@ func TestFR11AC4_OpenAddsBuildTrackingToAnOlderHostsTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := hostNamed(t, p, "mac")
-		if h.LastCheck != "ok" || len(h.Builds) != 0 || !h.UnknownBuild(t0) {
+		if h.LastCheck != "ok" || len(h.Builds) != 0 || !unknownBuild(h, t0) {
 			t.Fatalf("host %+v, want mac kept, no builds, an unknown build", h)
 		}
 		var v int
@@ -207,17 +219,17 @@ func TestFR11AC4_ABadBuildValueIsLoggedAndRepairedByTheNextHeartbeat(t *testing.
 				}
 				now := t0.Add(10 * time.Second)
 				// Which builds run there is not known until they heartbeat.
-				if h := hostNamed(t, p, "mac"); len(h.Builds) != 0 || !h.UnknownBuild(now) {
+				if h := hostNamed(t, p, "mac"); len(h.Builds) != 0 || !unknownBuild(h, now) {
 					t.Errorf("host with a bad value: %+v, want no builds and an unknown one", h)
 				}
-				if h := hostNamed(t, p, "box"); !h.RunsBuild("0.5.0", now) {
+				if h := hostNamed(t, p, "box"); !runsBuild(h, "0.5.0", now) {
 					t.Errorf("the other host: %+v, want 0.5.0 running", h)
 				}
 				if got := logged.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "host=mac") {
 					t.Errorf("logged %q, want one warning that names the host", got)
 				}
 				beat(t, p, now)
-				if h := hostNamed(t, p, "mac"); !h.RunsBuild("0.5.1", now) || len(h.Builds) != 1 {
+				if h := hostNamed(t, p, "mac"); !runsBuild(h, "0.5.1", now) || len(h.Builds) != 1 {
 					t.Errorf("after a heartbeat: %+v, want 0.5.1 running", h)
 				}
 				var stored string

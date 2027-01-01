@@ -29,7 +29,7 @@
 ## Steps
 
 - [x] 1. A test that fails because of R9, `WasRefused`, the fix, and §6.3.
-- [ ] 2. R10: §10, the comments and the two methods.
+- [x] 2. R10: §10, the comments and the two methods.
 
 ## Acceptance criteria
 
