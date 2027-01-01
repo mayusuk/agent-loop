@@ -87,11 +87,11 @@ func fakeImages(dir string, args []string) int {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM)
 		// The buildx plugin: a process of its own.
-		script := `echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; while :; do sleep 0.05; done`
+		trap := `trap 'echo > "$0.term"; exit' TERM; `
 		if read("build-mode") != "hang" {
-			script = `trap "" TERM; ` + script
+			trap = `trap "" TERM; `
 		}
-		exec.Command("sh", "-c", script, filepath.Join(dir, "plugin.pid")).Start()
+		exec.Command("sh", "-c", trap+`echo $$ > "$0.tmp"; mv "$0.tmp" "$0"; while :; do sleep 0.05; done`, filepath.Join(dir, "plugin.pid")).Start()
 		<-ch
 		os.WriteFile(filepath.Join(dir, "build-term"), nil, 0o600)
 		return 1
@@ -714,7 +714,7 @@ func TestD53_AStoppedBuildLeavesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
 		grace      time.Duration
-		term       bool // the CLI has the time to handle SIGTERM
+		term       bool // the CLI and the plugin have the time to handle SIGTERM
 	}{
 		// Everything ends on SIGTERM, however slowly a busy machine runs it
 		// (#700), so the grace is never used up.
@@ -744,6 +744,10 @@ func TestD53_AStoppedBuildLeavesNothing(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(f.fake, "build-term")); tc.term && err != nil {
 				t.Error("docker build got no SIGTERM")
+			}
+			// buildx is what cancels the build in the daemon.
+			if _, err := os.Stat(filepath.Join(f.fake, "plugin.pid.term")); tc.term && err != nil {
+				t.Error("the plugin got no SIGTERM")
 			}
 			for end := time.Now().Add(30 * time.Second); syscall.Kill(pid, 0) == nil; {
 				if time.Now().After(end) {
