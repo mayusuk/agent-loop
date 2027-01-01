@@ -30,6 +30,7 @@ type Projection interface {
 	RecordRelease(ctx context.Context, r projection.Release) error
 	DailyCount(ctx context.Context, project string, day time.Time, loc *time.Location) (int, error)
 	Plans(ctx context.Context, project string) ([]projection.PlanRow, error)
+	Board(ctx context.Context, project string, now time.Time) ([]projection.BoardRow, error)
 }
 
 var _ Projection = (*projection.DB)(nil)

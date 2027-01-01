@@ -57,7 +57,8 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 	}
 	s, actions := core.DecidePlan(p.st.Plans[i], e, p.cfg.Item.Policy)
 	p.st.Plans[i] = s
-	planActions(p.ctx, p.cfg.Name, s, actions, "", PlanWorkflowID(p.cfg.Item.Project, s.PlanKey))
+	seen := PlanSeen{Change: s.Proposal}
+	planActions(p.ctx, p.cfg.Name, s, seen, actions, "", PlanWorkflowID(p.cfg.Item.Project, s.PlanKey))
 	var run *core.Materialise
 	for _, a := range actions {
 		if m, ok := a.(core.Materialise); ok {
@@ -65,7 +66,7 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 		}
 	}
 	if run != nil || s.State == core.StateMaterialiseEscalated {
-		_, err := p.startPlan(s, run)
+		_, err := p.startPlan(s, run, seen)
 		p.logErr(err)
 	}
 }
@@ -73,12 +74,12 @@ func (p *projectWF) proposalMerged(e core.ChangeMerged) {
 // startPlan starts the plan's MaterialiseWorkflow, plan/<project>/<plan
 // key>, which lives until the plan is done or abandoned (TECHNICAL-SPEC
 // §6.1). Like an item workflow it outlives the project's run, so it is
-// abandoned when that run ends. Until it reads the plan, the proposal is
-// the version it has seen (work plan #159 D2). started is false when the
+// abandoned when that run ends. seen is the plan version seen so far: the
+// proposal, for a plan nothing has read yet (work plan #159 D2). started is false when the
 // plan's workflow already runs.
-func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise) (started bool, err error) {
+func (p *projectWF) startPlan(s core.PlanState, run *core.Materialise, seen PlanSeen) (started bool, err error) {
 	id := PlanWorkflowID(p.cfg.Name, s.PlanKey)
-	in := MaterialiseInput{Settings: p.cfg.Item, WorkflowID: id, Plan: s, Run: run, Seen: PlanSeen{Change: s.Proposal}}
+	in := MaterialiseInput{Settings: p.cfg.Item, WorkflowID: id, Plan: s, Run: run, Seen: seen}
 	in.Settings.Project = p.cfg.Name
 	cctx := workflow.WithChildOptions(p.ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:            id,

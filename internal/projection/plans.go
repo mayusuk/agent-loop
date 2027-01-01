@@ -22,6 +22,12 @@ type PlanRow struct {
 	// Reason is the escalation or refusal reason, if any.
 	Reason    string
 	UpdatedAt time.Time
+	// Labelled are the task items materialise finished (FR-17 AC8), and Seen
+	// is the plan version its workflow had seen, as JSON. Both are for a
+	// project that is set up again (work plan #705 D10), and are empty in a
+	// row a build before 0.7.0 wrote.
+	Labelled []string
+	Seen     string
 	// Seq is the number of the decision that wrote the row. Plans sets it;
 	// RecordPlanDecision takes it from the decision.
 	Seq int
@@ -77,11 +83,11 @@ func (p *DB) RecordPlanDecision(ctx context.Context, d PlanDecision) error {
 	if err != nil {
 		return fmt.Errorf("projection: record plan decision: %w", err)
 	}
-	items := d.Plan.Items
-	if items == nil {
-		items = []string{}
+	created, err := json.Marshal(append([]string{}, d.Plan.Items...))
+	if err != nil {
+		return fmt.Errorf("projection: record plan decision: %w", err)
 	}
-	created, err := json.Marshal(items)
+	labelled, err := json.Marshal(append([]string{}, d.Plan.Labelled...))
 	if err != nil {
 		return fmt.Errorf("projection: record plan decision: %w", err)
 	}
@@ -111,13 +117,13 @@ func (p *DB) RecordPlanDecision(ctx context.Context, d PlanDecision) error {
 	}
 	pl := d.Plan
 	_, err = tx.ExecContext(ctx, `INSERT INTO plans
-		(project, mint_id, plan_key, state, proposal, items, reason, seq, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(project, mint_id, plan_key, state, proposal, items, labelled, seen, reason, seq, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project, mint_id) DO UPDATE SET
 			plan_key = excluded.plan_key, state = excluded.state, proposal = excluded.proposal,
-			items = excluded.items, reason = excluded.reason, seq = excluded.seq, updated_at = excluded.updated_at
+			items = excluded.items, labelled = excluded.labelled, seen = excluded.seen, reason = excluded.reason, seq = excluded.seq, updated_at = excluded.updated_at
 		WHERE excluded.seq > plans.seq`,
-		pl.Project, pl.MintID, pl.PlanKey, string(pl.State), pl.Proposal, string(created), pl.Reason, d.Record.Seq, at)
+		pl.Project, pl.MintID, pl.PlanKey, string(pl.State), pl.Proposal, string(created), string(labelled), pl.Seen, pl.Reason, d.Record.Seq, at)
 	if err != nil {
 		return fmt.Errorf("projection: record plan decision: %w", err)
 	}
@@ -127,7 +133,7 @@ func (p *DB) RecordPlanDecision(ctx context.Context, d PlanDecision) error {
 // Plans returns a project's plan rows, by mint number (mint-2 before
 // mint-10).
 func (p *DB) Plans(ctx context.Context, project string) ([]PlanRow, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT mint_id, plan_key, state, proposal, items, reason, updated_at, seq
+	rows, err := p.db.QueryContext(ctx, `SELECT mint_id, plan_key, state, proposal, items, labelled, seen, reason, updated_at, seq
 		FROM plans WHERE project = ? ORDER BY CAST(substr(mint_id, 6) AS INTEGER), mint_id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("projection: plans: %w", err)
@@ -136,14 +142,20 @@ func (p *DB) Plans(ctx context.Context, project string) ([]PlanRow, error) {
 	var out []PlanRow
 	for rows.Next() {
 		r := PlanRow{Project: project}
-		var state, items string
+		var state, items, labelled string
 		var at int64
-		if err := rows.Scan(&r.MintID, &r.PlanKey, &state, &r.Proposal, &items, &r.Reason, &at, &r.Seq); err != nil {
+		if err := rows.Scan(&r.MintID, &r.PlanKey, &state, &r.Proposal, &items, &labelled, &r.Seen, &r.Reason, &at, &r.Seq); err != nil {
 			return nil, fmt.Errorf("projection: plans: %w", err)
 		}
 		r.State, r.UpdatedAt = core.State(state), fromNanos(at)
 		if err := json.Unmarshal([]byte(items), &r.Items); err != nil {
 			return nil, fmt.Errorf("projection: plans: items: %w", err)
+		}
+		if err := json.Unmarshal([]byte(labelled), &r.Labelled); err != nil {
+			return nil, fmt.Errorf("projection: plans: labelled: %w", err)
+		}
+		if len(r.Labelled) == 0 {
+			r.Labelled = nil
 		}
 		if len(r.Items) == 0 {
 			r.Items = nil

@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -245,6 +246,8 @@ func (w *mintWF) runStage(a core.RunStage) core.Event {
 type PlanDecisionRequest struct {
 	Plan   core.PlanState
 	Record core.DecisionRecord
+	// Seen is the plan version seen so far, nil for a mint's decision.
+	Seen *PlanSeen `json:",omitempty"`
 }
 
 // RecordPlanDecision writes a planning decision and the mint's plans row
@@ -259,7 +262,14 @@ func (a *Activities) RecordPlanDecision(ctx context.Context, req PlanDecisionReq
 		return fmt.Errorf("workflows: plan decision for mint ID %q", s.MintID)
 	}
 	row := projection.PlanRow{Project: a.Project, MintID: s.MintID, PlanKey: s.PlanKey, State: s.State,
-		Proposal: s.Proposal, Items: s.Items}
+		Proposal: s.Proposal, Items: s.Items, Labelled: s.Labelled}
+	if req.Seen != nil {
+		b, err := json.Marshal(req.Seen)
+		if err != nil {
+			return err
+		}
+		row.Seen = string(b)
+	}
 	switch {
 	case s.Escalation != nil:
 		row.Reason = s.Escalation.Reason

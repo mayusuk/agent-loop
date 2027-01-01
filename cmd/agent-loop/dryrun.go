@@ -259,7 +259,7 @@ func dryRun(ctx context.Context, lp *localProject, ad *projectAdapters, w io.Wri
 // §6.2 step 3, work plan #705 D12). Without a server it is every claimed
 // item.
 func missingRuns(ctx context.Context, acts *workflows.Activities, sv *serverView) ([]core.ClaimPlan, error) {
-	its, err := acts.ClaimedItems(ctx)
+	its, err := acts.ClaimedItems(ctx, workflows.ClaimedRequest{})
 	if err != nil {
 		return nil, err
 	}

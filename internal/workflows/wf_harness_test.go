@@ -116,6 +116,35 @@ func (r *recorder) DailyCount(context.Context, string, time.Time, *time.Location
 	return r.daily, nil
 }
 
+// Board returns the row of each item on the board, as the projection would:
+// its last decision, unless that ended it or its claim was released.
+func (r *recorder) Board(_ context.Context, project string, _ time.Time) ([]projection.BoardRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := map[string]projection.Decision{}
+	var items []string
+	for _, d := range r.decisions {
+		o, ok := last[d.Item.Item]
+		if !ok {
+			items = append(items, d.Item.Item)
+		}
+		if !ok || d.Claim > o.Claim || d.Claim == o.Claim && d.Record.Seq > o.Record.Seq {
+			last[d.Item.Item] = d
+		}
+	}
+	var out []projection.BoardRow
+	for _, it := range items {
+		d := last[it]
+		gone := d.Item.State == core.StateMerged || d.Item.State == core.StateClosed || slices.ContainsFunc(r.releases, func(rel projection.Release) bool {
+			return rel.Item == it && rel.Claim >= d.Claim
+		})
+		if d.Item.Project == project && !gone {
+			out = append(out, projection.BoardRow{ItemRow: d.Item, WorkflowID: d.WorkflowID, Claim: d.Claim})
+		}
+	}
+	return out, nil
+}
+
 // Plans returns each mint's row after its last decision, as the projection
 // keeps it.
 func (r *recorder) Plans(context.Context, string) ([]projection.PlanRow, error) {

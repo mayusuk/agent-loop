@@ -17,6 +17,8 @@ import (
 	"github.com/mayusuk/agent-loop/internal/adapters/fake"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/ports/untrusted"
+	"github.com/mayusuk/agent-loop/internal/projection"
 )
 
 // claimed claims item as the supervisor does and starts no workflow: the
@@ -70,6 +72,7 @@ func TestFR12AC1_AFreshProjectStartsAClaimedItemsMissingRun(t *testing.T) {
 	w := newWF(t)
 	item := w.item()
 	w.claimed(item)
+	w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerReady, true)) // ignored, FR-12 AC4
 	w.handle(contract.StageImplement, passing("agent/"+string(item)))
 	w.handle(contract.StageReview, approving())
 	start := w.env.Now()
@@ -86,7 +89,7 @@ func TestFR12AC1_AFreshProjectStartsAClaimedItemsMissingRun(t *testing.T) {
 	if !slices.Contains(w.rec.states(), core.StateMerged) {
 		t.Fatalf("states %v, want merged", w.rec.states())
 	}
-	if it := w.itemState(item); it.CloseReason != ports.CloseCompleted || hasMarker(it, ports.MarkerInProgress) {
+	if it := w.itemState(item); it.CloseReason != ports.CloseCompleted || hasMarker(it, ports.MarkerInProgress) || !hasMarker(it, ports.MarkerReady) {
 		t.Fatalf("item after merge: %+v", it)
 	}
 	if got := w.status(item); !slices.Equal(got, []string{"1:claim", "2:claim:taken_up"}) {
@@ -132,6 +135,62 @@ func TestFR12AC1_ALabelAloneIsNotAClaim(t *testing.T) {
 	}
 }
 
+// commentLog keeps the text of each comment the loop posts on an item.
+type commentLog struct {
+	ports.WorkTracker
+	mu  sync.Mutex
+	got []string
+}
+
+func (c *commentLog) Comment(ctx context.Context, ref ports.ItemRef, rec ports.Record, body ports.UntrustedText, key ports.IdemKey) (ports.CommentRef, error) {
+	c.mu.Lock()
+	c.got = append(c.got, string(rec.Data)+"\n"+untrusted.Read(body))
+	c.mu.Unlock()
+	return c.WorkTracker.Comment(ctx, ref, rec, body, key)
+}
+
+// takenUp is the one comment that took an item up again.
+func (c *commentLog) takenUp(t *testing.T) string {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, b := range c.got {
+		if strings.Contains(b, core.ReasonTakenUp) {
+			out = append(out, b)
+		}
+	}
+	if len(out) != 1 {
+		t.Fatalf("taken-up comments %q, want one", out)
+	}
+	return out[0]
+}
+
+func (w *wfHarness) comments() *commentLog {
+	c := &commentLog{WorkTracker: w.a.Tracker}
+	w.a.Tracker = c
+	return c
+}
+
+// onBoard gives the item the board row that its first workflow left.
+func (w *wfHarness) onBoard(item ports.ItemRef, st core.State) {
+	w.rec.mu.Lock()
+	defer w.rec.mu.Unlock()
+	w.rec.addDecision(projection.Decision{WorkflowID: "item/p/" + string(item), Claim: 1, Record: core.DecisionRecord{Seq: 1, To: st},
+		Item: projection.ItemRow{Project: "p", Item: string(item), State: st}})
+}
+
+func (w *wfHarness) board() []string {
+	w.t.Helper()
+	rows, err := w.rec.Board(context.Background(), "p", time.Time{})
+	w.must(err)
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.Item)
+	}
+	return out
+}
+
 // leave writes what the item's first workflow wrote when it put the item on
 // hold, and nothing else of it is left.
 func (w *wfHarness) leave(item ports.ItemRef, m ports.Marker, act core.PostStatus) {
@@ -146,7 +205,7 @@ func (w *wfHarness) leave(item ports.ItemRef, m ports.Marker, act core.PostStatu
 
 // FR-12 AC2, FR-10 (#705): an item left escalated, paused, aborted or
 // blocked starts no run when it is taken up again, and the owner's usual
-// action continues or releases it.
+// action continues or releases it. The comment names that action.
 func TestFR12AC2_AHeldItemStaysHeldWhenTakenUp(t *testing.T) {
 	for _, tc := range []struct {
 		marker  ports.Marker
@@ -154,13 +213,16 @@ func TestFR12AC2_AHeldItemStaysHeldWhenTakenUp(t *testing.T) {
 		state   core.State
 		merged  bool
 		comment string
+		before  ports.Marker // of a hold that the later one replaced
 	}{
-		{ports.MarkerNeedsOwner, core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonNeedsOwner}, core.StateEscalated, true, "remove `needs-owner`"},
-		{ports.MarkerPaused, core.PostStatus{Event: contract.EventPause}, core.StatePaused, true, "remove `paused`"},
-		{ports.MarkerAborted, core.PostStatus{Event: contract.EventAbort}, core.StateAborted, false, "remove `aborted`"},
-		{ports.MarkerBlocked, core.PostStatus{Event: contract.EventBlocked}, core.StateBlocked, true, "still blocked by"},
+		{ports.MarkerNeedsOwner, core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonNeedsOwner}, core.StateEscalated, true, "remove `needs-owner`", ""},
+		{ports.MarkerPaused, core.PostStatus{Event: contract.EventPause}, core.StatePaused, true, "remove `paused`", ""},
+		{ports.MarkerAborted, core.PostStatus{Event: contract.EventAbort}, core.StateAborted, false, "remove `aborted`", ""},
+		{ports.MarkerAborted, core.PostStatus{Event: contract.EventAbort}, core.StateAborted, false, "remove `aborted`", ports.MarkerNeedsOwner},
+		{ports.MarkerAborted, core.PostStatus{Event: contract.EventAbort}, core.StateAborted, false, "remove `aborted`", ports.MarkerPaused},
+		{ports.MarkerBlocked, core.PostStatus{Event: contract.EventBlocked}, core.StateBlocked, true, "still blocked by", ""},
 	} {
-		t.Run(string(tc.marker), func(t *testing.T) {
+		t.Run(strings.TrimSuffix(string(tc.marker)+" after "+string(tc.before), " after "), func(t *testing.T) {
 			w := newWF(t)
 			item := w.item()
 			dep, err := w.f.NewItem(fake.Owner, "blocker", "body")
@@ -169,6 +231,10 @@ func TestFR12AC2_AHeldItemStaysHeldWhenTakenUp(t *testing.T) {
 				w.must(w.f.Tracker().AddDependency(context.Background(), item, dep, "d"))
 			}
 			w.leave(item, tc.marker, tc.act)
+			if tc.before != "" {
+				w.must(w.a.SetMarker(context.Background(), MarkerRequest{Item: string(item), Action: core.SetMarker{Key: "b", Marker: string(tc.before), On: true}}))
+			}
+			posted := w.comments()
 			w.handle(contract.StageImplement, passing("agent/"+string(item)))
 			w.handle(contract.StageReview, approving())
 			w.env.RegisterDelayedCallback(func() {
@@ -196,10 +262,10 @@ func TestFR12AC2_AHeldItemStaysHeldWhenTakenUp(t *testing.T) {
 			if got := s[len(s)-1]; tc.merged && got != core.StateMerged || !tc.merged && got != core.StateReleased {
 				t.Fatalf("after the hold: %s", got)
 			}
-			if it := w.itemState(item); hasMarker(it, ports.MarkerInProgress) || hasMarker(it, tc.marker) {
+			if it := w.itemState(item); hasMarker(it, ports.MarkerInProgress) || hasMarker(it, tc.marker) || tc.before != "" && hasMarker(it, tc.before) {
 				t.Errorf("markers left: %v", it.Markers)
 			}
-			if got := claimText(core.PostStatus{Hold: tc.state, Dependency: "3"}); !strings.Contains(got, tc.comment) {
+			if got := posted.takenUp(t); !strings.Contains(got, tc.comment) {
 				t.Errorf("comment %q, want %q in it", got, tc.comment)
 			}
 		})
@@ -327,8 +393,16 @@ func TestFR12AC2_LoadMissingReadsTheLastChange(t *testing.T) {
 		t.Fatalf("a later claim: %+v", st)
 	}
 	w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerInProgress, false))
-	if rep, err := w.a.LoadMissing(ctx, LoadRequest{WorkflowID: "item/p/" + string(item), Item: string(item)}); err != nil || rep.Claimed {
-		t.Fatalf("label removed: %+v %v, want not claimed", rep, err)
+	if st := load(); !st.Missing.Unmarked || st.Missing.Closed {
+		t.Fatalf("marker removed: %+v", st.Missing)
+	}
+	_, err = w.a.PostStatus(ctx, StatusRequest{Item: string(item), Claim: 3, Action: core.PostStatus{
+		Key: "item/p/" + string(item) + "#3:release:9", Event: contract.EventRelease, Reason: core.ReasonReleased}})
+	w.must(err)
+	for _, it := range []string{string(item), "999"} {
+		if rep, err := w.a.LoadMissing(ctx, LoadRequest{WorkflowID: "item/p/" + it, Item: it}); err != nil || rep.Claimed {
+			t.Fatalf("%s, released or not there: %+v %v, want not claimed", it, rep, err)
+		}
 	}
 }
 
@@ -633,8 +707,8 @@ func (w *wfHarness) planLeft(s core.State, reason string) {
 }
 
 // FR-12 AC2, work plan #705 D4: the claim is read again when the wait for
-// the old run's handler is over. An item whose marker the owner removed in
-// between is left without a write, and one assigned to a person is released.
+// the old run's handler is over. An item whose claim the loop's records ended
+// in between is left without a write, and one assigned to a person is released.
 func TestFR12AC2_TheClaimIsReadAgainAfterTheWait(t *testing.T) {
 	w := newWF(t)
 	gone, assigned := w.item(), w.item()
@@ -642,7 +716,9 @@ func TestFR12AC2_TheClaimIsReadAgainAfterTheWait(t *testing.T) {
 	w.claimed(assigned)
 	var before ports.Item
 	w.env.RegisterDelayedCallback(func() {
-		w.must(w.f.SetMarker(fake.Owner, gone, ports.MarkerInProgress, false))
+		_, err := w.a.PostStatus(context.Background(), StatusRequest{Item: string(gone), Claim: 1, Action: core.PostStatus{
+			Key: "item/p/" + string(gone) + "#1:release:2", Event: contract.EventRelease, Reason: core.ReasonReleased}})
+		w.must(err)
 		before = w.itemState(gone)
 		w.must(w.f.Assign(fake.Owner, assigned, &fake.Owner))
 	}, time.Minute)
@@ -650,13 +726,235 @@ func TestFR12AC2_TheClaimIsReadAgainAfterTheWait(t *testing.T) {
 	if started, _ := w.rec.stages(); len(started) != 0 {
 		t.Fatalf("stages started %v", started)
 	}
-	if a := w.itemState(gone); a.Version != before.Version || !slices.Equal(w.status(gone), []string{"1:claim"}) {
+	if a := w.itemState(gone); a.Version != before.Version || !slices.Equal(w.status(gone), []string{"1:claim", "1:release:released"}) {
 		t.Errorf("item without a claim was written: %+v, was %+v", a, before)
 	}
-	if got := w.status(assigned); len(got) != 3 || !strings.HasPrefix(got[2], "2:release") || hasMarker(w.itemState(assigned), ports.MarkerInProgress) {
+	if got := w.status(assigned); !slices.Equal(got, []string{"1:claim", "2:claim:taken_up", "2:release:released"}) || hasMarker(w.itemState(assigned), ports.MarkerInProgress) {
 		t.Errorf("assigned item: records %v, markers %v", got, w.itemState(assigned).Markers)
 	}
 	if len(st.Items) != 0 {
 		t.Errorf("WIP still holds %v", st.Items)
+	}
+}
+
+// FR-12 AC4, FR-11 AC1, FR-8 AC1 (#705, work plan D13): an item that was closed
+// or lost in-progress while no workflow ran is found from its board row. Its
+// claim ends as if that happened now, its labels go, and so does the row. An
+// item that closed with its change's merge still gets its follow-up.
+func TestFR12AC4_AClaimThatHadToEndMeanwhileEnds(t *testing.T) {
+	mergeByLoop := func(w *wfHarness, item ports.ItemRef, ch ports.Change) {
+		out, err := w.f.Host().Merge(context.Background(), ch.Ref, ch.Head, ports.MergeMethodSquash, "m")
+		if err != nil || out != ports.MergeMerged {
+			w.t.Fatalf("merge: %v %v", out, err)
+		}
+		w.must(w.f.CloseItem(fake.Loop, item, ports.CloseCompleted)) // "Closes #n" in the change
+	}
+	for _, tc := range []struct {
+		name     string
+		act      func(w *wfHarness, item ports.ItemRef, ch ports.Change)
+		state    core.State
+		records  []string
+		comment  string
+		followup int
+		open     bool // the change stays open
+	}{
+		{"closed by the owner", func(w *wfHarness, item ports.ItemRef, _ ports.Change) {
+			w.must(w.f.CloseItem(fake.Owner, item, ports.CloseNotDone))
+		}, core.StateClosed, []string{"2:manual_action:item_closed"}, "was closed meanwhile", 0, true},
+		{"closed by the owner's merge", func(w *wfHarness, item ports.ItemRef, ch ports.Change) {
+			w.must(w.f.MergeChange(fake.Owner, ch.Ref))
+			w.must(w.f.CloseItem(fake.Owner, item, ports.CloseCompleted))
+		}, core.StateMerged, []string{"2:manual_action:merged_by_hand"}, "change was merged meanwhile", 0, false},
+		{"closed by the loop's merge", mergeByLoop, core.StateMerged, nil, "change was merged meanwhile", 1, false},
+		{"in-progress removed", func(w *wfHarness, item ports.ItemRef, _ ports.Change) {
+			w.must(w.f.SetMarker(fake.Owner, item, ports.MarkerInProgress, false))
+		}, core.StateReleased, []string{"2:release:released"}, "lost `in-progress`", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWF(t)
+			item := w.item()
+			w.leave(item, ports.MarkerPaused, core.PostStatus{Event: contract.EventPause})
+			w.must(w.a.SetMarker(context.Background(), MarkerRequest{Item: string(item), Action: core.SetMarker{Key: "n", Marker: string(ports.MarkerNeedsOwner), On: true}}))
+			ch := w.reviewedChange(item)
+			tc.act(w, item, ch)
+			w.onBoard(item, core.StatePaused)
+			items := len(w.f.CreatedItems())
+			posted := w.comments()
+
+			st := w.runProject()
+
+			if started, _ := w.rec.stages(); len(started) != 0 {
+				t.Fatalf("stages started %v", started)
+			}
+			if s := w.rec.states(); s[len(s)-1] != tc.state {
+				t.Fatalf("states %v, want %s", s, tc.state)
+			}
+			if got, want := w.status(item), append([]string{"1:claim", "1:pause", "2:claim:taken_up"}, tc.records...); !slices.Equal(got, want) {
+				t.Errorf("records %v, want %v", got, want)
+			}
+			if got := posted.takenUp(t); !strings.Contains(got, tc.comment) {
+				t.Errorf("comment %q, want %q in it", got, tc.comment)
+			}
+			it := w.itemState(item)
+			if hasMarker(it, ports.MarkerInProgress) || tc.comment != "change was merged meanwhile" && (hasMarker(it, ports.MarkerPaused) || hasMarker(it, ports.MarkerNeedsOwner)) {
+				t.Errorf("markers left: %v", it.Markers)
+			}
+			if n := len(w.f.CreatedItems()) - items; n != tc.followup {
+				t.Errorf("%d follow-ups, want %d", n, tc.followup)
+			}
+			now, err := w.f.Host().Change(context.Background(), ch.Ref)
+			if err != nil || (now.State == ports.ChangeStateOpen) != tc.open {
+				t.Errorf("change %+v, %v", now, err)
+			}
+			if b := w.board(); len(b) != 0 || len(st.Items) != 0 {
+				t.Errorf("board %v, project items %v, want none", b, st.Items)
+			}
+		})
+	}
+}
+
+// FR-11 AC1 (#705, work plan D13): a board row whose claim the records already
+// ended goes, unless the project has a workflow for it, which then says so
+// itself. One whose item can't be read stays. Nothing is written to the item.
+func TestFR11AC1_AnEndedClaimLeavesTheBoard(t *testing.T) {
+	w := newWF(t)
+	ctx := context.Background()
+	released := w.item()
+	w.claimed(released)
+	_, err := w.a.PostStatus(ctx, StatusRequest{Item: string(released), Claim: 1, Action: core.PostStatus{
+		Key: "item/p/" + string(released) + "#1:release:2", Event: contract.EventRelease, Reason: core.ReasonReleased}})
+	w.must(err)
+	w.must(w.f.SetMarker(fake.Loop, released, ports.MarkerInProgress, false))
+	w.onBoard(released, core.StateInReview)
+	w.onBoard("999", core.StateInReview)
+	before := w.itemState(released)
+	for _, tc := range []struct {
+		known []string
+		want  []string
+	}{{[]string{string(released)}, []string{string(released), "999"}}, {nil, []string{"999"}}} {
+		its, err := w.a.ClaimedItems(ctx, ClaimedRequest{Known: tc.known})
+		if err != nil || len(its) != 0 {
+			t.Fatalf("claimed items %v, %v, want none", its, err)
+		}
+		if got := w.board(); !slices.Equal(got, tc.want) {
+			t.Errorf("known %v: board %v, want %v", tc.known, got, tc.want)
+		}
+	}
+	if a := w.itemState(released); a.Version != before.Version {
+		t.Errorf("the item was written: %+v", a)
+	}
+}
+
+// FR-12 AC4 "Owner reopens a closed change" (#705): reopened while no workflow
+// ran, the change is adopted and the item goes on to its merge.
+func TestFR12AC4_AChangeReopenedMeanwhileIsAdopted(t *testing.T) {
+	w := newWF(t)
+	item := w.item()
+	w.leave(item, ports.MarkerNeedsOwner, core.PostStatus{Event: contract.EventEscalate, Reason: core.ReasonChangeClosed})
+	next := w.next
+	ch := w.implemented(item)
+	w.next = next // the workflow's handlers again
+	w.must(w.f.SetGate(ch.Head, "ci", ports.GatePass))
+	w.must(w.f.CloseChange(fake.Owner, ch.Ref))
+	w.must(w.f.ReopenChange(fake.Owner, ch.Ref))
+	posted := w.comments()
+	runs := len(w.rec.startTimes())
+	w.handle(contract.StageReview, approving())
+	w.runProject()
+	if started, _ := w.rec.stages(); !slices.Equal(started[runs:], []contract.Stage{contract.StageReview}) {
+		t.Fatalf("stages started %v, want the review alone", started[runs:])
+	}
+	if got := w.status(item); !slices.Equal(got[2:], []string{"2:claim:taken_up", "2:manual_action:change_reopened"}) {
+		t.Errorf("records %v", got)
+	}
+	if got := posted.takenUp(t); !strings.Contains(got, "continues from its last completed stage") {
+		t.Errorf("comment %q", got)
+	}
+	if it := w.itemState(item); it.CloseReason != ports.CloseCompleted || hasMarker(it, ports.MarkerNeedsOwner) {
+		t.Errorf("item %+v", it)
+	}
+}
+
+// FR-17 AC8 (#705, work plan D10): what the plan's workflow knew survives a
+// removal. The owner's hold on a task item that materialise had finished
+// stays after a fix, also one merged while the project was gone, and the version
+// that the last run already read isn't taken for a fix.
+func TestFR17AC8_APlanTakenBackKeepsAnOwnersHold(t *testing.T) {
+	for _, meanwhile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixed meanwhile %v", meanwhile), func(t *testing.T) { planTakenBack(t, meanwhile) })
+	}
+}
+
+func planTakenBack(t *testing.T, meanwhile bool) {
+	w := newMaterialiseWF(t)
+	w.handle(contract.StageMint, minter("003-auth", twoTaskPlan("plans/003-auth", "003-auth")))
+	down := true
+	w.a.Tracker = failTask{WorkTracker: w.a.Tracker, key: "login-ui", on: &down}
+	w.mintAt(time.Minute)
+	w.at(20*time.Minute, func() { w.merge(fake.Owner, w.proposal()) })
+	// A first fix, which fails in the same way.
+	w.at(40*time.Minute, func() {
+		files := twoTaskPlan("plans/003-auth", "003-auth")
+		files["plans/003-auth/plan.md"] = "# Plan, fixed\n"
+		w.fix(fake.Owner, "fix-0", files)
+	})
+	if st := w.runProject(); !slices.Equal(planList(st), []string{"003-auth:" + string(core.StateMaterialiseEscalated)}) {
+		t.Fatalf("first project's plans %v", planList(st))
+	}
+	its := w.loopItems()
+	if len(its) != 1 || !slices.Contains(its[0].Markers, ports.MarkerReady) {
+		t.Fatalf("loop items %+v, want the first task, ready", its)
+	}
+	held := its[0].Ref
+	w.must(w.f.SetMarker(fake.Owner, held, ports.MarkerReady, false))
+
+	fix := func() {
+		files := twoTaskPlan("plans/003-auth", "003-auth")
+		files["plans/003-auth/plan.md"] = "# Plan, fixed again\n"
+		w.fix(fake.Owner, "fix-1", files)
+	}
+	if meanwhile {
+		fix()
+	}
+	w.newEnv()
+	w.env.SetDetachedChildWait(false)
+	down = false
+	at := w.recordMaterialise(nil)
+	w.at(30*time.Minute, func() {
+		if meanwhile {
+			return
+		}
+		if got := at.list(); len(got) != 0 {
+			t.Errorf("materialise attempts %v before the owner's fix", got)
+		}
+		fix()
+	})
+	w.runProject()
+	if got := at.list(); !slices.Equal(got, []int{1}) {
+		t.Fatalf("materialise attempts %v, want one after the fix", got)
+	}
+	if hasMarker(w.itemState(held), ports.MarkerReady) {
+		t.Error("ready is back on the item the owner held")
+	}
+	if its := w.loopItems(); len(its) != 3 || !hasMarker(w.itemState(its[1].Ref), ports.MarkerReady) {
+		t.Errorf("loop items %+v, want the second task, ready, and the tracking item", its)
+	}
+}
+
+// FR-10 AC1, FR-9 AC1 (#705, work plan D10): an escalated mint is still shown
+// by a project that is set up again, and only the owner mints again.
+func TestFR10AC1_AnEscalatedMintIsStillShown(t *testing.T) {
+	w := newMaterialiseWF(t)
+	w.handle(contract.StageMint, needsOwner())
+	w.mintAt(time.Minute)
+	w.runProject()
+	runs := len(w.mintRuns())
+	w.again()
+	st := w.runProject()
+	if m := st.LastMint; m == nil || m.State != core.StateMintEscalated || m.MintID != "mint-1" || m.Escalation == nil || m.Escalation.Reason != core.ReasonNeedsOwner {
+		t.Fatalf("last mint %+v", m)
+	}
+	if n := len(w.mintRuns()); n != runs {
+		t.Fatalf("%d mint runs started by themselves", n-runs)
 	}
 }

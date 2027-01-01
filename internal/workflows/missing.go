@@ -3,7 +3,9 @@ package workflows
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/mayusuk/agent-loop/contract"
 	"github.com/mayusuk/agent-loop/internal/core"
 	"github.com/mayusuk/agent-loop/internal/ports"
+	"github.com/mayusuk/agent-loop/internal/projection"
 )
 
 // This file starts the runs that are missing (PRODUCT-SPEC FR-12 AC1,
@@ -37,14 +40,44 @@ type ClaimedItem struct {
 	Created time.Time `json:",omitzero"`
 }
 
-// ClaimedItems lists the open items with the in_progress marker that this
-// project claimed by the loop's own records (FR-12 AC1, FR-13 AC7). An item
-// that only carries the marker is left alone: anyone with write access can
-// set it. It writes nothing.
-func (a *Activities) ClaimedItems(ctx context.Context) ([]ClaimedItem, error) {
+// ClaimedRequest asks for the project's claimed items. Known are the items the
+// project has a workflow for, as far as it knows.
+type ClaimedRequest struct {
+	Known []string `json:",omitempty"`
+}
+
+// ClaimedItems lists the items that this project claimed by the loop's own
+// records (FR-12 AC1, FR-13 AC7): the open ones with the in_progress marker,
+// and the ones still on its board that were closed or lost the marker, whose
+// claim has to end (FR-12 AC4). An item that only carries the marker is left
+// alone: anyone with write access can set it. It writes nothing to the
+// tracker. An item on the board whose claim ended, with no workflow to say so,
+// is taken off the board.
+func (a *Activities) ClaimedItems(ctx context.Context, req ClaimedRequest) ([]ClaimedItem, error) {
 	its, err := a.Tracker.Claimed(ctx)
 	if err != nil {
 		return nil, err
+	}
+	onBoard := map[ports.ItemRef]int{} // the claim of each row that isn't in its
+	if a.Projection != nil {
+		rows, err := a.Projection.Board(ctx, a.Project, a.now())
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			ref := ports.ItemRef(r.Item)
+			if slices.ContainsFunc(its, func(it ports.Item) bool { return it.Ref == ref }) {
+				continue
+			}
+			it, err := a.Tracker.Item(ctx, ref)
+			if errors.Is(err, ports.ErrNotFound) {
+				continue // deleted, moved, or not readable now
+			}
+			if err != nil {
+				return nil, err
+			}
+			its, onBoard[ref] = append(its, it), r.Claim
+		}
 	}
 	var out []ClaimedItem
 	for _, it := range its {
@@ -56,6 +89,11 @@ func (a *Activities) ClaimedItems(ctx context.Context) ([]ClaimedItem, error) {
 			return nil, err
 		}
 		if !claim.Stands {
+			if c := onBoard[it.Ref]; c > 0 && !slices.Contains(req.Known, string(it.Ref)) {
+				if err := a.Projection.RecordRelease(ctx, projection.Release{Project: a.Project, Item: string(it.Ref), Claim: c, At: a.now()}); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		c := ClaimedItem{Plan: a.claimPlan(it, n), Created: it.CreatedAt}
@@ -109,9 +147,6 @@ func (a *Activities) LoadMissing(ctx context.Context, req LoadRequest) (MissingR
 	if err != nil {
 		return MissingReport{}, err
 	}
-	if closed(it) || !slices.Contains(it.Markers, ports.MarkerInProgress) {
-		return MissingReport{}, nil
-	}
 	claim, n, err := a.standingClaim(ctx, ref)
 	if err != nil || !claim.Stands {
 		return MissingReport{}, err
@@ -121,11 +156,10 @@ func (a *Activities) LoadMissing(ctx context.Context, req LoadRequest) (MissingR
 	if err != nil {
 		return MissingReport{}, err
 	}
-	m := core.Missing{Claim: claim, Assigned: slices.ContainsFunc(it.Assignees, a.humanAssignee)}
+	m := core.Missing{Claim: claim, Closed: closed(it), Unmarked: !slices.Contains(it.Markers, ports.MarkerInProgress),
+		Assigned: slices.ContainsFunc(it.Assignees, a.humanAssignee)}
 	for _, mk := range it.Markers {
 		switch mk {
-		case ports.MarkerReady:
-			m.Ready = true
 		case ports.MarkerPaused:
 			m.Paused = true
 		case ports.MarkerAborted:
@@ -206,7 +240,7 @@ func (a *Activities) blockedOn(ctx context.Context, ref ports.ItemRef) (core.Dep
 // the claimed items could be read.
 func (p *projectWF) startMissing() bool {
 	var items []ClaimedItem
-	if err := workflow.ExecuteActivity(p.coreCtx(), acts.ClaimedItems).Get(p.ctx, &items); err != nil {
+	if err := workflow.ExecuteActivity(p.coreCtx(), acts.ClaimedItems, ClaimedRequest{Known: p.itemIDs()}).Get(p.ctx, &items); err != nil {
 		p.logErr(err)
 		return false
 	}
@@ -265,7 +299,9 @@ func (w *itemWF) loadMissing(req LoadRequest) (MissingReport, error) {
 // UnfinishedPlan is a plan of a project that starts with no state, and what
 // happened to its proposal while no workflow watched it.
 type UnfinishedPlan struct {
-	Plan   core.PlanState
+	Plan core.PlanState
+	// Seen is the plan version its last workflow had seen.
+	Seen   PlanSeen           `json:",omitzero"`
 	Merged *core.ChangeMerged `json:",omitempty"`
 	Closed *core.ChangeClosed `json:",omitempty"`
 }
@@ -274,7 +310,8 @@ type UnfinishedPlan struct {
 // the plans table, oldest first: a proposal that waits for the owner, a plan
 // that materialises or waits for a fix, and a materialised one whose tracking
 // item is open. A mint isn't one of them: only the owner starts a mint (FR-9
-// AC1).
+// AC1). The last one is, when it escalated: the board shows it until the next
+// mint, which continues it.
 func (a *Activities) UnfinishedPlans(ctx context.Context) ([]UnfinishedPlan, error) {
 	if a.Projection == nil {
 		return nil, nil
@@ -284,12 +321,22 @@ func (a *Activities) UnfinishedPlans(ctx context.Context) ([]UnfinishedPlan, err
 		return nil, err
 	}
 	var out []UnfinishedPlan
-	for _, r := range rows {
+	for i, r := range rows {
+		if r.State == core.StateMintEscalated && i == len(rows)-1 {
+			out = append(out, UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
+				PlanKey: r.PlanKey, Proposal: r.Proposal, Seq: r.Seq, Starts: r.Seq, Escalation: &core.PlanEscalation{Reason: r.Reason, Stage: contract.StageMint}}})
+			continue
+		}
 		if r.PlanKey == "" || r.Proposal == "" {
 			continue
 		}
 		u := UnfinishedPlan{Plan: core.PlanState{State: r.State, WorkflowID: MintWorkflowID(a.Project), MintID: r.MintID,
-			PlanKey: r.PlanKey, Proposal: r.Proposal, Items: r.Items, Seq: r.Seq, Starts: r.Seq}}
+			PlanKey: r.PlanKey, Proposal: r.Proposal, Items: r.Items, Labelled: r.Labelled, Seq: r.Seq, Starts: r.Seq}, Seen: PlanSeen{Change: r.Proposal}}
+		if r.Seen != "" {
+			if err := json.Unmarshal([]byte(r.Seen), &u.Seen); err != nil {
+				return nil, fmt.Errorf("workflows: plan %s: version seen: %w", r.PlanKey, err)
+			}
+		}
 		switch r.State {
 		case core.StatePlanProposed:
 			ch, err := a.Host.Change(ctx, ports.ChangeRef(r.Proposal))
@@ -365,17 +412,19 @@ func (p *projectWF) startPlans() bool {
 			continue
 		}
 		switch s.State {
+		case core.StateMintEscalated:
+			p.st.LastMint = &s
 		case core.StateMaterialised:
 			// Only its workflow watches it, until its tracking item closes
 			// (FR-17 AC10).
-			_, err := p.startPlan(s, nil)
+			_, err := p.startPlan(s, nil, u.Seen)
 			p.logErr(err)
 		case core.StateMaterialiseEscalated:
 			p.st.Plans = append(p.st.Plans, s)
-			_, err := p.startPlan(s, nil)
+			_, err := p.startPlan(s, nil, u.Seen)
 			p.logErr(err)
 		case core.StateMaterialising:
-			p.materialiseAgain(s)
+			p.materialiseAgain(s, u.Seen)
 		default:
 			p.st.Plans = append(p.st.Plans, s)
 			if u.Merged != nil {
@@ -391,7 +440,7 @@ func (p *projectWF) startPlans() bool {
 
 // materialiseAgain runs a materialise whose workflow is gone once more, as
 // after a crash (FR-16 AC1). Materialise creates each item once (FR-17 AC3).
-func (p *projectWF) materialiseAgain(s core.PlanState) {
+func (p *projectWF) materialiseAgain(s core.PlanState, seen PlanSeen) {
 	lost := s
 	lost.Run = &core.PlanRun{Stage: core.StageMaterialise, Attempt: 1, RunID: "lost"}
 	next, actions := core.DecidePlan(lost, core.StageCrashed{At: core.At{Time: workflow.Now(p.ctx)}, RunID: lost.Run.RunID}, p.cfg.Item.Policy)
@@ -400,14 +449,14 @@ func (p *projectWF) materialiseAgain(s core.PlanState) {
 		return
 	}
 	run := actions[i].(core.Materialise)
-	started, err := p.startPlan(next, &run)
+	started, err := p.startPlan(next, &run, seen)
 	p.logErr(err)
 	if !started {
 		next = s // its workflow runs: the next plan_state signal updates it
 	}
 	p.st.Plans = append(p.st.Plans, next)
 	if started {
-		planActions(p.ctx, p.cfg.Name, next, actions, "", PlanWorkflowID(p.cfg.Name, next.PlanKey))
+		planActions(p.ctx, p.cfg.Name, next, seen, actions, "", PlanWorkflowID(p.cfg.Name, next.PlanKey))
 	}
 }
 
@@ -417,7 +466,10 @@ func claimText(act core.PostStatus) string {
 	return s + cmp.Or(map[core.State]string{
 		core.StatePaused:    ". It stays paused: remove `paused` to resume it",
 		core.StateAborted:   ". It stays aborted: remove `aborted` to release it",
-		core.StateEscalated: ". It still waits for you: when it is settled, remove `needs-owner` to resume it",
+		core.StateEscalated: ". It waits for you: when it is settled, remove `needs-owner` to resume it",
 		core.StateBlocked:   ". It is still blocked by " + act.Dependency,
+		core.StateMerged:    ". Its change was merged meanwhile, so it only finishes the item",
+		core.StateClosed:    ". It was closed meanwhile, so the loop's claim ends",
+		core.StateReleased:  ". It was assigned to a person or lost `in-progress` meanwhile, so the loop's claim ends",
 	}[act.Hold], " and continues from its last completed stage") + "."
 }

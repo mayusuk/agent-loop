@@ -134,10 +134,6 @@ func TestFR12AC2_TakenUpItemClaimsAgainAndContinues(t *testing.T) {
 	if s.State != StateAddressing || s.RoundsUsed != 1 {
 		t.Fatalf("state %s, rounds %d, want the address run after the first review round", s.State, s.RoundsUsed)
 	}
-	_, as = startMissing(Missing{Ready: true})
-	if !slices.ContainsFunc(as, func(a Action) bool { m, ok := a.(SetMarker); return ok && m.Marker == MarkerReady && !m.On }) {
-		t.Fatalf("ready stays on a claimed item: %+v", as)
-	}
 }
 
 // FR-12 AC2, FR-10: an item that was held starts nothing when it is taken up
@@ -161,6 +157,16 @@ func TestFR12AC2_TakenUpItemStaysHeld(t *testing.T) {
 		{"paused meanwhile", Missing{Paused: true}, StatePaused, MarkerPaused, []contract.StatusEvent{contract.EventPause}, unlabel(MarkerPaused), StateImplementing},
 		{"aborted", Missing{Aborted: true, Claim: StandingClaim{Aborted: true}}, StateAborted, MarkerAborted, nil, unlabel(MarkerAborted), StateReleased},
 		{"aborted meanwhile", Missing{Aborted: true, Paused: true, Claim: StandingClaim{Paused: true}}, StateAborted, MarkerAborted, []contract.StatusEvent{contract.EventAbort}, unlabel(MarkerAborted), StateReleased},
+		{"aborted after an escalation and a pause", Missing{Aborted: true, NeedsOwner: true, Paused: true, Claim: StandingClaim{Aborted: true}}, StateAborted, MarkerAborted, nil, unlabel(MarkerAborted), StateReleased},
+		{"aborted after an escalation, label gone", Missing{NeedsOwner: true, Claim: StandingClaim{Aborted: true}}, StateAborted, MarkerAborted, nil, unlabel(MarkerAborted), StateReleased},
+		{"aborted meanwhile, escalated before", Missing{Aborted: true, NeedsOwner: true, Claim: StandingClaim{Escalation: &round}}, StateAborted, MarkerAborted, []contract.StatusEvent{contract.EventAbort}, unlabel(MarkerAborted), StateReleased},
+		{"aborted and blocked", Missing{Aborted: true, Blocked: true, Dependency: open, Claim: StandingClaim{Aborted: true}}, StateAborted, MarkerAborted, nil, unlabel(MarkerAborted), StateReleased},
+		{"aborted, needs-owner removed has no effect", Missing{Aborted: true, NeedsOwner: true, Claim: StandingClaim{Aborted: true}}, StateAborted, MarkerAborted, nil, unlabel(MarkerNeedsOwner), StateAborted},
+		{"paused, escalated meanwhile", Missing{Paused: true, NeedsOwner: true, Claim: StandingClaim{Paused: true}}, StatePaused, MarkerPaused, nil, unlabel(MarkerPaused), StateEscalated},
+		{"paused and escalated meanwhile", Missing{Paused: true, NeedsOwner: true}, StatePaused, MarkerPaused, []contract.StatusEvent{contract.EventPause}, unlabel(MarkerPaused), StateEscalated},
+		{"escalated, paused meanwhile", Missing{Paused: true, NeedsOwner: true, Claim: StandingClaim{Escalation: &round}}, StatePaused, MarkerPaused, []contract.StatusEvent{contract.EventPause}, unlabel(MarkerPaused), StateEscalated},
+		{"paused, blocked on nothing the tracker names", Missing{Paused: true, Blocked: true, Claim: StandingClaim{Paused: true}}, StatePaused, MarkerPaused, nil, unlabel(MarkerPaused), StateEscalated},
+		{"blocked and escalated", Missing{Blocked: true, Dependency: open, NeedsOwner: true, Claim: StandingClaim{Escalation: &round}}, StateEscalated, MarkerNeedsOwner, nil, unlabel(MarkerNeedsOwner), StateBlocked},
 		{"escalated", Missing{NeedsOwner: true, Claim: StandingClaim{Escalation: &round}}, StateEscalated, MarkerNeedsOwner, nil, unlabel(MarkerNeedsOwner), StateAddressing},
 		{"escalated, label gone", Missing{Claim: StandingClaim{Escalation: &round}}, StateEscalated, MarkerNeedsOwner, nil, unlabel(MarkerNeedsOwner), StateAddressing},
 		{"escalated meanwhile", Missing{NeedsOwner: true}, StateEscalated, MarkerNeedsOwner, []contract.StatusEvent{contract.EventEscalate}, unlabel(MarkerNeedsOwner), StateImplementing},
@@ -192,6 +198,12 @@ func TestFR12AC2_TakenUpItemStaysHeld(t *testing.T) {
 			if !slices.Equal(events, tc.records) {
 				t.Errorf("records after the claim %v, want %v", events, tc.records)
 			}
+			if p := posts(as)[0]; p.Key != "item/p/7#2:claim" || p.Hold != tc.want {
+				t.Errorf("claim record %+v, want it first and to say %s", p, tc.want)
+			}
+			if n := slices.Contains(kinds(as), Notify{}.Kind()); n != slices.Contains(tc.records, contract.EventEscalate) {
+				t.Errorf("notified %v with records %v", n, tc.records)
+			}
 			if s, _ = Decide(s, tc.end, Policy{}); s.State != tc.after {
 				t.Errorf("after %s: %s, want %s", tc.end.Name(), s.State, tc.after)
 			}
@@ -199,7 +211,7 @@ func TestFR12AC2_TakenUpItemStaysHeld(t *testing.T) {
 	}
 	// A blocked item whose blocker is done meanwhile goes on.
 	s, as := startMissing(Missing{Blocked: true, Dependency: Dependency{Key: "3", State: DependencyDone}})
-	if s.State != StateImplementing || !started(as) || s.BlockedOn != "" {
+	if s.State != StateImplementing || !started(as) || s.BlockedOn != "" || posts(as)[0].Hold != "" {
 		t.Fatalf("blocker done: %s, %v", s.State, kinds(as))
 	}
 }
@@ -243,5 +255,135 @@ func TestFR12AC2_TakenUpItemWhoseChangeEnded(t *testing.T) {
 	}
 	if r := as[len(as)-1].(RecordDecision).Record.Rule; !strings.Contains(r, "FR-12 AC4") {
 		t.Errorf("rule %q", r)
+	}
+}
+
+// set reports whether as sets or clears marker m.
+func sets(as []Action, m string, on bool) bool {
+	return slices.ContainsFunc(as, func(a Action) bool { s, ok := a.(SetMarker); return ok && s.Marker == m && s.On == on })
+}
+
+// FR-12 AC4 (#705, work plan D8, D13): the rows that end the claim, or change
+// its hold, when they happened while no workflow ran. The claim's record says
+// what came of it, and no hold is set on an item that ends.
+func TestFR12AC4_WhatHappenedWhileNoWorkflowRan(t *testing.T) {
+	ch := Change{Ref: "9", Head: "h1"}
+	open := func(e *Started) { e.Change, e.ClosedChanges = &ch, 1 }
+	closedEsc := &Escalation{Reason: ReasonChangeClosed}
+	merged := func(by Role) *EndedChange { return &EndedChange{Change: ch, Merged: true, By: by} }
+	all := StandingClaim{Paused: true, Escalation: closedEsc}
+	events := func(as []Action) (out []string) {
+		for _, p := range posts(as)[1:] {
+			out = append(out, string(p.Event)+":"+p.Reason)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		m       Missing
+		set     func(*Started)
+		want    State
+		records []string
+	}{
+		{"merged by hand, paused before", Missing{Claim: all, Ended: merged(RoleOwner)}, nil, StateMerged, []string{"manual_action:merged_by_hand"}},
+		{"merged by hand, which closed the item", Missing{Closed: true, Ended: merged(RoleOwner)}, nil, StateMerged, []string{"manual_action:merged_by_hand"}},
+		{"merged by the loop, which closed the item", Missing{Closed: true, Ended: merged(RoleLoop)}, nil, StateMerged, nil},
+		{"closed", Missing{Closed: true}, open, StateClosed, []string{"manual_action:item_closed"}},
+		{"closed, held before, its change closed too", Missing{Closed: true, Assigned: true, Unmarked: true, Claim: all, Ended: &EndedChange{Change: ch}}, nil, StateClosed, []string{"manual_action:item_closed"}},
+		{"assigned, aborted before", Missing{Assigned: true, Aborted: true, Claim: StandingClaim{Aborted: true}}, open, StateReleased, []string{"release:released"}},
+		{"in-progress gone, paused before", Missing{Unmarked: true, Paused: true, Claim: all}, open, StateReleased, []string{"release:released"}},
+		{"change closed on an aborted item", Missing{Claim: StandingClaim{Aborted: true}, Ended: &EndedChange{Change: ch}}, nil, StateAborted, nil},
+		{"change closed on a paused item", Missing{Claim: StandingClaim{Paused: true}, Ended: &EndedChange{Change: ch}}, nil, StatePaused, nil},
+		{"change closed on an escalated item", Missing{Claim: StandingClaim{Escalation: &Escalation{Reason: ReasonTimeLimit}}, Ended: &EndedChange{Change: ch}}, nil, StateEscalated, []string{"escalate:change_closed"}},
+		{"change reopened", Missing{NeedsOwner: true, Claim: StandingClaim{Escalation: closedEsc}}, open, StateInReview, []string{"manual_action:change_reopened"}},
+		{"change reopened on a paused item", Missing{NeedsOwner: true, Paused: true, Claim: all}, open, StatePaused, []string{"manual_action:change_reopened"}},
+		{"change reopened on a blocked item", Missing{NeedsOwner: true, Blocked: true, Dependency: Dependency{Key: "3", State: DependencyOpen}, Claim: StandingClaim{Escalation: closedEsc}}, open, StateBlocked, []string{"manual_action:change_reopened"}},
+		{"change reopened on an aborted item", Missing{NeedsOwner: true, Claim: StandingClaim{Aborted: true}}, open, StateAborted, nil},
+		{"change open, escalated for another reason", Missing{NeedsOwner: true, Claim: StandingClaim{Escalation: &Escalation{Reason: ReasonTimeLimit}}}, open, StateEscalated, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := tc.set
+			if set == nil {
+				set = func(e *Started) { e.ClosedChanges = 1 }
+			}
+			s, as := startMissing(tc.m, set)
+			state := s.State
+			if state == StateChecking {
+				state = StateInReview // the review waits for its gates first
+			}
+			if state != tc.want || s.ClosedChanges != 1 {
+				t.Fatalf("state %s, %d closed changes, want %s and 1; actions %v", s.State, s.ClosedChanges, tc.want, kinds(as))
+			}
+			if got := events(as); !slices.Equal(got, tc.records) {
+				t.Errorf("records after the claim %v, want %v", got, tc.records)
+			}
+			hold := tc.want
+			if hold == StateInReview {
+				hold = ""
+			}
+			if p := posts(as)[0]; p.Reason != ReasonTakenUp || p.Hold != hold {
+				t.Errorf("claim record %+v, want it to say %q", p, hold)
+			}
+			if started(as) != (tc.want == StateInReview) {
+				t.Errorf("actions %v", kinds(as))
+			}
+			if !s.Claimed() && (sets(as, MarkerPaused, true) || sets(as, MarkerNeedsOwner, true) || sets(as, MarkerAborted, true)) {
+				t.Errorf("a hold is set on an item that ends: %+v", as)
+			}
+			if slices.Contains(tc.records, "manual_action:change_reopened") && (s.Escalation != nil || s.PendingEscalation || !sets(as, MarkerNeedsOwner, false) || sets(as, MarkerNeedsOwner, true)) {
+				t.Errorf("still escalated: %+v, %+v", s.Escalation, as)
+			}
+			if (tc.want == StateClosed || tc.want == StateReleased) && !sets(as, MarkerInProgress, false) {
+				t.Errorf("in-progress isn't removed: %+v", as)
+			}
+			if tc.name == "change closed on a paused item" {
+				if s, _ = Decide(s, MarkerChanged{At: At{t0}, By: RoleOwner, Marker: MarkerPaused}, Policy{}); s.State != StateEscalated || s.Escalation.Reason != ReasonChangeClosed {
+					t.Errorf("after the pause: %s, %+v, want the closed change escalated", s.State, s.Escalation)
+				}
+			}
+		})
+	}
+}
+
+// FR-12 AC4 "Owner pushes to the change's branch", FR-6 AC6, AC8, D47 (#705,
+// work plan D14): an unreviewed head of an item that is held when it is taken
+// up is the owner's push, so its review uses no round, even with none left. The
+// head of an item that isn't held is the coder's.
+func TestFR12AC4_AHeadPushedWhileHeldAndNoWorkflowRan(t *testing.T) {
+	p := Policy{MaxRounds: 1}
+	for _, tc := range []struct {
+		name   string
+		m      Missing
+		head   string
+		resume string
+		kind   contract.ReviewKind // "" for no review
+	}{
+		{"paused by record", Missing{Paused: true, Claim: StandingClaim{Paused: true}}, "h2", MarkerPaused, contract.KindOwnerPush},
+		{"paused meanwhile", Missing{Paused: true}, "h2", MarkerPaused, contract.KindOwnerPush},
+		{"escalated", Missing{NeedsOwner: true, Claim: StandingClaim{Escalation: &Escalation{Reason: ReasonTimeLimit}}}, "h2", MarkerNeedsOwner, contract.KindOwnerPush},
+		{"paused, head reviewed", Missing{Paused: true, Claim: StandingClaim{Paused: true}}, "h1", MarkerPaused, ""},
+		{"not held", Missing{}, "h2", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.m.Claim.Stands = true
+			s, as := Decide(ItemState{}, Started{At: At{t0}, WorkflowID: missingWF, Item: "7", Claim: 2, Missing: &tc.m,
+				Change: &Change{Ref: "9", Head: tc.head}, Reviews: []ReviewRecord{{Commit: "h1", Kind: contract.KindRound}}}, p)
+			if tc.resume != "" {
+				if started(as) {
+					t.Fatalf("a held item started: %v", kinds(as))
+				}
+				s, as = Decide(s, MarkerChanged{At: At{t0}, By: RoleOwner, Marker: tc.resume}, p)
+			}
+			var kind contract.ReviewKind
+			if s.GateWait != nil {
+				kind = s.GateWait.Kind // the review that starts once the gates pass
+			}
+			if kind != tc.kind {
+				t.Fatalf("review kind %q, want %q; state %s, actions %v", kind, tc.kind, s.State, kinds(as))
+			}
+			if tc.name == "not held" && (s.State != StateEscalated || s.Escalation.Reason != ReasonRoundLimit) {
+				t.Errorf("state %s, %+v, want the used-up allowance escalated", s.State, s.Escalation)
+			}
+		})
 	}
 }

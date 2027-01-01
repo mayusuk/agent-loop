@@ -263,6 +263,10 @@ func (p teeProjection) DailyCount(ctx context.Context, project string, day time.
 	return p.db.DailyCount(ctx, project, day, loc)
 }
 
+func (p teeProjection) Board(ctx context.Context, project string, now time.Time) ([]projection.BoardRow, error) {
+	return p.db.Board(ctx, project, now)
+}
+
 func (p teeProjection) Plans(ctx context.Context, project string) ([]projection.PlanRow, error) {
 	return p.db.Plans(ctx, project)
 }
